@@ -135,19 +135,30 @@ def test_lumas_place_the_maps_colours_the_coffee_has_its_own_map_and_soften_calm
 
 def trued_by_hand(c, floor, gain, gamma, sat):
     """A colour (0..1) through a true-colour grade as the docs say: gain, x ** (1 / gamma), saturation about the BT.709
-    luma, clipped, the floor lift."""
+    luma, clipped, the floor's toe: the floor added by 1 - smoothstep of the brightest plane over TOE x the floor's."""
     x = (np.asarray(c, float) * gain) ** (1.0 / gamma)
     y = x @ np.array([0.2126, 0.7152, 0.0722])
     x = np.clip(y + (x - y) * sat, 0.0, 1.0)
-    return np.asarray(floor) + x * (1.0 - np.asarray(floor))
+    f = np.asarray(floor, float)
+    u = min(x.max() / (TB.TOE * f.max()), 1.0) if f.max() > 0 else 1.0
+    return np.minimum(x + (1.0 - u * u * (3.0 - 2.0 * u)) * f, 1.0)
 
 
 def test_a_true_colour_grade_shows_the_clips_own_colours_black_lifted_to_the_floor_and_refuses_the_ramps(tmp_path):
     tg = TB.true_grade(FX, {"floor": [0.2, 0.1, 0.3], "gain": [2.0, 1.0, 0.5], "gamma": 2.0, "saturation": 0.5}, DAWN,
                        "g")
-    x = np.float32([[[0.25, 0.5, 1.0], [0.0, 0.0, 0.0]]])
+    x = np.float32([[[0.25, 0.5, 1.0], [0.0, 0.0, 0.0], [0.1, 0.12, 0.2]]])
     want = [trued_by_hand(c, [0.2, 0.1, 0.3], [2.0, 1.0, 0.5], 2.0, 0.5) for c in x[0]]
     assert np.allclose(TBF.trued(x, tg)[0], want, atol=1e-6) and np.allclose(want[1], [0.2, 0.1, 0.3])
+    tg = TB.true_grade(FX, {}, DAWN, "g")                          # the floor is a toe: black on it, the rest its own
+    f = np.asarray(tg["floor"], np.float32)
+    greys = np.repeat(np.linspace(0.0, 1.0, 256, dtype=np.float32)[None, :, None], 3, axis=2)
+    g = TBF.trued(greys, tg)[0]
+    assert np.allclose(g[0], f) and (np.diff(g, axis=0) >= -1e-6).all()            # every plane rises with the grey
+    over = greys[0, :, 0] >= TB.TOE * f.max()
+    assert over[:90].any() and np.array_equal(g[over], greys[0][over])              # the low mids up: exactly its own
+    deep = np.float32([[[0.0, 0.14, 0.39]]])                       # a deep saturated blue keeps its colour whole
+    assert np.array_equal(TBF.trued(deep, tg), deep)
     assert TB.true_grade(FX, None, DAWN, "g") == {"floor": FX._colour("#232136", DAWN, "c"), "saturation": 1.0,
                                                   "gamma": 1.0, "gain": [1.0, 1.0, 1.0]}
     bands = [(0, 0, 0), (255, 255, 255), (40, 160, 60), (128, 128, 128)]       # black, white, a green, a grey

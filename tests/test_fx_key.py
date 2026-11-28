@@ -193,6 +193,24 @@ def test_blocks_read_the_chroma_as_4_2_0_and_the_ember_burns_just_ahead_of_the_h
     assert np.allclose(row[45:], CREAM, atol=1e-6)                # far ahead: the paper as it was
 
 
+def test_the_ember_burns_round_an_opening_not_round_specks_and_at_a_wedge_s_tip_not_along_its_sides():
+    near = tuple(c + 0.06 for c in PLUM)                          # a real picture: all of it but keying
+    img = flat(near)
+    img[10:26, 4:20] = PLUM                                       # an opening
+    img[5, 50] = img[30, 40] = PLUM                               # and specks far from it
+    gold = np.asarray(FX._colour("gold", DAWN, "gold"), np.float32)
+    fx = entries(key(color=list(PLUM), tolerance=0.05, ember={"colors": ["gold"], "width": 0.1, "glow": 0.0}))
+    out = runner(fx).frame(F0 + 3, img)
+    assert np.abs(out[17, 20] - gold).sum() < np.abs(out[17, 20] - np.asarray(near)).sum()   # the opening's edge burns
+    for y, x in ((5, 51), (6, 50), (30, 41), (29, 40)):
+        assert np.allclose(out[y, x], near, atol=1e-6)            # round a speck nothing
+    wedge = entries(key(tolerance=0.3, spread=30.0, center=[0.1, 0.5], target=[0.9, 0.5], angle=40.0,
+                        reach=[[0.0, 0.0], [2.0, 1.0]], ember={"colors": ["gold"], "width": 0.1, "glow": 0.0}))
+    out = runner(wedge).frame(F0 + 30, flat(CREAM))               # its tip half way: x = 31.5 px
+    assert np.abs(out[17, 33] - gold).sum() < np.abs(out[17, 33] - np.asarray(CREAM)).sum()   # just ahead of its tip
+    assert np.allclose(out[23, 15], CREAM, atol=1e-6) and np.allclose(out[11, 15], CREAM, atol=1e-6)   # its sides
+
+
 def test_noise_is_redrawn_on_its_steps_and_a_frame_is_the_same_in_any_order():
     fx = entries(key(tolerance=0.3, spread=3.0, center=[0.25, 0.5], noise={"amount": 0.2, "size": 4.0, "rate": 6.0}))
     a, b = runner(fx), runner(fx)
@@ -211,6 +229,18 @@ def test_a_mended_thread_is_filled_in_from_round_it_as_a_wire_is_taken_out():
     out = runner(fx, figure=lambda key_, g: cov).frame(F0 + 3, img)
     assert np.allclose(out[:, 20:22], CREAM, atol=4.0 / 255.0)    # the cream round it, where the thread was
     assert np.array_equal(out[:, 24:], img[:, 24:])
+    w, h = 360, 640                                               # the look draws a thread lifted, its shadow cast off it
+    cov = np.zeros((h, w), np.float32)
+    cov[:, 100:102] = 0.4                                         # its own layer: where the thread is
+    img = np.full((h, w, 3), CREAM, np.float32)
+    img[:, 100:102] = PLUM
+    img[:, 103:105] = (0.6, 0.58, 0.55)                           # and the line one sees: its shadow, the look's offset off
+    proj = {"project": {"duration": 4.0}, "output": [{"name": "o", "size": [w, h]}],
+            "shot": [{"name": "a", "from": 0.0, "to": 4.0}],
+            "fx": [key(back=None, mend=True, tolerance=2.0, mask="figure", objects="thread*")]}
+    run = FF.FrameFx(TR.plan(proj, FPS, F0, DAWN)["fx"], (w, h), fps=FPS, frame0=F0, frame_of=lambda g: None,
+                     point_of=None, figure_of=lambda key_, g: cov)
+    assert np.allclose(run.frame(F0 + 3, img)[:, 98:108], CREAM, atol=4.0 / 255.0)
 
 
 def test_a_key_shows_a_named_sky_which_is_then_drawn_through_its_keys_alone():

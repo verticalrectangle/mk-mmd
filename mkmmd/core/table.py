@@ -45,6 +45,9 @@ KEYS = ("clip", "in", "rate", "loop", "grade", "view", "cup", "inside", "touch",
 KEYS += PIN.KEYS      # a figure pinned to a seat its clip's camera moves (mkmmd.core.pin)
 NOT_ON_TABLE = ("paper", "hollows", "peel", "tapes", "scribbles", "slap")   # a paper sheet's own: a table has none
 TRUE = {"floor": "#232136", "saturation": 1.0, "gamma": 1.0, "gain": 1.0}   # a true-colour grade's keys, their defaults
+TOE = 1.6              # a true-colour grade's floor is a toe: it lifts the pixels whose brightest plane is under this
+#                        many times the floor's brightest plane (#232136: 0.34, the low mid-tones), black onto the floor;
+#                        1.5 is the least that keeps every plane of a grey rising as the grey does
 GRADE = {"map": ["text", "iris", "rose", "overlay", "surface"], "stretch": [1.0, 99.0], "at": None, "lumas": None,
          "soften": 0.0, "cool": None, "warm": None, "lean": None, "warmth": None, **{k: None for k in TRUE}}
 BY_WARMTH = ("cool", "warm", "lean", "warmth")      # a grade's keys by warmth: any of them makes it a grade of two ramps

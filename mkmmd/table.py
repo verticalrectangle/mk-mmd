@@ -206,8 +206,8 @@ def _carried(rgb, D, size, table, soften, read):
 
 def trued(rgb, tg):
     """A picture `rgb` (float 0..1, or uint8) through a true-colour grade `tg` (mkmmd.core.table.true_grade's): its gain,
-    then x ** (1 / gamma) (above 1 the mids lifted), its saturation about the BT.709 luma, clipped to 0..1, and lifted
-    onto the floor: floor + x (1 - floor), black the floor and white white. float32 (h, w, 3) 0..1, a new array."""
+    then x ** (1 / gamma) (above 1 the mids lifted), its saturation about the BT.709 luma, clipped to 0..1, and its
+    darkest lifted onto the floor by a toe (toe). float32 (h, w, 3) 0..1, a new array."""
     x = rgb.astype(np.float32) * np.float32(1.0 / 255.0) if rgb.dtype == np.uint8 else np.asarray(rgb, np.float32)
     gain = np.asarray(tg["gain"], np.float32)
     if (gain != 1.0).any():
@@ -217,8 +217,22 @@ def trued(rgb, tg):
     if tg["saturation"] != 1.0:
         y = (x @ LUMA709)[..., None]
         x = y + (x - y) * np.float32(tg["saturation"])
-    floor = np.asarray(tg["floor"], np.float32)
-    return (floor + np.clip(x, 0.0, 1.0) * (1.0 - floor)).astype(np.float32, copy=False)
+    return toe(np.clip(x, 0.0, 1.0), tg["floor"])
+
+
+def toe(x, floor):
+    """`x` (float32 (h, w, 3) 0..1) with its darkest lifted onto `floor` ([r, g, b]) and nothing else: the floor added
+    as much as a pixel is dark by its brightest plane, all of it on black (black is the floor), none from the knee up
+    (TB.TOE times the floor's brightest plane: the low mid-tones and everything over them are the picture's own), a
+    smoothstep between (smooth at both ends; along the greys no plane runs backwards). A saturated colour (its
+    brightest plane over the knee) keeps its own colour whole, however dark its other planes. A new array, clipped to 1."""
+    f = np.asarray(floor, np.float32)
+    knee = np.float32(TB.TOE * float(f.max()))
+    if knee <= 0.0:
+        return np.array(x, np.float32)
+    u = np.minimum(x.max(axis=-1) * np.float32(1.0 / knee), np.float32(1.0))
+    w = np.float32(1.0) - u * u * (np.float32(3.0) - np.float32(2.0) * u)
+    return np.minimum(x + w[..., None] * f, np.float32(1.0))
 
 
 def pad_outline(notch, seed, n=180):

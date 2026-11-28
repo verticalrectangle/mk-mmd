@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from .core import colorkey as CK
+from .core import cutout as CO
 from .core import framefx as FX
 from .core import sky as SY
 from .core import table as TB
@@ -21,6 +22,9 @@ CB, CR = 1.8556, 1.5748                                       # BT.709's Cb and 
 TRAIL = 16                      # trail mattes kept (uint8, 6 MB a frame at 1080p): a burn's frames, for every key
 PICKS = 64                      # picked colours kept
 MEND = 2.0                      # px at 1080: how far past its figure's edge a mended picture is filled in
+EMBER_SPECK = 0.08              # an ember burns round a hole that is this share of the cells round it, or more ...
+EMBER_WHOLE = 0.25              # ... fully from this share on (the edge of an opening is about a half): no ember round specks
+GLOW = 0.35                     # an ember's light spills round it over a Gaussian of this many of its widths
 
 
 def _ff():
@@ -115,11 +119,12 @@ def distance420(img, color, space, b):
     return block_up(distance(block_mean(img, b), color, space), b, h, w)
 
 
-def front_past(xs, ys, size, reach, centre=None, target=None, half=0.0, edge=None):
+def front_past(xs, ys, size, reach, centre=None, target=None, half=0.0, edge=None, lead=False):
     """(len(ys), len(xs)) float32: the frame heights each point (`xs`, `ys` px) lies past a key's front, negative inside
     it: a ring `reach` frame heights round `centre` (px), a line `reach` in from an `edge` of a frame of `size`, or a
     wedge `half` radians either side of the way from `centre` to `target` (px), its tip `reach` of the way there (past
-    its sides as far as past its tip)."""
+    its sides as far as past its tip). With `lead`, past its leading edge alone: a wedge's tip, an arc round its centre
+    (beside the wedge and behind its tip a point lies inside it), a ring's or a line's front as it is."""
     W, H = size
     xs = np.asarray(xs, np.float32)[None, :]
     ys = np.asarray(ys, np.float32)[:, None]
@@ -134,11 +139,14 @@ def front_past(xs, ys, size, reach, centre=None, target=None, half=0.0, edge=Non
         else:
             vx, vy = target[0] - centre[0], target[1] - centre[1]
             L = max(math.hypot(vx, vy), 1.0)
-            ux, uy = np.float32(vx / L), np.float32(vy / L)
-            along, across = dx * ux + dy * uy, np.abs(dy * ux - dx * uy)
-            ca, sa = np.float32(math.cos(half)), np.float32(math.sin(half))
-            side = np.where(along * ca + across * sa < 0.0, r, across * ca - along * sa)   # behind it: to its apex
-            out = np.maximum(r - np.float32(reach * L), side) * np.float32(1.0 / H)
+            if lead:
+                out = (r - np.float32(reach * L)) * np.float32(1.0 / H)
+            else:
+                ux, uy = np.float32(vx / L), np.float32(vy / L)
+                along, across = dx * ux + dy * uy, np.abs(dy * ux - dx * uy)
+                ca, sa = np.float32(math.cos(half)), np.float32(math.sin(half))
+                side = np.where(along * ca + across * sa < 0.0, r, across * ca - along * sa)   # behind it: to its apex
+                out = np.maximum(r - np.float32(reach * L), side) * np.float32(1.0 / H)
     return np.ascontiguousarray(np.broadcast_to(out, (ys.shape[0], xs.shape[1])), np.float32)
 
 
@@ -151,18 +159,30 @@ def noise_field(gh, gw, cell, seed):
     return np.ascontiguousarray(big[:gh, :gw])
 
 
-def ember_of(hole, short, fresh, em, cell, H):
+def ember_of(hole, short, lead, em, cell, H, where=None):
     """(alpha, colour) of an ember on a grid of `cell` px cells of a frame `H` px tall, or None without a hole: each cell
     out of the `hole` (bool) burns as it lies near the hole (to em `width` frame heights, the em `colors` running out from
-    it) and as little as it is `short` of keying (to em `reach`, a colour distance), times `fresh` (None: 1; 0 where the
-    front passed by long ago)."""
+    it), as little as it is `short` of keying (to em `reach`, a colour distance), as much as the hole round it is a hole
+    and not a speck (its share of the cells within `width`, of those the key works on where `where` (0..1) says: none
+    under EMBER_SPECK, all from EMBER_WHOLE: a real picture keys in specks all over, and only an opening burns; a thread
+    taken out is all of its own line) and, with a front, as little as it lies inside the front's leading edge (`lead`,
+    frame heights past it: none `width` inside it; None without a front)."""
     if not hole.any():
         return None
+    reach = H * em["width"] / cell                                    # the ember's width in cells
     dist = cv2.distanceTransform((~hole).astype(np.uint8), cv2.DIST_L2, 5)
-    u = np.clip((dist - np.float32(0.5)) * np.float32(cell / (H * em["width"])), 0.0, 1.0)
+    u = np.clip((dist - np.float32(0.5)) * np.float32(1.0 / reach), 0.0, 1.0)
     alpha = (1.0 - u) * np.clip(1.0 - short * np.float32(1.0 / em["reach"]), 0.0, 1.0)
-    if fresh is not None:
-        alpha *= fresh
+    k = 2 * max(int(round(reach)), 1) + 1
+    if where is None:
+        share = cv2.blur(hole.astype(np.float32), (k, k), borderType=cv2.BORDER_REPLICATE)
+    else:
+        w = np.asarray(where, np.float32)
+        share = (cv2.blur(hole * w, (k, k), borderType=cv2.BORDER_REPLICATE) /
+                 np.maximum(cv2.blur(w, (k, k), borderType=cv2.BORDER_REPLICATE), np.float32(1e-6)))
+    alpha *= np.clip((share - np.float32(EMBER_SPECK)) * np.float32(1.0 / (EMBER_WHOLE - EMBER_SPECK)), 0.0, 1.0)
+    if lead is not None:
+        alpha *= np.clip(1.0 + lead * np.float32(1.0 / em["width"]), 0.0, 1.0)
     alpha[hole] = 0.0
     cols = np.asarray(em["colors"], np.float32)
     at = np.linspace(0.0, 1.0, len(cols))
@@ -342,9 +362,10 @@ class KeyFx:
         """The px of a key's blocks (its `block`, at 1080), 1 without."""
         return max(int(round(fx["block"] * self.px)), 1) if fx["block"] > 0.0 else 1
 
-    def key_past(self, fx, frame, b):
+    def key_past(self, fx, frame, b, lead=False):
         """(ceil(h / b), ceil(w / b)) float32: the frame heights the middle of each b x b block lies past a key's front on
-        `frame` (its centre, target and reach there; the points read on the span's first frame before the span)."""
+        `frame` (its centre, target and reach there; the points read on the span's first frame before the span); with
+        `lead`, past its leading edge alone (a wedge's tip: front_past)."""
         w, h = self.size
         xs = np.arange(0, w, b, dtype=np.float32) + np.float32((b - 1) / 2.0)
         ys = np.arange(0, h, b, dtype=np.float32) + np.float32((b - 1) / 2.0)
@@ -359,7 +380,7 @@ class KeyFx:
                 target = (fx["target"]["at"][0] * w - 0.5, fx["target"]["at"][1] * h - 0.5)
             else:
                 target, _ = self._point_of(f"x{fx['index']}a", g)
-        return front_past(xs, ys, self.size, reach, centre, target, math.radians(fx["angle"] / 2.0))
+        return front_past(xs, ys, self.size, reach, centre, target, math.radians(fx["angle"] / 2.0), lead=lead)
 
     def key_mattes(self, fx, frame, pic, colour):
         """((h, w, 3) mattes, (h, w) distance, (h, w) tolerance, the blocks' frame heights past the front or None) of a
@@ -383,28 +404,32 @@ class KeyFx:
             tol = np.full((h, w), tol, np.float32)
         return matte(d, tol, fx["soft"], fx["split"], fx["bands"]), d, tol, past
 
-    def key_ember(self, fx, out, a, d, tol, past):
-        """`out` with a key's `ember` burning round its hole (`a`'s mattes past a half), block by block: the pixels of
-        about the key colour (short of its tolerance before the front lowers it by at most the ember's `reach`) within
-        its `width` of the hole, and not long inside the front, laid over the picture by its alpha, its light spilling
-        round it (`glow`, screened)."""
+    def key_ember(self, fx, frame, out, a, d, tol, past, work=None):
+        """`out` with a key's `ember` burning round its hole (`a`'s mattes past a half) on `frame`, block by block: the
+        pixels of about the key colour (short of its tolerance before the front lowers it by at most the ember's
+        `reach`) within its `width` of an opening (not round specks: of the pixels it works on, `work`, (h, w) 0..1 or
+        None), and not long inside the front's leading edge (a wedge's tip, not its sides), laid over the picture by its
+        alpha, its light spilling close round it (`glow`, screened, over GLOW of its width): a thin burning edge running
+        ahead of the hole."""
         em = fx["ember"]
         w, h = self.size
         b = self.key_cell(fx)
         hole = a.max(axis=-1)
         if b > 1:
             hole, d, tol = block_mean(hole, b), block_mean(d, b), block_mean(tol, b)
+            if work is not None:
+                work = block_mean(np.asarray(work, np.float32), b)
         short = d - tol - np.float32(fx["soft"])
-        fresh = None
+        lead = None
         if past is not None:
             short -= np.float32(fx["spread"]) * np.maximum(past, 0.0)
-            fresh = np.clip(1.0 + past * np.float32(1.0 / em["width"]), 0.0, 1.0)
-        got = ember_of(hole >= 0.5, short, fresh, em, b, h)
+            lead = past if fx["target"] is None else self.key_past(fx, frame, b, lead=True)
+        got = ember_of(hole >= 0.5, short, lead, em, b, h, work)
         if got is None:
             return out
         alpha, colour = got
         light = colour * alpha[..., None]
-        sigma = 0.5 * em["width"] * h / b
+        sigma = GLOW * em["width"] * h / b
         glow = cv2.GaussianBlur(light, (0, 0), sigma) if sigma > 0.3 else light
         if b > 1:
             alpha, colour = block_up(alpha, b, h, w), block_up(colour, b, h, w)
@@ -414,10 +439,21 @@ class KeyFx:
         return np.clip(1.0 - (1.0 - out) * (1.0 - g), 0.0, 1.0).astype(np.float32)
 
     def key_under(self, fx, frame):
-        """(h, w) float32 0..1: where a `mend` works, all of its figure (a thread a pixel wide covers a pixel by half or
-        less) and MEND px (at 1080) round it, its edge softened over a pixel."""
-        r = max(int(round(MEND * self.px)), 1)
-        m = cv2.dilate((self._figure(fx, frame) > 0.02).astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+        """(h, w) float32 0..1: where a `mend` works: all of its figure (a thread a pixel wide covers a pixel by half or
+        less) as the cut-out look draws it (mkmmd.core.cutout: each piece lifted off the one under it and cut by
+        wandering scissors, and its shadow cast that look's offset away: a figure layer is the objects' own coverage,
+        and on a thread the line one sees is mostly its shadow), MEND px (at 1080) round that, its edge softened over a
+        pixel."""
+        w, h = self.size
+        m = (self._figure(fx, frame) > 0.02).astype(np.uint8)
+        dx, dy = (o * h for o in CO.SHADOW["offset"])
+        n = int(math.ceil(max(abs(dx), abs(dy))))
+        swept = m.copy()
+        for k in range(1, n + 1):                       # the figure swept out to its shadow, a px a step
+            M = np.float32([[1.0, 0.0, dx * k / n], [0.0, 1.0, dy * k / n]])
+            np.maximum(swept, cv2.warpAffine(m, M, (w, h), flags=cv2.INTER_NEAREST), out=swept)
+        r = max(int(round((MEND + CO.CUTOUT["lift"] + CO.CUTOUT["rough"]) * self.px)), 1)
+        m = cv2.dilate(swept, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
         return np.clip(cv2.GaussianBlur(m.astype(np.float32), (3, 3), 0.0) * 2.0, 0.0, 1.0)
 
     def _key_grown(self, fx, frame, img):
@@ -428,7 +464,8 @@ class KeyFx:
         if fx["ember"] is None:
             out = lay(img, back, a, fx["gain"], fx["spill"], d, tol, fx["soft"], work)
         else:
-            out = self.key_ember(fx, lay(img, back, a, fx["gain"], fx["spill"], d, tol, fx["soft"]), a, d, tol, past)
+            out = self.key_ember(fx, frame, lay(img, back, a, fx["gain"], fx["spill"], d, tol, fx["soft"]), a, d, tol,
+                                 past, work)
             if work is not None:
                 out = (img + (out - img) * np.asarray(work, np.float32)[..., None]).astype(np.float32)
         return self._mix(fx, frame, img, out)

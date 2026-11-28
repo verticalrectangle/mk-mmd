@@ -130,12 +130,12 @@ def test_a_true_colour_sky_shows_its_clips_own_colours_a_layer_grades_over_it_an
     fx = frames(tmp_path, sky)
     zero = np.zeros((H, W, 3), np.float32)
     out = fx.frame(F0 + 3, zero)
-    assert np.abs(out[H // 2, W // 4] - (floor + g * (1.0 - floor))).max() < 0.03         # its own green on the floor
+    assert np.abs(out[H // 2, W // 4] - g).max() < 0.03                                  # its own green: over the toe
     grey = float(np.clip(1.2 * g, 0, 1) @ np.array([0.2126, 0.7152, 0.0722]))           # the layer's own keys
     assert np.abs(out[H // 2, 3 * W // 4] - grey).max() < 0.03
     fc = FX.frame_of(0.5, FPS, F0)
     seq = {k: fx.frame(k, zero) for k in range(fc - 1, fc + 10)}
-    new = floor + (np.asarray(blue) / 255.0) ** (1 / 1.5) * (1.0 - floor)
+    new = (np.asarray(blue) / 255.0) ** (1 / 1.5)
     assert np.abs(seq[fc - 1][H // 2, W // 4] - out[H // 2, W // 4]).max() < 1e-4       # the frame before: the old
     mid = seq[fc + 4].reshape(-1, 3)
     assert (np.abs(mid - new).max(axis=1) < 0.03).mean() > 0.1 and (np.abs(mid - new).max(axis=1) > 0.1).mean() > 0.1
