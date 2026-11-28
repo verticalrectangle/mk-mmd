@@ -3638,6 +3638,13 @@ The strum report adds `strings`: `played` (per string its rings, the frets it ra
 `keys` and `amp_mm`. The `string_play` check measures every note against the plan: the right string ringing from the right
 fret, the fretting fingertip on it behind its wire, the pick or fingertip crossing it on time ([Checks](#checks)).
 
+A player on twos ([Stepped motion](#stepped-motion)) holds her pose, her guitar and its strings' keys on every step, so
+one window over a picked line shows each note up to a step late: the pick still over its string and the string still on
+the note's frame (`string_play` then misses them as `silent` and `strike`, 13 to 65 ms late on a 12-pose window). Put
+each note's time on the frame grid, its crossing (`t` + half the pick's `attack`, 6 ms) a couple of milliseconds before a
+frame, and start a `[[stepped]]` window ON that frame (a window per span between notes, 12 poses a second inside each):
+the step held on the note's frame then shows the pick through its string and the string ringing, and the check passes.
+
 ## Shots
 
 `[[shot]]` entries make the cut. Each shot gets one camera per output, named `<shot>@<output>` (`<shot>@main` when the project has
