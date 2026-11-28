@@ -35,11 +35,15 @@ X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium"
 SHM = "/dev/shm"            # mkr-post's hand-over folder, in memory where the system has it
 RATES = "aformat=sample_rates=44100|48000"     # the song at 44.1 or 48 kHz, the nearer to its own: what players and
 #                                                platforms take as AAC (a 96 kHz master is resampled, not passed on)
+COLOUR = ("scale=out_color_matrix=bt709:out_range=tv,format={},"     # rgb to yuv by the matrix players take HD for
+          "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv")   # (swscale's own default is
+#                                                                                          BT.601), and tagged so
 
 HELP = """Grade the rendered frames of each output ([post] in mk.toml: contrast, split tone, the palette floor that keeps
 shadows off black, halation, vignette, grain) and encode them to <project>/out/<name>_<output>[_<preset>].mp4 (the
 preset is left out of the name for `final`) with the audio of [audio] (file, start = song seconds at clip time 0), as
-H.264 (yuv420p, even size) and AAC (at 44.1 or 48 kHz, the nearer to the file's own rate: a 96 kHz master is resampled)
+H.264 (yuv420p in BT.709, limited range, and tagged so: what a player takes HD video for; even size) and AAC (at 44.1
+or 48 kHz, the nearer to the file's own rate: a 96 kHz master is resampled)
 with a 60 ms fade-out at the end ([audio] fade_out, seconds; fade_in, 0 by default, fades the start in: for a clip cut
 where a voice is still dying away). With [audio.master] the clip's audio is mastered for
 small speakers first (mkmmd.master: the booms of a lane of [audio] hits get overtones a phone can play, a lifted attack
@@ -129,10 +133,11 @@ def add(sub):
 
 
 def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="slow", excerpts=()):
-    """ffmpeg reading rgb24 frames of `size` on its stdin and writing `out`: H.264 (yuv420p) by libx264 at `preset` and
-    CRF `crf`, or by the GPU through VAAPI at constant QP `crf`, with the song's span `audio` (AAC at one of RATES,
-    faded out). Each of `excerpts` (mkmmd.core.excerpt's entries, with the file each goes `out` to) is written beside
-    it as the frames pass: its span cut out of the same stream and encoded alike."""
+    """ffmpeg reading rgb24 frames of `size` on its stdin and writing `out`: H.264 (yuv420p, converted with the BT.709
+    matrix to limited range and tagged BT.709: COLOUR) by libx264 at `preset` and CRF `crf`, or by the GPU through VAAPI
+    at constant QP `crf`, with the song's span `audio` (AAC at one of RATES, faded out). Each of `excerpts`
+    (mkmmd.core.excerpt's entries, with the file each goes `out` to) is written beside it as the frames pass: its span
+    cut out of the same stream and encoded alike."""
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     if encoder == "vaapi":
         cmd += ["-vaapi_device", CFG.load()["vaapi_device"]]
@@ -144,9 +149,8 @@ def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="s
         args = []
         if audio:
             args += ["-map", "0:v", "-map", "1:a", "-af", f"{sound},{RATES}", "-c:a", "aac", "-b:a", "320k"]
-        chain = ([picture] if picture else []) + (["format=nv12", "hwupload"] if encoder == "vaapi" else [])
-        if chain:
-            args += ["-vf", ",".join(chain)]
+        chain = ([picture] if picture else []) + [COLOUR.format("nv12" if encoder == "vaapi" else "yuv420p")]
+        args += ["-vf", ",".join(chain + (["hwupload"] if encoder == "vaapi" else []))]
         if encoder == "vaapi":
             args += ["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", str(crf)]
         else:
