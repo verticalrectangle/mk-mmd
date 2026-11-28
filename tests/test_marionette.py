@@ -93,6 +93,16 @@ def test_her_body_is_still_before_the_threads_and_the_cut_head_drops_until_she_t
     assert np.abs(np.degrees(b["head_tilt"][np.searchsorted(ts, 15.0):np.searchsorted(ts, 18.6)])).max() > 1.0
 
 
+def test_a_control_without_knee_threads_lifts_and_twitches_no_knee():
+    ts = np.arange(12.0, 17.0, 1 / 60)
+    P = _plan(knees=[{"t": 15.0, "side": "R", "height": 0.12}])
+    c = MR.cross_plan(ts, P, 0.2)
+    assert MR.body_plan(ts, P, c, LEGS)["knee"]["R"].max() > 0.05        # six threads: the leg bar lifts it
+    P["parts"] = ("head", "back", "wrist_L", "wrist_R")                   # the stirrers' four (the build sets it)
+    b = MR.body_plan(ts, P, c, LEGS)
+    assert max(float(b["knee"][s].max()) for s in "LR") == 0.0             # no leg bar: no lift, no snap twitch
+
+
 def test_a_cut_piece_on_the_cross_leaves_upward_and_the_one_on_her_lands_on_the_floor():
     A, C, B = np.array([0.0, 0.0, 2.3]), np.array([0.0, -0.05, 1.7]), np.array([0.0, -0.1, 1.0])
     up = MR.cut_upper(A, C, 0.0)

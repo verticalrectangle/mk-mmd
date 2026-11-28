@@ -68,11 +68,36 @@ def plan(ctx, name):
     prop = ctx.props.get(P["prop"])
     if prop is None or "marionette" not in prop.card:
         raise BuildError(f"{where}: prop = {P['prop']!r} is no library:marionette prop (props: {sorted(ctx.props)})")
-    return P, prop, prop.card["marionette"]
+    card = prop.card["marionette"]
+    if P["control"] and not P["world"].get("free"):            # on a control: the threads it has (the slot `threads`);
+        P["parts"] = tuple(p for p in MR.PARTS if p in card.get("threads", MR.PARTS))   # the others never drawn
+    return P, prop, card
+
+
+def _no_legs(P):
+    """True when the control has no knee threads: no leg bar either."""
+    return not {"knee_L", "knee_R"} & set(P.get("parts", MR.PARTS))
 
 
 def _key_hidden(ob, frames, hidden):
     K.set_fcurve(ob, "hide_render", 0, frames, np.asarray(hidden, float), interp="CONSTANT")
+
+
+def _unshown(ctx, m, prop, card, frames):
+    """Her threads, their cut pieces and the control hidden on every frame she is not drawn in (`[[cast]] shows`):
+    another take of hers may stand where she stood. A member without `shows` is drawn everywhere: nothing changes."""
+    from .marionette_free import _shown
+    if not m.spec.get("shows"):
+        return
+    shown = _shown(ctx, m, frames)
+    obs = [bpy.data.objects[v] for v in card["bars"].values()]
+    obs += [o for o in (bpy.data.objects.get(f"{prop.name}_{k}_{p}") for p in MR.PARTS for k in ("thread", "cut"))
+            if o is not None]
+    for ob in obs:
+        ad = ob.animation_data
+        fc = ad.action.fcurves.find("hide_render") if ad and ad.action else None
+        was = np.array([fc.evaluate(float(f)) for f in frames]) >= 0.5 if fc else np.full(len(frames), ob.hide_render)
+        _key_hidden(ob, frames, was | ~shown)
 
 
 def prepare(ctx, name, m, ts, frames):
@@ -137,8 +162,8 @@ def prepare(ctx, name, m, ts, frames):
         ob.rotation_mode = "QUATERNION"
         K.key_vec(ob, "location", frames, L, interp="LINEAR")
         K.key_vec(ob, "rotation_quaternion", frames, K.continuous(Q), interp="LINEAR")
-    for ob in bars.values():
-        _key_hidden(ob, frames, ~cross["shown"])
+    for key, ob in bars.items():                                 # no knee threads: no leg bar
+        _key_hidden(ob, frames, ~cross["shown"] | (key == "leg" and _no_legs(P)))
     _tie(prop, arm, ends, F)
     sc.frame_set(keep)
     body["report"]["home"] = [round(v, 3) for v in home]
@@ -380,7 +405,7 @@ def _prepare_world(ctx, name, m, P, prop, card, ts, frames, cross, legs, ends, F
         K.key_vec(ob, "location", frames, [tuple(Ri @ (F @ Vector(p))) for p in pl["pos"]], interp="LINEAR")
         K.key_vec(ob, "rotation_quaternion", frames, K.continuous(
             [tuple(Rrot_i @ Frot @ Matrix([list(r) for r in R3]).to_quaternion()) for R3 in pl["rot"]]), interp="LINEAR")
-        _key_hidden(ob, frames, ~pl["shown"])
+        _key_hidden(ob, frames, ~pl["shown"] | (key == "leg" and _no_legs(P)))
     _key_hidden(bars["hand"], frames, ~world["cross"]["shown"])
     for kind, pts in (("rest", world["rest"]), ("grab", world["grab"])):
         ob = bpy.data.objects.get(f"{prop.name}_{kind}")
@@ -741,7 +766,7 @@ def _threads_world(ctx, m, P, prop, card, frames, ts, A, B, body):
             for q in range(npts):
                 for c in range(3):
                     K.set_fcurve(ob.data, f"splines[0].points[{q}].co", c, frames, local[:, q, c], interp="LINEAR")
-            _key_hidden(ob, frames, ~shown)
+            _key_hidden(ob, frames, ~shown | (part not in P.get("parts", MR.PARTS)))   # a thread it has not: never
         sn = bpy.data.objects[f"{prop.name}_snip_{part}"]
         K.key_vec(sn, "location", frames, [tuple(v) for v in snip @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")
         rep[part] = {"length_m": round(L, 3), "cut": None if tc == math.inf else round(tc, 3), "snaps": len(snaps)}
@@ -818,6 +843,7 @@ def run(ctx):
         if P["world"]["on"]:
             rep = _threads_world(ctx, m, P, prop, card, frames, ts, A, B, body)
             _key_width(P, prop, frames, ts)
+            _unshown(ctx, m, prop, card, frames)
             out[name] = {"prop": prop.name, "frames": [int(frames[0]), int(frames[-1])], "threads": rep,
                          "bar_curves_stepped": held}
             ctx.log("marionette", name, json.dumps(out[name]))
@@ -877,11 +903,12 @@ def run(ctx):
                 for q in range(npts):
                     for c in range(3):
                         K.set_fcurve(cu, f"splines[0].points[{q}].co", c, frames, local[:, q, c], interp="LINEAR")
-                _key_hidden(ob, frames, ~shown)
+                _key_hidden(ob, frames, ~shown | (part not in P.get("parts", MR.PARTS)))   # never one it has not
             sn = bpy.data.objects[f"{prop.name}_snip_{part}"]
             K.key_vec(sn, "location", frames, [tuple(v) for v in snip @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")
             rep[part] = {"length_m": round(L, 3), "cut": None if tc == math.inf else round(tc, 3)}
         _key_width(P, prop, frames, ts)
+        _unshown(ctx, m, prop, card, frames)
         out[name] = {"prop": prop.name, "frames": [int(frames[0]), int(frames[-1])], "threads": rep,
                      "bar_curves_stepped": held}
         ctx.log("marionette", name, json.dumps(out[name]))

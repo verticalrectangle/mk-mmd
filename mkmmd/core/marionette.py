@@ -727,11 +727,12 @@ def body_plan(ts, P, cross, legs, stand=None):
     head_tilt = follow(ts, head_in_t, HEAD, lag) - tilt
     head_nod = follow(ts, head_in_n + snap_nod, HEAD, lag) - lean + HEAD_HELD * follow(ts, hd, BODY, lag)
     head_turn = 0.4 * follow(ts, delayed(ts, turn, HEAD_DELAY * lag), HEAD, lag) - 0.4 * turn
-    # the knees: each under its end of the leg bar, the shin swinging under it
+    # the knees: each under its end of the leg bar, the shin swinging under it (a control without knee threads, its
+    # `parts` the build reads from the prop's `threads` slot, has no leg bar: nothing lifts or twitches the knees)
     feet, point, knee = {}, {}, {}
     knee_peak = {}
     for s in SIDES:
-        k = held(ts, P, f"knee_{s}")
+        k = held(ts, P, f"knee_{s}") * float(f"knee_{s}" in P.get("parts", PARTS))
         target = k * (cross["knee"][s] + SNAP_KNEE * pulse(ts, t0 - SNAP[0], *SNAP))
         h = np.maximum(follow(ts, target, KNEE, lag), 0.0)
         thigh = float(legs[s]["thigh"])

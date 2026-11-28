@@ -2405,8 +2405,12 @@ the control's last drop meets the water a few hundredths of a second before it (
 
 The build's `marionette` stage (after `stepped`) draws each thread from where its anchor on a bar and its end on her
 are on that frame: its own length is its span at `from`, so it is straight while it pulls and sags in a parabola as deep
-as its length asks when she comes closer (near the vertical it bows to its side). A stepped member's bars are held on
-her steps there, and her bones carry the ends, so the threads step with her. The report has per member `frames`,
+as its length asks when she comes closer (near the vertical it bows to its side). Only the threads the prop has are
+drawn, standing or in the world: a control whose `threads` slot leaves the knees out (`["head", "back", "wrist_L",
+"wrist_R"]`, the stirrers of a figure who plays) has no leg bar and no knee threads, and nothing lifts or twitches her
+knees (`knees` keys do nothing). A member with `[[cast]] shows` has her threads, their cut pieces and her control
+hidden on every frame outside her windows (another take of hers may stand where she stood). A stepped member's bars are
+held on her steps there, and her bones carry the ends, so the threads step with her. The report has per member `frames`,
 `threads` (`length_m`, `cut`) and `bar_curves_stepped`; perform's has `marionette` (`rise_mm`, `sway_mm`, `knee_mm`,
 `home`, `guitar`, `hand_bar`, `hang_<side>`, `cuts`). Look at each arrival and each cut frame by frame at full size: a
 thread through the guitar or her face, a hand through the guitar's body after its cut.
