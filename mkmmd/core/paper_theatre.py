@@ -39,7 +39,8 @@ DEFAULTS = {"arrive": None, "stagger": 0.08, "step": 0.0, "step_from": 0.0, "sun
             "seed": 1, "colors": None, "width": 2.2, "height": 3.2, "depth": 2.35,
             "pond": None, "panorama": None, "rise": None, "night": None, "moon": None, "loose": None, "sun": None,
             "day": None, "house": None,   # the pond and its machinery: mkmmd/core/paper_theatre_pond.py
-            "cafe": None}                 # the café: mkmmd/core/paper_theatre_cafe.py
+            "cafe": None,                 # the café: mkmmd/core/paper_theatre_cafe.py
+            "farm": None}                 # the farm: mkmmd/core/paper_theatre_farm.py
 RANGES = {"stagger": (0.0, 1.0), "step": (0.0, 240.0), "sun_rpm": (-30.0, 30.0), "swing": (0.0, 12.0),
           "twist": (0.0, 40.0), "width": (1.8, 3.2), "height": (2.8, 3.8), "depth": (2.0, 4.0)}
 
@@ -139,7 +140,39 @@ CAFE_ROLES = {
     "flap": (CAFE_SKY, "the flaps of the burst hole: the sky's paper, a piece of its own in a cut-out (give it with "
                        "`colors.sky`)"),
 }
-MATS = tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES)     # material index -> role
+# the farm's roles (paper_theatre_farm), used only by a theatre with `farm`: every piece its own paper, apart enough
+# from the others that a colour key takes one and leaves the rest (FARM_TONES give five of the plain theatre's and the
+# pond's roles the farm's own defaults: the night, the stars, the moon, the sun's ink, the sun's tab)
+FARM_ROLES = {
+    "lawn": ("foam", "the lawn: the floor's paper"),
+    "blade": ("foam:surface:0.04", "the rows of grass in front of where she lies (near the lawn: a key takes both)"),
+    "blade2": ("foam:pine:0.05", "the rows of grass behind her, the tufts lying on the lawn"),
+    "daisy": ("surface", "the daisies lying on the lawn"),
+    "daisy_eye": ("gold", "their middles"),
+    "hill1": ("foam:surface:0.36", "the front flat of hills"),
+    "hill2": ("foam:surface:0.48", "the middle flat of hills"),
+    "hill3": ("foam:surface:0.6", "the back flat of hills"),
+    "field": ("foam:surface:0.26", "the patchwork of fields glued on the hills"),
+    "barn": ("love", "the barn's boards"),
+    "roof": ("love:text:0.5", "the barn's roof and the silo's dome"),
+    "barn_trim": ("overlay", "the barn's trims and braced doors, the silo's hoops"),
+    "window": ("subtle", "the barn window's dark paper"),
+    "window_lit": ("gold:love:0.3", "the barn window's lit paper"),
+    "silo": ("rose:surface:0.6", "the silo"),
+    "pump": ("love:muted:0.6", "the wind pump's lattice tower and its vane"),
+    "wheel": ("love:surface:0.45", "the wind pump's wheel"),
+    "canopy": ("pine:foam:0.25", "the lone tree's crown"),
+    "trunk": ("gold:text:0.45", "the lone tree's trunk"),
+    "fence": ("hl_low", "the rail fence"),
+    "slider": ("pine", "the slider's slot and ticks"),
+    "slider_knob": ("surface", "the slider's knob"),
+}
+FARM_TONES = {"night": ("text", "the night backdrop's plum paper"),
+              "star": ("gold:surface:0.45", "the stars"),
+              "moon": ("gold:surface:0.15", "the crescent moon (the rabbit is cut out of it)"),
+              "ink": ("love:text:0.35", "the sun's eyes and smile"),
+              "tab": ("gold:love:0.7", "the sun's tab")}
+MATS = tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES)     # material index -> role
 
 # --- the frame (fixed parts of the layout; the opening's size, the depth and the seed are options)
 YP = -0.95                              # the proscenium's face
@@ -206,6 +239,7 @@ def options(spec):
     if unknown:
         raise TheatreError(f"paper_theatre {name!r}: unknown keys {unknown} (known: {sorted(DEFAULTS)})")
     from . import paper_theatre_cafe as PC
+    from . import paper_theatre_farm as PF
     from . import paper_theatre_pond as PP
     o = {}
     for k, d in DEFAULTS.items():
@@ -220,7 +254,7 @@ def options(spec):
             v = {} if v is None else v
             if not isinstance(v, dict):
                 raise TheatreError(f"paper_theatre: colors = {v!r}: a table of role = colour")
-            bad = sorted(set(v) - set(ROLES) - set(POND_ROLES) - set(CAFE_ROLES))
+            bad = sorted(set(v) - set(ROLES) - set(POND_ROLES) - set(CAFE_ROLES) - set(FARM_ROLES))
             if bad:
                 raise TheatreError(f"paper_theatre: colors: unknown roles {bad} (roles: {', '.join(MATS)})")
             o[k] = dict(v)
@@ -230,20 +264,27 @@ def options(spec):
             o[k] = PP.check(k, v)
         elif k == "cafe":
             o[k] = PC.check(v)
+        elif k == "farm":
+            o[k] = PF.check(v)
         else:
             o[k] = _number(v, k, *RANGES[k])
     if o["cafe"] is not None and PP.on(o):
         raise TheatreError(f"paper_theatre {name!r}: the café is a dressing of its own: give `cafe` or the pond's keys "
                            f"({', '.join(PP.KEYS)}), not both")
+    if o["farm"] is not None and (o["cafe"] is not None or PP.on(o) or o["arrive"] is not None):
+        raise TheatreError(f"paper_theatre {name!r}: the farm is a dressing of its own, its pieces there from the start: "
+                           f"give `farm` without `cafe`, `arrive` or the pond's keys ({', '.join(PP.KEYS)})")
     return o
 
 
 def roles(opts):
-    """The colour roles a theatre uses: ROLES, and POND_ROLES with any of the pond's keys, or CAFE_ROLES with `cafe`
-    (where the sky's default is CAFE_SKY)."""
+    """The colour roles a theatre uses: ROLES, and POND_ROLES with any of the pond's keys, CAFE_ROLES with `cafe`
+    (where the sky's default is CAFE_SKY), or FARM_ROLES with `farm` (FARM_TONES its defaults of five of them)."""
     from . import paper_theatre_pond as PP
     if opts.get("cafe") is not None:
         return dict(ROLES, sky=(CAFE_SKY, "the paper sky: the backdrop and the border over the café"), **CAFE_ROLES)
+    if opts.get("farm") is not None:
+        return dict(ROLES, **FARM_TONES, **FARM_ROLES)
     return dict(ROLES, **POND_ROLES) if PP.on(opts) else ROLES
 
 
@@ -267,12 +308,16 @@ def colours(opts, palette):
 
 
 def scene(opts):
-    """(Layout, Pond, Cafe or None): `layout` for these options; with any of the pond's keys paper_theatre_pond's scene
-    (the layout as they change it, and the Pond), with `cafe` paper_theatre_cafe's (the layout and the Cafe)."""
+    """(Layout, Pond, Cafe, Farm or None): `layout` for these options; with any of the pond's keys paper_theatre_pond's
+    scene (the layout as they change it, and the Pond), with `cafe` paper_theatre_cafe's (the layout and the Cafe),
+    with `farm` paper_theatre_farm's (the layout and the Farm)."""
     from . import paper_theatre_pond as PP
     if opts.get("cafe") is not None:
         from . import paper_theatre_cafe as PC
         return PC.scene(opts)
+    if opts.get("farm") is not None:
+        from . import paper_theatre_farm as PF
+        return PF.scene(opts)
     if PP.on(opts):
         return PP.scene(opts)
     return layout(opts["width"], opts["height"], opts["depth"], opts["seed"]), None
@@ -1205,8 +1250,8 @@ def objects(name, lay):
 def card(name, opts, lay, pond=None):
     """The set's card (docs/design.md: Sets): use.look `stage` (her spot, at mid height), `sun`, `moon`, `cloud<i>`,
     `star<i>` (where they hang at rest; `object` the piece), a floor collider, no lights, and `theatre`: the drop's and
-    each piece's times, lengths and periods; with the `pond` (paper_theatre_pond) or the café (paper_theatre_cafe,
-    `pond` its Cafe) what they add."""
+    each piece's times, lengths and periods; with the `pond` (paper_theatre_pond), the café (paper_theatre_cafe, `pond`
+    its Cafe) or the farm (paper_theatre_farm, `pond` its Farm) what they add."""
     look = [{"name": "stage", "point": [0.0, 0.0, 0.85]}]
     if lay.sun is not None:
         look.append({"name": "sun", "point": [round(v, 4) for v in lay.sun]})
@@ -1232,6 +1277,12 @@ def card(name, opts, lay, pond=None):
         look += more
         info.update(extra)
         objs = PC.objects(name, lay, pond)
+    elif opts.get("farm") is not None:
+        from . import paper_theatre_farm as PF
+        more, extra = PF.card_extra(name, opts, lay, pond)
+        look += more
+        info.update(extra)
+        objs = PF.objects(name, lay, pond)
     elif pond is not None:
         from . import paper_theatre_pond as PP
         more, rest, extra = PP.card_extra(name, opts, lay, pond)

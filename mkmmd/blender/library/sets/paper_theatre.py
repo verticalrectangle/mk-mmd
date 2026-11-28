@@ -29,12 +29,19 @@ The café (mkmmd.core.paper_theatre_cafe: `cafe`) has no hills, grass, sun or ha
 `border` (the sky over the room), `clear`, `bunting`, `plant`, its own `flies`, `sky_rip` (the window sky's old taped
 rip), the lamps `lamp1` / `lamp2` (hung as the pieces are: `<lamp>_hang`, `<lamp>`, `<lamp>_thread`), `patch` (the
 taped rip over the hole), `flaps` (the hole's flaps and rim, a flipbook of how open it is) and `slap` (the strip of
-tape, its origin its middle)."""
+tape, its origin its middle).
+
+The farm (mkmmd.core.paper_theatre_farm: `farm`) has no grass, hills, clouds or plain sun: `lawn_bits`, the rows
+`grass1`..`grass4` (a shape key `flex` each: they sway), `hills1`..`hills3`, `barn` with the window's slip `window`,
+`silo`, `pump` with its `wheel`, `tree`, `fence`, the `sun` on its stick with `sun_rays` and `tab`, its own `flies`,
+the stars and the moon hung as the pieces are, and with `slider` the bracket `slider` and its `slider_knob` (keyed
+on every frame, LINEAR, off the set's steps: a hand drags it)."""
 import bpy
 import numpy as np
 
 from ....core import paper_theatre as PT
 from ....core import paper_theatre_cafe as PC
+from ....core import paper_theatre_farm as PF
 from ....core import paper_theatre_pond as PP
 from ....core import shell as S
 from ....core import shotstyle as SS
@@ -135,18 +142,21 @@ def _flipbook(o, shapes, index, frames, interp):
 def paper_theatre(name, coll, root, spec, palette):
     """spec: the [[set]] table (mkmmd.core.paper_theatre.DEFAULTS: arrive, stagger, step, step_from, sun_rpm, swing,
     twist, seed, colors, width, height, depth, the pond's pond, panorama, rise, night, moon, loose, sun, day, house,
-    and the café's cafe); an unknown key is an error that lists the known ones."""
+    the café's cafe and the farm's farm); an unknown key is an error that lists the known ones."""
     opts = PT.options(spec)
     colours = PT.colours(opts, palette)
     lay, extra = PT.scene(opts)
     cafe = extra if opts["cafe"] is not None else None
-    pond = None if cafe is not None else extra
+    farm = extra if opts["farm"] is not None else None
+    pond = None if (cafe is not None or farm is not None) else extra
     sc = bpy.context.scene
     f0 = float(sc.get("mk_frame0", sc.frame_start))
     fps = sc.render.fps / sc.render.fps_base
     frames, times, interp = PT.key_times(sc.frame_start, sc.frame_end, f0, fps, opts["step"], opts["step_from"])
     if cafe is not None:
         made = PC.objects(name, lay, cafe)
+    elif farm is not None:
+        made = PF.objects(name, lay, farm)
     else:
         made = PT.objects(name, lay) if pond is None else PP.objects(name, lay, pond)
     for nm in made:                                       # a rebuild in the session
@@ -183,6 +193,9 @@ def paper_theatre(name, coll, root, spec, palette):
     if cafe is not None:
         channels, hidden, flips = PC.motion(opts, lay, cafe, times)
         shapes = _cafe(name, coll, root, cafe, seed, mat_of, obs, flips)
+    elif farm is not None:
+        channels, hidden, flips = PF.motion(opts, lay, farm, times)
+        shapes = _farm(opts, farm, obs, sc, f0, fps)
     elif pond is None:
         channels, hidden = PT.motion(opts, lay, times)
         flips, shapes = {}, {}
@@ -245,6 +258,21 @@ def _cafe(name, coll, root, cafe, seed, mat_of, obs, flips):
     o.rotation_euler = Matrix([list(r) for r in cafe.slap_R]).to_euler("XYZ")
     obs["slap"] = o
     return {"flaps": positions}
+
+
+def _farm(opts, farm, obs, sc, f0, fps):
+    """The farm's own keys (mkmmd.core.paper_theatre_farm): a shape key `flex` on each row of grass (its sway, keyed
+    with the set's motion), and the slider's knob keyed on every frame, LINEAR (a hand drags it, off the set's
+    steps). No flipbooks."""
+    for r in farm.rows:
+        o = obs[r.name]
+        co = np.empty(len(o.data.vertices) * 3, np.float32)
+        o.data.vertices.foreach_get("co", co)
+        _flex(o, PF.sway_offsets(r, co.reshape(-1, 3)))
+    frames, times, _interp = PT.key_times(sc.frame_start, sc.frame_end, f0, fps)
+    for ch in PF.slider_channels(opts, farm, times):
+        K.set_fcurve(obs[ch.object], ch.path, ch.index, frames, ch.values, interp="LINEAR")
+    return {}
 
 
 def _pond(name, coll, root, carrier, pond, seed, mat_of, obs, flips):

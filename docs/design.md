@@ -895,7 +895,7 @@ Colours are palette slot names or `#hex` (and `"slot:slot:t"` mixes two); builde
 | `cafe_room` | the rainy corner café: a window with rain and fog, the street behind it, lightning rigs, a pendant lamp, the room lights; its animatable state is custom properties on the set root |
 | `bedroom_80s` | an 80s bedroom at night: striped wallpaper, parquet, trim, a door, a window with a half-raised venetian blind and a lit city behind it, a neon tube; a shell only, the furniture is props |
 | `sweep` | a photo studio's seamless paper: the floor from y = -`depth` to the curve, a cove of `radius` up into a wall at y = `radius` that stands to `height`, `width` along x (8, 6, 4 and 1.2 m), `color` ("base"), `rough` (0.8), `segments` of the cove (24); every face turned to the subject, who stands in front of the cove (toward -y, the camera further); `use.surface` `wall`, `use.look` `centre`. An unknown key is an error that lists the known ones |
-| `paper_theatre` | a toy theatre of construction paper and card, life-size round a figure 1.5 m tall who stands at the origin facing -Y on its floor (top z = 0): a proscenium with a scalloped crest, a scalloped valance and accordion-folded curtains tied back with tassels, a backdrop bent round the stage with a sun on a split pin, two rows of hills, grass and flowers, a corrugated-card floor, and three clouds, five stars and a crescent moon with a rabbit cut out of it hanging on threads; the proscenium and curtains drop in and wobble at `arrive`, the hanging pieces fall in like yo-yos and swing as pendulums, the sun turns, all held `step` times a second as stop-motion. Opt-in, its pond and machinery: a wave machine round lily pads and lilies that pop open on a pulled tab, a moving panorama, ground that sinks away, a cranked day-and-night backdrop with constellations drawn on given times, a croissant moon, the hanging pieces cut loose, a sun that pops up (below); or, with `cafe`, a small café of paper round her chair: a wall with a tall window onto a paper sky and a low skyline, a shelf of cups, a chalkboard, bunting, a plant, pendant lamps, a border of sky over the room with old rips taped shut, one of which bursts open and is taped across (below). An unknown key is an error that lists the known ones |
+| `paper_theatre` | a toy theatre of construction paper and card, life-size round a figure 1.5 m tall who stands at the origin facing -Y on its floor (top z = 0): a proscenium with a scalloped crest, a scalloped valance and accordion-folded curtains tied back with tassels, a backdrop bent round the stage with a sun on a split pin, two rows of hills, grass and flowers, a corrugated-card floor, and three clouds, five stars and a crescent moon with a rabbit cut out of it hanging on threads; the proscenium and curtains drop in and wobble at `arrive`, the hanging pieces fall in like yo-yos and swing as pendulums, the sun turns, all held `step` times a second as stop-motion. Opt-in, its pond and machinery: a wave machine round lily pads and lilies that pop open on a pulled tab, a moving panorama, ground that sinks away, a cranked day-and-night backdrop with constellations drawn on given times, a croissant moon, the hanging pieces cut loose, a sun that pops up (below); or, with `cafe`, a small café of paper round her chair: a wall with a tall window onto a paper sky and a low skyline, a shelf of cups, a chalkboard, bunting, a plant, pendant lamps, a border of sky over the room with old rips taped shut, one of which bursts open and is taped across (below); or, with `farm`, a little farm at night: a lawn of cut paper grass, patchwork hills, a barn whose window lights, a silo, a wind pump, a lone tree, a fence, a sun on a stick that pops up, stars and a moon that fly out and drop back in, and a slider on the theatre's front for a hand (below). An unknown key is an error that lists the known ones |
 
 **`night_sky`** keys (all optional): `zenith` ("base"), `dome` ("surface"), `horizon` (the haze colour the other night sets fade
 distant things into), `band` (4 degrees); `stars` (`{density 4 per 100 square degrees, size 0.07, brightness 1.0, fade [3, 18],
@@ -1144,6 +1144,61 @@ open the hole is) and `_slap` (the strip: its origin is its middle on the border
 `cafe` only): `wall`, `wall_low`, `window`, `crack`, `torn`, `clear`, `clear_glow`, `skyline`, `skyline2`, `tower`,
 `spire`, `shade`, `shade2`, `bulb`, `bunting` .. `bunting4`, `pot`, `leaf`, `leaf2`, `board`, `board_chalk`, `cup`, `cup2`,
 `cup3`, `flap`.
+
+**`paper_theatre`'s farm** (`farm = true` or `{window, sun, fly, slider}`; off by default: a theatre without it is built
+as above; it is refused beside `cafe`, `arrive` or the pond's keys, its pieces being there from the start; the layout
+and the motion are `mkmmd/core/paper_theatre_farm.py`, tested). The theatre dressed as a little farm at night, every
+piece its own construction paper or card on a folded stand, every piece its own colour role, far enough from the others
+in RGB that a colour key takes one and leaves the rest (the night, the lawn and the hills, the three a cut keys, stand
+0.1 in a key's `rgb` units from every other piece; the hills' four papers are one family a key takes together). The
+grass, the hills, the clouds and the plain sun are gone. The floor's paper is the lawn (`lawn`), no pencil on it: from
+straight above a plain sheet but for a few daisies (`daisy`, `daisy_eye`) and tufts of blades lying flat on it, off
+where she lies (along X, her hips over (0, -0.35)) and where she stands (the origin). Rows of cut paper grass stand
+across the stage on flaps folded back along the floor: two low ones in front of where she lies (y -0.745 and -0.67,
+at most 8 cm tall: from a camera 0.55 m up and 4.2 m out her profile reads over them; `blade`) and two behind (y 0.2
+and 0.32, behind her feet at the mic; `blade2`), each rocking on its own period on the set's steps (`<name>_grass1`
+.. `grass4`, a shape key `flex` each: the tips lean a centimetre or two, the foot stays). Three flats of rolling hills
+behind her (`hills1` .. `hills3` at y 0.62, 1.16, 1.72, `hill1` .. `hill3`), fields glued on in a patchwork of strips
+along their slopes (`field`); the back flat rises high at the left, where the sun hides. The farm on the hills, each
+flat's foot behind the hill in front of it: a gambrel barn left of her at the mic (`barn`, its roof `roof`, white trims
+and two braced doors `barn_trim`) whose one hayloft window is cut out of it, a slip of dark and gold paper (`window`,
+`window_lit`) sliding across behind it as it lights (`<name>_window`); a silo with a dome and hoops (`silo`); a wind
+pump on a lattice tower with a vane (`pump`) whose wheel of sails (`wheel`, `<name>_wheel`) turns 10 rpm on the steps;
+a lone tree (`canopy`, `trunk`); a rail fence along the front hill's ridge (`fence`). The backdrop is plain plum night
+paper (`night`: no pinholes, no pencil, one colour for a key), standing 2.2 m over the opening (as the pond's rolling
+one) so a camera low in front sees night under the valance, never over it; the stars and the crescent moon with its
+rabbit (`star`, `moon`) hang on threads from two battens 1.6 m over the opening (y 0.86 and 1.3, out of sight from a
+low camera), placed for the plan's 9:16 cameras: near her head from close in front, never behind her face, clear of
+the space over her head where her control and threads are and of the sun's diagonal down to her face as she lies.
+`window` (`[[t, v], ...]`, 0 dark .. 1 lit; absent: dark): the slip's place, linear between its keys, each key there on
+the step held on its frame (paper_theatre_pond's `land`). `sun` (a clip second or `{pops, sets}`; absent: up all along):
+the sun on a card stick behind the back hill at frame left (`sun`, `sun_rays`, `ink` its eyes and smile, `cheek`),
+down behind it (its rays' disc under the ridge) until it pops up ON `pops` (0.14 s, a bounce, the rays spinning a turn
+and a quarter and settling into `sun_rpm`) to stand at the upper left of a low camera's frame; from `sets` it sinks
+back over 0.8 s. A tab of card across its stick under the sun, sticking out left with a finger hole, rides with it
+(`tab`; the object `<name>_tab`, its origin the pinch at its outer end, the card's `use.look` `tab`: a hand's point
+`obj('<name>_tab').loc`). `fly` (`[out, in]` clip seconds, or `out` alone): the stars and the moon hang still on frame 0
+and their swing grows over 2.5 s; from `out` they are wound up to their battens in 0.32 s (fast off the mark) and
+hidden while up; from `in` they are let go, fall their threads' length, bounce once on the catch (4.5 cm) and hang
+still again within a second (their swing and twist settled 0.6 s after the catch), so the clip's last frame can match
+its first. `slider` (`[[t, v], ...]`, `true` or `{keys, x, z, knob}`): a chroma key's tolerance slider on the theatre's
+front, no type and no numbers on it: a card bracket in the pillar's paper (`proscenium`) pinned to the left pillar's
+face with brass split pins and overhanging the opening's edge in front of the curtain (an open frame: two arms and a
+scroll), a slot in `slider` with five plain ticks each side, and a paper knob (`slider_knob`) riding in it: 0 at the
+top, 1 at the bottom, keyed on every frame, LINEAR, off the set's steps (a hand drags it); the object
+`<name>_slider_knob`'s origin is the knob's middle (`use.look` `slider`, `obj('<name>_slider_knob').loc`). Its place
+goes by the tightest camera that must show it whole: `x` (-0.55) the knob's middle, `z` ([0.87, 1.45]) the slot's
+span, `knob` (0.062 m) its height, the defaults putting the knob 10 % of the width in from the left edge, the slot
+38 % .. 62 % of the height and the knob 2.5 % of it for a 9:16 frame from [0, -5, 1.2] looking at [0, 0, 1.15] with a
+60 mm lens (she 0.5 of its height). Objects added: `_lawn_bits`, `_grass1` .. `_grass4`, `_hills1` .. `_hills3`,
+`_barn`, `_window`, `_silo`, `_pump`, `_wheel`, `_tree`, `_fence`, `_sun`, `_sun_rays`, `_tab`, `_flies` (its own
+battens), `_slider` and `_slider_knob` (with `slider`), the pieces `moon`, `star1` .. `star5` hung as the plain
+theatre's are. The card adds `use.look` `tab`, `window`, `barn`, `silo`, `pump`, `tree` and `slider`, and
+`theatre.farm` (the times, the sun's heights, the rows, the hills, the slider's place and keys). Colour roles (with
+`farm` only): `lawn`, `blade`, `blade2`, `daisy`, `daisy_eye`, `hill1` .. `hill3`, `field`, `barn`, `roof`,
+`barn_trim`, `window`, `window_lit`, `silo`, `pump`, `wheel`, `canopy`, `trunk`, `fence`, `slider`, `slider_knob`;
+and the farm's own defaults for `night` (text), `star` (gold:surface:0.45), `moon` (gold:surface:0.15), `ink`
+(love:text:0.35: the sun's eyes stay when the night is keyed) and `tab` (gold:love:0.7).
 
 ### Props
 
