@@ -6079,9 +6079,10 @@ camera of its own, its `view`, so the same table is seen close (inside the cup) 
 every part of it drawn at the output's own size. `mkmmd/core/table.py` checks the table's keys and times its view,
 touches, rings and punches (numpy, tested); `mkmmd/table.py` draws it. A table is drawn back to front on every frame: the
 clip (its luma carried into the frame through the view, shrunk by area first where it is seen small, softened by the
-grade's `soften` and where it is seen many times larger, then through the `grade`'s gradient map, a grain under a code
-value over it; past the clip's edges it is reflected), inside the cup's rim (an ellipse worked out on the frame's own
-pixels) the coffee (the clip through the cup's own `map`, or with `inside` the cut's own frame) with the drift rings and
+grade's `soften` and where it is seen many times larger, then through the `grade`'s gradient map, or under a true-colour
+grade its own colours carried so as RGB; a grain under a code value over it; past the clip's edges it is reflected),
+inside the cup's rim (an ellipse worked out on the frame's own pixels) the coffee (the clip through the cup's own `map`,
+or with `inside` the cut's own frame) with the drift rings and
 the pads on it, a thin line of light along the rim, the `drops`, the live figure sticker (its die-cut rim and shadow in
 the frame's px, its shadow farther and softer as `lift` rises) and the doodles. A pad, a drop and a doodle are cut at the
 size they show at, in 1.25 steps, and kept a while. The live sticker is a plate's figure (`objects`, `shot`): set in by
@@ -6116,7 +6117,7 @@ cup's wall casts a soft shadow on it, on the lamp's side.
 | Key | Meaning |
 |---|---|
 | `clip`, `in`, `rate`, `loop` | the table's video (a file or an asset slug, read by mkmmd.footage), its second on the span's first frame (0), its speed (1; 0 a still) and `loop` (false). It counts for the credits as a footage clip does |
-| `grade` | `{map, lumas, stretch, at, soften}`: the clip's luma (OpenCV's) through a gradient `map` of 2 to 8 colours, dark to light (`["text", "iris", "rose", "overlay", "surface"]`: Dawn's plum night), each at its luma of `lumas` (0..1, rising; below the first the first colour, above the last the last: a light day's cream table is a calm band of two creams over all the lumas its granite takes, so the speckle shows as a faint tooth), or spread evenly after a `stretch`: the luma at the `[low, high]` percentiles (1, 99) of the clip's frame at `at` (clip second; its `in`) goes to the map's ends, one stretch for the whole span (a `stretch` or `at` that no map is spread over is refused). `soften` (table heights, 0; at most 0.05) blurs the luma by a Gaussian that wide before the map: the table's speckle smoothed, its edges a little soft. Her sticker and everything laid on are never graded. A grade by warmth (any of `cool`, `warm`, `lean`, `warmth`; not with `map` or `lumas`) takes two ramps instead: the luma (Rec. 709's, stretched as above, one stretch for the whole span) through a `cool` and a `warm` ramp, each 2 to 8 colours dark to light spread evenly or `[[u, colour], ...]` at their places on the stretched luma (Dawn's by default, `mkmmd.core.table.RAMPS`: `text` `pine` `foam` pale foam `surface`, and `text` `love` `rose` pale gold `surface`), mixed per pixel by its warmth (its red less its blue, 0..1) times `warmth` (2.2) about the middle, plus `lean` (-1 .. 1, 0: a city warm above 0, cool below) |
+| `grade` | `{map, lumas, stretch, at, soften}`: the clip's luma (OpenCV's) through a gradient `map` of 2 to 8 colours, dark to light (`["text", "iris", "rose", "overlay", "surface"]`: Dawn's plum night), each at its luma of `lumas` (0..1, rising; below the first the first colour, above the last the last: a light day's cream table is a calm band of two creams over all the lumas its granite takes, so the speckle shows as a faint tooth), or spread evenly after a `stretch`: the luma at the `[low, high]` percentiles (1, 99) of the clip's frame at `at` (clip second; its `in`) goes to the map's ends, one stretch for the whole span (a `stretch` or `at` that no map is spread over is refused). `soften` (table heights, 0; at most 0.05) blurs the luma by a Gaussian that wide before the map: the table's speckle smoothed, its edges a little soft. Her sticker and everything laid on are never graded. A grade by warmth (any of `cool`, `warm`, `lean`, `warmth`; not with `map` or `lumas`) takes two ramps instead: the luma (Rec. 709's, stretched as above, one stretch for the whole span) through a `cool` and a `warm` ramp, each 2 to 8 colours dark to light spread evenly or `[[u, colour], ...]` at their places on the stretched luma (Dawn's by default, `mkmmd.core.table.RAMPS`: `text` `pine` `foam` pale foam `surface`, and `text` `love` `rose` pale gold `surface`), mixed per pixel by its warmth (its red less its blue, 0..1) times `warmth` (2.2) about the middle, plus `lean` (-1 .. 1, 0: a city warm above 0, cool below). A true-colour grade (any of `floor`, `saturation`, `gamma`, `gain`; none of `map`, `lumas`, `cool`, `warm`, `lean`, `warmth`, `stretch`, `at`, and no cup `map`; `soften` as above) shows the clip in its own colours, as real footage: its true read (mkmmd.footage's `frame(i, true=True)`: the clip's own planes decoded by its own matrix and range, an untagged HD clip as BT.709 as players read it, where OpenCV's read takes it for BT.601 and shifts its greens and reds) carried into the frame as RGB as the luma is, then times `gain` (1, or `[r, g, b]`), to the power 1 / `gamma` (1; above 1 lifts the mids, below 1 deepens them), its `saturation` about the BT.709 luma (1; 0 grey), clipped to 0..1 and lifted onto the `floor` (`#232136`): floor + x (1 - floor), black the floor and white white, nothing dead black. The lift greys the darker mids a little: a `saturation` about 1.35 and a `gamma` about 0.82 give a field at noon its depth back. A grade with none of these four keys is the map's or the ramps', as above |
 | `view` | the camera, one key or a list `[{t, at, height, width, turn, ease}]`: `at` the table point in the frame's middle (`[0.5, 0.5]`), `height` the table heights the frame is tall (1), or `width` those it is wide at least (the frame as tall as either needs: a tall frame keeps a wide subject), `turn` degrees counter-clockwise (0); what a key leaves out is the key before's. Held before the first key and after the last; between two keys by the `ease` of the one arrived at, `inout` (default), `in`, `out`, `linear` or `step` (held until its second, then there on it: a crash back in stepped jumps). It moves as a zoom lens with a shift: the zoom (frame px per table px) and the turn go straight by the ease and the middle of the closer view slides straight across the frame, so a push in carries its target to the middle as it closes |
 | `cup` | `{center, radius, line, map, lumas}`: the coffee's surface, an ellipse of the table (`radius` table heights, one or `[across, down]`; measure it on a frame of the clip), what floats on it is cut by its rim; `map` and `lumas`, the coffee's own gradient map inside the rim (placed as the grade's: its `lumas`, else spread over the grade's stretch), for a coffee whose lumas overlap the table's (a milky coffee as dark as the cup's shadow on a light table); `line` `{color, width, alpha}`, a line of light along the rim at the output's size (`surface`, 2 px at 1080, 0.55; false: none) |
 | `inside` | `{point, at, metre, shadow}`: the cut's own frame in the cup (above): its world `point` (an `mk q` expression that stays still), the table point `at` it lies on, `metre` table heights a metre at its depth; `shadow` `{color, alpha, width, offset}`, the cup wall's soft shadow on it: `color` (`text`) at `alpha` (0.35) beyond the rim's ellipse moved `offset` (table heights, `[0.008, 0.012]`: toward the clip's own shadows), fading over `width` (0.012); false: none. Needs the `cup` |
@@ -6248,9 +6249,11 @@ front = { outline = [[0.15, 0.65], [0.27, 0.648], [0.27, 0.668], [0.15, 0.67]], 
 #### Skies: clip after clip, smeared, melting
 
 `kind = "sky"` draws a background of real footage behind everything laid after it: clip after clip, each through a camera
-of its own (a table's `view`: [Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)) and the sky's `grade`, a grade
+of its own (a table's `view`: [Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)) and the sky's `grade`: a grade
 by warmth (the stretched luma through a cool and a warm ramp mixed by each pixel's warmth, each clip with its own `lean`
-and its own stretch measured once on its own frame: no pumping), each smeared into the next on its time, melting.
+and its own stretch measured once on its own frame: no pumping) or a true-colour grade (the clips' true read in their
+own colours, black lifted to a floor, each clip with its own `saturation`, `gamma`, `gain` and `floor` over the sky's),
+each smeared into the next on its time, melting.
 `mkmmd/core/sky.py` checks and times it (tested), `mkmmd/sky.py` draws it at the output's own size. `clips` are segments
 in time order (in mk.toml `[[fx.clips]]` tables, each over the `[[fx]]` before it), each from its `t` until the next
 one's, the first from the sky's `from`: a clip, the clear sky (`paper`: Dawn's blue paper, pale `top` going to `bottom`
@@ -6276,12 +6279,21 @@ frame comes out of order (seconds, once); in order each frame costs one step.
 `melt` streaks the picture along its columns over a box of the frame on times, a pixel sort keyed in strength: with
 `run = "light"` what is darker than `level` runs into the light beside it, `dir` up (a city's towers melting up into its
 sky: the column under each edge read back `STRETCH` times slower, fading out to the streak's end) or down; with `run =
-"all"` every pixel is the mean of its column about it, a motion streak (the sky rushing past), graded again through the
-sky's ramps by the luma and warmth it ends with, as strongly as it streaks, so the mixed colours stay Dawn's and never
-turn to mud. Each column takes its own
-share of `length` in seeded bands (2 to 14 px at 1080), the same on every frame, so they run as streaks that grow and
+"all"` every pixel is the mean of its column about it, a motion streak (the sky rushing past): under a grade by warmth
+graded again through the sky's ramps by the luma and warmth it ends with, as strongly as it streaks, so the mixed
+colours stay Dawn's and never turn to mud; under a true-colour grade it keeps the clips' own colours. Each column takes
+its own share of `length` in seeded bands (2 to 14 px at 1080), the same on every frame, so they run as streaks that grow and
 shrink with `strength` instead of flickering. A layer's own `melt` melts that layer before it is laid (the towers, not
 the birds flying over them); the sky's melts the whole picture.
+
+A clip's `trails` draw a timelapse's stars out into arcs: the picture is the running maximum, channel by channel, of the
+clip's own frames over the trail's length (the clip's own seconds, keyed over clip seconds) up to the frame shown,
+taken on the frames as they are, before the view and the grade (the view's own moves never smear it). It is put
+together from aligned runs of frames (a power of two of them, starting on a multiple of it), each the maximum of its
+halves and kept by the clip frames it covers (in at most 512 MB), never by the order frames are drawn in, so a frame
+comes out the same in any order; a run of frames in order costs about 0.7 s a 540 x 960 frame of a 3240 x 2160
+clip with a three-second trail, a frame out of order a few seconds. A timelapse's frames lie seconds apart, so a fast
+star draws a dashed arc.
 
 About 0.12 s a 1080 x 1920 frame of one clip, 0.4 s for a skyline rising into the paper with its melt and a flock over
 it, 0.9 s for the upside-down city (two clips, the paper, two melts), plus one step a frame through a smear; the first
@@ -6289,8 +6301,8 @@ frame of a clip measures its stretch (a fraction of a second).
 
 | Key | Meaning |
 |---|---|
-| `grade` | the sky's grade by warmth: a table's `grade` keys (`cool`, `warm`, `warmth`, `lean` 0, `stretch`, `soften`); each clip's own `lean`, `at` and `stretch` come before it |
-| `clips` | the segments (required): `[{t, ...}]`, the first at or before the sky's `from`, none at its `to`. A clip segment: `clip` (a file or an asset slug; counted for the credits), `in` (its second on the segment's `t`), `rate` (1), `loop` (false), `view` (a table's: keys over clip seconds; `turn = 180` hangs it upside down), `lean` (-1 .. 1; the grade's), `at` (the clip second whose frame its stretch is measured on; its `in`), `stretch` (`[low, high]` percentiles, the grade's: `[0.5, 35]` whites a cloud out), `melt` (its own: a rush's segment streaks from nothing on its first frame, nameable, to full by its last). `paper = {top, bottom, mottle, tooth, seed}` (`pine:foam:0.4` going smoothly to pale `foam:surface:0.45`, 0.5, 1): the clear sky, Dawn's blue paper with its tooth, the teal of a regraded clear sky (lay rose and iris pools on it, faint, never gold over the teal). `layers`: a list of clip or paper layers, each but the first in its `area` (`[x0, y0, x1, y1]` frame fractions, `feather` frame heights across its edges) and, with `keep = "dark"`, only what is darker than its own sky round it and nothing past its clip's edges (a flock of birds over the sky). `table`: the name of a table that draws the window |
+| `grade` | the sky's grade, a table's ([Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)): by warmth (`cool`, `warm`, `warmth`, `lean` 0, `stretch`, `soften`), each clip's own `lean`, `at` and `stretch` coming before it; or true colour (`floor` `#232136`, `saturation` 1, `gamma` 1, `gain` 1, `soften` 0; none of the ramps' keys with it), each clip's own `saturation`, `gamma`, `gain` and `floor` coming before it |
+| `clips` | the segments (required): `[{t, ...}]`, the first at or before the sky's `from`, none at its `to`. A clip segment: `clip` (a file or an asset slug; counted for the credits), `in` (its second on the segment's `t`), `rate` (1), `loop` (false), `view` (a table's: keys over clip seconds; `turn = 180` hangs it upside down), `lean` (-1 .. 1; the grade's), `at` (the clip second whose frame its stretch is measured on; its `in`), `stretch` (`[low, high]` percentiles, the grade's: `[0.5, 35]` whites a cloud out), `melt` (its own: a rush's segment streaks from nothing on its first frame, nameable, to full by its last), `trails` (a number or `[[t, v], ...]` keys over clip seconds, linear between them, 0 or more; none: no trail): the length in the clip's own seconds of the running maximum of its frames up to the one shown (above; it reaches no further back than the clip's first frame unless the clip loops). Under a true-colour grade a clip's own `saturation`, `gamma`, `gain` and `floor` (the grade's keys) go over the sky's and its `lean`, `at` and `stretch` are refused; under a grade by warmth those four are refused. `paper = {top, bottom, mottle, tooth, seed}` (`pine:foam:0.4` going smoothly to pale `foam:surface:0.45`, 0.5, 1): the clear sky, Dawn's blue paper with its tooth, the teal of a regraded clear sky (lay rose and iris pools on it, faint, never gold over the teal). `layers`: a list of clip or paper layers, each but the first in its `area` (`[x0, y0, x1, y1]` frame fractions, `feather` frame heights across its edges) and, with `keep = "dark"`, only what is darker than its own sky round it and nothing past its clip's edges (a flock of birds over the sky). `table`: the name of a table that draws the window |
 | `smear` | a segment's: `{dur, block, gain, bleed, flow, jump, from, ease, patch, seed}`: `dur` s to the last block (0.5), `block` px at 1080 (16), `gain` on the new motion (2), `bleed` (0..1, 0.5), `jump` (`[dx, dy]` frame heights, x right, y down: where she went at the zap; the held picture is dragged that far that way over `dur`, so the old city follows her), or `flow` a mosh's made-up motion (a `drift` down: the wing and the clouds draining away; a `zoom` punching into a cloud); neither: the new clip's own motion (a still clip gives a blocky dissolve: give a jump), `from` an entry's `name` to hold instead of the segment before (required on the first segment), `ease` of the breaking through (`in`, `out`, `inout`, `linear`; `in`), `patch` (0..1, 0.6), `seed` (1) |
 | `melt` | the sky's melts, a list of `{from, to, dir, run, length, level, area, feather, strength, seed}`: `dir` `up` or `down`, `run` `light` or `all`, `length` frame heights at strength 1 (0.3), `level` the luma (0..1) above which a pixel is the light a dark edge runs into (0.78), `area` and `feather` as a layer's, `strength` a number or `[[t, v], ...]` keys (1) |
 | `seed` | the sky's (1) |
@@ -6326,54 +6338,112 @@ table = "seat_wing"
 
 `kind = "key"` keys a colour out of the picture and pushes the key past clean, so what lies behind burns through in
 colour fringes and crushed steps, as a video key turned up until it breaks and its planes pushed about. `mkmmd/core/colorkey.py`
-checks it and times its tolerance (tested), `mkmmd/colorkey.py` draws it per pixel: how far each pixel's colour lies from
-the key colour, a matte for each of the red, green and blue planes at its own tolerance, crushed into steps, the trail of
-the frames before, and what shows through laid in plane by plane. What shows through is one of a video (`clip`, read and
-fitted to cover the frame by `mkmmd/footage.py` as footage's, credited as footage is), a flat colour (`back`) or the cut's
-own frame `delay` frames before. A pixel within `tolerance` of the colour is keyed fully, one past `tolerance` + `soft`
-not at all; with `split` the red plane keys wider and the blue narrower (or each plane by its own offset), so the edge of
-the key comes apart into fringes of the picture's own planes, and `bands` crushes the matte into hard steps. A `burn`
-keeps the key of the cut's frames before (keyed at their own tolerance, as an echo reads them: without the effects
-before it in the table), frame j back weighing `fade` ** j: moving edges smear into one another. The tolerance moves
-with its keys, with a stem's loudness (`follow`: the world pouring in while the voice sings) and on the hits (`pump`).
-About 0.1 s a 1080p frame, 0.25 s with a spill, a mask and a trail on the CPU; `--gpu` draws it on mkr-post
-([Post](#post)), a pass a frame of the trail more.
+checks it and times its tolerance, its front and its colour (tested), `mkmmd/colorkey.py` draws it per pixel: how far
+each pixel's colour lies from the key colour, a matte for each of the red, green and blue planes at its own tolerance,
+crushed into steps, the trail of the frames before, and what shows through laid in plane by plane. What shows through
+is one of a video (`clip`, read by `mkmmd/footage.py` and credited as footage is: fitted to cover the frame, or seen
+through a `view` as a sky's clip is, and with a `grade` read and graded in true colour, [Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)),
+a flat colour (`back`), the cut's own frame `delay` frames before, or the picture of a sky named by `sky` (its clips on
+their times, its views, smears and melts: [Skies](#skies-clip-after-clip-smeared-melting)); a sky a key shows is not drawn
+by itself, only through its keys, and two keys may show two pictures in one frame; or, with `mend` and a `figure`
+mask, the picture mended across the figure, filled in from round it (OpenCV's Telea inpainting, 2 px at 1080 past its
+edge), as a wire is taken out of a shot: a thread keyed away shows what lies round it. A pixel within `tolerance` of the
+colour is keyed fully, one past `tolerance` + `soft` not at all; with `split` the red plane keys wider and the blue
+narrower (or each plane by its own offset), so the edge of the key comes apart into fringes of the picture's own
+planes, and `bands` crushes the matte into hard steps. A `burn` keeps the key of the cut's frames before (keyed as the
+key keys them on their own frame, as an echo reads them: without the effects before it in the table), frame j back
+weighing `fade` ** j: moving edges smear into one another. The tolerance moves with its keys, with a stem's loudness
+(`follow`: the world pouring in while the voice sings) and on the hits (`pump`).
+
+A key's front goes where and when it is told and stays a key's: with a `spread` each pixel's tolerance falls by that
+much for every frame height it lies past the front, so a pixel keys a little behind the front as its colour lies
+further from the key colour, and the front runs ragged along the paper's grain and the colours' edges (a band
+`tolerance` / `spread` frame heights deep), never a clean wipe. The front is a ring `reach` frame heights round its
+`center` (0: a point, the key opening from it as its tolerance rises), a line `reach` frame heights in from an `edge`
+of the frame (`top`: a thread keyed away from the top down), or a wedge `angle` degrees wide from the `center` toward a
+`target`, its tip (an arc round the centre) `reach` of the way there: 1 on the target. `reach` is keyed over clip
+seconds, so "the tip is on her face on the hit" is a key `[t, 1.0]`, and keys that run back shut the key the way it
+opened. Its texture: `block` reads the key as a keyer reads 4:2:0 video pushed coarse (each block's chroma, each
+pixel's luma: a chroma key comes in whole blocks) and works its front, its noise and its ember block by block;
+`noise` adds smooth noise to the tolerance, redrawn `rate` times a second, so the front shivers and keyed speckles
+come and go; `ember` burns the pixels of about the key colour within `width` frame heights of the hole (as near to
+keying as `reach`, at the key's own tolerance before the front lowers it, and not more than `width` inside the
+front), its colours running out from the hole (`gold`, `rose`, `love`) and its light spilling round it (`glow`, screened
+over the picture): a burning edge running ahead of the hole, never inside a hole the front passed long ago. Its
+colour moves: `color` may be keys over clip seconds, each held from its `t` until the next, which steps in on its own
+`t` or, with a `travel`, sets off that long before it and arrives on it; and a colour may be picked from the picture,
+the median of a `size` px patch (at 1080) under a point (`[x, y]` of the frame or a scene point) on the picture at
+the second `at` as it reached the key (the effects before it in the table on it: a sky another key laid in shows its
+real colours), inside the key's span: nobody knows a clip's sky colour beforehand. Everything is a function of the
+frame (a frame comes out the same in any order). A key that uses any of
+these (a front that is not a point, blocks, noise, an ember, colour keys or a pick, a sky, a mend, a clip's view or grade) is
+drawn on the CPU, whole (mkmmd.core.colorkey.grown): about 0.4 s a 1080 x 1920 frame with blocks, an ember and a
+clip, 0.6 s without blocks; the rest 0.1 s, 0.25 s with a spill, a mask and a trail, and `--gpu` draws those on
+mkr-post ([Post](#post)), a pass a frame of the trail more.
 
 | Key | Meaning |
 |---|---|
-| `color`, `space` | the colour keyed out (`base`) and how a pixel's distance from it is measured: `rgb` (default: the Euclidean distance over sqrt 3, 0..1), `chroma` (in the BT.709 Cb Cr plane alone, brightness left out, as a chroma keyer: a lit and a shaded green key alike) or `luma` (brightness alone: key the dark and only the lights are left) |
+| `color`, `space` | the colour keyed out (`base`): a colour, a pick `{pick, at, size}`, or keys `[{t, color, travel}, {t, pick, at, size, travel}, ...]` (`travel` s, 0: a step on `t`; `pick` `[x, y]` frame fractions or `{point = "<expression>"}`, `at` the clip second it is read at, the key's `t` or the span's first second, inside the span; `size` px at 1080, 9); and how a pixel's distance from it is measured: `rgb` (default: the Euclidean distance over sqrt 3, 0..1), `chroma` (in the BT.709 Cb Cr plane alone, brightness left out, as a chroma keyer: a lit and a shaded green key alike) or `luma` (brightness alone: key the dark and only the lights are left) |
 | `tolerance`, `soft` | keyed fully within `tolerance` (0.15; a number or `[[t, v], ...]` keys over clip seconds, as a `strength`), not at all past `soft` (0.1) further, a hard step with 0 |
 | `split`, `bands` | each plane its own tolerance: a number s (0) keys red s wider and blue s narrower, `[r, g, b]` an offset each (-1 .. 1); `bands` crushes each plane's matte into that many equal steps (0: smooth, up to 64) |
-| `clip`, `in`, `rate`, `loop`, `focus`, `mirror` | what shows through: a video (a file or an asset slug), as footage's keys, always fitted to cover the frame |
-| `back`, `delay` | or a flat colour, or the cut's frame `delay` frames before (1 .. 600; the clip's first frame stands in before it): one of `clip`, `back`, `delay` (required) |
+| `clip`, `in`, `rate`, `loop`, `focus`, `mirror` | what shows through: a video (a file or an asset slug), as footage's keys, fitted to cover the frame |
+| `view`, `grade` | a clip's: its camera, a table's `view` (keys over clip seconds; no `focus` or `mirror` with it), and a true-colour `grade` `{floor, saturation, gamma, gain}` (the clip read in its own colours and graded, its darkest lifted to `floor`: [Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)); without them the clip as it is decoded |
+| `back`, `delay`, `sky`, `mend` | or a flat colour, or the cut's frame `delay` frames before (1 .. 600; the clip's first frame stands in before it), or the picture of the `kind = "sky"` entry of that `name` (not drawn by itself then), or with `mend = true` (and `mask = "figure"`) the picture filled in across the figure from round it: one of `clip`, `back`, `delay`, `sky`, `mend` (required) |
 | `gain` | `[r, g, b]` multipliers (0 .. 8, `[1, 1, 1]`) on what shows through before it is laid in: push a plane and the burn takes a cast |
 | `spill` | a colour, or `{color, amount, reach}`: what is left of the picture near the key colour stained toward it, by `amount` (0.5) where it all but keys, nothing `reach` (0.15) past `tolerance` + `soft` |
 | `burn`, `fade` | the key of the `burn` (0 .. 60, 0) cut frames before kept as a trail, frame j back at `fade` ** j (0.7) |
 | `follow` | `true` or `{stem, amount, smooth, range, timeline}`: the tolerance grows by `amount` (0.2) times a stem's loudness (`vocals`; `drums`, `bass`, `other`, `mix`, from the stems cached when `timeline`, `audio/timeline.json`, was analysed), 1 at the span's loud passages (their 95th percentile) and 0 `range` dB (24) under them, smoothed over `smooth` s (0.12) |
 | `pump`, `decay`, `times`, `lane`, `min_db`, `every` | the tolerance grows by `pump` (-2 .. 2) on each hit, rising over 0.02 s and dying as exp(-age / `decay`) (0.25 s), the strongest counting; a pump needs hits and hits need a pump |
-| `mask`, `objects` | `ground` keeps the key off the figure (its coverage: the figure is left exactly as it was, though it wears the key colour), `figure` keys inside it alone |
-| `spread`, `center` | the key opens from a point: each pixel's tolerance is `spread` (0 .. 20, 0: none) lower for every frame height it lies from `center` (`[x, y]` frame fractions or `{point = "<expression>"}`, projected on every frame as an effect's centre is; the middle by default; only with a spread), so a flat ground keys first round the point and the burn grows out from it as the tolerance rises, its front coming apart in the `split` and the `bands` |
+| `mask`, `objects` | `ground` keeps the key off the figure (its coverage: the figure is left exactly as it was, though it wears the key colour), `figure` keys inside it alone (a prop's threads named by `objects`, keyed away by a front from the `top`) |
+| `spread`, `center`, `edge`, `target`, `angle`, `reach` | the front (above): each pixel's tolerance `spread` (0 .. 200, 0: none) lower for every frame height it lies past it; a ring round `center` (`[x, y]` frame fractions or `{point = "<expression>"}`, projected on every frame as an effect's centre is, read on the span's first frame before it; the middle by default), a line in from an `edge` (`top`, `bottom`, `left`, `right`; not with a centre) or a wedge `angle` degrees wide (30; 0.5 .. 179) toward a `target` (as `center`); `reach` keys over clip seconds (0): the ring's radius and the line's depth in frame heights, the wedge's tip as a share of the way to its target. All but `spread` only with a spread |
+| `block` | px at 1080 (0: none): the key read in blocks of that size, 4:2:0 pushed coarse, its front, noise and ember block by block |
+| `noise` | `true` or `{amount, size, rate, seed}`: smooth noise of `size` px cells (at 1080, 24) adds up to `amount` (0.05) to the tolerance, redrawn `rate` (6) times a second (0: still), seeded by `seed` (1) |
+| `ember` | `true` or `{colors, width, reach, glow}`: `colors` (1 to 4, `["gold", "rose", "love"]`) running out from the hole over `width` frame heights (0.03), on pixels within `reach` (0.12, a colour distance) of keying, their light spilling round them by `glow` (0 .. 4, 0.6) |
 
 ```toml
-[[fx]]                        # the cream fails round her head: the jungle opens out from it, wider on every downbeat
+[[fx]]                        # the sky behind the paper night, drawn only through the keys that name it
+name = "real_night"
+kind = "sky"
+from = 0.0
+to = 4.0
+grade = { floor = "#232136", saturation = 1.1 }
+[[fx.clips]]
+t = 0.0
+clip = "pexels_1234567"
+
+[[fx]]                        # the plum burns out from her head as she sings, bursting wide on the hit, in blocks
 kind = "key"
-from = 7.38
-to = 14.77
-color = "base"
-clip = "pexels_29780524"
-tolerance = [[7.38, 0.0], [9.23, 0.07], [11.08, 0.14], [12.92, 0.22], [14.5, 0.34]]
-spread = 0.3
+from = 0.0
+to = 4.0
+sky = "real_night"
+color = { pick = [0.12, 0.3], at = 0.0 }
+tolerance = 0.16
+soft = 0.04
+spread = 4.0
 center = { point = "bone('head', 'Rin_arm').center" }
-soft = 0.025
-split = 0.012
-bands = 4
-burn = 5
-gain = [1.12, 1.0, 1.18]
-follow = { stem = "vocals", amount = 0.02 }
-pump = 0.05
-times = [7.38, 9.23, 11.08, 12.92]
+reach = [[0.08, 0.0], [0.25, 0.1], [0.26, 0.45], [0.6, 1.6]]
+block = 12
+noise = { amount = 0.05, rate = 8 }
+ember = { width = 0.04, glow = 0.8 }
+follow = { stem = "vocals", amount = 0.04 }
 mask = "ground"
 objects = "Rin*"
+
+[[fx]]                        # a ray: a wedge from the corner, its tip on her face on the hit
+kind = "key"
+from = 2.0
+to = 4.0
+clip = "pexels_7654321"
+grade = { floor = "#232136", gamma = 1.1 }
+color = "iris"
+tolerance = 0.18
+spread = 3.0
+center = [0.05, 0.05]
+target = { point = "bone('head', 'Rin_arm').center" }
+angle = 24
+reach = [[2.0, 0.0], [2.66, 0.55], [3.0, 1.0]]
+block = 12
+ember = true
 ```
 
 #### Shapes

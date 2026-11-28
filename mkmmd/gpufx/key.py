@@ -4,11 +4,14 @@ FrameFx.key_tolerance the CPU path uses: its keys, a `follow` stem's loudness, a
 the constants of the distance and the lay as mkmmd.colorkey works them in float32, and what shows through: a flat
 colour, the cut's frame `delay` before (a PNG mkr-post reads), the picture itself where the cut has no such frame, or a
 clip's frame decoded and fitted here as the footage kind's is (mkmmd.gpufx.footage.hand). mkr-post draws the distance,
-the mattes (kept for the trail as bytes, as the CPU path keeps them), the lay, the mask and the mix."""
+the mattes (kept for the trail as bytes, as the CPU path keeps them), the lay, the mask and the mix. A key that uses
+what mkr-post lacks (mkmmd.core.colorkey.grown: a front that travels, runs in from an edge or is aimed, blocks, noise,
+an ember, a colour that moves or is picked, a sky behind it, a mend, a clip's view or grade) is left to the CPU, whole."""
 import numpy as np
 
 from .. import colorkey as CKF
 from .. import framefx as FF
+from ..core import colorkey as CK
 from ..core import framefx as FX
 from .numbers import f32, f32s
 
@@ -27,7 +30,7 @@ def _tolerance(ffx, fx, g):
 
 def ops(ffx, fx, frame):
     paths = ffx.paths
-    if paths is None or paths.scratch is None:
+    if paths is None or paths.scratch is None or CK.grown(fx):
         return None
     t = ffx._t(frame)
     if FX.strength(fx, t) <= 0.0:

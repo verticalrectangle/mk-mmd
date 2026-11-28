@@ -3,16 +3,19 @@ mkmmd.core.sky checks and times, and of a table's `smear`. SkyFx is the part of 
 
 A sky's segment is drawn at the output's own size: each layer's clip through its view and the sky's grade by warmth
 (mkmmd.table's `carried` and `painted`, as a table draws its clip, with the layer's own `lean` and the stretch of its own
-clip), or the clear sky's paper, each in its box of the frame. Through a smear the held picture is carried from frame to
-frame along the new picture's motion (Farneback optical flow on pictures SMALL of the output's size, averaged over the
-smear's blocks, `gain` times, moved by whole pixels so the blocks stay sharp) or a made-up flow
+clip) or its true-colour grade (the clip's true read through `carried_rgb` and `trued`, with the layer's own keys over
+the sky's), or the clear sky's paper, each in its box of the frame. Through a smear the held picture is carried from
+frame to frame along the new picture's motion (Farneback optical flow on pictures SMALL of the output's size, averaged
+over the smear's blocks, `gain` times, moved by whole pixels so the blocks stay sharp) or a made-up flow
 (mkmmd.framefx.mosh_flow), and the blocks of the new picture break through in an order seeded once (patches of
 smooth noise and single blocks); a block that has broken is the new picture, carried on with the rest. The colours bleed
 at the output only: the held picture's chroma (its colour less its luma) drifts toward the new one's, and a new block
 keeps a little of the held one's chroma under it, both gone when the last block is through. A melt streaks the columns
-of the picture (`melt_light`, `melt_all`), each column its own seeded share of the length. Images are float RGB in
-display space (0..1), (h, w, 3)."""
+of the picture (`melt_light`, `melt_all`), each column its own seeded share of the length. A clip layer's `trails` take
+the running maximum of its clip's frames before the view and the grade, from aligned runs of frames kept by their
+indices (mkmmd.core.sky.pieces). Images are float RGB in display space (0..1), (h, w, 3)."""
 import math
+from collections import OrderedDict
 
 import cv2
 import numpy as np
@@ -37,6 +40,7 @@ BLEED_HELD = 0.6         # how far a held block's chroma has drifted toward the 
 BLEED_NEW = 0.5          # and how much of the held chroma a new block keeps on the frame it breaks, at bleed 1
 KEEP_REACH = 0.02        # frame heights: a layer that keeps the dark keeps what is darker than the sky round it this
 KEEP_RANGE = 0.12        # small (a bird), wholly once its luma is this much under that sky's
+TRAIL_BYTES = 512 << 20  # the running maxima trails keep (aligned runs of clip frames), the longest unused let go first
 
 
 def _ff():
@@ -234,15 +238,19 @@ class SkyFx:
     at the output's own size."""
 
     def _sky_init(self):
-        self._sky_layers = {}        # (entry index, segment, layer) -> (its clip, its grade's luts, its grade)
+        self._sky_layers = {}        # (entry index, segment, layer) -> (its clip, its grade's luts (None in true colour),
+                                     # its grade (in true colour the layer's own, true_grade's))
         self._sky_papers = {}        # (entry index, segment, layer) -> the paper picture
         self._sky_held = {}          # a smear's key -> (frame, the held picture, the new one's small picture, the output)
         self._sky_orders = {}        # a smear's key -> (its break order, its made-up flow's block moves or None)
         self._sky_bands = {}         # (entry index, melt) -> its columns' shares
+        self._sky_runs = OrderedDict()   # (entry index, segment, layer, first frame, frames) -> their maximum
+        self._sky_trail = {}         # (entry index, segment, layer) -> (its trail's window, that window's maximum)
 
     # ---------------------------------------------------------------- pictures
     def _sky_layer(self, fx, i, j):
-        """(the clip of layer `j` of segment `i` of sky `fx`, its grade's luts on the clip's own stretch, its grade)."""
+        """(the clip of layer `j` of segment `i` of sky `fx`, its grade's luts on the clip's own stretch, its grade); in
+        true colour (the layer's `true`, its own keys over the sky's true-colour grade) no luts and that grade."""
         key = (fx["index"], i, j)
         got = self._sky_layers.get(key)
         if got is not None:
@@ -256,6 +264,9 @@ class SkyFx:
             clip.index(0.0, layer["in"], layer["rate"], layer["loop"])
         except FT.FootageError as e:
             raise FT.FootageError(f"fx {fx['index']} (sky) clips[{i}]: {e}") from None
+        if layer["true"] is not None:
+            got = self._sky_layers[key] = (clip, None, layer["true"])
+            return got
         g = {**fx["grade"], "lean": fx["grade"]["lean"] if layer["lean"] is None else layer["lean"],
              "stretch": fx["grade"]["stretch"] if layer["stretch"] is None else layer["stretch"]}
         stretch = TBF.clip_stretch(clip, g, layer["in"] if layer["at"] is None else layer["at"], layer["loop"])
@@ -292,19 +303,65 @@ class SkyFx:
         return got
 
     def _sky_clip(self, fx, i, j, t):
-        """(layer `j` of segment `i` at clip second `t`: its clip's frame there through its view, graded; for a layer
-        that keeps the dark, how much of each pixel its clip covers (past its edges nothing), else None)."""
+        """(layer `j` of segment `i` at clip second `t`: its clip's frame there through its view, graded (in true colour
+        its true read, carried as RGB, through the layer's true-colour grade); for a layer that keeps the dark, how much
+        of each pixel its clip covers (past its edges nothing), else None)."""
         seg, layer = fx["clips"][i], fx["clips"][i]["layers"][j]
         clip, tables, g = self._sky_layer(fx, i, j)
-        rgb = clip.frame(clip.index(t - seg["t"], layer["in"], layer["rate"], layer["loop"]))
+        n = clip.index(t - seg["t"], layer["in"], layer["rate"], layer["loop"])
         D = TB.view_map(layer["view"], t, self.size, clip.size, 0.5 / self.fps)
-        out, _ = TBF.painted(TBF.carried(rgb, D, self.size, clip.size, g["soften"] * clip.size[1], True), g, tables)
+        soften = fx["grade"]["soften"] * clip.size[1]
+        rgb = self._sky_frame(fx, i, j, t, clip, n, tables is None)
+        if tables is None:
+            out = TBF.trued(TBF.carried_rgb(rgb, D, self.size, clip.size, soften), g)
+        else:
+            out, _ = TBF.painted(TBF.carried(rgb, D, self.size, clip.size, soften, True), g, tables)
         if layer["keep"] is None:
             return out, None
         k = 8.0                                                         # the clip's area, worked on an eighth of it
         small = np.ones((max(int(clip.size[1] / k), 1), max(int(clip.size[0] / k), 1)), np.float32)
         Ds = np.asarray(D, np.float64) @ np.array([[k, 0.0, 0.5 * k - 0.5], [0.0, k, 0.5 * k - 0.5], [0.0, 0.0, 1.0]])
         return out, cv2.warpAffine(small, Ds, self.size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+
+    def _sky_frame(self, fx, i, j, t, clip, n, true):
+        """The clip frame layer `j` of segment `i` shows at clip second `t` (frame `n`; the true read's with `true`),
+        or, while its `trails` run, the maximum (channel by channel) of its clip's frames over the trail's window
+        (mkmmd.core.sky.trail_window), put together from aligned runs of frames (`pieces`) kept by their indices, so a
+        frame comes out the same whatever order the frames are drawn in."""
+        seg, layer = fx["clips"][i], fx["clips"][i]["layers"][j]
+        win = SY.trail_window(layer, seg["t"], t, clip.fps)
+        if win is None:
+            return clip.frame(n, true=true)
+        key = (fx["index"], i, j)
+        last = self._sky_trail.get(key)
+        if last is not None and last[0] == win:
+            return last[1]
+
+        def at(k):                       # a frame by its index before the clip's loop or hold at its ends
+            return clip.frame(k % clip.count if layer["loop"] else min(max(k, 0), clip.count - 1), true=true)
+        out = None
+        for p, s in SY.pieces(*win):
+            run = at(p) if s == 1 else self._sky_run(key, p, s, at)
+            out = run.copy() if out is None else np.maximum(out, run, out=out)
+        self._sky_trail[key] = (win, out)
+        return out
+
+    def _sky_run(self, key, p, s, at):
+        """The maximum of the clip frames `p` .. `p + s - 1` (an aligned run: `s` a power of two, `p` a multiple of it)
+        by `at` (index -> frame), the maximum of its two halves, kept while the runs kept fit TRAIL_BYTES."""
+        k = (*key, p, s)
+        got = self._sky_runs.get(k)
+        if got is not None:
+            self._sky_runs.move_to_end(k)
+            return got
+        h = s // 2
+        got = np.maximum(at(p) if h == 1 else self._sky_run(key, p, h, at),
+                         at(p + h) if h == 1 else self._sky_run(key, p + h, h, at))
+        self._sky_runs[k] = got
+        held = sum(v.nbytes for v in self._sky_runs.values())
+        while held > TRAIL_BYTES and len(self._sky_runs) > 1:
+            held -= self._sky_runs.popitem(last=False)[1].nbytes
+        return got
 
     def _picture_of(self, name, frame, asked):
         """The picture the entry named `name` draws on `frame`: a sky's, or a table's ground (its clip through its view
@@ -402,9 +459,10 @@ class SkyFx:
     # ---------------------------------------------------------------- melts
     def _sky_melt(self, key, m, s, img):
         """`img` melted by melt `m` (`key`: the sky's index and the melt's place, a layer's or the sky's own) at
-        strength `s`, inside its box. A streak of every pixel (`run = "all"`) mixes colours along each column, so it is
-        graded again through the sky's ramps by the luma and warmth it ends with (as strongly as it streaks): it keeps
-        Dawn's clean colours instead of their mud."""
+        strength `s`, inside its box. A streak of every pixel (`run = "all"`) mixes colours along each column, so under
+        a grade by warmth it is graded again through the sky's ramps by the luma and warmth it ends with (as strongly as
+        it streaks): it keeps Dawn's clean colours instead of their mud. Under a true-colour grade the streak keeps the
+        clip's own colours."""
         H, W = img.shape[:2]
         share = self._sky_bands.get(key)
         if share is None:
@@ -415,12 +473,13 @@ class SkyFx:
         else:
             out = melt_all(img, length, share)
             g = next(f for f in self.fxs if f["index"] == key[0])["grade"]
-            tables = self._sky_bands.get(("grade", key[0]))
-            if tables is None:
-                tables = self._sky_bands[("grade", key[0])] = TBF.luts(g, (0.0, 255.0))
-            clean = TBF.warmed((out @ LUMA) * np.float32(255.0), (out[..., 0] - out[..., 2]) * np.float32(255.0), tables,
-                               0.0, g["warmth"])
-            out = out + (clean - out) * np.float32(min(s, 1.0))
+            if g["true"] is None:
+                tables = self._sky_bands.get(("grade", key[0]))
+                if tables is None:
+                    tables = self._sky_bands[("grade", key[0])] = TBF.luts(g, (0.0, 255.0))
+                clean = TBF.warmed((out @ LUMA) * np.float32(255.0), (out[..., 0] - out[..., 2]) * np.float32(255.0),
+                                   tables, 0.0, g["warmth"])
+                out = out + (clean - out) * np.float32(min(s, 1.0))
         mask = area_mask((W, H), m["area"], m["feather"] * H)
         return out if mask is None else (img + (out - img) * mask[..., None]).astype(np.float32)
 
@@ -428,7 +487,7 @@ class SkyFx:
     def _sky(self, fx, frame, img):
         t = self._t(frame)
         s = float(np.clip(FX.strength(fx, t), 0.0, 1.0))
-        if s <= 0.0 or fx["clips"][SY.segment_at(fx, t)]["table"] is not None:
-            return img
+        if s <= 0.0 or fx["clips"][SY.segment_at(fx, t)]["table"] is not None or fx.get("name") in self._key_skies:
+            return img                    # a sky a key shows (mkmmd.colorkey) is drawn through that key alone
         out = self.sky_picture(fx, frame)
         return out if s >= 1.0 else (img * (1.0 - s) + out * s).astype(np.float32)

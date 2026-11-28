@@ -1,6 +1,6 @@
 """Tables (mkmmd.core.table: a sheet with a `clip`, its view, punches, touches, rings; mkmmd.table: the clip through its
-grade and the view, the cup's rim cutting what floats, a tracked figure, the picture under the table in the cup) on a
-small synthetic clip and figure."""
+grade, a map's or a true-colour one, and the view, the cup's rim cutting what floats, a tracked figure, the picture under
+the table in the cup) on a small synthetic clip and figure."""
 import math
 
 import cv2
@@ -9,6 +9,7 @@ import pytest
 
 from mkmmd import framefx as FF
 from mkmmd import footage as FT
+from mkmmd import table as TBF
 from mkmmd.core import framefx as FX
 from mkmmd.core import palette as PAL
 from mkmmd.core import sheet as ST
@@ -130,6 +131,56 @@ def test_lumas_place_the_maps_colours_the_coffee_has_its_own_map_and_soften_calm
         FX.normalize(table(grade={"map": ["text", "gold"], "lumas": [0.2, 0.8], "stretch": [1, 99]}), DAWN)
     with pytest.raises(FX.FxError, match="rising"):
         FX.normalize(table(grade={"map": ["text", "gold"], "lumas": [0.8, 0.2]}), DAWN)
+
+
+def trued_by_hand(c, floor, gain, gamma, sat):
+    """A colour (0..1) through a true-colour grade as the docs say: gain, x ** (1 / gamma), saturation about the BT.709
+    luma, clipped, the floor lift."""
+    x = (np.asarray(c, float) * gain) ** (1.0 / gamma)
+    y = x @ np.array([0.2126, 0.7152, 0.0722])
+    x = np.clip(y + (x - y) * sat, 0.0, 1.0)
+    return np.asarray(floor) + x * (1.0 - np.asarray(floor))
+
+
+def test_a_true_colour_grade_shows_the_clips_own_colours_black_lifted_to_the_floor_and_refuses_the_ramps(tmp_path):
+    tg = TB.true_grade(FX, {"floor": [0.2, 0.1, 0.3], "gain": [2.0, 1.0, 0.5], "gamma": 2.0, "saturation": 0.5}, DAWN,
+                       "g")
+    x = np.float32([[[0.25, 0.5, 1.0], [0.0, 0.0, 0.0]]])
+    want = [trued_by_hand(c, [0.2, 0.1, 0.3], [2.0, 1.0, 0.5], 2.0, 0.5) for c in x[0]]
+    assert np.allclose(TBF.trued(x, tg)[0], want, atol=1e-6) and np.allclose(want[1], [0.2, 0.1, 0.3])
+    assert TB.true_grade(FX, None, DAWN, "g") == {"floor": FX._colour("#232136", DAWN, "c"), "saturation": 1.0,
+                                                  "gamma": 1.0, "gain": [1.0, 1.0, 1.0]}
+    bands = [(0, 0, 0), (255, 255, 255), (40, 160, 60), (128, 128, 128)]       # black, white, a green, a grey
+    f = np.zeros((CH, CW, 3), np.uint8)
+    for k, c in enumerate(bands):
+        f[k * 22:(k + 1) * 22 + (2 if k == 3 else 0)] = c
+    vw = cv2.VideoWriter(str(tmp_path / "clip.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (CW, CH))
+    for _ in range(12):
+        vw.write(cv2.cvtColor(f, cv2.COLOR_RGB2BGR))
+    vw.release()
+    view = {"height": H / CH}
+    floor = FX._colour("#232136", DAWN, "c")
+    graded = {"floor": [0, 0, 0], "gain": [1.0, 1.0, 0.5], "gamma": 2.0, "saturation": 0.0}
+    pl = plan([table(grade=g, view=view, cup=None) for g in ({"saturation": 1.0}, graded)])
+    under = np.zeros((H, W, 3), np.float32)
+    M = TB.view_map(pl["fx"][0]["view"], 0.1, (W, H), (CW, CH))
+    for fx, (fl, gain, gamma, sat) in zip(pl["fx"], [(floor, 1.0, 1.0, 1.0), ([0, 0, 0], [1.0, 1.0, 0.5], 2.0, 0.0)]):
+        assert fx["grade"]["true"] is not None and fx["grade"]["map"] is None
+        out = FF.FrameFx([fx], (W, H), fps=FPS, frame0=F0, frame_of=lambda g: under, point_of=lambda key, g: None,
+                         footage_of=FT.source(tmp_path)).frame(F0 + 3, under)
+        for k, c in enumerate(bands):
+            p = np.rint(M @ np.array([0.5 * CW - 0.5, (k * 22 + 11) - 0.5, 1.0])).astype(int)
+            want = trued_by_hand(np.asarray(c) / 255.0, fl, gain, gamma, sat)
+            assert np.abs(out[p[1], p[0]] - want).max() < 0.035, (k, out[p[1], p[0]], want)   # the clip's own colours
+    assert FX.normalize(table(grade={"map": ["text", "gold"]}), DAWN)["grade"]["true"] is None   # no keys: the map's
+    for grade, match in (({"floor": "text", "map": ["text", "gold"]}, "true-colour"), ({"gamma": 1.2, "lean": 0.1},
+                         "true-colour"), ({"gain": [1.0, 2.0]}, r"\[r, g, b\]"), ({"gamma": 0.0}, "gamma")):
+        with pytest.raises(FX.FxError, match=match):
+            FX.normalize(table(grade=grade), DAWN)
+    with pytest.raises(FX.FxError, match="cup map"):                # the coffee shows the clip's own colours too
+        FX.normalize(table(grade={"saturation": 1.1}, cup={**CUP, "map": ["love", "foam"]}), DAWN)
+    with pytest.raises(FX.FxError, match="unknown keys"):
+        TB.true_grade(FX, {"hue": 3.0}, DAWN, "g")
 
 
 def test_a_table_holds_still_unless_given_a_drift_and_paper_still_drifts():

@@ -5,12 +5,13 @@ mkmmd/table.py draws it.
 
 A sheet with a `clip` is a table: the clip (a video read by mkmmd.footage, `in`, `rate`, `loop`) lies under everything,
 its luma (softened by `soften` first) through a gradient map of palette colours (`grade`: spread over a percentile
-stretch, or each colour placed at a luma of its own, `lumas`), and everything on it is placed
-in the table's own coordinates: fractions of the clip's frame (0, 0 its top left), sizes in its heights. Its `view` is
-the camera: keys of the part of the table the frame shows (the table point `at` in the frame's middle, `height` the table
-heights the frame is tall or `width` those it is wide at least, a `turn`), so one table is seen close and wide, every
-part of it drawn at the output's own size; past the clip's edges the table goes on, the clip reflected there. On it lie,
-back to front:
+stretch, or each colour placed at a luma of its own, `lumas`; or by warmth through two ramps), or in its own colours
+(a true-colour grade: the clip's true read, its gain, gamma and saturation, its darkest lifted to a floor), and
+everything on it is placed in the table's own coordinates: fractions of the clip's frame (0, 0 its top left), sizes in
+its heights. Its `view` is the camera: keys of the part of the table the frame shows (the table point `at` in the
+frame's middle, `height` the table heights the frame is tall or `width` those it is wide at least, a `turn`), so one
+table is seen close and wide, every part of it drawn at the output's own size; past the clip's edges the table goes
+on, the clip reflected there. On it lie, back to front:
 
     cup      the coffee's surface: an ellipse of the table, through a map of its own if it has one; what floats lies on
              it, cut by its rim, a thin line of light drawn along that rim at the output's size
@@ -43,9 +44,11 @@ KEYS = ("clip", "in", "rate", "loop", "grade", "view", "cup", "inside", "touch",
         "punch", "lift", "smear")
 KEYS += PIN.KEYS      # a figure pinned to a seat its clip's camera moves (mkmmd.core.pin)
 NOT_ON_TABLE = ("paper", "hollows", "peel", "tapes", "scribbles", "slap")   # a paper sheet's own: a table has none
+TRUE = {"floor": "#232136", "saturation": 1.0, "gamma": 1.0, "gain": 1.0}   # a true-colour grade's keys, their defaults
 GRADE = {"map": ["text", "iris", "rose", "overlay", "surface"], "stretch": [1.0, 99.0], "at": None, "lumas": None,
-         "soften": 0.0, "cool": None, "warm": None, "lean": None, "warmth": None}
+         "soften": 0.0, "cool": None, "warm": None, "lean": None, "warmth": None, **{k: None for k in TRUE}}
 BY_WARMTH = ("cool", "warm", "lean", "warmth")      # a grade's keys by warmth: any of them makes it a grade of two ramps
+RAMPED = ("map", "lumas", "stretch", "at") + BY_WARMTH   # a grade's keys through ramps: none with a true-colour grade
 RAMPS = {"cool": [[0.0, "text"], [0.28, "pine"], [0.55, "foam"], [0.8, "foam:surface:0.6"], [1.0, "surface"]],
          "warm": [[0.0, "text"], [0.25, "love"], [0.5, "rose"], [0.75, "gold:surface:0.45"], [1.0, "surface"]]}
 WARMTH = 2.2           # how hard a pixel's warmth (its red less its blue, 0..1) picks between a grade's two ramps
@@ -110,6 +113,9 @@ def normalize(FX, spec, out, palette, what):
             c is None or c["map"] is None or c["lumas"] is not None):
         raise FX.FxError(f"{what}: grade: `lumas` place the map's colours on the clip's own luma, so no map is spread "
                          f"over a measured `stretch` (or one at `at`): leave them out")
+    if out["grade"]["true"] is not None and c is not None and c["map"] is not None:
+        raise FX.FxError(f"{what}: cup map: under a true-colour grade the coffee shows the clip's own colours too: leave "
+                         f"out the cup's `map` and `lumas`")
     out["inside"] = _inside(FX, spec.get("inside"), palette, what)
     if out["inside"] is not None and out["cup"] is None:
         raise FX.FxError(f"{what}: inside: the cut's own frame lies in the cup: give the `cup`")
@@ -221,14 +227,25 @@ def _grade(FX, v, palette, what):
     """A table's `grade`: one gradient `map` over the luma (its `lumas`, or spread over a measured `stretch`), or, given
     any of BY_WARMTH, a grade by warmth: the stretched luma through a `cool` and a `warm` ramp (RAMPS' by default), the
     two mixed by each pixel's warmth (its red less its blue) times `warmth`, plus `lean` (-1 .. 1: the whole clip toward
-    the warm ramp, or below 0 the cool one)."""
+    the warm ramp, or below 0 the cool one); or, given any of TRUE's keys, a true-colour grade (`true`: true_grade's,
+    the clip's own colours; none of RAMPED with it). `true` is None for the others."""
     given = {} if v is None else v
     g = _table(FX, given, GRADE, what, "grade")
+    if any(given.get(k) is not None for k in TRUE):
+        ramped = sorted(k for k in RAMPED if given.get(k) is not None)
+        if ramped:
+            raise FX.FxError(f"{what}: grade: {', '.join(ramped)} grade the clip through ramps, `floor`, `saturation`, "
+                             f"`gamma` and `gain` keep its own colours (a true-colour grade): give one or the other")
+        return {"true": true_grade(FX, {k: given.get(k) for k in TRUE}, palette, f"{what} grade"), "map": None,
+                "lumas": None, "stretch": None, "at": None,
+                "soften": FX._num(g["soften"], f"{what} grade soften", 0.0, SOFTEN_MAX), "cool": None, "warm": None,
+                "lean": None, "warmth": None}
     lo, hi = FX._pair(g["stretch"], f"{what} grade stretch")
     if not 0.0 <= lo < hi <= 100.0:
         raise FX.FxError(f"{what}: grade stretch = {g['stretch']!r}: [low, high] percentiles of the luma, 0 <= low < high "
                          f"<= 100")
-    out = {"stretch": [lo, hi], "at": None if g["at"] is None else FX._num(g["at"], f"{what} grade at", lo=0.0),
+    out = {"true": None, "stretch": [lo, hi],
+           "at": None if g["at"] is None else FX._num(g["at"], f"{what} grade at", lo=0.0),
            "soften": FX._num(g["soften"], f"{what} grade soften", 0.0, SOFTEN_MAX)}
     if not any(given.get(k) is not None for k in BY_WARMTH):
         cols, lumas = _ramp(FX, g["map"], g["lumas"], palette, what, "grade")
@@ -242,6 +259,27 @@ def _grade(FX, v, palette, what):
             "warm": _ramp_by(FX, RAMPS["warm"] if g["warm"] is None else g["warm"], palette, what, "warm"),
             "lean": FX._num(0.0 if g["lean"] is None else g["lean"], f"{what} grade lean", -1.0, 1.0),
             "warmth": FX._num(WARMTH if g["warmth"] is None else g["warmth"], f"{what} grade warmth", 0.0, 20.0)}
+
+
+def true_grade(FX, v, palette, what):
+    """A true-colour grade's keys checked and its defaults (TRUE) filled in (`v` None or {}: all of them): {floor:
+    [r, g, b] (what black is lifted to, white staying white), saturation (about the BT.709 luma; 0 grey), gamma (above 1
+    lifts the mids: x ** (1 / gamma)), gain: [r, g, b] (a number is all three)}; mkmmd.table.trued lays it on."""
+    g = {} if v is None else v
+    if not isinstance(g, dict):
+        raise FX.FxError(f"{what} = {v!r}: a table of a true-colour grade's keys ({', '.join(TRUE)})")
+    extra = sorted(set(g) - set(TRUE))
+    if extra:
+        raise FX.FxError(f"{what}: unknown keys {extra} (a true-colour grade's: {', '.join(TRUE)})")
+    g = {**TRUE, **{k: x for k, x in g.items() if x is not None}}
+    gain = g["gain"]
+    gains = [gain] * 3 if isinstance(gain, (int, float)) and not isinstance(gain, bool) else gain
+    if isinstance(gains, str) or not isinstance(gains, (list, tuple)) or len(gains) != 3:
+        raise FX.FxError(f"{what} gain = {gain!r}: a number or [r, g, b]")
+    return {"floor": FX._colour(g["floor"], palette, f"{what} floor"),
+            "saturation": FX._num(g["saturation"], f"{what} saturation", 0.0, 4.0),
+            "gamma": FX._num(g["gamma"], f"{what} gamma", 0.1, 10.0),
+            "gain": [FX._num(x, f"{what} gain", 0.0, 16.0) for x in gains]}
 
 
 def _view(FX, v, what):

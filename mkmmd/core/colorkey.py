@@ -2,16 +2,22 @@
 checked and timed. The picture work is mkmmd/colorkey.py.
 
 A colour of the picture (`color`, by default the palette's `base`) is keyed out and what lies behind shows through: a
-video (`clip`, fitted to cover the frame, mkmmd.footage), a flat colour (`back`) or the cut's own frame `delay` frames
-before. The key is meant to be pushed past clean: a pixel is keyed fully within `tolerance` of the colour, not at all
-past `tolerance` + `soft` (the distance measured in RGB, in the chroma plane alone or in brightness alone: `space`),
-and each of the red, green and blue planes keys at its own tolerance (`split`), so the edge of the key comes apart into
-colour fringes; `bands` crushes the matte into that many hard steps, `gain` pushes the planes of what shows through,
-`spill` stains what is left near the key in a colour, and `burn` keeps the key of the frames before, fading, so moving
-edges smear into one another. The tolerance moves with its keys (`[[t, v], ...]`, as a `strength`), with a stem's
-loudness (`follow`, the song's voice pouring the world in while it sings) and on the hits (`pump` on a `lane`, dying
-away over `decay`), and with a `spread` it is lower the further a pixel lies from a `center` (a scene point too), so
-the key opens out from there. A `mask` keeps it off the figure (`ground`) or on it alone (`figure`)."""
+video (`clip`, fitted to cover the frame, mkmmd.footage, or seen through a `view` and given a true-colour `grade`), a
+flat colour (`back`), the cut's own frame `delay` frames before, or a named sky's picture (`sky`: that sky is then
+drawn through its keys alone). The key is meant to be pushed past clean: a pixel is keyed fully within `tolerance` of
+the colour, not at all past `tolerance` + `soft` (the distance measured in RGB, in the chroma plane alone or in
+brightness alone: `space`), and each of the red, green and blue planes keys at its own tolerance (`split`), so the
+edge of the key comes apart into colour fringes; `bands` crushes the matte into that many hard steps, `gain` pushes the
+planes of what shows through, `spill` stains what is left near the key in a colour, and `burn` keeps the key of the
+frames before, fading, so moving edges smear into one another. The tolerance moves with its keys (`[[t, v], ...]`, as
+a `strength`), with a stem's loudness (`follow`, the song's voice pouring the world in while it sings) and on the hits
+(`pump` on a `lane`, dying away over `decay`), and with a `spread` it is lower the further a pixel lies past the key's
+front, so the key opens out from there: from a `center` (a scene point too) or an `edge` of the frame, the front
+`reach` (keys over clip seconds) away from it, or along a wedge `angle` degrees wide aimed at a `target`, its tip
+`reach` of the way there. `color` itself may move: keys over clip seconds that step on their second or `travel` to it,
+and a colour `pick`ed from the picture under a point at a second. `block` reads the key in blocks as a keyer reads
+4:2:0 video, `noise` shakes its tolerance a few times a second and `ember` burns the pixels just short of keying in
+the palette's warm colours. A `mask` keeps it off the figure (`ground`) or on it alone (`figure`)."""
 import math
 
 import numpy as np
@@ -19,18 +25,27 @@ import numpy as np
 KINDS = ("key",)
 SPACES = ("rgb", "chroma", "luma")               # how far a pixel is from the key colour: all of it, its hue and
 #                                                  saturation alone (BT.709 Cb Cr), its brightness alone
-SOURCES = ("clip", "back", "delay")              # what shows through: a video, a flat colour, the cut's frame before
+SOURCES = ("clip", "back", "delay", "sky", "mend")   # what shows through: a video, a flat colour, the cut's frame
+#                                                  before, a named sky's picture, the picture mended across the figure
+EDGES = ("top", "bottom", "left", "right")       # the frame's edges a front may run in from
 FOLLOW = {"stem": "vocals", "amount": 0.2, "smooth": 0.12, "range": 24.0, "timeline": "audio/timeline.json"}
 SPILL = {"amount": 0.5, "reach": 0.15}
+NOISE = {"amount": 0.05, "size": 24.0, "rate": 6.0, "seed": 1}
+EMBER = {"colors": ["gold", "rose", "love"], "width": 0.03, "reach": 0.12, "glow": 0.6}
+PICK = {"size": 9.0}                             # px at 1080: the patch a colour is picked as the median of
 ATTACK = 0.02                                    # seconds a pump rises over on its hit (then exp(-age / decay))
 KEYS = {"key": {"color", "space", "tolerance", "soft", "split", "bands", "burn", "fade", "clip", "in", "rate", "loop",
                 "focus", "mirror", "back", "delay", "gain", "spill", "follow", "pump", "decay", "times", "lane",
-                "min_db", "every", "mask", "objects", "center", "spread"}}
+                "min_db", "every", "mask", "objects", "center", "spread", "edge", "target", "angle", "reach", "block",
+                "noise", "ember", "sky", "view", "grade", "mend"}}
 DEFAULTS = {"key": {"color": "base", "space": "rgb", "tolerance": 0.15, "soft": 0.1, "split": 0.0, "bands": 0,
                     "burn": 0, "fade": 0.7, "in": 0.0, "rate": 1.0, "loop": False, "focus": [0.5, 0.5],
                     "mirror": False, "back": None, "delay": 0, "gain": [1.0, 1.0, 1.0], "spill": None,
                     "follow": None, "pump": 0.0, "decay": 0.25, "min_db": None, "every": 1, "mask": None,
-                    "center": None, "spread": 0.0}}
+                    "center": None, "spread": 0.0, "edge": None, "target": None, "angle": 30.0, "reach": None,
+                    "block": 0.0, "noise": None, "ember": None, "sky": None, "view": None, "grade": None,
+                    "mend": None}}
+GROWN = ("edge", "target", "reach", "noise", "ember", "sky", "view", "grade", "mend")   # what mkr-post does not draw
 
 
 def _fx():
@@ -41,16 +56,13 @@ def _fx():
 def normalize(spec, out, palette, what):
     """A key's own keys checked and filled in, in place (`out` has the kind's defaults under `spec`)."""
     FX = _fx()
-    out["color"] = FX._colour(out["color"], palette, f"{what} color")
+    out["color"], out["colors"] = _color(FX, out["color"], palette, what, out)
     if out["space"] not in SPACES:
         raise FX.FxError(f"{what}: space {out['space']!r} is none of {', '.join(SPACES)}")
     out["tolerance"] = FX._keys(out["tolerance"], f"{what} tolerance")
     out["soft"] = FX._num(out["soft"], f"{what} soft", 0.0, 2.0)
-    out["spread"] = FX._num(out["spread"], f"{what} spread", 0.0, 20.0)
-    if out["spread"] > 0.0:                          # the key opens from a point: tolerance lost with the distance
-        out["center"] = FX._center([0.5, 0.5] if out["center"] is None else out["center"], f"{what} center")
-    elif "center" in spec:
-        raise FX.FxError(f"{what}: center is where a key with a `spread` opens from: give the spread")
+    out["spread"] = FX._num(out["spread"], f"{what} spread", 0.0, 200.0)
+    _front(FX, spec, out, what)
     s = out["split"]
     if isinstance(s, (int, float)) and not isinstance(s, bool):
         s = FX._num(s, f"{what} split", -1.0, 1.0)
@@ -64,19 +76,23 @@ def normalize(spec, out, palette, what):
     out["fade"] = FX._num(out["fade"], f"{what} fade", 0.0, 1.0)
     given = [k for k in SOURCES if spec.get(k) not in (None, 0)]
     if len(given) != 1:
-        raise FX.FxError(f"{what}: give one of `clip` (a video), `back` (a colour) or `delay` (frames before) for what "
-                         f"shows through the key{'' if not given else ', not ' + ' and '.join(given)}")
+        raise FX.FxError(f"{what}: give one of `clip` (a video), `back` (a colour), `delay` (frames before), `sky` (a "
+                         f"sky's name) or `mend` (true: the picture mended across the figure) for what shows through "
+                         f"the key{'' if not given else ', not ' + ' and '.join(given)}")
     out["source"] = given[0]
     if out["source"] == "clip":
         FX._clip_keys(out, what)
+        _seen(FX, spec, out, palette, what)
     else:
-        loose = sorted(k for k in ("in", "rate", "loop", "focus", "mirror") if k in spec)
+        loose = sorted(k for k in ("in", "rate", "loop", "focus", "mirror", "view", "grade") if k in spec)
         if loose:
             raise FX.FxError(f"{what}: {', '.join(loose)} are a clip's: give the `clip` or none of them")
     if out["source"] == "back":
         out["back"] = FX._colour(out["back"], palette, f"{what} back")
     if out["source"] == "delay":
         out["delay"] = FX._num(out["delay"], f"{what} delay", 1, 600, integer=True)
+    if out["source"] == "sky" and (not isinstance(out["sky"], str) or not out["sky"].strip()):
+        raise FX.FxError(f"{what}: sky = {out['sky']!r}: the `name` of a `kind = \"sky\"` entry")
     g = out["gain"]
     if not (isinstance(g, (list, tuple)) and len(g) == 3):
         raise FX.FxError(f"{what}: gain = {g!r}: expected [red, green, blue] multipliers")
@@ -92,6 +108,130 @@ def normalize(spec, out, palette, what):
     if out["pump"] == 0.0 and hits:
         raise FX.FxError(f"{what}: hits (`times`, `lane`) pump the key: give the `pump` (tolerance added on a hit)")
     FX._mask(spec, out, what)
+    if out["source"] == "mend" and (out["mend"] is not True or out["mask"] != "figure"):
+        raise FX.FxError(f"{what}: mend = true fills the figure in from round it (a wire taken out): give mask = "
+                         f"\"figure\" and its `objects`")
+    out["block"] = FX._num(out["block"], f"{what} block", 0.0, 256.0)
+    out["noise"] = _noise(FX, out["noise"], what)
+    out["ember"] = _ember(FX, out["ember"], palette, what)
+
+
+def _front(FX, spec, out, what):
+    """The key's front: with a `spread` the tolerance falls by it for every frame height a pixel lies past the front, a
+    ring `reach` (keys, frame heights) round the `center`, a line `reach` in from an `edge`, or a wedge `angle` degrees
+    wide from the centre toward a `target`, its tip `reach` (keys, a share of the way) along it."""
+    lone = [k for k in ("center", "edge", "target", "reach", "angle") if k in spec]
+    if out["spread"] <= 0.0:
+        if lone:
+            raise FX.FxError(f"{what}: {lone[0]} is where a key with a `spread` opens from: give the spread (tolerance "
+                             f"lost for every frame height past its front)")
+        return
+    if out["edge"] is not None:
+        if out["edge"] not in EDGES:
+            raise FX.FxError(f"{what}: edge {out['edge']!r} is none of {', '.join(EDGES)}")
+        both = [k for k in ("center", "target") if k in spec]
+        if both:
+            raise FX.FxError(f"{what}: a front runs in from an `edge` or opens from a `center`: leave out {both[0]}")
+    else:                                            # the key opens from a point: tolerance lost with the distance
+        out["center"] = FX._center([0.5, 0.5] if out["center"] is None else out["center"], f"{what} center")
+    if out["target"] is not None:
+        out["target"] = FX._center(out["target"], f"{what} target")
+        out["angle"] = FX._num(out["angle"], f"{what} angle", 0.5, 179.0)
+    elif "angle" in spec:
+        raise FX.FxError(f"{what}: angle is a wedge's, aimed at a `target`: give the target")
+    out["reach"] = None if out["reach"] is None else FX._keys(out["reach"], f"{what} reach")
+
+
+def _seen(FX, spec, out, palette, what):
+    """A key's clip seen through a `view` (a table's camera, keys over clip seconds) and given a true-colour `grade`
+    (mkmmd.core.table.true_grade: the clip's own colours, its darkest lifted to a floor)."""
+    from . import table as TB
+    if out["view"] is not None:
+        both = [k for k in ("focus", "mirror") if k in spec]
+        if both:
+            raise FX.FxError(f"{what}: {', '.join(both)}: a `view` places the clip in the frame: leave them out")
+        out["view"] = TB._view(FX, out["view"], what)
+    if out["grade"] is not None:
+        if not isinstance(out["grade"], dict):
+            raise FX.FxError(f"{what}: grade = {out['grade']!r}: a table of a true-colour grade's keys (floor, "
+                             f"saturation, gamma, gain)")
+        out["grade"] = TB.true_grade(FX, out["grade"], palette, f"{what} grade")
+
+
+def _color(FX, v, palette, what, out):
+    """`color`: (a colour, None), or (None, keys): a pick `{pick, at, size}` alone, or `[{t, color | pick, at, size,
+    travel}, ...]` over clip seconds, each held from its `t` until the next, which steps in on its own `t` or, with a
+    `travel` (s), sets off that long before it and arrives on it. A pick is the median of a `size` px (at 1080) patch
+    of the picture at clip second `at` as it reached the key (the key's `t`, or the span's first second; inside the
+    span) under a point, `[x, y]` of the frame or `{point = "<expression>"}`."""
+    if isinstance(v, dict):
+        v = [{"t": out["from"], **v}]
+    elif not (isinstance(v, (list, tuple)) and v and all(isinstance(k, dict) for k in v)):
+        return FX._colour(v, palette, f"{what} color"), None
+    keys = []
+    for k in v:
+        extra = sorted(set(k) - {"t", "color", "pick", "at", "size", "travel"})
+        if extra:
+            raise FX.FxError(f"{what}: color: unknown keys {extra} (known: t, color, pick, at, size, travel)")
+        if "t" not in k:
+            raise FX.FxError(f"{what}: color: {k!r} has no `t` (clip seconds)")
+        if ("color" in k) == ("pick" in k):
+            raise FX.FxError(f"{what}: color: a key is a `color` or a `pick` from the picture, one of them")
+        t = FX._num(k["t"], f"{what} color t")
+        key = {"t": t, "color": None, "pick": None, "at": None, "size": None,
+               "travel": FX._num(k.get("travel", 0.0), f"{what} color travel", 0.0, 60.0)}
+        if "color" in k:
+            lone = sorted(x for x in ("at", "size") if x in k)
+            if lone:
+                raise FX.FxError(f"{what}: color: {', '.join(lone)} are a pick's")
+            key["color"] = FX._colour(k["color"], palette, f"{what} color")
+        else:
+            key["pick"] = FX._center(k["pick"], f"{what} color pick")
+            at = FX._num(k.get("at", max(t, out["from"])), f"{what} color at")
+            if not out["from"] - 1e-9 <= at < out["to"]:
+                raise FX.FxError(f"{what}: color: a pick reads the cut's frame at {at:g}, outside the key's span "
+                                 f"({out['from']:g}..{out['to']:g}): give an `at` inside it")
+            key["at"] = at
+            key["size"] = FX._num(k.get("size", PICK["size"]), f"{what} color size", 1.0, 200.0)
+        keys.append(key)
+    keys.sort(key=lambda k: k["t"])
+    if any(a["t"] == b["t"] for a, b in zip(keys, keys[1:])):
+        raise FX.FxError(f"{what}: color: two keys at the same second")
+    return None, keys
+
+
+def _noise(FX, v, what):
+    """`noise`: true or {amount, size, rate, seed}: smooth noise of `size` px cells (at 1080) adds up to `amount` to the
+    tolerance, redrawn `rate` times a second."""
+    if v is None or v is False:
+        return None
+    v = {} if v is True else v
+    if not isinstance(v, dict) or set(v) - set(NOISE):
+        raise FX.FxError(f"{what}: noise = {v!r}: expected true or {{{', '.join(NOISE)}}}")
+    f = {**NOISE, **v}
+    return {"amount": FX._num(f["amount"], f"{what} noise amount", 0.0, 2.0),
+            "size": FX._num(f["size"], f"{what} noise size", 1.0, 2000.0),
+            "rate": FX._num(f["rate"], f"{what} noise rate", 0.0, 60.0),
+            "seed": FX._num(f["seed"], f"{what} noise seed", lo=0, integer=True)}
+
+
+def _ember(FX, v, palette, what):
+    """`ember`: true or {colors, width, reach, glow}: the pixels within `reach` (a colour distance) of keying and within
+    `width` frame heights of the hole burn, `colors` running out from the hole (`gold`, `rose`, `love`), their light
+    spilling round them by `glow`."""
+    if v is None or v is False:
+        return None
+    v = {} if v is True else v
+    if not isinstance(v, dict) or set(v) - set(EMBER):
+        raise FX.FxError(f"{what}: ember = {v!r}: expected true or {{{', '.join(EMBER)}}}")
+    f = {**EMBER, **v}
+    cols = f["colors"]
+    if isinstance(cols, str) or not isinstance(cols, (list, tuple)) or not 1 <= len(cols) <= 4:
+        raise FX.FxError(f"{what}: ember colors = {cols!r}: 1 to 4 colours, the one nearest the hole first")
+    return {"colors": [FX._colour(c, palette, f"{what} ember colors") for c in cols],
+            "width": FX._num(f["width"], f"{what} ember width", 1e-4, 1.0),
+            "reach": FX._num(f["reach"], f"{what} ember reach", 1e-3, 2.0),
+            "glow": FX._num(f["glow"], f"{what} ember glow", 0.0, 4.0)}
 
 
 def _spill(FX, v, palette, what):
@@ -177,3 +317,57 @@ def tolerance(fx, t, level=0.0, times=()):
     if fx["pump"] and times:
         v += fx["pump"] * float(FX.punch(t, times, ATTACK, fx["decay"]))
     return float(v)
+
+
+def grown(fx):
+    """Whether a key uses what mkr-post does not draw (GROWN, a `block`, a colour that moves or is picked): such an
+    entry is drawn on the CPU (mkmmd.gpufx.key leaves it there), never differently on the GPU."""
+    return any(fx.get(k) is not None for k in GROWN) or fx["block"] > 0.0 or fx["colors"] is not None
+
+
+def points(fx):
+    """[(key, expression)]: a key's scene points besides its `center` (mkmmd.core.framefx.points' x<i>): its wedge's
+    `target` (x<i>a) and the points its colours are picked under (x<i>p<j>)."""
+    out = []
+    t = fx.get("target")
+    if isinstance(t, dict) and t["mode"] == "point":
+        out.append((f"x{fx['index']}a", t["expr"]))
+    for j, k in enumerate(fx.get("colors") or ()):
+        if k["pick"] is not None and k["pick"]["mode"] == "point":
+            out.append((f"x{fx['index']}p{j}", k["pick"]["expr"]))
+    return out
+
+
+def color_at(fx, t, rgb_of):
+    """A key's colour at clip second `t` ([r, g, b]): its `color`, or its keys' (`rgb_of(j)`, key j's colour: a pick
+    is read from the picture by the caller): each held from its `t`, the next arriving on its own `t`, from where it
+    sets off `travel` s before (not before the key it leaves), straight across."""
+    keys = fx["colors"]
+    if keys is None:
+        return list(fx["color"])
+    j = 0
+    for i, k in enumerate(keys):
+        if k["t"] <= t + 1e-9:
+            j = i
+    c = np.asarray(rgb_of(j), np.float64)
+    if j + 1 < len(keys) and keys[j + 1]["travel"] > 0.0 and t >= keys[0]["t"] - 1e-9:
+        n = keys[j + 1]
+        start = max(n["t"] - n["travel"], keys[j]["t"])
+        if t > start and n["t"] > start:
+            u = min((t - start) / (n["t"] - start), 1.0)
+            c = c + (np.asarray(rgb_of(j + 1), np.float64) - c) * u
+    return [float(x) for x in c]
+
+
+def reach_at(fx, t):
+    """How far a key's front has come at clip second `t`: its `reach` keys there (frame heights from its centre or
+    edge, or the share of the way to its target), 0 without."""
+    if fx.get("reach") is None:
+        return 0.0
+    return float(_fx().strength({"strength": fx["reach"]}, t))
+
+
+def noise_step(fx, t):
+    """Which drawing of its `noise` a key shows at clip second `t` (redrawn `rate` times a second; 0 for a still one)."""
+    n = fx["noise"]
+    return 0 if n is None or n["rate"] <= 0.0 else int(math.floor(t * n["rate"] + 1e-9))

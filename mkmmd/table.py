@@ -3,13 +3,14 @@ sheet with a `clip`, which mkmmd.core.table checks and times. TableFx is the par
 
 A table is drawn through its view on every frame, back to front and every part at the output's own size: the clip (its
 luma softened by the grade's `soften`, carried into the frame first, then through the grade's map, or inside the cup's
-rim through the coffee's own, so the coffee seen thirty times closer is smooth and never bands; a grain finer than a
-pixel over it), the drift rings and the pads on the coffee (cut by the cup's rim, an
-ellipse worked out on the frame's own pixels, with a thin line of light along it), the drops, her sticker on her pad (her
-plate's figure carried onto the table by its placement or its `track`, dipping with the pad, its die-cut rim and shadow
-in the frame's px) and the doodles. A pad and a doodle are cut at the size they show at, in steps SIZE_STEP apart, and
-kept a while. Through a punch the picture under the table (the cut's own frame, as it reached the table) shows in the
-cup, scaled with it. Images are float RGB in display space (0..1), (h, w, 3); a coverage is (h, w) in 0..1."""
+rim through the coffee's own, so the coffee seen thirty times closer is smooth and never bands; under a true-colour
+grade its true read carried as RGB and through `trued`; a grain finer than a pixel over it), the drift rings and the
+pads on the coffee (cut by the cup's rim, an ellipse worked out on the frame's own pixels, with a thin line of light
+along it), the drops, her sticker on her pad (her plate's figure carried onto the table by its placement or its
+`track`, dipping with the pad, its die-cut rim and shadow in the frame's px) and the doodles. A pad and a doodle are cut
+at the size they show at, in steps SIZE_STEP apart, and kept a while. Through a punch the picture under the table (the
+cut's own frame, as it reached the table) shows in the cup, scaled with it. Images are float RGB in display space
+(0..1), (h, w, 3); a coverage is (h, w) in 0..1."""
 import math
 from collections import OrderedDict
 
@@ -32,6 +33,7 @@ PAD_TILES = 48           # pad tiles kept
 PAD_SHADOW = 0.35        # a pad's shadow on the coffee: alpha; its offset and blur are the sheet's shadow's halves
 WORK = 1080              # px: the table's height in the picture its layout is worked out on
 WARM709 = np.float32([[0.2126, 0.7152, 0.0722], [1.0, 0.0, -1.0]])   # RGB -> a grade by warmth's luma and warmth
+LUMA709 = np.float32([0.2126, 0.7152, 0.0722])                       # a true-colour grade's saturation turns about it
 _STRETCH = {}            # (clip path, frame, low, high, by warmth) -> the luma at those percentiles of that frame
 
 
@@ -163,11 +165,25 @@ def carried(rgb, D, size, table, soften, warmth=False):
     through the 2 x 3 map `D` (table px -> frame px): its luma (float32 0..255, OpenCV's; with `warmth` (h, w, 2), the
     luma and warmth of luma_warmth) carried into the frame, the part the frame shows only, shrunk by area first where
     the view is far, softened by `soften` (clip px) and where the view is close, past the clip's edges reflected."""
+    return _carried(rgb, D, size, table, soften, luma_warmth if warmth else lambda c: luma8(c).astype(np.float32))
+
+
+def carried_rgb(rgb, D, size, table, soften):
+    """A clip frame `rgb` (uint8 RGB, a table of `table` (w, h) px) carried into a frame of `size` through the 2 x 3 map
+    `D` (table px -> frame px) as `carried` carries its luma, its colours whole (a true-colour grade's): float32 RGB
+    (h, w, 3) 0..1."""
+    out = _carried(rgb, D, size, table, soften, lambda c: c.astype(np.float32) * np.float32(1.0 / 255.0))
+    return np.clip(out, 0.0, 1.0, out=out)
+
+
+def _carried(rgb, D, size, table, soften, read):
+    """`read` (the part of the clip frame `rgb` the frame shows, as a float32 picture) carried into a frame of `size`
+    through `D`: shrunk by area first where the view is far, softened by `soften` (clip px) and where the view is close
+    (SHRINK, SOFTEN), past the clip's edges reflected."""
     z = TB.zoom_of(D)
     pad = 4.0 / min(z, 1.0) + 3.0 + 3.0 * soften
     x0, y0, x1, y1 = footprint(D, size, table, pad)
-    crop = rgb[y0:y1, x0:x1]
-    L = luma_warmth(crop) if warmth else luma8(crop).astype(np.float32)
+    L = read(rgb[y0:y1, x0:x1])
     M = np.asarray(D, np.float64).copy()
     M[:, 2] += M[:, :2] @ np.array([x0, y0], float)             # the crop's px -> frame px
     blur = 0.0
@@ -186,6 +202,23 @@ def carried(rgb, D, size, table, soften, warmth=False):
     W, H = size
     return cv2.warpAffine(L, M, (int(W), int(H)), flags=cv2.INTER_CUBIC if z > 1.0 else cv2.INTER_LINEAR,
                           borderMode=cv2.BORDER_REFLECT_101)
+
+
+def trued(rgb, tg):
+    """A picture `rgb` (float 0..1, or uint8) through a true-colour grade `tg` (mkmmd.core.table.true_grade's): its gain,
+    then x ** (1 / gamma) (above 1 the mids lifted), its saturation about the BT.709 luma, clipped to 0..1, and lifted
+    onto the floor: floor + x (1 - floor), black the floor and white white. float32 (h, w, 3) 0..1, a new array."""
+    x = rgb.astype(np.float32) * np.float32(1.0 / 255.0) if rgb.dtype == np.uint8 else np.asarray(rgb, np.float32)
+    gain = np.asarray(tg["gain"], np.float32)
+    if (gain != 1.0).any():
+        x = x * gain
+    if tg["gamma"] != 1.0:
+        x = np.power(np.maximum(x, 0.0), np.float32(1.0 / tg["gamma"]))
+    if tg["saturation"] != 1.0:
+        y = (x @ LUMA709)[..., None]
+        x = y + (x - y) * np.float32(tg["saturation"])
+    floor = np.asarray(tg["floor"], np.float32)
+    return (floor + np.clip(x, 0.0, 1.0) * (1.0 - floor)).astype(np.float32, copy=False)
 
 
 def pad_outline(notch, seed, n=180):
@@ -311,9 +344,9 @@ class TableFx:
         g, cup = fx["grade"], fx["cup"]
         own = None if cup is None or cup["map"] is None else (cup["map"], cup["lumas"])
         stretch = None
-        if g["lumas"] is None or (own is not None and own[1] is None):         # a map spread over the measured stretch
+        if g["true"] is None and (g["lumas"] is None or (own is not None and own[1] is None)):   # spread over a stretch
             stretch = clip_stretch(clip, g, fx["in"] if g["at"] is None else g["at"], fx["loop"])
-        st["lut"] = luts(g, stretch)
+        st["lut"] = None if g["true"] is not None else luts(g, stretch)
         st["cup_lut"] = None if own is None else ramp(own[0], own[1] or spread(stretch, len(own[0])))
         st["places"] = [TB.touch_place(k, fx["pads"]) for k in fx["touch"]]
         Wt, Ht = st["table"]
@@ -557,14 +590,18 @@ class TableFx:
             coffee += (np.asarray(sh["color"], np.float32) - coffee) * a[..., None]
 
     def _ground(self, fx, st, t, D):
-        """(the clip under the table at clip second `t` as the frame shows it through `D`, its luma there): what the grade
-        reads of it carried into the frame (`carried`), then through the grade (`painted`), with a grain finer than a
-        pixel."""
+        """(the clip under the table at clip second `t` as the frame shows it through `D`, its luma there or None): what
+        the grade reads of it carried into the frame (`carried`), then through the grade (`painted`); under a true-colour
+        grade its true read carried as RGB (`carried_rgb`) through `trued`; with a grain finer than a pixel."""
         clip = st["clip"]
-        rgb = clip.frame(clip.index(t - fx["from"], fx["in"], fx["rate"], fx["loop"]))
+        i = clip.index(t - fx["from"], fx["in"], fx["rate"], fx["loop"])
         g = fx["grade"]
-        out, L = painted(carried(rgb, D, self.size, st["table"], g["soften"] * st["table"][1], g["cool"] is not None),
-                         g, st["lut"])
+        if g["true"] is not None:
+            out, L = trued(carried_rgb(clip.frame(i, true=True), D, self.size, st["table"],
+                                       g["soften"] * st["table"][1]), g["true"]), None
+        else:
+            out, L = painted(carried(clip.frame(i), D, self.size, st["table"], g["soften"] * st["table"][1],
+                                     g["cool"] is not None), g, st["lut"])
         if "grain" not in st:
             W, H = self.size
             rng = np.random.default_rng([fx["index"], 59])

@@ -7,22 +7,41 @@ over them (mkmmd.framefx); anything else that shows a clip (a split screen's vid
     resolve(clip, root)          the clip's path: a file (project-relative, absolute or ~/...) or a registry slug
     Clip(path)                   .path .fps .count .size (w, h) .duration
       .index(t, start, rate, loop)    the clip frame shown t s into a span that starts `start` s into the clip
-      .frame(i)                       frame i decoded, RGB uint8 (h, w, 3)
-      .picture(t, size, start, rate, loop, fit, focus, mirror, back, crop)   float32 RGB 0..1 (h, w, 3) at size (w, h),
-                                      the whole frame or a `crop` of it
+      .frame(i, true)                 frame i decoded, RGB uint8 (h, w, 3): OpenCV's, or with `true` the true read
+      .picture(t, size, start, rate, loop, fit, focus, mirror, back, crop, true)   float32 RGB 0..1 (h, w, 3) at size
+                                      (w, h), the whole frame or a `crop` of it
+      .true_format()                  how the true read decodes it (true_format)
       .matte()                        the clip's matte (matte_path: a Clip of its own, read as it is, frame for frame)
     matte_path(path)             where a clip's matte lies: <stem>.matte<suffix> beside it
     fit(rgb, size, fit, focus, mirror, back)   one decoded frame fitted to a size
     fitted(rgb, size, fit, focus, mirror)      the part of it that shows, resized (uint8), and where it lands
     fit_box(src, size, fit, focus, mirror)     where: the part that shows, the size it takes, where it lands, how
+    true_format(stream, size)    how the true read decodes a clip ffprobe describes: its planes, matrix and range
+    yuv_rgb(y, u, v, fmt)        a frame's own planes through its matrix and range: uint8 RGB
+
+OpenCV's reader turns a frame's YUV into RGB with FFmpeg's swscale by the clip's colour tags, and a clip that has none
+through BT.601, swscale's default; a player reads untagged HD as BT.709. So an untagged HD clip comes out of OpenCV off
+in its colours, its greens darker and its blues and reds shifted (some 30 code values on saturated ones, a dozen on
+an ordinary day's footage), and a tagged one within two code values of its own decode (swscale's fixed point, about
+one too dark). The true read (`true = True`) decodes as a player does, exactly: ffmpeg hands over the frame's own planes
+(`-f rawvideo` in its own pixel format, nothing converted; seeking half a frame before the frame's time, so it is the
+frame OpenCV calls by that index) and numpy turns them into RGB through the clip's matrix (its tag; untagged, BT.709 at
+1280 wide or over 576 lines, BT.601 below) and range (limited unless tagged full), each chroma sample over the pixels
+it covers, as OpenCV's own decode lays it, rounded to the nearest code value. Reads that do not ask for it are
+OpenCV's, as they were: what a finished video drew from them stays as it is.
 
 A clip may carry a matte, its alpha, as a second video beside it: `<stem>.matte<suffix>` (`hand.mp4` and
 `hand.matte.mp4`), grey (white the clip, black nothing), the same size and frame count. OpenCV drops a video's own alpha
 channel (VP9, ProRes 4444), so a cut-out clip comes as the two files; the cutout frame effect shows the clip through it.
 
 A FootageError (a FileNotFoundError) says what is wrong: a missing or unreadable clip, one in a codec the OpenCV here
-does not decode (it names the codec and an ffmpeg line), a span that starts past its end, a missing or mismatched matte."""
+does not decode (it names the codec and an ffmpeg line), a span that starts past its end, a missing or mismatched matte,
+a true read of a clip that is not planar YUV or is HDR (it names an ffmpeg line)."""
+import json
 import math
+import re
+import subprocess
+import weakref
 from collections import OrderedDict
 from pathlib import Path
 
@@ -40,6 +59,15 @@ OPEN_BYTES = 600 << 20          # and as many more as fit this (a clip counts w 
 DECODE_THREADS = 4              # FFmpeg's threads per clip: its default, one a core, spends twice the CPU on a frame
                                 # (the frames are the same bytes whatever the count)
 MATTE = ".matte"                # a clip's matte: <stem>.matte<suffix> beside it
+MATRICES = {"bt709": (0.2126, 0.0722), "smpte170m": (0.299, 0.114), "bt470bg": (0.299, 0.114),
+            "bt2020nc": (0.2627, 0.0593), "smpte240m": (0.212, 0.087), "fcc": (0.30, 0.11)}   # (Kr, Kb) by ffprobe's name
+UNTAGGED = ("", "unknown", "unspecified", "reserved")
+HDR = ("smpte2084", "arib-std-b67")                  # PQ and HLG: no true read of them (tone-map them first)
+PLANAR = re.compile(r"yuv(j?)(420|422|444)p(?:(9|10|12|14|16)le)?$")   # the pixel formats a true read takes
+SUBSAMPLING = {"420": (2, 2), "422": (2, 1), "444": (1, 1)}
+CONVERT = "`ffmpeg -i IN -c:v libx264 -crf 12 -pix_fmt yuv420p -colorspace bt709 OUT.mp4`"
+TONEMAP = ("`ffmpeg -i IN -vf zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p -c:v libx264 -crf 12 -colorspace bt709 OUT.mp4`")
 
 
 def _capture(path):
@@ -163,10 +191,97 @@ def fit(rgb, size, fit="cover", focus=(0.5, 0.5), mirror=False, back=(0.0, 0.0, 
     return out
 
 
+def true_format(stream, size):
+    """How the true read decodes a clip whose video stream ffprobe describes as `stream` (its pix_fmt, width, height,
+    color_space, color_range, color_transfer, start_time and rotation) and OpenCV shows at `size` (w, h): {pix (the
+    planes' own format), depth (bits), sub (the chroma's subsampling, x and y), full (range), matrix (ffprobe's name),
+    tagged, start (s), bytes (a frame's), luts}: `luts` (y, r_v, g_u, g_v, b_u), each code's share of R, G and B
+    (0..255, float32): R = y[Y] + r_v[Cr], G = y[Y] + g_u[Cb] + g_v[Cr], B = y[Y] + b_u[Cb]. Untagged, HD (1280 wide
+    or over 576 lines) is BT.709 and smaller BT.601; the range is limited unless tagged full (or a yuvj format). A
+    FootageError for what it cannot decode true: not planar YUV, HDR, a matrix it does not know, or ffmpeg's frame not
+    OpenCV's size."""
+    pix = stream.get("pix_fmt") or ""
+    m = PLANAR.match(pix)
+    if m is None:
+        raise FootageError(f"its pixel format {pix or 'unknown'} is not planar YUV (4:2:0, 4:2:2, 4:4:4), which the true "
+                           f"read decodes: convert it, for one {CONVERT}")
+    if stream.get("color_transfer") in HDR:
+        raise FootageError(f"it is HDR ({stream['color_transfer']}), which the true read does not decode: tone-map it "
+                           f"to BT.709 first, for one {TONEMAP}")
+    space = stream.get("color_space") or ""
+    tagged = space not in UNTAGGED
+    if not tagged:
+        space = "bt709" if size[0] >= 1280 or size[1] > 576 else "smpte170m"
+    if space not in MATRICES:
+        raise FootageError(f"its matrix {space} is none the true read knows ({', '.join(MATRICES)}): convert it, for "
+                           f"one {CONVERT}")
+    w, h = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    turn = next((float(s["rotation"]) for s in stream.get("side_data_list") or () if "rotation" in s), 0.0)
+    if round(turn) % 180:
+        w, h = h, w
+    if (w, h) != (int(size[0]), int(size[1])):
+        raise FootageError(f"ffmpeg gives its frames {w}x{h} and OpenCV {size[0]}x{size[1]}: no true read of it")
+    depth = int(m.group(3) or 8)
+    sx, sy = SUBSAMPLING[m.group(2)]
+    full = bool(m.group(1)) or stream.get("color_range") in ("pc", "jpeg")
+    kr, kb = MATRICES[space]
+    kg = 1.0 - kr - kb
+    q, top = float(1 << (depth - 8)), float((1 << depth) - 1)
+    oy, ky, oc, kc = (0.0, top, 128.0 * q, top) if full else (16.0 * q, 219.0 * q, 128.0 * q, 224.0 * q)
+    code = np.arange(1 << depth, dtype=np.float64)
+    yy, cc = 255.0 * (code - oy) / ky, 255.0 * (code - oc) / kc
+    luts = [yy, 2.0 * (1.0 - kr) * cc, -2.0 * (1.0 - kb) * kb / kg * cc, -2.0 * (1.0 - kr) * kr / kg * cc,
+            2.0 * (1.0 - kb) * cc]
+    cw, ch = -(-w // sx), -(-h // sy)
+    return {"pix": pix, "depth": depth, "sub": (sx, sy), "full": full, "matrix": space, "tagged": tagged,
+            "start": float(stream.get("start_time") or 0.0), "bytes": (1 if depth == 8 else 2) * (w * h + 2 * cw * ch),
+            "luts": [t.astype(np.float32) for t in luts]}
+
+
+def yuv_rgb(y, u, v, fmt):
+    """A frame's own planes (`y` (h, w), `u` and `v` subsampled by fmt's `sub`; uint8, or uint16 above 8 bits) through
+    its matrix and range (true_format's `luts`, the chroma's shares worked out at its own size and laid over the pixels
+    each sample covers): uint8 RGB (h, w, 3), rounded to the nearest code value and clipped."""
+    h, w = y.shape
+    sx, sy = fmt["sub"]
+    ly, rv, gu, gv, bu = fmt["luts"]
+    take = cv2.LUT if fmt["depth"] == 8 else (lambda p, t: t[p])
+    Y = take(y, ly)
+    chroma = (take(v, rv), cv2.add(take(u, gu), take(v, gv)), take(u, bu))
+    if sx > 1 or sy > 1:
+        chroma = (cv2.resize(c, (c.shape[1] * sx, c.shape[0] * sy), interpolation=cv2.INTER_NEAREST)[:h, :w]
+                  for c in chroma)
+    return cv2.merge([cv2.add(Y, np.ascontiguousarray(c), dtype=cv2.CV_8U) for c in chroma])
+
+
+def _probe(path):
+    """ffprobe's account of the first video stream of the clip at `path` (what true_format reads)."""
+    cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+           "stream=pix_fmt,width,height,color_space,color_range,color_transfer,start_time:stream_side_data=rotation",
+           "-of", "json", str(path)]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        streams = json.loads(done.stdout or "{}").get("streams") or []
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        raise FootageError(f"{Path(path).name}: ffprobe could not read it for the true read ({e})") from None
+    if done.returncode != 0 or not streams:
+        raise FootageError(f"{Path(path).name}: ffprobe finds no video stream in it ({done.stderr.strip()[:300]})")
+    return streams[0]
+
+
+def _stop(proc):
+    """End a true read's ffmpeg (its clip let go of, or seeking elsewhere)."""
+    if proc.poll() is None:
+        proc.kill()
+    proc.stdout.close()
+    proc.wait()
+
+
 class Clip:
     """One video file read frame by frame: `fps`, `count` (frames), `size` (w, h) and `duration` (s) from its container;
     a frame decoded once is kept until a few others have been. `close` lets go of the decoder and the frames until the
-    next frame is asked."""
+    next frame is asked. The true read (`frame(i, true=True)`) has a decoder and frames of its own: ffmpeg's planes of
+    the frames from the one asked on, through a pipe."""
 
     def __init__(self, path):
         self.path = Path(path)
@@ -192,18 +307,24 @@ class Clip:
         self._cap, self._next = cap, 0                  # the frame the next read() returns
         self._frames, self._pictures = OrderedDict(), OrderedDict()
         self._matte = None
+        self._true = None                               # true_format, once a true frame is asked
+        self._true_frames = OrderedDict()
+        self._ffmpeg, self._true_next, self._true_buf = None, 0, None   # its decoder, the frame it gives next
+        self._ffmpeg_end = None                         # what ends that decoder, at close or when the clip goes
 
     @property
     def duration(self):
         return self.count / self.fps
 
     def close(self):
-        """Let go of the decoder and of the decoded frames and pictures (a clip not shown for a while), its matte's too."""
+        """Let go of the decoders and of the decoded frames and pictures (a clip not shown for a while), its matte's too."""
         if self._cap is not None:
             self._cap.release()
         self._cap, self._next = None, 0
         self._frames.clear()
         self._pictures.clear()
+        self._true_close()
+        self._true_frames.clear()
         if self._matte is not None:
             self._matte.close()
 
@@ -232,11 +353,14 @@ class Clip:
         i = max(int(math.floor((start + rate * t) * self.fps + 1e-6)), 0)
         return i % self.count if loop else min(i, self.count - 1)
 
-    def frame(self, i):
-        """Frame `i` decoded, RGB uint8 (h, w, 3). Reading on from the frame read last is fast; anything else seeks."""
+    def frame(self, i, true=False):
+        """Frame `i` decoded, RGB uint8 (h, w, 3): OpenCV's decode, or with `true` the true read (by the clip's own matrix
+        and range). Reading on from the frame read last is fast; anything else seeks."""
         i = int(i)
         if not 0 <= i < self.count:
             raise IndexError(f"{self.path.name}: frame {i} is outside 0..{self.count - 1}")
+        if true:
+            return self._true_frame(i)
         got = self._frames.get(i)
         if got is not None:
             self._frames.move_to_end(i)
@@ -262,18 +386,96 @@ class Clip:
             self._frames.popitem(last=False)
         return rgb
 
+    def true_format(self):
+        """How the true read decodes this clip (true_format, ffprobe asked once)."""
+        if self._true is None:
+            try:
+                self._true = true_format(_probe(self.path), self.size)
+            except FootageError as e:
+                raise FootageError(f"{self.path.name}: {e}") from None
+        return self._true
+
+    def _true_frame(self, i):
+        """Frame `i` by the true read: ffmpeg's planes of it through the clip's matrix and range (yuv_rgb). ffmpeg reads
+        on from the frame it gave last, or starts again from half a frame before frame i's time."""
+        got = self._true_frames.get(i)
+        if got is not None:
+            self._true_frames.move_to_end(i)
+            return got
+        fmt = self.true_format()
+        if self._ffmpeg is None or not self._true_next <= i <= self._true_next + SKIP:
+            self._true_open(i)
+        while self._true_next <= i:
+            planes = self._true_planes(fmt, self._true_next == i)
+            if planes is None:
+                n = self._true_next
+                self._true_close()
+                raise FootageError(f"{self.path.name}: frame {n} of {self.count} could not be read (ffmpeg's frames "
+                                   f"end before it)")
+            self._true_next += 1
+        rgb = yuv_rgb(*planes, fmt)
+        self._true_frames[i] = rgb
+        while len(self._true_frames) > FRAMES:
+            self._true_frames.popitem(last=False)
+        return rgb
+
+    def _true_open(self, i):
+        """ffmpeg decoding the clip's planes from frame `i` on: a seek to half a frame before its time (from the video's
+        own start), so the frames before it are dropped and it comes first."""
+        self._true_close()
+        fmt = self.true_format()
+        cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", str(DECODE_THREADS)]
+        if i > 0:
+            cmd += ["-seek_timestamp", "1", "-ss", f"{fmt['start'] + (i - 0.5) / self.fps:.6f}"]
+        cmd += ["-i", str(self.path), "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt",
+                fmt["pix"], "pipe:1"]
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError as e:
+            raise FootageError(f"{self.path.name}: ffmpeg did not start for the true read ({e})") from None
+        self._ffmpeg, self._true_next = proc, i
+        self._ffmpeg_end = weakref.finalize(self, _stop, proc)
+
+    def _true_close(self):
+        if self._ffmpeg_end is not None:
+            self._ffmpeg_end()
+        self._ffmpeg, self._ffmpeg_end, self._true_next = None, None, 0
+
+    def _true_planes(self, fmt, keep):
+        """The next frame's planes from ffmpeg ((y, u, v) arrays over a buffer the next read overwrites; () when not
+        `keep`), None when its frames have ended."""
+        n = fmt["bytes"]
+        if self._true_buf is None or len(self._true_buf) != n:
+            self._true_buf = bytearray(n)
+        view, got = memoryview(self._true_buf), 0
+        out = self._ffmpeg.stdout
+        while got < n:
+            k = out.readinto(view[got:])
+            if not k:
+                return None
+            got += k
+        if not keep:
+            return ()
+        w, h = self.size
+        sx, sy = fmt["sub"]
+        cw, ch = -(-w // sx), -(-h // sy)
+        dt = np.uint8 if fmt["depth"] == 8 else np.dtype("<u2")
+        a = np.frombuffer(self._true_buf, dt)
+        return a[:w * h].reshape(h, w), a[w * h:w * h + cw * ch].reshape(ch, cw), a[w * h + cw * ch:].reshape(ch, cw)
+
     def picture(self, t, size, start=0.0, rate=1.0, loop=False, fit="cover", focus=(0.5, 0.5), mirror=False,
-                back=(0.0, 0.0, 0.0), crop=None):
+                back=(0.0, 0.0, 0.0), crop=None, true=False):
         """The clip's picture `t` seconds into a span (`index`) fitted to `size` (`fit()`): float32 RGB 0..1 (h, w, 3), the
         same array again while the same frame is asked at the same size (do not write into it). With `crop` (x0, y0, x1,
-        y1: fractions of the frame as the file has it) that part alone is the picture fitted, and `focus` a point of it."""
+        y1: fractions of the frame as the file has it) that part alone is the picture fitted, and `focus` a point of it.
+        With `true` the frame is the true read's (`frame`)."""
         i = self.index(t, start, rate, loop)
         crop = None if crop is None else tuple(float(v) for v in crop)
         key = (i, int(size[0]), int(size[1]), fit, float(focus[0]), float(focus[1]), bool(mirror),
-               tuple(float(c) for c in back), crop)
+               tuple(float(c) for c in back), crop, bool(true))
         got = self._pictures.get(key)
         if got is None:
-            rgb = self.frame(i)
+            rgb = self.frame(i, true)
             if crop is not None:
                 w, h = self.size
                 x0, y0 = int(round(crop[0] * w)), int(round(crop[1] * h))

@@ -4,11 +4,12 @@ table (mkmmd.core.table) takes from it; mkmmd/sky.py draws them.
 A sky is real footage seen through cameras of its own, clip after clip: `clips`, segments in time order, each from its
 `t` until the next one's (the last to the span's end). A segment is a clip (`clip`, read by mkmmd.footage: its second
 `in` on the segment's `t`, playing at `rate`, `loop`) seen through its `view` (a table's camera: mkmmd.core.table) and
-graded by the sky's `grade` (a table's grade by warmth: the stretched luma through a cool and a warm ramp, mixed by each
-pixel's warmth) with its own `lean` (one city warm, the other cool); or the clear sky, `paper` (Dawn's blue paper, pale
-at the top); or `layers` of those, each over the ones before it in a box of the frame (`area`, `feather`: a city hanging
-upside down over another); or a table's window (`table`, the name of a sheet with a `clip` that draws it: the sky draws
-nothing there and smears out of it).
+graded by the sky's `grade`: a table's grade by warmth (the stretched luma through a cool and a warm ramp, mixed by
+each pixel's warmth) with its own `lean` (one city warm, the other cool), or a true-colour grade (the clip's own
+colours, mkmmd.core.table.true_grade) with its own `saturation`, `gamma`, `gain` and `floor` over the sky's; or the
+clear sky, `paper` (Dawn's blue paper, pale at the top); or `layers` of those, each over the ones before it in a box of
+the frame (`area`, `feather`: a city hanging upside down over another); or a table's window (`table`, the name of a
+sheet with a `clip` that draws it: the sky draws nothing there and smears out of it).
 
 On a segment's `t` the picture before it is held and smeared into it (`smear`): the segment before's last frame, or
 `from`'s (a table's ground: its clip through its view and grade, never what lies on it; or another sky's picture),
@@ -24,8 +25,14 @@ the change lands on its frame. A table takes the same `smear`, from a named sky 
 stretched up and fading) or down; with `run = "all"` every pixel is smeared along its column, a motion streak. Each
 column takes its own share of `length` (frame heights) in seeded bands, so they run as streaks, times `strength`.
 
+A clip layer's `trails` show the running maximum (channel by channel) of its clip's own frames over a length of its
+own seconds up to the frame shown (a timelapse's stars drawn out into arcs), taken over aligned runs of frames
+(`pieces`) that are the same whatever frame asks for them.
+
 Everything is a function of the clip second: any frame comes out the same in any order (a smear's held picture is worked
 out again from its start when frames come out of order)."""
+import math
+
 from . import table as TB
 from . import tween as TW
 
@@ -33,7 +40,9 @@ KINDS = ("sky",)
 KEYS = {"sky": {"grade", "clips", "melt", "seed"}}
 DEFAULTS = {"sky": {"grade": None, "melt": None, "seed": 1}}
 LAYER = {"clip": None, "in": 0.0, "rate": 1.0, "loop": False, "view": None, "lean": None, "at": None, "stretch": None,
-         "melt": None, "keep": None, "paper": None, "area": None, "feather": 0.0}
+         "melt": None, "keep": None, "paper": None, "area": None, "feather": 0.0, "trails": None,
+         **{k: None for k in TB.TRUE}}
+RAMPED = ("lean", "at", "stretch")       # a clip layer's own keys of a grade through ramps
 OVER = ("area", "feather", "keep")       # a layer's own: how it lies over the layers before it
 SEGMENT = {"t": None, "layers": None, "table": None, "smear": None, **{k: v for k, v in LAYER.items() if k not in OVER}}
 KEEPS = ("dark",)                        # a layer that keeps only what is darker than its own sky round it (a flock)
@@ -77,13 +86,15 @@ def normalize(spec, out, palette, what):
     g = spec.get("grade")
     if g is not None and not isinstance(g, dict):
         raise FX.FxError(f"{what}: grade = {g!r}: a table of a grade by warmth's keys (cool, warm, lean, warmth, "
-                         f"stretch, at, soften)")
-    out["grade"] = TB._grade(FX, {"lean": 0.0, **(g or {})}, palette, what)
+                         f"stretch, at, soften) or a true-colour grade's (floor, saturation, gamma, gain, soften)")
+    true = any((g or {}).get(k) is not None for k in TB.TRUE)
+    out["grade"] = TB._grade(FX, dict(g or {}) if true else {"lean": 0.0, **(g or {})}, palette, what)
     segs = spec.get("clips")
     if not isinstance(segs, (list, tuple)) or not segs or not all(isinstance(s, dict) for s in segs):
         raise FX.FxError(f"{what}: `clips` is required: the segments, [{{t, clip, in, rate, view, lean, smear}}, ...] "
                          f"(or {{t, paper}}, {{t, layers}}, {{t, table}})")
-    rows = sorted((_segment(FX, s, palette, f"{what} clips[{i}]") for i, s in enumerate(segs)), key=lambda s: s["t"])
+    rows = sorted((_segment(FX, s, palette, f"{what} clips[{i}]", out["grade"]) for i, s in enumerate(segs)),
+                  key=lambda s: s["t"])
     if any(a["t"] == b["t"] for a, b in zip(rows, rows[1:])):
         raise FX.FxError(f"{what}: clips: two segments start on the same second")
     if rows[0]["t"] > out["from"] + 1e-9:
@@ -115,7 +126,7 @@ def _list(v):
     return [] if v is None else [v] if isinstance(v, dict) else list(v)
 
 
-def _segment(FX, v, palette, what):
+def _segment(FX, v, palette, what, grade):
     s = _table(FX, v, SEGMENT, what, "segment")
     if s["t"] is None:
         raise FX.FxError(f"{what}: `t` (the clip second it starts) is required")
@@ -141,26 +152,28 @@ def _segment(FX, v, palette, what):
         lone = sorted(k for k in LAYER if k not in OVER and v.get(k) is not None)
         if lone:
             raise FX.FxError(f"{what}: {', '.join(lone)} belong to its layers")
-        out["layers"] = [_layer(FX, x, palette, f"{what} layers[{i}]") for i, x in enumerate(ls)]
+        out["layers"] = [_layer(FX, x, palette, f"{what} layers[{i}]", grade) for i, x in enumerate(ls)]
         first = sorted(k for k in ("area", "keep") if out["layers"][0][k] is not None)
         if first:
             raise FX.FxError(f"{what}: layers[0]: the first layer is the ground under the others: it covers the frame "
                              f"(leave out its {', '.join(first)})")
     else:
-        out["layers"] = [_layer(FX, {k: x for k, x in v.items() if k in LAYER}, palette, what)]
+        out["layers"] = [_layer(FX, {k: x for k, x in v.items() if k in LAYER}, palette, what, grade)]
     return out
 
 
-def _layer(FX, v, palette, what):
+def _layer(FX, v, palette, what, grade):
+    """A clip or paper layer; a clip's own true-colour keys over its sky's true-colour `grade` (`true`: the grade it is
+    drawn through; None under a grade through ramps)."""
     s = _table(FX, v, LAYER, what, "layer")
     if (s["clip"] is None) == (s["paper"] is None):
         raise FX.FxError(f"{what}: a layer is a `clip` or the `paper`, one of the two")
-    out = {"clip": None, "paper": None, "keep": None, "melt": [],
+    out = {"clip": None, "paper": None, "keep": None, "melt": [], "true": None, "trails": None,
            "area": None if s["area"] is None else _box(FX, s["area"], f"{what} area"),
            "feather": FX._num(s["feather"], f"{what} feather", 0.0, 1.0)}
     if s["paper"] is not None:
-        lone = sorted(k for k in ("in", "rate", "loop", "view", "lean", "at", "stretch", "keep", "melt")
-                      if v.get(k) is not None)
+        lone = sorted(k for k in ("in", "rate", "loop", "view", "lean", "at", "stretch", "keep", "melt", "trails",
+                                  *TB.TRUE) if v.get(k) is not None)
         if lone:
             raise FX.FxError(f"{what}: {', '.join(lone)} belong to a clip, not the paper")
         p = _table(FX, {} if s["paper"] is True else s["paper"], PAPER, what, "paper")
@@ -177,6 +190,16 @@ def _layer(FX, v, palette, what):
     if s["keep"] is not None and s["keep"] not in KEEPS:
         raise FX.FxError(f"{what}: keep {s['keep']!r} is none of {', '.join(KEEPS)}")
     stretch = None
+    mine = {k: s[k] for k in TB.TRUE if s[k] is not None}
+    if grade["true"] is None and mine:
+        raise FX.FxError(f"{what}: {', '.join(mine)}: a layer's own true-colour keys go over its sky's true-colour "
+                         f"grade: give the sky's `grade` one of {', '.join(TB.TRUE)} (the clips in their own colours)")
+    ramped = sorted(k for k in RAMPED if s[k] is not None)
+    if grade["true"] is not None and ramped:
+        raise FX.FxError(f"{what}: {', '.join(ramped)}: the sky's grade is true colour (the clips' own colours, no ramps "
+                         f"to lean or stretch over): leave them out")
+    true = None if grade["true"] is None else {**grade["true"], **{k: x for k, x in TB.true_grade(
+        FX, mine, palette, what).items() if k in mine}}
     if s["stretch"] is not None:
         stretch = FX._pair(s["stretch"], f"{what} stretch")
         if not 0.0 <= stretch[0] < stretch[1] <= 100.0:
@@ -187,7 +210,10 @@ def _layer(FX, v, palette, what):
                view=TB._view(FX, s["view"], what),
                lean=None if s["lean"] is None else FX._num(s["lean"], f"{what} lean", -1.0, 1.0),
                at=None if s["at"] is None else FX._num(s["at"], f"{what} at", lo=0.0), stretch=stretch,
-               keep=s["keep"], melt=[_melt(FX, m, f"{what} melt[{i}]") for i, m in enumerate(_list(s["melt"]))])
+               keep=s["keep"], melt=[_melt(FX, m, f"{what} melt[{i}]") for i, m in enumerate(_list(s["melt"]))],
+               true=true, trails=None if s["trails"] is None else FX._keys(s["trails"], f"{what} trails"))
+    if out["trails"] is not None and any(v < 0.0 for _, v in out["trails"]):
+        raise FX.FxError(f"{what}: trails = {s['trails']!r}: lengths in the clip's own seconds, 0 or more")
     return out
 
 
@@ -268,6 +294,33 @@ def keyed(keys, t):
         if t <= t1:
             return v0 + (v1 - v0) * (t - t0) / (t1 - t0)
     return keys[-1][1]
+
+
+def trail_window(layer, t0, t, fps):
+    """(first, last): the clip frames (by index before mkmmd.footage's loop or hold) whose running maximum a layer's
+    `trails` shows at clip second `t` of a segment that starts at `t0` in a clip of `fps`: the last the frame shown, the
+    first its trail's length (the keys there, the clip's own seconds) before it, not before frame 0 unless it loops;
+    None without trails or at length 0."""
+    if not layer.get("trails"):
+        return None
+    n = max(int(math.floor(clip_second(layer, t0, t) * fps + 1e-6)), 0)
+    m = int(math.floor(keyed(layer["trails"], t) * fps + 1e-6))
+    if m <= 0:
+        return None
+    return (n - m if layer["loop"] else max(n - m, 0)), n
+
+
+def pieces(first, last):
+    """The aligned runs of frames that make up [first, last]: [(start, size)], each size a power of two and its start a
+    multiple of it, the largest that fit, so a run is the same whatever window asks for it (at most two of a size)."""
+    out, p = [], first
+    while p <= last:
+        s = 1
+        while p % (2 * s) == 0 and p + 2 * s - 1 <= last:
+            s *= 2
+        out.append((p, s))
+        p += s
+    return out
 
 
 def melts_at(fx, t):

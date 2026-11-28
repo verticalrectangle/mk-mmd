@@ -1,7 +1,10 @@
-"""Footage plates (mkmmd.footage: a clip read frame by frame and fitted to a picture; the `footage` frame effect laying a
-figure over it as a sticker), figure moves for collages (`keys` about a `pivot`), per-output `aspect.<output>` tables of
-[[fx]], `mk ref footage` (Pexels videos into a project and the asset registry) and the credits a footage clip earns."""
+"""Footage plates (mkmmd.footage: a clip read frame by frame and fitted to a picture, OpenCV's read and the true read by
+the clip's own matrix; the `footage` frame effect laying a figure over it as a sticker), figure moves for collages
+(`keys` about a `pivot`), per-output `aspect.<output>` tables of [[fx]], `mk ref footage` (Pexels videos into a project
+and the asset registry) and the credits a footage clip earns."""
 import json
+import shutil
+import subprocess
 import types
 
 import cv2
@@ -151,6 +154,85 @@ def test_a_clip_that_opens_and_decodes_nothing_names_its_codec_and_a_way_out(tmp
     monkeypatch.setattr(FT, "_capture", lambda path: Cap())
     with pytest.raises(FT.FootageError, match=r"take\.mkv: OpenCV here cannot decode it \(codec av01\).*ffmpeg -i"):
         FT.Clip(tmp_path / "take.mkv")
+
+
+BT = {"bt709": (0.2126, 0.0722), "bt601": (0.299, 0.114)}
+
+
+def yuv_planes(rgb, matrix):
+    """8-bit limited-range 4:2:0 planes of uint8 RGB through `matrix` (each chroma sample the mean of its 2 x 2)."""
+    kr, kb = BT[matrix]
+    x = rgb.astype(np.float64) / 255.0
+    y = kr * x[..., 0] + (1 - kr - kb) * x[..., 1] + kb * x[..., 2]
+    h, w = y.shape
+    sub = lambda p: p.reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))      # noqa: E731
+    cb, cr = sub((x[..., 2] - y) / (2 * (1 - kb))), sub((x[..., 0] - y) / (2 * (1 - kr)))
+    return [np.clip(np.rint(p), 0, 255).astype(np.uint8) for p in (16 + 219 * y, 128 + 224 * cb, 128 + 224 * cr)]
+
+
+def yuv_decoded(y, u, v, matrix):
+    """The right decode of such planes through `matrix`: each chroma sample over its 2 x 2, rounded (uint8 RGB)."""
+    kr, kb = BT[matrix]
+    up = lambda p: np.repeat(np.repeat(p.astype(np.float64), 2, 0), 2, 1) - 128.0     # noqa: E731
+    Y, pb, pr = (y - 16.0) / 219.0, up(u) / 224.0, up(v) / 224.0
+    r, b = Y + 2 * (1 - kr) * pr, Y + 2 * (1 - kb) * pb
+    rgb = np.stack([r, (Y - kr * r - kb * b) / (1 - kr - kb), b], -1)
+    return np.clip(np.rint(rgb * 255.0), 0, 255).astype(np.uint8)
+
+
+def yuv_clip(path, frames, tag=None):
+    """A lossless H.264 clip of 8-bit 4:2:0 planes at 24 fps: untagged, or its matrix tagged in the bitstream (`tag`, an
+    H.273 code: 1 BT.709, 6 BT.601), the planes untouched."""
+    h, w = frames[0][0].shape
+    plain = path.with_name("plain_" + path.name) if tag else path
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", "24",
+                    "-i", "-", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", str(plain)],
+                   input=b"".join(p.tobytes() for f in frames for p in f), check=True)
+    if tag:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(plain), "-c", "copy", "-bsf:v", f"h264_metadata="
+                        f"colour_primaries={tag}:transfer_characteristics={tag}:matrix_coefficients={tag}", str(path)],
+                       check=True)
+    return path
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg")
+def test_the_true_read_decodes_by_the_clips_own_matrix_tagged_or_not_where_opencv_reads_untagged_hd_as_bt601(tmp_path):
+    card = np.zeros((32, 1280, 3), np.uint8)          # HD by its width: untagged, a player reads it as BT.709
+    for k, c in enumerate([(20, 200, 40), (20, 40, 200), (210, 30, 30), (0, 255, 0)]):    # greens, a blue, a red
+        card[:, k * 320:(k + 1) * 320] = c
+    frames = [card.copy() for _ in range(6)]
+    for i, f in enumerate(frames):
+        f[:8, :64] = 40 + 30 * i                       # which frame it is
+    planes = [yuv_planes(f, "bt709") for f in frames]
+    hd = FT.Clip(yuv_clip(tmp_path / "hd.mp4", planes))
+    fmt = hd.true_format()
+    assert (fmt["matrix"], fmt["tagged"], fmt["full"]) == ("bt709", False, False)
+    true, cv = hd.frame(2, true=True), hd.frame(2)
+    right = yuv_decoded(*planes[2], "bt709")
+    assert np.abs(true.astype(int) - right).max() <= 1 and (true == right).mean() > 0.999   # the right decode
+    assert np.abs(true.astype(int) - frames[2]).max() <= 1          # the colours put in, but for the 8-bit round trip
+    assert np.abs(cv.astype(int) - right).max() > 15                # OpenCV's: the saturated colours read as BT.601
+    t709 = FT.Clip(yuv_clip(tmp_path / "t709.mp4", planes, tag=1))  # the same planes tagged BT.709: OpenCV follows
+    assert np.array_equal(t709.frame(2, true=True), true) and np.abs(t709.frame(2).astype(int) - right).max() <= 3
+    t601 = FT.Clip(yuv_clip(tmp_path / "t601.mp4", planes, tag=6))  # tagged BT.601: the true read follows the tag
+    got = t601.frame(2, true=True)
+    assert np.abs(got.astype(int) - yuv_decoded(*planes[2], "bt601")).max() <= 1
+    assert np.abs(got.astype(int) - true).max() > 20
+    on = [hd.frame(i, true=True).copy() for i in range(6)]          # read on from the start ...
+    jumped = FT.Clip(hd.path)
+    for i in (4, 1, 5, 0, 3, 2):                                     # ... or seeking about: the same frames
+        assert np.array_equal(jumped.frame(i, true=True), on[i])
+        assert abs(int(on[i][4, 32].mean()) - (40 + 30 * i)) <= 1
+    assert jumped.picture(0.1, (64, 16), true=True).shape == (16, 64, 3)
+    jumped.close()
+    stream = {"pix_fmt": "yuv420p10le", "width": 1280, "height": 32, "color_transfer": "smpte2084"}
+    with pytest.raises(FT.FootageError, match="HDR.*tone-map"):
+        FT.true_format(stream, (1280, 32))
+    with pytest.raises(FT.FootageError, match="not planar YUV"):
+        FT.true_format({**stream, "pix_fmt": "nv12", "color_transfer": "bt709"}, (1280, 32))
+    sd = FT.true_format({**stream, "pix_fmt": "yuvj420p", "color_transfer": None, "width": 640, "height": 480},
+                        (640, 480))                            # untagged SD: BT.601; a yuvj format: full range
+    assert (sd["matrix"], sd["full"], sd["depth"], sd["tagged"]) == ("smpte170m", True, 8, False)
 
 
 def test_a_later_output_shows_the_clip_frames_an_earlier_one_decoded_as_its_own_fit_makes_them(tmp_path):

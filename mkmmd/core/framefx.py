@@ -861,7 +861,8 @@ def points(fx):
     """[(key, expression)]: the scene points an effect needs projected through the camera of the shot in the cut on
     the frames of its span (point/<key>/): its `center` (key x<i>), a doodle's marks at a {point} (x<i>m<j>), the
     points a label's leaders run to (x<i>l<j>), a paint app's bucket fills' {point} seeds (x<i>b<j>) and the {point}
-    origins of a lasers entry's fans (x<i>o<j>), a cutout's {point} `at` (x<i>) and a table's `inside` point (x<i>i)."""
+    origins of a lasers entry's fans (x<i>o<j>), a cutout's {point} `at` (x<i>), a table's `inside` point (x<i>i) and a
+    key's wedge `target` and the points its colours are picked under (x<i>a, x<i>p<j>)."""
     out = []
     c = fx.get("center")
     if isinstance(c, dict) and c["mode"] == "point":
@@ -877,6 +878,8 @@ def points(fx):
         out += LZ.points(fx)
     if fx["kind"] in VS.KINDS:
         out += VS.points(fx)
+    if fx["kind"] in CK.KINDS:
+        out += CK.points(fx)
     if fx["kind"] == "sheet":
         out += ST.TB.points(fx)
     return out
