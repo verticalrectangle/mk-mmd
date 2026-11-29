@@ -3580,8 +3580,9 @@ reference its others are solved from (the hand does not jump for a note it can r
 hand's alone: a PULL-OFF (`"pull"`, down to a lower fret or the open string, on the string of the note before and under the
 same hand: the placement keeps it there, and raises when no string has both) has the finger of the lower note down before
 it, and the finger of the higher one plucks the string as it leaves it: pressing until 0.018 s before the note
-(`FLICK_LEAD`), beside its string ON it (`"flick"`: 5 mm across toward the highest string, the floor side of a worn neck,
-2.5 mm over it), lifted clear 0.1 s later (`FLICK_AFTER`); a HAMMER-ON (`"hammer"`, up) has its finger lifted over its
+(`FLICK_LEAD`), beside its string ON it (`"flick"`: 11 mm across toward the highest string, the floor side of a worn neck,
+5 mm over it: larger than life, so that it reads in a medium shot), lifted clear 0.17 s later (`FLICK_AFTER`: two steps of
+a 12 pose take); a HAMMER-ON (`"hammer"`, up) has its finger lifted over its
 fret and falling onto it over the last 0.045 s (`FALL`) ON the note, the lower finger still down. Neither has a pick stroke
 (`strum.pick_notes` leaves them out: the strokes alternate over the picked notes), and the string rings on from the new
 pitch ON the note, softer ([Strings that ring](#strings-that-ring)). A slur without `keep`, on a line's first note, the wrong

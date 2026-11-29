@@ -47,8 +47,9 @@ LIFT_MARK, FLICK_MARK, KEEP_MARK = "lift", "flick", "keep"   # a kept line's oth
 MARKS = (HOVER_MARK, LIFT_MARK, FLICK_MARK, KEEP_MARK)
 FREE_MARKS = (HOVER_MARK, LIFT_MARK, FLICK_MARK)               # ... the ones over the string, not pressing it
 LIFT_H = 0.010                # m: a "lift" finger's pad over the top of its string: free, seen to lift in a medium shot
-FLICK_ACROSS, FLICK_UP = 0.005, 0.0025   # m: a "flick" finger's pad (a pull-off's, as it leaves the string it plucked):
-                              # this far beside its string toward the highest one (the floor side of a worn neck), over it
+FLICK_ACROSS, FLICK_UP = 0.011, 0.005    # m: a "flick" finger's pad (a pull-off's, as it leaves the string it plucked):
+                              # this far beside its string toward the highest one (the floor side of a worn neck), over it:
+                              # larger than life (a real one is about half): at 5 and 2.5 mm it was 10 px in a medium shot
 
 # shape -> {finger: (string, frets above the position fret)}
 CHORDS = {
@@ -297,7 +298,7 @@ SLURS = ("pull", "hammer")    # a note's own mark, [t, midi, "pull"]: sounded by
 DOWN = 0.07                   # s (keep): a finger comes down onto its note from LIFT_H over it this long before the note ...
 FALL = 0.045                  # ... a hammer-on's this long (fast)
 FLICK_LEAD = 0.018            # s: a pull-off's finger lets go of its fret this long before the note, beside it ON the note ...
-FLICK_AFTER = 0.1             # ... and lifted clear (LIFT_H) this long after it
+FLICK_AFTER = 0.17            # ... and lifted clear (LIFT_H) this long after it: the flick held for two steps of a 12 pose take
 RELEASE = 0.02                # s: a finger above a picked note on its string lets go this long before the note
 LET_GO = 0.07                 # s: the finger of a note on another string lifts this long after the next note
 GLIDE = 0.25                  # s: a free finger travels to its next place over at most this long
