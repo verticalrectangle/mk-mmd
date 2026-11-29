@@ -2231,7 +2231,7 @@ all of the turn (they spot where she faced, [Body](#body)).
 | `twitch` | `[{bones, family, t, deg = 14, axis = [1, 0, 0], dur = 0.22}]`: a quick flick (out to `deg`, back past rest by a quarter of it, home) about an axis in the armature's frame. `bones` lists semantic or Blender names, `family` (`"ears"`, `"tail"`) takes the top bone of every chain of that family by its name; `t` is required |
 | `mouth` | `[[t0, t1], ...]`: clip seconds where the expressions on the vowels win over `sing` (eased in and out over 0.08 s): the moves write them for a yawn, a chomp and a brush, so their mouths are not lip-synced away |
 
-`sing` is `{timeline, lines, words, mouth = 0.8, lead = -0.03, voice = "en-gb"}`. The words of the timeline (`lines[].words[]` with
+`sing` is `{timeline, lines, words, mouth = 0.8, lead = -0.03, voice = "en-gb", hold}`. The words of the timeline (`lines[].words[]` with
 `text`, `start` and `voiced_end` in clip seconds; the text is read and never printed) become IPA phonemes with `espeak-ng` and
 then the five vowel morphs `a i u e o`: vowels share the word's sung span (the last one takes the held note), consonants take a
 short slice, the mouth closes for m, b, p and rests between words further than 0.14 s apart, and its size follows the vocal
@@ -2239,7 +2239,13 @@ loudness when the timeline has `vocal_db`. `timeline` defaults to `audio/timelin
 any other list of line numbers (default all lines); `words` instead picks single words, `[[line, word], ...]` (1-based; a negative
 word counts from the end of its line, so `[[1, -1], [2, -1]]` are the line endings: a hype partner shouting them), and a choice the
 timeline does not have is a build error. `mouth` is the peak weight at full voice, `lead` shifts every key (a small
-negative lead reads better on screen), `voice` is the `espeak-ng` voice, the language of the words. `espeak-ng` must be
+negative lead reads better on screen), `voice` is the `espeak-ng` voice, the language of the words. `hold = true` (or
+seconds, 0.1 to 5; `true` is 0.3) holds a long note: a vowel sung longer than that is open 0.08 s after its onset and stays
+open until 0.14 s before its end, its size following the voice as it fades, and a diphthong glides to its second shape only
+then; without it a vowel is one key, so a long note's mouth opens slowly and sinks all through the note. Either way the
+mouth moves only until the word's `voiced_end`: look at each long word's against the vocal stem (the analysis ends a word
+at the first 50 ms the stem is not pitched, which a held note under effects, or the consonant that ends it, can be) and
+set it to where the sound stops. `espeak-ng` must be
 installed: `mk doctor` reports whether it is found, and without it the stage raises.
 
 A twitch is keyed on the bone itself on top of its other keys. On a bone the sim stage simulates (a model whose ear's top

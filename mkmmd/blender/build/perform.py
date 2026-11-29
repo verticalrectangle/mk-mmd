@@ -1351,7 +1351,8 @@ def run(ctx):
             tl = ctx.timeline(sg, f"perform.{name}.sing")
             try:
                 kf = LS.keyframes(tl, lines=sg.get("lines"), words=sg.get("words"), mouth=sg.get("mouth", 0.8),
-                                  fps=ctx.fps, voice=sg.get("voice", "en-gb"), offset=sg.get("lead", -0.03))
+                                  fps=ctx.fps, voice=sg.get("voice", "en-gb"), offset=sg.get("lead", -0.03),
+                                  hold=LS.hold_of(sg.get("hold")))
             except ValueError as e:
                 raise BuildError(f"perform.{name}.sing: {e}") from None
             done = []

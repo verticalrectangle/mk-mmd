@@ -145,6 +145,22 @@ def test_lipsync_of_chosen_words_moves_the_mouth_only_around_them():
     assert max(v for _, v in keys) > 0.3
 
 
+@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="espeak-ng not installed")
+def test_a_held_vowel_opens_at_its_onset_and_stays_open_to_its_end():
+    tl = {"fps": 30, "lines": [{"words": [{"text": "la", "start": 1.0, "voiced_end": 2.5}]}]}
+
+    def at(k, t):
+        return float(np.interp(t, [p[0] for p in k["a"]], [p[1] for p in k["a"]]))
+    one, held = LS.keyframes(tl, mouth=0.8), LS.keyframes(tl, mouth=0.8, hold=LS.hold_of(True))
+    peak = max(v for _, v in held["a"])
+    assert at(held, 1.2) > 0.9 * peak and at(held, 2.3) > 0.9 * peak     # open from its onset to its end
+    assert at(one, 1.2) < 0.6 * peak and at(one, 2.3) < 0.4 * peak       # one key a vowel: slow to open, sinking all through
+    assert held["a"][-1] == one["a"][-1] and held["a"][-1][1] == 0.0     # and it shuts where it did
+    assert LS.hold_of(None) is None and LS.hold_of(False) is None and LS.hold_of(0.5) == 0.5
+    with pytest.raises(ValueError, match="hold"):
+        LS.hold_of(9)
+
+
 def test_head_aims_inside_its_range_and_leaves_a_look_in_range_alone():
     f, u = (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)                  # a model facing -Y, Z up
     yaw, elev = PF.yaw_elevation(f, u, (1.0, 0.0, 0.0))        # straight to her left

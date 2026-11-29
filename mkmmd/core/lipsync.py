@@ -95,10 +95,29 @@ def select_words(timeline, lines=None, words=None):
     return [w for i in idx for w in lns[i]["words"]]
 
 
+HOLD_IN, HOLD_OUT, HOLD_STEP = 0.08, 0.14, 0.3    # a held vowel: open by, its glide or its close begins, a key every (s)
+HOLD = 0.3                                        # `hold = true`: a vowel longer than this is held
+
+
+def hold_of(v):
+    """`sing`'s `hold`: None or false (off), true (HOLD) or seconds (0.1 .. 5): how long a vowel is sung before it is
+    held open (keyframes). Raises ValueError for anything else."""
+    if v is None or v is False:
+        return None
+    if v is True:
+        return HOLD
+    if isinstance(v, (int, float)) and 0.1 <= v <= 5.0:
+        return float(v)
+    raise ValueError(f"hold = {v!r}: expected true, false or seconds from 0.1 to 5")
+
+
 def keyframes(timeline, lines=None, mouth=0.55, gap_close=0.14, cons_t=0.055, fps=None, voice="en-gb",
-              offset=0.0, words=None):
+              offset=0.0, words=None, hold=None):
     """vowel -> [(clip_time, value)] for the chosen lines or words (select_words). mouth: peak weight at full voice
-    (0.5 mouthing, 0.9 singing out). offset shifts every key (s; a small negative lead reads better on screen)."""
+    (0.5 mouthing, 0.9 singing out). offset shifts every key (s; a small negative lead reads better on screen).
+    hold (s, or None): a vowel sung longer than this is HELD: open HOLD_IN after its onset and open until HOLD_OUT
+    before its end, its size following the voice at keys HOLD_STEP apart, a diphthong gliding to its second shape only
+    then; without it a vowel is one key (two for a diphthong) and a long note's mouth sinks all through the note."""
     vdb = timeline.get("vocal_db")
     fps = fps or timeline.get("fps", 30)
 
@@ -133,7 +152,15 @@ def keyframes(timeline, lines=None, mouth=0.55, gap_close=0.14, cons_t=0.055, fp
         for shp, is_v in toks:
             d = vt_total * vw[vi] / vsum if is_v else ct
             amp = mouth * loud(t + d * 0.3)
-            if len(shp) == 2:
+            if is_v and hold is not None and d > hold:
+                a, b = t + min(HOLD_IN, 0.25 * d), t + d - min(HOLD_OUT, 0.3 * d)
+                n = max(1, int(round((b - a) / HOLD_STEP)))
+                for k in range(n + 1):
+                    tk = a + (b - a) * k / n
+                    put(tk, shp[0], mouth * loud(tk))
+                if len(shp) == 2:
+                    put(t + d - 0.02, shp[1], mouth * loud(t + d - 0.02) * 0.9)
+            elif len(shp) == 2:
                 put(t + d * 0.25, shp[0], amp)
                 put(t + d * 0.75, shp[1], amp * 0.9)
             else:
