@@ -20,9 +20,10 @@ the strings, and that return is lifted off them. After a pause longer than `appr
 and comes in again. `plan` chooses the strokes from the rhythm, `path` evaluates the tip's place over time.
 
 PICKING (`rhythm = "notes"`) plays one string per stroke: the strokes are the notes of a bass line (mkmmd.core.fretting.line,
-the fretting hand's `notes`), each centred on its note's string (`c`, the string's place on the strum axis) with a narrow
-contact (`w`, the string's radius and a little: the stroke meets the string at u = c - d w and leaves it at c + d w), small
-(`PICK` overrides the strum DEFAULTS) and strictly alternating, down first and again down after a pause the hand rests in.
+the fretting hand's `notes`; a slurred note, pulled off or hammered on by the fretting hand, has none), each centred on its
+note's string (`c`, the string's place on the strum axis) with a narrow contact (`w`, the string's radius and a little: the
+stroke meets the string at u = c - d w and leaves it at c + d w), small (`PICK` overrides the strum DEFAULTS) and strictly
+alternating, down first and again down after a pause the hand rests in.
 
 FINGERSTYLE (`technique = "fingers"`, `technique` of the spec or of the card's strum entry) plays a bass line with REST STROKES:
 the index and middle fingers alternate (the index first after a pause), each fingertip swinging from hovering over its note's
@@ -352,13 +353,17 @@ def windmilled(strokes, times, dur=0.5):
 def pick_notes(placed, neck, entry):
     """[(t, c, w, string)] of a placed bass line (mkmmd.core.fretting.place / line): per note the place `c` of its string on
     the strum axis of the card's strum entry `entry` (metres from its centre along `across`, at the centre's along-coordinate
-    on the neck entry's strings) and the half-width `w` of the pick's contact with it (the string's radius + CONTACT)."""
+    on the neck entry's strings) and the half-width `w` of the pick's contact with it (the string's radius + CONTACT). A
+    slurred note (its `slur`: a pull-off or a hammer-on) is the fretting hand's alone: no stroke, so the strokes alternate
+    over the picked notes."""
     a, c = (np.asarray(entry[k], float) for k in ("along", "across"))
     a, c = a / np.linalg.norm(a), c / np.linalg.norm(c)
     centre = np.asarray(entry["center"], float)
     s_c = float(centre @ a)
     out = []
     for n in placed:
+        if n.get("slur"):
+            continue
         st = FR.string_entry(neck, n["string"])
         u = float((FR.string_point(neck, n["string"], s_c) - centre) @ c)
         out.append((float(n["t"]), u, float(st.get("radius", 0.0006)) + CONTACT, int(n["string"])))

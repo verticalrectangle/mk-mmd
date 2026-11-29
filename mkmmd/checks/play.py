@@ -11,6 +11,11 @@ note the scene must show:
              PRESS_LO..PRESS_HI of the gap, `finger_mm` of slack) and touching it (`touch_mm` from its surface)
     strike   the pick tip (or a fingerstyle stroke's plucking fingertip skin) crossing the string within `time_ms` of the
              note and passing within `pick_mm` of its axis
+    slur     a slurred note (mkmmd.core.fretting: marked "pull" or "hammer"; mkmmd.core.strings.slur_hits) has no stroke:
+             its fretting finger's action instead, within `time_ms` of the note: a pull-off's finger (the "flick" one)
+             leaves the string sideways, the centroid of its lowest skin passing PULL_MM across from the string's axis
+             toward the highest string; a hammer-on's comes down onto it, its skin nearest the string passing HAMMER_MM
+             over the string going down, from at least FALL_MM over it in the 0.15 s before (`fell_mm`)
 
 The value is the number of notes that miss any of them (max 0); `detail` has the worst numbers and the first misses."""
 import json
@@ -25,6 +30,7 @@ from . import CheckError, Metric, metric
 from .props import _picked, _specs, _timeline
 
 FINGER_MM, TOUCH_MM, TIME_MS, PICK_MM = 3.0, 2.5, 8.0, 5.0
+PULL_MM, HAMMER_MM, FALL_MM = 2.0, 3.0, 6.0
 
 
 def _use_expr(prop, key):
@@ -56,13 +62,46 @@ def _crossing(ts, u, level, d, t0, span=0.12):
     return None
 
 
+def _slur_action(kind, ts, t, P, neck, string):
+    """(when the fretting finger sounds a slurred note, or None; for a hammer-on the most it was over the string in the
+    0.15 s before, m) from its fingertip's skin P (F, nv, 3; the prop frame) on the frames within 0.15 s of the note at t:
+    a "pull" passes the centroid of its lowest skin (as the grip solver weighs a pad) PULL_MM across from the string's
+    axis toward the highest string, a "hammer" brings its skin nearest the string down through HAMMER_MM over the
+    string's surface."""
+    along, across, normal = FR._entry_frame(neck)
+    nut, bridge = CS.axis(neck, string)
+    d = (bridge - nut) / np.linalg.norm(bridge - nut)
+    side = across - (across @ d) * d
+    side = side / np.linalg.norm(side)
+    up = np.cross(d, side)
+    up = up if float(up @ normal) > 0.0 else -up
+    za, zb = float(nut @ along), float(bridge @ along)
+    radius = float(FR.string_entry(neck, string).get("radius", 0.0006))
+    near = np.where(np.abs(ts - t) <= 0.15)[0]
+    vals = []
+    for k in near:
+        off = P[k] - (nut + ((P[k] @ along - za) / (zb - za))[:, None] * (bridge - nut))
+        if kind == "pull":
+            h = off @ up
+            w = np.exp(-(h - h.min()) / 0.0012)
+            vals.append(float(w @ (off @ side)) / float(w.sum()))
+        else:
+            vals.append(float(np.linalg.norm(off - (off @ d)[:, None] * d, axis=1).min()) - radius)
+    vals, tt = np.array(vals), ts[near]
+    if kind == "pull":
+        return _crossing(tt, vals, PULL_MM * 1e-3, 1, t), None
+    before = vals[tt < t - 1e-6]
+    return _crossing(tt, vals, HAMMER_MM * 1e-3, -1, t), (float(before.max()) if len(before) else 0.0)
+
+
 @metric
 class StringPlay(Metric):
     name = "string_play"
     doc = ("Every note of a worn guitar-like prop played as planned: the note's string rings from the note's fret (and no "
            "other string starts with a note of a line), a fretted note's finger lies on that string just behind its fret, "
-           "and the pick tip or the plucking fingertip crosses that string on time. The notes are the project's strum spec "
-           "and fretting hand replayed (mkmmd.core.strings). Value: the notes that miss any of it.")
+           "and the pick tip or the plucking fingertip crosses that string on time; a slurred note (a pull-off, a hammer-on) "
+           "is sounded on time by its fretting finger leaving the string sideways or falling onto it instead. The notes are "
+           "the project's strum spec and fretting hand replayed (mkmmd.core.strings). Value: the notes that miss any of it.")
     args = {"cast": "cast member who plays (default: the only one)", "hand": "R (default) | L: the pick hand",
             "pick": "the pick object (default <prop>_pick)", "finger_mm": f"across / along slack of a fretting finger (default {FINGER_MM:g})",
             "touch_mm": f"the fretting finger's skin from the string's surface (default {TOUCH_MM:g})",
@@ -82,6 +121,7 @@ class StringPlay(Metric):
         fretting = str(h.get("grip", "")).partition(":")[0] == prop
         pick = args.get("pick", f"{prop}_pick")
         need.prop_use(prop)
+        need.bone(arm)                                          # its world matrix (the skin's frame), sampled even alone
         need.obj(prop, pick)
         regions = {f"fret.{f}": {"bones": [f"{f}3.{other}"], "stop": []} for f in FR.FINGERS} if fretting else {}
         regions.update({f"pluck.{f}": {"bones": [f"{f}3.{side}"], "stop": []} for f in ("index", "middle")})
@@ -110,7 +150,7 @@ class StringPlay(Metric):
         sigma = abs(cs[1] - cs[n]) / 2.0
         # the plan: strokes, the fretting hand's shapes, the strings each stroke lets go of
         try:
-            states = FR.hand_states(st["hand"], neck, _lane_hits(ctx, st["hand"]))[0] if st["hand"] else []
+            states, placed = FR.hand_states(st["hand"], neck, _lane_hits(ctx, st["hand"])) if st["hand"] else ([], None)
         except FR.FrettingError as e:
             raise CheckError(f"string_play: the fretting hand: {e}") from None
         specs = [SM.resolved(sp, entry) for sp in st["specs"]]     # the card's technique (the bass plays with its fingers)
@@ -119,8 +159,15 @@ class StringPlay(Metric):
         picked = _picked(ctx, st["cast"], st["side"], st["prop"], neck, entry) if picking else None
         strokes = sorted((s for sp in specs for s in SM.plan(sp, tl, ctx.project.duration, picked)), key=lambda s: s.t)
         p = SM.params(specs[0])
+        try:                                                    # a ringing string flickers frame to frame by this much
+            flicker = 2.0 * float((CS.ring_params(st["specs"][0], neck.get("scale", 0.65)) or {}).get("shimmer", 0.0))
+        except CS.StringsError as e:
+            raise CheckError(f"string_play: {e}") from None
         pressed = CS.presses(states, n) if states else []
+        slurs = {(round(x["t"], 6), x["string"]): x["slur"] for x in placed or () if x.get("slur")}
         hits = CS.hits(strokes, cs, sigma, p, None if picking else CS.sounding(states, n))
+        if slurs:                                               # sounded by the fretting hand: no stroke
+            hits = sorted(hits + CS.slur_hits(placed))
         owner = {}
         for s in strokes:                                       # which stroke lets go of each string (for its direction)
             for t, string, _g in CS.hits([s], cs, sigma, p, None):
@@ -155,7 +202,9 @@ class StringPlay(Metric):
                 row["miss"].append("silent")
             elif abs(u0[k, col] - CS.fret_u(neck, string, fret)) > 2e-3:
                 row["miss"].append("wrong_fret")
-            if picking and k > 0 and any(amp[k, j] > amp[k - 1, j] + 1e-6 for j in range(n) if j != col):
+            # no other string starts: a still one, or one that jumps more than a ringing string flickers (a string kept
+            # ringing under a finger left down dies away through the next note, flickering, and is not struck again)
+            if picking and k > 0 and any(amp[k, j] > amp[k - 1, j] * (1.0 + flicker) + 1e-6 for j in range(n) if j != col):
                 row["miss"].append("other_string")
             nut, bridge = CS.axis(neck, string)
             d_ax = (bridge - nut) / np.linalg.norm(bridge - nut)
@@ -184,6 +233,27 @@ class StringPlay(Metric):
                     worst["touch_mm"] = max(worst["touch_mm"], row["touch_mm"])
                     if row["finger_mm"] > lim["finger_mm"] or row["touch_mm"] > lim["touch_mm"]:
                         row["miss"].append("finger")
+            kind = slurs.get((round(t, 6), string))
+            if kind is not None:                                             # the fretting finger's action, not a stroke
+                row["slur"] = kind
+                _tt, pos, chord, _mv = max((s for s in states if s[0] is None or s[0] - s[3] <= t),
+                                           key=lambda s: -1e9 if s[0] is None else s[0])
+                shp = FR.shape(chord, n)
+                who = ([f for f, m in FR.marks(chord).items() if m == FR.FLICK_MARK and shp[f][0] == string] if kind == "pull"
+                       else [f for f, (s2, off) in shp.items()
+                             if f not in FR.hovering(chord) and s2 == string and int(pos) + int(off) == fret])
+                cross = fell = None
+                if who and f"fret.{who[0]}" in part:
+                    cross, fell = _slur_action(kind, ts, t, skin[:, part[f"fret.{who[0]}"]], neck, string)
+                if cross is not None:
+                    row["time_ms"] = round((cross - t) * 1000.0, 1)
+                    worst["time_ms"] = max(worst["time_ms"], abs(row["time_ms"]))
+                if fell is not None:
+                    row["fell_mm"] = round(fell * 1000.0, 1)
+                if cross is None or abs(row["time_ms"]) > lim["time_ms"] or (fell is not None and fell < FALL_MM * 1e-3):
+                    row["miss"].append(kind)
+                rows.append(row)
+                continue
             s = owner.get((round(t, 6), string))
             finger = getattr(s, "finger", None) if s is not None else None
             if finger and f"pluck.{finger}" in part:                          # a fingertip: its skin nearest the string
@@ -214,6 +284,8 @@ class StringPlay(Metric):
         detail = {"notes": len(rows), "missed": len(missed), "worst": {k: round(v, 2) for k, v in worst.items()},
                   "limits": lim, "strings": sorted({r["string"] for r in rows}),
                   "fretted": sum(1 for r in rows if r["fret"]), "misses": missed[:8]}
+        if slurs:
+            detail["slurred"] = sum(1 for r in rows if r.get("slur"))
         if missed:
             detail["at_frame"] = int(round(ctx.project.frame(missed[0]["t"])))
         return float(len(missed)), json.loads(json.dumps(detail))

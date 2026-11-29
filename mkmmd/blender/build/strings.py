@@ -61,6 +61,15 @@ def _fretting(m, prop):
     return [], FR.PRESS
 
 
+def _slurred(m, prop):
+    """The placed line of the cast member's fretting hand on `prop`'s neck (its slurred notes ring: mkmmd.core.strings
+    slur_hits), or []."""
+    for info in m.necks.values():
+        if info.get("prop") == prop.name:
+            return list(info.get("placed") or [])
+    return []
+
+
 def _keyed(values):
     """Indices of the frames a curve needs keys on (LINEAR): every frame it is not 0 and the 0 just before and after each
     such run (the first and the last frame always, so the curve is pinned)."""
@@ -201,7 +210,8 @@ def play(ctx, name, m, side, prop, strokes, keep, sigma, entry, neck):
     try:
         pressed = CS.presses(states, n) if states else []
         picking = any(s.string is not None for s in strokes)
-        hit = CS.hits(strokes, _centres(neck, entry), sigma, keep, None if picking else CS.sounding(states, n))
+        hit = sorted(CS.hits(strokes, _centres(neck, entry), sigma, keep, None if picking else CS.sounding(states, n))
+                     + CS.slur_hits(_slurred(m, prop)))
         rung = CS.rings(pressed, hit, mono=picking)
     except (CS.StringsError, FR.FrettingError) as e:
         raise BuildError(f"{where}: {e}") from None

@@ -44,6 +44,7 @@ FULL = 0.5                   # a string held down at least this share sounds fro
 MIN_AMP = 1e-5               # m: below this a string is still
 EDGE = 0.002                 # m: a strum crosses the strings within its sweep and this far past its edges (the outer ones)
 RING_KEYS = ("amp", "decay", "damp", "shimmer")
+SLUR_GAIN = 0.7              # a slurred note (pulled off by a fingertip, hammered on) rings on this much of a picked one
 
 # the open strings each named chord of mkmmd.core.fretting.CHORDS lets ring (its standard voicing; the others are muted)
 OPEN = {"power": (), "power5": (), "E": (6, 2, 1), "A": (5, 1), "D": (4,), "G": (4, 3, 2), "C": (3, 1), "Em": (6, 3, 2, 1),
@@ -183,6 +184,14 @@ def hits(strokes, centres, sigma, p, ring=None):
                 if ring is None or ring(string, t):
                     out.append((t, int(string), float(s.amp)))
     return sorted(out)
+
+
+def slur_hits(placed):
+    """[(t, string, gain)] of the slurred notes of a placed line (mkmmd.core.fretting.line: the notes marked "pull" or
+    "hammer"): the fretting hand sounds each ON its time, SLUR_GAIN of a picked note. With a stroke plan's `hits` they make
+    the line's hits: `rings` rings each from the fret held at that moment (the finger above let go of it for a pull-off,
+    the hammering finger down), the note before on its string stopped there."""
+    return [(float(n["t"]), int(n["string"]), SLUR_GAIN) for n in placed or () if n.get("slur")]
 
 
 def rings(press_list, hit_list, mono=False):

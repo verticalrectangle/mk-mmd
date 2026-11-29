@@ -550,7 +550,7 @@ ways in; `mk check --list` prints every metric's arguments and default limits. M
 | `palette` | near-black share (or median distance to a palette) | on rendered frames; `rose-pine-moon`, `rose-pine`, `rose-pine-dawn` built in |
 | `form` | boxiness 0..1 of a prop's evaluated geometry: area-weighted over loose parts, `1 - (1 - cuboid)(1 - flat_sharp)` | what a render shows at one frame, in the prop's frame; hero props stay under the default `max` 0.25; `detail.worst_parts` names the objects to fix (see [Form](#form)) |
 | `strum` | largest distance (mm) of the pick tip from the nearest string at the strike of a down stroke | replays the project's `[perform.<cast>] strum` on its timeline and measures the scene: the pick object rides the wrist, so the arm's reach is in the numbers; `detail.timing` has the mean, median, p95 and max of when the tip really crosses the first string against the planned strike time (ms), `detail.missed` the strokes it never reached; default `max` 10 (see [Playing a worn guitar](#playing-a-worn-guitar)) |
-| `string_play` | how many notes of a worn guitar-like prop are not played as planned (`max` 0) | replays the project's strum spec and fretting hand ([Strings that ring](#strings-that-ring)): per note the note's string rings from the note's fret on the first frame after it (`mk_amp` up, `mk_u0` the fret's place; in a line played one note at a time no other string starts with it), a fretted note's finger (the skin of its distal phalanx) lies on the string within `finger_mm` across and of the press window behind the wire and touches it (`touch_mm` from its surface), and the pick tip (or a fingerstyle stroke's fingertip skin) crosses the string within `time_ms` of the note, passing within `pick_mm` of its axis; detail: `notes`, `missed`, `worst` (each number's worst), `misses` (the first eight, `miss` naming silent, wrong_fret, other_string, no_finger, finger, no_strike or strike) |
+| `string_play` | how many notes of a worn guitar-like prop are not played as planned (`max` 0) | replays the project's strum spec and fretting hand ([Strings that ring](#strings-that-ring)): per note the note's string rings from the note's fret on the first frame after it (`mk_amp` up, `mk_u0` the fret's place; in a line played one note at a time no other string starts with it), a fretted note's finger (the skin of its distal phalanx) lies on the string within `finger_mm` across and of the press window behind the wire and touches it (`touch_mm` from its surface), and the pick tip (or a fingerstyle stroke's fingertip skin) crosses the string within `time_ms` of the note, passing within `pick_mm` of its axis; a slurred note ([Bass lines and picking](#bass-lines-and-picking)) has its fretting finger's action within `time_ms` instead: a pull-off's leaves the string sideways (its lowest skin 2 mm across toward the highest string), a hammer-on's comes down onto it (3 mm over it, from 6 mm or more in the 0.15 s before: `fell_mm`); detail: `notes`, `missed`, `worst` (each number's worst), `misses` (the first eight, `miss` naming silent, wrong_fret, other_string, no_finger, finger, no_strike, strike, pull or hammer), `slurred` (with slurs) |
 | `prop_body` | deepest vertex (mm) of a prop's geometry inside the character's collision bodies | the torso, hips, legs, neck and head bodies of rig.json (not the arms that hold it), over the frames; the bodies are capsules a little fatter than the skin, so a few millimetres is a prop resting on the body; default `max` 8 |
 | `clearance` | least gap (m) between the world bounds of objects that fly past (`objects`: names or fnmatch patterns, e.g. a [bullets](#lyrics) entry's `bul_l*`) and the character's collision bodies, over the frames each object has geometry | exact for the bodies' spheres, capsules and rounded boxes; negative: into a body (by at least that much: where the cores overlap it is minus the body's radius). The bodies are rig.json's, often ending at the ankles and wrists, so shoes and fingers stand out of them; default `min` 0; detail: `object`, `at_frame`, `body`, `object_frames` |
 | `ribbon_clear` | least gap (m) between the [[ribbon]]s as they show on each frame (the drawn part of the centre line the stage stores on each root, `mk_ribbon`, with the radius that holds its surface, pulses included) and the characters' collision bodies as the scene poses them (after the sim) | exact for a round ribbon, a flat one counted as thick as it is wide; negative: into a body; default `min` 0; detail: `ribbon`, `at_frame`, `body`, `at_m` (how far along the ribbon), `ribbons` (each one's least gap); see [Ribbons](#ribbons) |
@@ -3542,12 +3542,13 @@ strum = { hand = "R", prop = "bass", rhythm = "notes", from = 24.42, to = 28.84 
 | `notes` key | Meaning |
 |---|---|
 | `lane` | a lane of the `[audio] hits` file whose hits carry a `midi` pitch (`mk timeline hits --notes NAME=STEM:LO-HI`), or |
-| `times` | `[[t, midi], ...]`: clip seconds and MIDI note numbers (one of `lane` and `times`) |
+| `times` | `[[t, midi], ...]`: clip seconds and MIDI note numbers (one of `lane` and `times`); `[t, midi, "pull"]` or `[t, midi, "hammer"]` slurs the note from the one before on its string (below: needs `keep`) |
 | `from`, `to` | clip seconds: the notes inside are played (inclusive; default all) |
 | `min_db` | a lane's hits under this level are left out (0 is the lane's loudest) |
 | `octave` | whole octaves added to every pitch (default 0): a detector an octave off, or the line an octave lower |
 | `tuning` | the MIDI pitch of each open string, the lowest first (default the card's neck `tuning`; the library bass says `[28, 33, 38, 43]`, E1 A1 D2 G2) |
 | `position` | the lowest the hand may go: the index finger never below that fret (default 1), so every fretted note is on it or higher and the least travel is found within it; open strings stay allowed (the hand does not move for them), and a note with no string and fret from there up raises. A bassist keeps a line near the body this way: a 30 inch neck's first frets are out of a standing character's reach with the bass at the hip, its 7th position is not (the library bass is worn for it) |
+| `keep` | `true`: the fingers as a player keeps them, and the slurs (below); default `false`, one finger per note as above |
 
 Every pitch is rounded to a semitone and placed on a string and fret over the whole line at once (dynamic programming): one
 finger per fret (a note on fret f at position p is played by finger f - p, index to little, so p is f - 3 .. f), open
@@ -3563,7 +3564,33 @@ a bass). Every shape at the line's position is solved from its first one, so bet
 (a stretch to the little finger slides the palm a centimetre or two along the neck). The grip digest has `notes`: how many,
 the shapes, the strings and positions used, the open notes, the fret range.
 
-Picking (`rhythm = "notes"`): the strikes are the notes of the other hand's `notes` (the fretting hand must grip this prop's
+**Slurs and kept fingers** (`keep = true`; `fretting.keep_keys`). A guitarist does not lift every finger for every note nor
+pick every note. With `keep` every finger has a course of its own: a fretted note's finger is lifted 1 cm over its place
+(`fretting.LIFT_H`: seen to lift in a medium shot) 0.07 s before the note (`DOWN`) and comes down ON it; it stays down while
+the line stays on its string at or above its fret (behind a higher finger: a shape's finger marked `"keep"` presses there
+without sounding); when the next note is lower on the same string its finger comes down with this one, behind it (the first
+finger down under the third before a pull-off to it); a finger above the note on its string lets go 0.02 s before it
+(`RELEASE`), one on another string 0.07 s after it (`LET_GO`); a free finger stays lifted over its last place (over its first
+note's before it plays), a finger the line never uses is left to the solver's hover. Each time is cut to the middle of the
+gap to the note before or after; on a change of position the other fingers let go at the note. Every moment one finger
+changes is a key of the whole hand, each finger as it last was (marks `"lift"` and `"flick"` beside `"hover"` and `"keep"`),
+its move that change's (`DOWN`, `FALL`, `FLICK_LEAD`, `RELEASE`, else a glide of at most 0.25 s, never more than 0.9 of the
+time since the key before); there are no 3 mm lifted shapes between them, and each position's first pressing shape is the
+reference its others are solved from (the hand does not jump for a note it can reach). A slurred note is the fretting
+hand's alone: a PULL-OFF (`"pull"`, down to a lower fret or the open string, on the string of the note before and under the
+same hand: the placement keeps it there, and raises when no string has both) has the finger of the lower note down before
+it, and the finger of the higher one plucks the string as it leaves it: pressing until 0.018 s before the note
+(`FLICK_LEAD`), beside its string ON it (`"flick"`: 5 mm across toward the highest string, the floor side of a worn neck,
+2.5 mm over it), lifted clear 0.1 s later (`FLICK_AFTER`); a HAMMER-ON (`"hammer"`, up) has its finger lifted over its
+fret and falling onto it over the last 0.045 s (`FALL`) ON the note, the lower finger still down. Neither has a pick stroke
+(`strum.pick_notes` leaves them out: the strokes alternate over the picked notes), and the string rings on from the new
+pitch ON the note, softer ([Strings that ring](#strings-that-ring)). A slur without `keep`, on a line's first note, the wrong
+way (a pull-off going up) or where no string has both notes raises. The grip digest's `notes` adds `keep` and `slurs`
+(how many of each). Which notes a record slurs is read on the stem: a slur has no attack of its own (nothing new above
+2.5 kHz, no rise of the whole band) and follows a note on its string; mark only those: a note that steps along its string
+with a pick's attack keeps its stroke.
+
+Picking (`rhythm = "notes"`): the strikes are the picked notes of the other hand's `notes` (not its slurred ones; the fretting hand must grip this prop's
 neck), each a stroke on the string its note is played on: it meets that string's near side at the note's time (u = c - d w:
 c is the string's place on the strum axis at the strum centre, w its radius and half a millimetre) and leaves its far side
 after `attack`, the tip `depth` past the strings' axis plane so it catches the string, over the other strings `lift` above
@@ -3616,14 +3643,17 @@ rings.
 - **Presses.** A fretting finger holds its string down from its shape's landing until the hand leaves for the next shape (the
   pose stage's neck states, `fretting.hand_states`), coming down over the last 0.05 s of the move and letting go over 0.04 s
   (never more than a quarter of the move: the hand lifts its fingers in the first quarter of a change and lands them in the
-  last); a "hover" finger holds nothing. A held string runs straight from the nut down to the finger
-  (the `press` point behind its wire, at the wire's crown plus the string's radius: where the pad holds it), along the crown
-  and straight up to the saddle: the shape key `press_<fret>`.
+  last; a kept line's keys are its fingers' own: [Bass lines and picking](#bass-lines-and-picking)); a "hover", "lift"
+  or "flick" finger holds nothing, a "keep" one holds its string behind the higher one. A held string runs straight from
+  the nut down to the finger (the `press` point behind its wire, at the wire's crown plus the string's radius: where the
+  pad holds it), along the crown and straight up to the saddle: the shape key `press_<fret>`.
 - **Hits.** A picked note sounds when the pick tip crosses its string's axis (the stroke's `t` plus half its `attack`), a
   plucked one (fingerstyle) at its stroke's `t`; a strum crosses its strings one after another across its attack at the
   contact speed of the stroke (down: the lowest first). A strum rings only the strings the shape at that moment holds and the
   open strings its named chord lets ring (`strings.OPEN`: power chords none, open E all six; a chord table rings only the
-  strings it presses; no fretting hand: every string open).
+  strings it presses; no fretting hand: every string open). A slurred note (a pull-off, a hammer-on) sounds ON its time,
+  `strings.SLUR_GAIN` (0.7) of a picked one (`strings.slur_hits`, beside the strokes' hits): the pulled-off finger has let
+  go of its fret 18 ms before, the hammering one is down, so the string rings on from the new fret.
 - **Rings.** A hit string vibrates from the fret held on it then (the highest, or the nut) to the saddle, its blur's half-width
   at the antinode `amp` times the stroke's amplitude, decaying with time constant `decay`, until the next hit on it, the finger
   that frets it letting go or, picking a line one note at a time, the next note on any string; then it is damped over `damp`.
@@ -3646,7 +3676,10 @@ rings.
 
 The strum report adds `strings`: `played` (per string its rings, the frets it rang from and the frets held on it), `hits`,
 `keys` and `amp_mm`. The `string_play` check measures every note against the plan: the right string ringing from the right
-fret, the fretting fingertip on it behind its wire, the pick or fingertip crossing it on time ([Checks](#checks)).
+fret, the fretting fingertip on it behind its wire, the pick or fingertip crossing it on time, or for a slurred note its
+fretting finger leaving the string sideways (a pull-off) or falling onto it from above (a hammer-on) on time
+([Checks](#checks)). It counts a string ringing on under a finger kept down, flickering as it dies through the next note,
+as no other string starting.
 
 A player on twos ([Stepped motion](#stepped-motion)) holds her pose, her guitar and its strings' keys on every step, so
 one window over a picked line shows each note up to a step late: the pick still over its string and the string still on
@@ -3654,6 +3687,8 @@ the note's frame (`string_play` then misses them as `silent` and `strike`, 13 to
 each note's time on the frame grid, its crossing (`t` + half the pick's `attack`, 6 ms) a couple of milliseconds before a
 frame, and start a `[[stepped]]` window ON that frame (a window per span between notes, 12 poses a second inside each):
 the step held on the note's frame then shows the pick through its string and the string ringing, and the check passes.
+A slurred note on the same grid (8 ms before the frame) shows the pulled-off finger beside its string, or the hammering
+one down, on the note's frame, and the step before it the finger still pressing, or still up.
 
 ## Shots
 

@@ -1,0 +1,183 @@
+"""Slurs and kept fingers on a picked line (mkmmd.core.fretting `notes` with `keep` and notes marked "pull" or "hammer";
+mkmmd.core.strum.pick_notes; mkmmd.core.strings.slur_hits; the string_play check's finger action): a pull-off and a
+hammer-on are the fretting hand's alone, the fingers stay down behind and lift clear as a player's, and a line without
+the new keys comes out exactly as before. Pure maths on the library guitar's card."""
+import numpy as np
+import pytest
+
+from mkmmd.blender.library.props import electric_guitar_layout as GL
+from mkmmd.checks import play as PL
+from mkmmd.core import fretting as FR
+from mkmmd.core import strings as CS
+from mkmmd.core import strum as SM
+
+TUNING = [40, 45, 50, 55, 59, 64]
+LINE = [[19.5587, 65], [19.7087, 64], [19.9753, 62], [20.3253, 60], [20.692, 58], [21.292, 65], [21.492, 58],
+        [21.6753, 65], [21.842, 58], [22.0087, 57], [22.2253, 58], [22.3753, 57], [22.592, 58], [22.7087, 60],
+        [23.0753, 58], [23.5587, 57], [24.0253, 41]]
+SLURRED = {1: "pull", 9: "pull", 10: "hammer", 11: "pull"}    # the open e off e1; G2 off G3, G3 onto G2, G2 off G3
+TL = {"beats": [i * 0.5 for i in range(80)], "downbeats": [i * 2.0 for i in range(20)]}
+
+
+@pytest.fixture(scope="module")
+def guitar():
+    neck, strum = GL.card("guitar")["use"]["grip"]
+    return neck, strum
+
+
+def spec(keep=False, marks=None):
+    times = [list(n) + ([marks[i]] if marks and i in marks else []) for i, n in enumerate(LINE)]
+    return dict({"tuning": TUNING, "position": 1, "times": times}, **({"keep": True} if keep else {}))
+
+
+def in_force(states, t):
+    """The shape a hand is in (or moving to) at t: the last whose move has begun."""
+    return max((s for s in states if s[0] is None or s[0] - s[3] <= t + 1e-9), key=lambda s: -1e9 if s[0] is None else s[0])
+
+
+def held_before(states, t):
+    """The shape held just before the shape in force at t starts moving."""
+    cur = in_force(states, t)
+    return in_force(states, cur[0] - cur[3] - 1e-4)
+
+
+def test_a_line_without_the_new_keys_comes_out_as_before(guitar):
+    neck, strum = guitar
+    placed, keys = FR.line(spec(), neck)
+    assert [(n["string"], n["fret"], n["finger"]) for n in placed] == [
+        (1, 1, "index"), (1, 0, None), (2, 3, "ring"), (2, 1, "index"), (3, 3, "ring"), (1, 1, "index"), (3, 3, "ring"),
+        (1, 1, "index"), (3, 3, "ring"), (3, 2, "middle"), (3, 3, "ring"), (3, 2, "middle"), (3, 3, "ring"),
+        (2, 1, "index"), (3, 3, "ring"), (3, 2, "middle"), (6, 1, "index")]
+    assert all("slur" not in n for n in placed)
+    assert [(k["t"], k["chord"], k["move"]) for k in keys] == [
+        (19.5587, {"index": [1, 0]}, 0.12), (19.7087, {"index": [1, 0, "hover"]}, 0.1125), (19.9753, {"ring": [2, 2]}, 0.12),
+        (20.3253, {"index": [2, 0]}, 0.12), (20.692, {"ring": [3, 2]}, 0.12), (21.292, {"index": [1, 0]}, 0.12),
+        (21.492, {"ring": [3, 2]}, 0.12), (21.6753, {"index": [1, 0]}, 0.12), (21.842, {"ring": [3, 2]}, 0.12),
+        (22.0087, {"middle": [3, 1]}, 0.12), (22.2253, {"ring": [3, 2]}, 0.12), (22.3753, {"middle": [3, 1]}, 0.1125),
+        (22.592, {"ring": [3, 2]}, 0.12), (22.7087, {"index": [2, 0]}, 0.0875), (23.0753, {"ring": [3, 2]}, 0.12),
+        (23.5587, {"middle": [3, 1]}, 0.12), (24.0253, {"index": [6, 0]}, 0.12)]
+    assert all(k["fret"] == 1 for k in keys)
+    picked = SM.pick_notes(placed, neck, strum)
+    assert [(t, s) for t, _c, _w, s in picked] == [(t, n["string"]) for (t, _m), n in zip(LINE, placed)]
+    strokes = SM.plan(SM.resolved({"rhythm": "notes"}), TL, notes=picked)
+    assert len(strokes) == len(LINE)
+
+
+def test_a_pull_off_is_the_fingers_own(guitar):
+    neck, strum = guitar
+    placed, _keys = FR.line(spec(True, SLURRED), neck)
+    states, _ = FR.hand_states({"notes": spec(True, SLURRED)}, neck)
+    assert [n.get("slur") for n in placed] == [SLURRED.get(i) for i in range(len(LINE))]
+    picked = SM.pick_notes(placed, neck, strum)                       # no pick stroke for it
+    assert [t for t, *_ in picked] == [t for i, (t, _m) in enumerate(LINE) if i not in SLURRED]
+    for i, lower in ((1, None), (9, ("middle", 2))):                  # off e1 to the open e; off G3 to G2
+        t, n, before = LINE[i][0], placed[i], placed[i - 1]
+        flick = in_force(states, t)
+        assert flick[0] == pytest.approx(t) and flick[3] <= FR.FLICK_LEAD + 1e-9   # the finger leaves its string ON the note
+        assert flick[2][before["finger"]] == [before["string"], before["fret"] - 1, FR.FLICK_MARK]
+        pressed = held_before(states, t)                              # ... from pressing its fret just before
+        assert pressed[2][before["finger"]][:2] == [before["string"], before["fret"] - 1]
+        assert before["finger"] not in FR.hovering(pressed[2])
+        if lower:                                                     # the lower finger already down, from the note before
+            assert FR.shape(pressed[2])[lower[0]] == (n["string"], lower[1] - 1) and lower[0] not in FR.hovering(pressed[2])
+            assert in_force(states, before["t"] + 0.01)[2][lower[0]] == [n["string"], lower[1] - 1, FR.KEEP_MARK]
+        tg = {x["finger"]: x for x in FR.finger_targets(neck, flick[2], 1)}[before["finger"]]
+        on = np.asarray(FR.string_point(neck, before["string"], float(np.asarray(tg["point"]) @ FR._entry_frame(neck)[0])))
+        side = float((np.asarray(tg["point"]) - on) @ FR._entry_frame(neck)[1])
+        assert tg["hover"] and side == pytest.approx(FR.FLICK_ACROSS, abs=5e-4)        # beside it, toward the floor side
+    pressed = CS.presses(states, 6)
+    hits = sorted(CS.hits(SM.plan(SM.resolved({"rhythm": "notes"}), TL, notes=picked), {}, 0.02, SM.params({"rhythm": "notes"}))
+                  + CS.slur_hits(placed))
+    rings = CS.rings(pressed, hits, mono=True)
+    for i, fret in ((1, 0), (9, 2)):                                  # it rings on from the new pitch ON its time, softer
+        r = next(r for r in rings if r[0] == pytest.approx(LINE[i][0]))
+        assert (r[2], r[3], r[4]) == (placed[i]["string"], fret, CS.SLUR_GAIN) and CS.SLUR_GAIN < 1.0
+
+
+def test_a_hammer_on_falls_from_above_on_its_note(guitar):
+    neck, strum = guitar
+    placed, _keys = FR.line(spec(True, SLURRED), neck)
+    states, _ = FR.hand_states({"notes": spec(True, SLURRED)}, neck)
+    t, n = LINE[10][0], placed[10]
+    assert (n["string"], n["fret"], n["finger"], n["slur"]) == (3, 3, "ring", "hammer")
+    land = in_force(states, t)
+    assert land[0] == pytest.approx(t) and land[3] <= FR.FALL + 1e-9                  # down fast, ON the note
+    assert land[2]["ring"] == [3, 2] and land[2]["middle"] == [3, 1, FR.KEEP_MARK]     # the lower finger stays down
+    up = held_before(states, t)
+    assert up[2]["ring"] == [3, 2, FR.LIFT_MARK] and up[2]["middle"] == [3, 1]          # from well above it
+    tg = {x["finger"]: x for x in FR.finger_targets(neck, up[2], 1)}["ring"]
+    s_tg = float(np.asarray(tg["point"]) @ FR._entry_frame(neck)[0])
+    over = float((np.asarray(tg["point"]) - FR.string_point(neck, 3, s_tg)) @ FR._entry_frame(neck)[2])
+    assert over == pytest.approx(FR.LIFT_H + tg["radius"], abs=1e-6)
+    assert t not in [p[0] for p in SM.pick_notes(placed, neck, strum)]
+    rings = CS.rings(CS.presses(states, 6), sorted(CS.slur_hits(placed)), mono=True)
+    assert next(r for r in rings if r[0] == pytest.approx(t))[2:4] == (3, 3)           # rings on from the higher fret
+
+
+def test_fingers_are_kept_lifted_clear_and_down_just_ahead(guitar):
+    neck, _strum = guitar
+    states, placed = FR.hand_states({"notes": spec(True, SLURRED)}, neck)
+    for n in placed:
+        if not n["finger"] or n.get("slur"):
+            continue
+        land = in_force(states, n["t"])
+        assert FR.shape(land[2])[n["finger"]] == (n["string"], n["fret"] - 1) and n["finger"] not in FR.hovering(land[2])
+        before = held_before(states, n["t"])[2]
+        if FR.marks(before).get(n["finger"]) == FR.LIFT_MARK:            # it came down just ahead of its note
+            assert land[0] == pytest.approx(n["t"]) and 0.03 < land[3] <= FR.DOWN + 1e-9
+        else:                                                            # or was down already: kept, or put down early
+            assert FR.shape(before)[n["finger"]] == (n["string"], n["fret"] - 1)
+    t = LINE[13][0]                                                   # C4 on B1 after G3: the G string's fingers lift
+    after = in_force(states, t + FR.LET_GO + 1e-3)[2]
+    assert after["ring"][2] == after["middle"][2] == FR.LIFT_MARK and after["index"] == [2, 0]
+    assert in_force(states, t + 1e-3)[2]["ring"] == [3, 2]            # ... after the note (the hand does not jump for it)
+    assert {s[1] for s in states} == {1}
+    assert "little" not in in_force(states, 22.0)[2]                  # never used: the solver's own hover
+    keys = FR.line(spec(True), neck)[1]                               # keep without slurs: every note picked, fingers kept
+    assert all(FR.FLICK_MARK not in FR.marks(k["chord"]).values() for k in keys)
+
+
+def test_slurs_are_checked(guitar):
+    neck, _strum = guitar
+    with pytest.raises(FR.FrettingError, match="keep = true"):
+        FR.line(spec(False, {1: "pull"}), neck)
+    with pytest.raises(FR.FrettingError, match="first note"):
+        FR.line(spec(True, {0: "pull"}), neck)
+    with pytest.raises(FR.FrettingError, match="hammer-on up"):
+        FR.line(spec(True, {1: "hammer"}), neck)                       # E4 after F4 goes down
+    with pytest.raises(FR.FrettingError, match="no string plays it"):
+        FR.line(spec(True, {6: "pull"}), neck)                         # Bb3 off F4: seven frets on one string
+    with pytest.raises(FR.FrettingError, match="third element"):
+        FR.notes_of({"times": [[1.0, 60, "slide"]]})
+
+
+def test_picked_strokes_alternate_over_the_picked_notes_only(guitar):
+    neck, strum = guitar
+    placed, _ = FR.line(spec(True, SLURRED), neck)
+    strokes = SM.plan(SM.resolved({"rhythm": "notes", "follow": 0.03, "retreat": 0.04}), TL,
+                      notes=SM.pick_notes(placed, neck, strum))
+    t = [s.t for s in strokes]
+    assert len(strokes) == len(LINE) - len(SLURRED) and all(LINE[i][0] not in t for i in SLURRED)
+    assert [s.dir for s in strokes[:3]] == [1, -1, 1]                  # F4 down, D4 up (E4 pulled off between), C4 down
+
+
+def test_the_check_sees_the_fingers_action_and_fails_a_missed_one(guitar):
+    neck, _strum = guitar
+    ts = np.arange(0.0, 0.5, 1.0 / 60.0)
+    t = 0.25 - 0.008                                                  # the note 8 ms before a frame
+    along, across, normal = FR._entry_frame(neck)
+    s_at = float(np.asarray(neck["frets"][3]) @ along) + 0.01
+    on = FR.string_point(neck, 3, s_at)
+    pad = np.array([[x, 0.0, z] for x in (-0.004, 0.0, 0.004) for z in (0.0, 0.002, 0.004)])   # a fingertip's skin
+    def track(offsets):                                               # (F, nv, 3): the pad at each frame's offset
+        return np.array([on + o + pad[:, 0:1] * across + pad[:, 2:3] * normal for o in offsets])
+    pull = [np.zeros(3) if f < t else FR.FLICK_ACROSS * across + 0.0025 * normal for f in ts]
+    cross, _ = PL._slur_action("pull", ts, t, track(pull), neck, 3)
+    assert cross is not None and abs(cross - t) <= PL.TIME_MS * 1e-3
+    still = [np.zeros(3) for _ in ts]                                 # a finger that never leaves: missed
+    assert PL._slur_action("pull", ts, t, track(still), neck, 3)[0] is None
+    fall = [0.010 * normal if f < t else np.zeros(3) for f in ts]
+    cross, fell = PL._slur_action("hammer", ts, t, track(fall), neck, 3)
+    assert cross is not None and abs(cross - t) <= PL.TIME_MS * 1e-3 and fell >= PL.FALL_MM * 1e-3
+    low = [0.0045 * normal if f < t else np.zeros(3) for f in ts]     # it barely lifted: not from above
+    assert PL._slur_action("hammer", ts, t, track(low), neck, 3)[1] < PL.FALL_MM * 1e-3

@@ -1641,11 +1641,14 @@ def _neck_grips(ctx, m, smap, name, side, h, back, out_dir, pole):
         states, placed = FR.hand_states(h, entry, lane_hits(ctx, h, where))
     except FR.FrettingError as e:
         raise BuildError(f"{where}: {e}") from None
+    keep = placed is not None and bool(h["notes"].get("keep"))
     if placed is not None:
         line = {"notes": len(placed), "shapes": len(states), "strings": sorted({n["string"] for n in placed}),
                 "positions": sorted({n["position"] for n in placed}), "open": sum(1 for n in placed if not n["fret"]),
                 "frets": [min(n["fret"] for n in placed), max(n["fret"] for n in placed)],
                 "span_s": [round(placed[0]["t"], 3), round(placed[-1]["t"], 3)]}
+        if keep:
+            line.update(keep=True, slurs={k: sum(1 for n in placed if n.get("slur") == k) for k in FR.SLURS})
     solved, anchor, n_str = {}, {}, len(entry["strings"])
 
     def grip_of(fret, chord, after):
@@ -1656,11 +1659,16 @@ def _neck_grips(ctx, m, smap, name, side, h, back, out_dir, pole):
             anchor.setdefault(fret, solved[key])
         return solved[key]
 
+    if keep:                                    # each position's reference is its first shape that presses (fingers kept
+        for _t, fret, chord, _mv in states:     # as a player keeps them: the lifted ones are no hand to hold the rest to)
+            if fret not in anchor and set(FR.shape(chord, n_str)) - FR.hovering(chord):
+                grip_of(fret, chord, None)
     seq, prev = [], None
     for t, fret, chord, move in states:
         g = grip_of(fret, chord, anchor.get(fret, None if prev is None else prev[2]))
         via = []
-        if prev is not None and json.dumps(prev[:2], sort_keys=True) != json.dumps([fret, chord], sort_keys=True):
+        if (not keep and prev is not None
+                and json.dumps(prev[:2], sort_keys=True) != json.dumps([fret, chord], sort_keys=True)):
             via = [(FR.LIFT, grip_of(prev[0], FR.lifted(prev[1], n_str), prev[2])),
                    (1.0 - FR.LIFT, grip_of(fret, FR.lifted(chord, n_str), g))]
         seq.append((t, move, g, via))
@@ -1670,6 +1678,7 @@ def _neck_grips(ctx, m, smap, name, side, h, back, out_dir, pole):
                        [(s, v["goal"], v["bones"]) for s, v in via]) for t, move, g, via in seq[1:]]
     out["digest"] = dict(seq[0][2]["digest"], states=[g["digest"] for g in solved.values()])
     out["states"] = states                                   # the shapes in time: the strings they hold (mkmmd.core.strings)
+    out["placed"] = placed                                   # the line's notes: its slurs ring too (mkmmd.core.strings)
     if line is not None:
         out["digest"]["notes"] = line
     return out
@@ -1907,7 +1916,7 @@ def run(ctx):
                                                                                   out_dir, pole_w)
                 if neck:                                   # the strings it holds down, for the strings that ring
                     m.necks[side] = {"prop": gp.name, "entry": gu, "states": grip["states"],
-                                     "press": float(h.get("press", FR.PRESS))}
+                                     "press": float(h.get("press", FR.PRESS)), "placed": grip.get("placed")}
                 if grip.get("pen"):                        # the nib follows a track: a goal on every frame
                     mats, interp = _pen_goals(ctx, m, wrist, h, grip), "LINEAR"
                     probe[name, side] = np.union1d(probe[name, side], ctx.frames[ctx.frames >= f1][::6])
