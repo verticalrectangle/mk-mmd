@@ -38,7 +38,7 @@ PERFORM = {
     "rock": ("deg", "period", "phase", "axis", "hips", "from", "to", "ease"),
     "head_rock": ("deg", "period", "phase", "axis", "from", "to", "ease"), "blink": ("per_min", "seed", "dur", "extra"),
     "lids": None,
-    "sing": ("timeline", "lines", "words", "mouth", "lead", "voice"), "expressions": ("morph", "keys"), "mouth": None,
+    "sing": ("timeline", "lines", "words", "mouth", "lead", "voice", "hold"), "expressions": ("morph", "keys"), "mouth": None,
     "twitch": ("bones", "family", "t", "deg", "axis", "dur"),
     "bounce": ("depth", "timeline", "beats", "downbeat_accent", "from", "to", "attack", "decay"), "rise": None, "crouch": None,
     "groove": PF.GROOVE_KEYS,
