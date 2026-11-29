@@ -695,7 +695,7 @@ def demands(pl, frames=None):
         {"kind": "plate", "shot": S}               S seen through its own camera and look, when S is not in the cut there
         {"kind": "matte", "shot": S}               S's figure alone (matte/) and S's frame without it (back/)
         {"kind": "bare", "shot": S, "key", "hide"} S with the objects `hide` matches hidden (bare/<key>/): a glitch's
-                                                    shot, its figure gone
+                                                    shot, its figure gone; a key's mend's (where its figure is seen)
         {"kind": "point", "key", "expr", "shot"}   the world point `expr` (the `mk q` expression language) seen through
                                                     S's camera, as fractions of the frame (point/<key>/)
         {"kind": "figure", "key", "objects", "shot"}  the coverage of the objects `objects` matches, alone, through S's
@@ -757,6 +757,13 @@ def demands(pl, frames=None):
                         plate(g, fx["shot"])
                     for key, expr, shot in FX.own_points(fx):   # and the points it reads through that shot (a track)
                         add(g, {"kind": "point", "key": key, "expr": expr, "shot": shot})
+        mend = FX.CK.bare(fx) if fx["kind"] in FX.CK.KINDS else None   # a key's mend: the shot without its figure
+        if mend is not None:
+            for f in range(fx["f0"], fx["f1"]):
+                for g in [f] + FX.sources(fx, f, pl["frame0"]):
+                    shot = cut_shot(pl["cuts"], g)
+                    if shot is not None:
+                        add(g, {"kind": "bare", "shot": shot, "key": mend[0], "hide": mend[1]})
         mf = FX.MD.mask_figure(fx) if fx["kind"] in FX.MD.KINDS else None   # a trail kept off her: her layer too
         if mf is not None:
             for f in range(fx["f0"], fx["f1"]):

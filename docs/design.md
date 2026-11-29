@@ -6454,13 +6454,19 @@ a flat colour (`back`), the cut's own frame `delay` frames before, or the pictur
 their times, its views, smears and melts: [Skies](#skies-clip-after-clip-smeared-melting)); a sky a key shows is not drawn
 by itself, only through its keys, and two keys may show two pictures in one frame; or, with `mend` and a `figure`
 mask, the picture mended across the figure, filled in from round it (OpenCV's Telea inpainting), as a wire is taken
-out of a shot: a thread keyed away shows what lies round it. The mend covers the figure as the cut-out look draws it,
-not its layer alone: a figure layer is the objects' own coverage, while the look lifts each piece a few px and casts
-its shadow `mkmmd.core.cutout.SHADOW`'s offset off, and the line one sees of an ink thread on ink paper is mostly that
-shadow; so the layer is swept out to the shadow's offset and grown by the lift, the scissors' wander and 2 px (at
-1080). Key a thread away in its own layer (`objects` the one thread) with the ink as the colour and a tolerance that
-takes its shadow too and none of the colours it passes behind (her, the valance: the layer covers the thread there
-too, hidden or not): `color = "text"`, `tolerance` 0.11, `soft` 0.03. A pixel within `tolerance` of the
+out of a shot: a thread keyed away shows what lies round it. The mend touches only the figure as the picture shows it:
+`mk render` draws the key's bare layer on its frames (`bare/<key>/`, the shot with the figure's objects hidden from
+the camera and from the shadows, as a glitch's: mkmmd.core.colorkey.bare; keys mending the same objects share it), and
+the figure is seen where the cut's frame differs from it, near the figure as the cut-out look draws it (a figure layer
+is the objects' own coverage, while the look lifts each piece a few px and casts its shadow `mkmmd.core.cutout.SHADOW`'s
+offset off: the line one sees of an ink thread on ink paper is mostly that shadow), and on its layer what the keys
+before made of it (an ember on its edge, and the paper inside its layer that a key keeping the thread off left among
+what it keyed). Where something stands in front of it (a thread behind her head, behind the mic or a guitar's head)
+the two frames are the same and the mend leaves the picture exactly as it is, so a mend may take all of its layer:
+`color = "text"`, `tolerance` 1.0 on a thread's own layer. A bare frame through a vector look numbers its materials
+as its frame does (mkmmd.render.mkr.look_set), so the cut-out look cuts every other piece from the same paper and
+the two frames differ only where the hidden objects were (Blender's bare frames through a look still renumber them).
+A pixel within `tolerance` of the
 colour is keyed fully, one past `tolerance` + `soft` not at all; with `split` the red plane keys wider and the blue
 narrower (or each plane by its own offset), so the edge of the key comes apart into fringes of the picture's own
 planes, and `bands` crushes the matte into hard steps. A `burn` keeps the key of the cut's frames before (keyed as the
@@ -6477,7 +6483,12 @@ of the frame (`top`: a thread keyed away from the top down), or a wedge `angle` 
 `target`, its tip (an arc round the centre) `reach` of the way there: 1 on the target. `reach` is keyed over clip
 seconds, so "the tip is on her face on the hit" is a key `[t, 1.0]`, and keys that run back shut the key the way it
 opened. Its texture: `block` reads the key as a keyer reads 4:2:0 video pushed coarse (each block's chroma, each
-pixel's luma: a chroma key comes in whole blocks) and works its front, its noise and its ember block by block;
+pixel's luma: a chroma key comes in whole blocks) and works its front, its noise and its ember block by block; but
+in the blocks round a figure its `ground` mask keeps, as the cut-out look draws it and casts its shadow, each pixel is
+read alone (mkmmd.colorkey.own_distance): a block the figure half covers keys its other half by what that is, the key
+colour in the figure's shadow too (beside paper the key takes), right up to the figure's own outline, and a pixel
+nearer the colour of the figure's body than the key colour is the figure's (where that colour would not key) and
+never keys, its layer or not;
 `noise` adds smooth noise to the tolerance, redrawn `rate` times a second, so the front shivers and keyed speckles
 come and go; `ember` burns the pixels of about the key colour within `width` frame heights of the hole (as near to
 keying as `reach`, at the key's own tolerance before the front lowers it), its colours running out from the hole

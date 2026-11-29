@@ -1,10 +1,11 @@
 """Colour keys pushed too far on the finished pictures (docs/design.md: Frame effects, Keys pushed too far): the picture
 work of the `key` kind that mkmmd.core.colorkey checks and times. Images are float RGB in display space (0..1),
 (h, w, 3). The key is worked out per pixel: how far its colour lies from the key colour (`distance`; read as 4:2:0
-video in blocks, `read420`), a matte for each of the red, green and blue planes at its own tolerance, crushed into steps
-(`matte`; the tolerance lowered past the key's front, `front_past`, and shaken by its `noise_field`), the mattes of the
-frames before kept as a fading trail (FrameFx), what shows through laid in plane by plane (`lay`) and the ember burning
-round the hole (`ember_of`)."""
+video in blocks, `read420`, but pixel by pixel in the blocks round a figure its mask keeps, as the cut-out look draws
+it: `drawn`), a matte for each of the red, green and blue planes at its own tolerance, crushed into steps (`matte`; the
+tolerance lowered past the key's front, `front_past`, and shaken by its `noise_field`), the mattes of the frames before
+kept as a fading trail (FrameFx), what shows through laid in plane by plane (`lay`) and the ember burning round the
+hole (`ember_of`)."""
 import math
 from collections import OrderedDict
 
@@ -21,7 +22,11 @@ LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)       # BT.709
 CB, CR = 1.8556, 1.5748                                       # BT.709's Cb and Cr scales
 TRAIL = 16                      # trail mattes kept (uint8, 6 MB a frame at 1080p): a burn's frames, for every key
 PICKS = 64                      # picked colours kept
-MEND = 2.0                      # px at 1080: how far past its figure's edge a mended picture is filled in
+MEND = 2.0                      # px at 1080: how far past a figure as the cut-out look draws it a key looks round it
+SEEN = 1.5 / 255.0              # a pixel the mended figure changes by more than this (any plane) is where it is seen
+ROUND = 4                       # the regions round kept figures kept (about 11 MB each at 1080p)
+FAR = np.float32(1e3)           # the distance of a pixel that never keys: past any tolerance
+KEPT = 0.08                     # a mended layer's pixel left as drawn this near the drawn colour keyed round it: mended
 EMBER_SPECK = 0.08              # an ember burns round a hole that is this share of the cells round it, or more ...
 EMBER_WHOLE = 0.25              # ... fully from this share on (the edge of an opening is about a half): no ember round specks
 GLOW = 0.35                     # an ember's light spills round it over a Gaussian of this many of its widths
@@ -83,13 +88,24 @@ def lay(img, back, a, gain, spill=None, d=None, tol=0.0, soft=0.0, work=None):
     return np.clip(out, 0.0, 1.0).astype(np.float32)
 
 
-def block_mean(a, b):
+def block_mean(a, b, by=None):
     """The mean of `a` ((h, w) or (h, w, c)) over its b x b blocks from the top left, (ceil(h / b), ceil(w / b)[, c])
-    float32 (the blocks cut short by the edge padded with it)."""
+    float32 (the blocks cut short by the edge padded with it); with `by` ((h, w) 0..1) the mean of the pixels `by` holds,
+    each as much as it holds it (a block it holds none of: the plain mean)."""
     h, w = a.shape[:2]
     gh, gw = -(-h // b), -(-w // b)
-    p = np.pad(np.asarray(a, np.float32), [(0, gh * b - h), (0, gw * b - w)] + [(0, 0)] * (a.ndim - 2), mode="edge")
-    return p.reshape(gh, b, gw, b, *a.shape[2:]).mean(axis=(1, 3), dtype=np.float32)
+
+    def mean(x):
+        p = np.pad(np.asarray(x, np.float32), [(0, gh * b - h), (0, gw * b - w)] + [(0, 0)] * (x.ndim - 2), mode="edge")
+        return p.reshape(gh, b, gw, b, *x.shape[2:]).mean(axis=(1, 3), dtype=np.float32)
+    if by is None:
+        return mean(a)
+    a, by = np.asarray(a, np.float32), np.asarray(by, np.float32)
+    n = mean(by)
+    held = n > np.float32(1e-4)
+    per = (lambda v: v) if a.ndim == 2 else (lambda v: v[..., None])
+    out = mean(a * per(by)) / per(np.where(held, n, np.float32(1.0)))
+    return np.where(per(held), out, mean(a)).astype(np.float32)
 
 
 def block_up(g, b, h, w):
@@ -117,6 +133,45 @@ def distance420(img, color, space, b):
         return distance(read420(img, b), color, space)
     h, w = img.shape[:2]
     return block_up(distance(block_mean(img, b), color, space), b, h, w)
+
+
+def drawn(m, px):
+    """(h, w) bool: where the cut-out look (mkmmd.core.cutout) may draw a figure whose layer is `m` ((h, w) 0..1, its
+    objects' own coverage) or cast its shadow: each piece grown and set off its place by up to the look's lift and cut
+    by wandering scissors, its shadow cast the look's offset away; MEND px (at 1080, `px` px each) more."""
+    k = (np.asarray(m) > 0.02).astype(np.uint8)
+    h, w = k.shape
+    dx, dy = (o * h for o in CO.SHADOW["offset"])
+    n = int(math.ceil(max(abs(dx), abs(dy))))
+    out = k.copy()
+    for j in range(1, n + 1):                           # swept out to its shadow, a px a step
+        sx, sy = int(round(dx * j / n)), int(round(dy * j / n))
+        if abs(sx) < w and abs(sy) < h:
+            dst = out[max(sy, 0):h + min(sy, 0), max(sx, 0):w + min(sx, 0)]
+            np.maximum(dst, k[max(-sy, 0):h + min(-sy, 0), max(-sx, 0):w + min(-sx, 0)], out=dst)
+    r = max(int(round((2.0 * CO.CUTOUT["lift"] + CO.CUTOUT["rough"] + MEND) * px)), 1)
+    return cv2.dilate(out, np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+
+
+def own_distance(img, color, space, zone, near, guard, reach):
+    """(h, w) float32 of pixels round a kept figure, each read alone: how far its colour lies from `color`
+    (`distance`), and in the figure's shadow (`zone`, (h, w) bool: where the cut-out look may cast it, beside paper the
+    key takes as it is, within the shadow's reach) from the key colour in that shadow (the look's black shadow, up to
+    its alpha: the pixel brightened back by the share of light it has and measured so), the nearer counting. Where
+    `guard` ((h, w) bool) says the figure as drawn may reach, and the colour of its body's nearest pixel there (`near`,
+    (h, w, 3)) lies past the key's `reach` (its tolerance and soft edge, (h, w): the figure would not key there), a
+    pixel nearer that colour than the key colour, in shadow or not, is the figure's own (FAR: it never keys): the
+    figure as the look draws it round its layer stays whole."""
+    p = np.asarray(img, np.float32)
+    c = np.asarray(color, np.float32)
+    h, px = p.shape[0], min(p.shape[:2]) / 1080.0
+    s = np.clip((p @ c) * np.float32(1.0 / max(float(c @ c), 1e-6)), 1.0 - CO.SHADOW["alpha"], 1.0).astype(np.float32)
+    lit, dark = distance(p, c, space), distance(p / s[..., None], c, space)
+    r = int(math.ceil((abs(CO.SHADOW["offset"][0]) + abs(CO.SHADOW["offset"][1])) * h + 3.0 * CO.SHADOW["blur"] * px))
+    paper = cv2.dilate((lit <= reach).astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+    hers = np.where(guard & (distance(near, c, space) > reach), distance(p - near, (0.0, 0.0, 0.0), "rgb"), FAR)
+    shaded = zone & paper & (dark < lit) & (distance(p - s[..., None] * c, (0.0, 0.0, 0.0), "rgb") < hers)
+    return np.where(shaded, dark, np.where(distance(p, c, "rgb") < hers, lit, FAR)).astype(np.float32)
 
 
 def front_past(xs, ys, size, reach, centre=None, target=None, half=0.0, edge=None, lead=False):
@@ -200,6 +255,7 @@ class KeyFx:
         self._key_levels = {}             # (index, stem, timeline, smooth, range) -> the stem's loudness per frame
         self._key_trail = OrderedDict()   # (index, frame, how it keys) -> a cut frame's mattes, uint8, for its trail
         self._key_picks = OrderedDict()   # (index, colour key) -> the colour picked from the picture
+        self._key_round = OrderedDict()   # (figure key, frame) -> round a kept figure: where it is drawn, nearest pixels
         self._key_skies = {fx["sky"] for fx in self.fxs if fx["kind"] in CK.KINDS and fx.get("sky")}   # drawn by keys
 
     def key_trail(self, fx, g):
@@ -215,7 +271,8 @@ class KeyFx:
         if pic is None:
             m = None
         elif CK.grown(fx):
-            m = np.round(self.key_mattes(fx, g, pic, self.key_color(fx, g))[0] * 255.0).astype(np.uint8)
+            a = self.key_mattes(fx, g, pic, self.key_color(fx, g))[0]
+            m = np.round(a * 255.0).astype(np.uint8)
         else:
             m = np.round(matte(distance(pic, fx["color"], fx["space"]), self.key_tolerance(fx, g) -
                                self.key_spread(fx, g), fx["soft"], fx["split"], fx["bands"]) * 255.0).astype(np.uint8)
@@ -293,11 +350,12 @@ class KeyFx:
         xs = (np.arange(w, dtype=np.float32) - np.float32(cx))[None, :]
         return np.sqrt(xs * xs + ys * ys) * np.float32(fx["spread"] / h)
 
-    def key_back(self, fx, frame, img):
+    def key_back(self, fx, frame, img, work=None):
         """What shows through a key on `frame`: its clip's picture there (fitted to cover the frame, or seen through its
         `view`; with a `grade`, read in true colour and graded), its flat colour, the cut's frame `delay` frames before
         (the clip's first frame stands in before the clip), the picture of the sky it names, or the picture mended
-        across its figure (`mend`: what lies under a wire, filled in from round it by OpenCV's Telea inpainting)."""
+        across its figure (`mend`: what lies under a wire, filled in from round it by OpenCV's Telea inpainting, where
+        `work` says it works: key_under's, worked out here without it)."""
         if fx["source"] == "back":
             return np.asarray(fx["back"], np.float32)
         if fx["source"] == "delay":
@@ -309,7 +367,7 @@ class KeyFx:
                 raise FX.FxError(f"fx {fx['index']} (key): sky {fx['sky']!r}: no `kind = \"sky\"` entry of that name")
             return self.sky_picture(e, frame)
         if fx["source"] == "mend":
-            under = (self.key_under(fx, frame) > 0.0).astype(np.uint8)
+            under = ((self.key_under(fx, frame, img) if work is None else np.asarray(work)) > 0.0).astype(np.uint8)
             pic = cv2.inpaint((np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8), under,
                               3.0 * max(MEND * self.px, 1.0), cv2.INPAINT_TELEA)
             return pic.astype(np.float32) * np.float32(1.0 / 255.0)
@@ -385,10 +443,12 @@ class KeyFx:
     def key_mattes(self, fx, frame, pic, colour):
         """((h, w, 3) mattes, (h, w) distance, (h, w) tolerance, the blocks' frame heights past the front or None) of a
         grown key on `frame` keying `colour` (its colour there) out of `pic`, read in blocks, at its tolerance lowered by
-        its `spread` past its front and shaken by its `noise`, block by block."""
+        its `spread` past its front and shaken by its `noise`, block by block. In the blocks round a figure its mask
+        keeps off (`ground`), as the cut-out look draws the figure and its shadow (key_round), each pixel is read alone
+        (own_distance): a block the figure half covers keys its other half by what that is, the key colour in the
+        figure's shadow too, right up to the figure's own outline."""
         w, h = self.size
         b = self.key_cell(fx)
-        d = distance420(pic, colour, fx["space"], b)
         tol, past = self.key_tolerance(fx, frame), None
         if fx["spread"] > 0.0 or fx["noise"] is not None:
             T = np.full((-(-h // b), -(-w // b)), tol, np.float32)
@@ -402,21 +462,62 @@ class KeyFx:
             tol = block_up(T, b, h, w) if b > 1 else T
         else:
             tol = np.full((h, w), tol, np.float32)
+        d = distance420(pic, colour, fx["space"], b)
+        if b > 1 and fx["mask"] == "ground" and fx["space"] != "luma":
+            got = self.key_round(fx, frame, pic)
+            if got is not None:
+                zone, her, guard = got
+                own = own_distance(pic, colour, fx["space"], zone, her, guard, tol + np.float32(fx["soft"]))
+                d = np.where(block_up(block_mean(zone.astype(np.float32), b) > 0.0, b, h, w), own, d)
         return matte(d, tol, fx["soft"], fx["split"], fx["bands"]), d, tol, past
+
+    def key_round(self, fx, frame, pic):
+        """(drawn, colour, guard) round the figure a key's mask keeps on `frame`, or None where the frame holds none of
+        it: where the cut-out look may draw the figure or cast its shadow ((h, w) bool, mkmmd.colorkey.drawn), and for
+        its body (its layer past a half, deeper than the look moves its outline: never a thread) the colour in `pic` of
+        its nearest pixel ((h, w, 3)) where the figure as drawn may reach from it (`guard`, (h, w) bool). Kept for every
+        key of that figure on that frame."""
+        memo = (FX.figure_key(fx), frame)
+        if memo in self._key_round:
+            self._key_round.move_to_end(memo)
+            got = self._key_round[memo]
+        else:
+            m = self._figure(fx, frame)
+            got = None
+            if m is not None and (m > 0.02).any():
+                r = max(int(round((2.0 * CO.CUTOUT["lift"] + CO.CUTOUT["rough"]) * self.px)), 1) + 1
+                body = cv2.erode((m >= 0.5).astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+                at = np.flatnonzero(body).astype(np.int32)
+                lab = guard = None
+                if len(at):
+                    far, lab = cv2.distanceTransformWithLabels(1 - body, cv2.DIST_L2, 5,
+                                                               labelType=cv2.DIST_LABEL_PIXEL)
+                    guard = far <= 2.0 * r + MEND * self.px
+                    lab = (lab - 1).astype(np.int32)
+                got = (drawn(m, self.px), at, lab, guard)
+            self._key_round[memo] = got
+            while len(self._key_round) > ROUND:
+                self._key_round.popitem(last=False)
+        if got is None:
+            return None
+        near, at, lab, guard = got                      # the body's pixels in raster order, each pixel's nearest of them
+        if lab is None:
+            return near, np.zeros(np.shape(pic), np.float32), np.zeros(near.shape, bool)
+        return near, np.asarray(pic, np.float32).reshape(-1, 3)[at[lab]], guard
 
     def key_ember(self, fx, frame, out, a, d, tol, past, work=None):
         """`out` with a key's `ember` burning round its hole (`a`'s mattes past a half) on `frame`, block by block: the
         pixels of about the key colour (short of its tolerance before the front lowers it by at most the ember's
         `reach`) within its `width` of an opening (not round specks: of the pixels it works on, `work`, (h, w) 0..1 or
-        None), and not long inside the front's leading edge (a wedge's tip, not its sides), laid over the picture by its
-        alpha, its light spilling close round it (`glow`, screened, over GLOW of its width): a thin burning edge running
-        ahead of the hole."""
+        None, which alone a block's hole is reckoned on), and not long inside the front's leading edge (a wedge's tip,
+        not its sides), laid over the picture by its alpha, its light spilling close round it (`glow`, screened, over
+        GLOW of its width): a thin burning edge running ahead of the hole."""
         em = fx["ember"]
         w, h = self.size
         b = self.key_cell(fx)
         hole = a.max(axis=-1)
         if b > 1:
-            hole, d, tol = block_mean(hole, b), block_mean(d, b), block_mean(tol, b)
+            hole, d, tol = block_mean(hole, b, work), block_mean(d, b, work), block_mean(tol, b, work)
             if work is not None:
                 work = block_mean(np.asarray(work, np.float32), b)
         short = d - tol - np.float32(fx["soft"])
@@ -438,29 +539,54 @@ class KeyFx:
         g = np.clip(glow * np.float32(em["glow"]), 0.0, 1.0)
         return np.clip(1.0 - (1.0 - out) * (1.0 - g), 0.0, 1.0).astype(np.float32)
 
-    def key_under(self, fx, frame):
-        """(h, w) float32 0..1: where a `mend` works: all of its figure (a thread a pixel wide covers a pixel by half or
-        less) as the cut-out look draws it (mkmmd.core.cutout: each piece lifted off the one under it and cut by
-        wandering scissors, and its shadow cast that look's offset away: a figure layer is the objects' own coverage,
-        and on a thread the line one sees is mostly its shadow), MEND px (at 1080) round that, its edge softened over a
-        pixel."""
-        w, h = self.size
-        m = (self._figure(fx, frame) > 0.02).astype(np.uint8)
-        dx, dy = (o * h for o in CO.SHADOW["offset"])
-        n = int(math.ceil(max(abs(dx), abs(dy))))
-        swept = m.copy()
-        for k in range(1, n + 1):                       # the figure swept out to its shadow, a px a step
-            M = np.float32([[1.0, 0.0, dx * k / n], [0.0, 1.0, dy * k / n]])
-            np.maximum(swept, cv2.warpAffine(m, M, (w, h), flags=cv2.INTER_NEAREST), out=swept)
-        r = max(int(round((MEND + CO.CUTOUT["lift"] + CO.CUTOUT["rough"]) * self.px)), 1)
-        m = cv2.dilate(swept, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
-        return np.clip(cv2.GaussianBlur(m.astype(np.float32), (3, 3), 0.0) * 2.0, 0.0, 1.0)
+    def key_work(self, fx, frame, img=None):
+        """(h, w) float32 0..1, or None for all of it: the pixels a key works on on `frame`, where its mend works
+        (key_under, `img` the picture as it reached the key) or what its mask leaves it."""
+        return self.key_under(fx, frame, img) if fx["source"] == "mend" else self._masked(fx, frame)
+
+    def key_bare(self, fx, frame):
+        """The bare layer a key's mend reads on `frame` (mkmmd.core.colorkey.bare: the cut's frame rendered with its
+        figure's objects hidden); a FileNotFoundError when it is not there."""
+        key, _ = CK.bare(fx)
+        pic = None if self._bare_of is None else self._bare_of(key, frame)
+        if pic is None:
+            raise FileNotFoundError(f"fx {fx['index']} (key): its mend's bare layer bare/{key}/ at frame {frame} is "
+                                    f"missing (mk render draws it)")
+        return pic
+
+    def key_under(self, fx, frame, img=None):
+        """(h, w) float32, 1 where a `mend` works and 0 elsewhere: where its figure is seen. That is where the cut's
+        frame differs from its bare layer (the same frame rendered without the figure's objects, as a glitch finds its
+        figure: mkmmd.core.glitch) by more than SEEN, its faint antialiased edge and the shadow it casts included, round
+        the figure as the cut-out look draws it (drawn: on a thread the line one sees is mostly its shadow); and, on its
+        layer, what the effects before the key made of it (`img`, the picture as it reached the key): what they changed
+        (an ember on its edge, its edge half keyed) and what they left as the cut drew it though they changed what lies
+        round it, of the same colour there (within KEPT: the paper the look shows inside a thread's layer, which a key
+        keeping the thread off keeps too). Where something stands in front of the figure (a thread behind her head, her
+        hand, the mic) the two frames are the same, the keys before left it and it is not the colour they keyed round
+        it: the mend never touches it, though the figure's layer (its objects' coverage alone) covers it."""
+        raw = self._get(frame)
+        if raw is None:
+            raise FileNotFoundError(f"fx {fx['index']} (key): the cut's frame {frame} its mend is seen on is missing")
+        raw = np.asarray(raw, np.float32)
+        m = self._figure(fx, frame)
+        under = (np.abs(raw - np.asarray(self.key_bare(fx, frame), np.float32)).max(axis=2) > SEEN) & drawn(m, self.px)
+        if img is not None:
+            layer = np.asarray(m) > 0.02
+            changed = (np.abs(np.asarray(img, np.float32) - raw).max(axis=2) > SEEN).astype(np.float32)
+            k = 2 * max(int(round((2.0 * CO.CUTOUT["lift"] + CO.CUTOUT["rough"] + MEND) * self.px)), 1) + 1
+            n = cv2.boxFilter(changed, -1, (k, k), normalize=False, borderType=cv2.BORDER_CONSTANT)
+            round_ = cv2.boxFilter(raw * changed[..., None], -1, (k, k), normalize=False, borderType=cv2.BORDER_CONSTANT)
+            round_ /= np.maximum(n, np.float32(1.0))[..., None]          # the colour the cut drew round it, keyed since
+            like = distance(raw - round_, (0.0, 0.0, 0.0), "rgb") < KEPT
+            under |= layer & ((changed > 0.0) | ((n > 0.0) & like))
+        return under.astype(np.float32)
 
     def _key_grown(self, fx, frame, img):
+        work = self.key_work(fx, frame, img)
         a, d, tol, past = self.key_mattes(fx, frame, img, self.key_color(fx, frame, img))
         self._key_burn(fx, frame, a)
-        back = self.key_back(fx, frame, img)
-        work = self.key_under(fx, frame) if fx["source"] == "mend" else self._masked(fx, frame)
+        back = self.key_back(fx, frame, img, work)
         if fx["ember"] is None:
             out = lay(img, back, a, fx["gain"], fx["spill"], d, tol, fx["soft"], work)
         else:

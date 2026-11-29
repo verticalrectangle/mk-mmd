@@ -961,6 +961,8 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
     plate_of    callable(shot, frame) -> picture or None: what `shot` shows at `frame` through its own camera and look
                 (its plate, or the cut's frame where it is the shot in the cut), for a collage whose figure comes from
                 its own `shot` (None: such a collage is an error)
+    bare_of     callable(key, frame) -> picture or None: the cut's frame rendered with some objects hidden (bare/<key>/),
+                for a key's mend, its figure seen where the two differ (None: a mend is an error)
     preload     read every sprite the effects use now, so a missing or unreadable one is an error before any frame is
                 drawn (False: found now, read when drawn: mk post's workers, after the parent checked them)
     paths       where the pictures `frame_of` and `figure_of` read are on disk, for mkr-post (mkmmd.gpufx.Paths; None:
@@ -970,8 +972,8 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
                 kept by the colours it was drawn in, never by the entry alone."""
 
     def __init__(self, fxs, size, *, fps, frame0, frame_of, point_of, figure_of=None, stem_of=None, hits=None,
-                 output=None, footage_of=None, font_of=None, sprite_of=None, plate_of=None, preload=True, paths=None,
-                 breath=None):
+                 output=None, footage_of=None, font_of=None, sprite_of=None, plate_of=None, bare_of=None, preload=True,
+                 paths=None, breath=None):
         self._preload = preload
         self.fxs = [FX.for_output(fx, output) for fx in fxs]
         self._breath, self._pairs = breath, {}           # an entry's index -> its Pair for this output, where it breathes
@@ -983,6 +985,7 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
                     self._pairs[fx["index"]] = p
         self.size, self.fps, self.frame0, self.output = (int(size[0]), int(size[1])), float(fps), int(frame0), output
         self._frame_of, self._point_of, self._figure_of, self._plate_of = frame_of, point_of, figure_of, plate_of
+        self._bare_of = bare_of
         self._stem_of, self._hits, self._footage_of = stem_of, hits, footage_of
         self.paths = paths
         self.px = min(self.size) / 1080.0

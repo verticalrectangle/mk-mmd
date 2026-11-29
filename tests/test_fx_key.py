@@ -28,9 +28,9 @@ def key(**kw):
     return {"kind": "key", "from": 0.0, "to": 4.0, "color": list(CREAM), "back": list(GREEN), "soft": 0.0, **kw}
 
 
-def runner(fxs, frames=None, figure=None, stem=None, hits=None):
+def runner(fxs, frames=None, figure=None, stem=None, hits=None, bare=None):
     return FF.FrameFx(fxs, (W, H), fps=FPS, frame0=F0, frame_of=lambda g: (frames or {}).get(g),
-                      point_of=None, figure_of=figure, stem_of=stem, hits=hits)
+                      point_of=None, figure_of=figure, stem_of=stem, hits=hits, bare_of=bare)
 
 
 def flat(colour):
@@ -98,6 +98,34 @@ def test_a_ground_mask_leaves_the_figure_exactly_as_it_was_though_it_wears_the_k
     out = runner(fx, figure=lambda k, g: cov).frame(F0 + 3, img)
     assert np.array_equal(out[10:20, 10:20], img[10:20, 10:20])
     assert np.allclose(out[0, 0], GREEN, atol=1e-6)
+
+
+def test_a_block_half_covered_by_a_kept_figure_keys_its_other_half():
+    img = flat(CREAM)
+    img[:, :20] = PLUM                                            # the figure: its edge half way across a block
+    cov = np.zeros((H, W), np.float32)
+    cov[:, :20] = 1.0
+    fx = entries(key(tolerance=0.02, block=240, mask="ground", objects="Rin*"))   # 8 px blocks at 36 px tall
+    out = runner(fx, figure=lambda k, g: cov).frame(F0 + 3, img)
+    assert keyed_by(out)[:, 20:].all()                            # the key runs right up to the figure's outline
+    assert np.array_equal(out[:, :20], img[:, :20])               # and the figure is exactly as it was
+
+
+def test_round_a_kept_figure_its_shadow_on_the_key_colour_keys_and_its_own_colour_never_does():
+    w, h = 540, 960                                               # the look's lift and shadow a few px at this size
+    img = np.full((h, w, 3), CREAM, np.float32)
+    img[100:800, :200] = PLUM                                     # the figure as the cut-out look draws it ...
+    img[108:808, 200:204] = np.asarray(CREAM, np.float32) * 0.75  # ... its shadow on the paper, off down and right
+    cov = np.zeros((h, w), np.float32)
+    cov[100:800, :198] = 1.0                                      # and its layer, 2 px short of its drawn edge
+    proj = {"project": {"duration": 4.0}, "output": [{"name": "o", "size": [w, h]}],
+            "shot": [{"name": "a", "from": 0.0, "to": 4.0}],
+            "fx": [key(tolerance=0.02, block=14, mask="ground", objects="Rin*")]}
+    run = FF.FrameFx(TR.plan(proj, FPS, F0, DAWN)["fx"], (w, h), fps=FPS, frame0=F0, frame_of=lambda g: None,
+                     point_of=None, figure_of=lambda k, g: cov)
+    out = run.frame(F0 + 3, img)
+    assert np.array_equal(out[100:800, :200], img[100:800, :200])   # all of it as drawn, its layer and past it
+    assert keyed_by(out)[108:808, 200:].all() and keyed_by(out)[:100].all()   # its shadow is the paper's
 
 
 def test_the_key_widens_with_a_stem_s_loudness_and_on_the_hits():
@@ -226,21 +254,40 @@ def test_a_mended_thread_is_filled_in_from_round_it_as_a_wire_is_taken_out():
     img = halves()
     img[:, 20:22] = (0.1, 0.1, 0.1)
     fx = entries(key(back=None, mend=True, tolerance=2.0, mask="figure", objects="thread*"))
-    out = runner(fx, figure=lambda key_, g: cov).frame(F0 + 3, img)
+    out = runner(fx, frames={F0 + 3: img}, figure=lambda key_, g: cov, bare=lambda key_, g: halves()).frame(F0 + 3, img)
     assert np.allclose(out[:, 20:22], CREAM, atol=4.0 / 255.0)    # the cream round it, where the thread was
     assert np.array_equal(out[:, 24:], img[:, 24:])
     w, h = 360, 640                                               # the look draws a thread lifted, its shadow cast off it
     cov = np.zeros((h, w), np.float32)
     cov[:, 100:102] = 0.4                                         # its own layer: where the thread is
-    img = np.full((h, w, 3), CREAM, np.float32)
+    bare = np.full((h, w, 3), CREAM, np.float32)
+    img = bare.copy()
     img[:, 100:102] = PLUM
     img[:, 103:105] = (0.6, 0.58, 0.55)                           # and the line one sees: its shadow, the look's offset off
     proj = {"project": {"duration": 4.0}, "output": [{"name": "o", "size": [w, h]}],
             "shot": [{"name": "a", "from": 0.0, "to": 4.0}],
             "fx": [key(back=None, mend=True, tolerance=2.0, mask="figure", objects="thread*")]}
-    run = FF.FrameFx(TR.plan(proj, FPS, F0, DAWN)["fx"], (w, h), fps=FPS, frame0=F0, frame_of=lambda g: None,
-                     point_of=None, figure_of=lambda key_, g: cov)
+    run = FF.FrameFx(TR.plan(proj, FPS, F0, DAWN)["fx"], (w, h), fps=FPS, frame0=F0, frame_of=lambda g: img,
+                     point_of=None, figure_of=lambda key_, g: cov, bare_of=lambda key_, g: bare)
     assert np.allclose(run.frame(F0 + 3, img)[:, 98:108], CREAM, atol=4.0 / 255.0)
+
+
+def test_a_mend_leaves_a_pixel_alone_where_something_stands_in_front_of_its_figure():
+    cov = np.zeros((H, W), np.float32)
+    cov[:, 30:32] = 1.0                                           # the thread's layer: its objects alone, all the way
+    bare = flat(CREAM)                                            # the frame without the thread ...
+    bare[18:, 20:44] = (0.92, 0.6, 0.55)                          # ... her face, in front of the thread's lower half
+    img = bare.copy()
+    img[:18, 30:32] = PLUM                                        # the thread where it is seen, above her
+    fx = entries(key(back=None, mend=True, tolerance=2.0, mask="figure", objects="thread*"))
+    out = runner(fx, frames={F0 + 3: img}, figure=lambda key_, g: cov, bare=lambda key_, g: bare).frame(F0 + 3, img)
+    assert np.allclose(out[:12, 30:32], CREAM, atol=4.0 / 255.0)  # mended where it is seen
+    assert np.array_equal(out[18:], img[18:])                     # her face where it runs behind her: untouched
+    plan = TR.plan({"project": {"duration": 4.0}, "output": [{"name": "o", "size": [W, H]}],
+                    "shot": [{"name": "a", "from": 0.0, "to": 4.0}], "fx": [key(back=None, mend=True, mask="figure",
+                                                                                objects="thread*")]}, FPS, F0, DAWN)
+    bare_item = {"kind": "bare", "shot": "a", "key": CK.bare(plan["fx"][0])[0], "hide": ["thread*"]}
+    assert all(bare_item in TR.demands(plan)[f] for f in range(F0, F0 + 120))   # mk render draws it on every frame
 
 
 def test_a_key_shows_a_named_sky_which_is_then_drawn_through_its_keys_alone():

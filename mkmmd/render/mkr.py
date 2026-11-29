@@ -243,7 +243,9 @@ def look_set(doc, kind, spec, hidden=()):
     """mkr's record of a look's passes (looks.rs): the objects each pass draws and how. A silhouette: subject and hard
     (the flat pass, in their colours, linear as the objects' colours are set), soft (alpha and the accent weight),
     type (emission) and knock (the knock-out objects', with a `knockout` table); a vector look: subject (the ids, depth,
-    light and texture passes), type, the material ids and whether the texture pass is drawn."""
+    light and texture passes), type, the material ids and whether the texture pass is drawn. A bare frame's materials
+    are numbered as its frame's (the `hidden` objects' keep their numbers): a cut-out look cuts every other piece from
+    the same paper, so the two frames differ only where the hidden objects were."""
     cl = look_sort(doc, kind, spec, hidden)
     if kind == "silhouette":
         cols = spec["colors"]
@@ -251,7 +253,8 @@ def look_set(doc, kind, spec, hidden=()):
                 "knock": cl["knock"], "subject_color": _linear(cols["subject"]), "accent_color": _linear(cols["accent"]),
                 "samples": int(spec["samples"])}
     objs = {o["name"]: o for o in doc.get("objects") or []}
-    mats = SS.vector_materials(objs[n].get("materials") or [] for n in cl["subject"])
+    every = look_sort(doc, kind, spec)["subject"] if hidden else cl["subject"]
+    mats = SS.vector_materials(objs[n].get("materials") or [] for n in every)
     return {"kind": kind, "subject": cl["subject"], "type": cl["type"], "ids": {m: i + 1 for i, m in enumerate(mats)},
             "tex": any(t["kind"] in SS.TEX_KINDS for t in spec["tones"].values()) and SS.draws_fills(spec),
             "light": [float(v) for v in spec["light"]], "samples": 16}

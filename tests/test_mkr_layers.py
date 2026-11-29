@@ -155,6 +155,15 @@ def test_look_jobs_cover_the_frames_and_the_layers_seen_through_a_look(tmp_path)
     assert jobs[1]["spec"]["knockout"]["color"] == doc["shots"][1]["styles"]["16x9"]["silhouette"]["colors"]["subject"]
 
 
+def test_a_bare_frame_through_a_vector_look_numbers_its_materials_as_its_frame_does():
+    doc = _look_doc()
+    vec = {"hide": [], "keep": [], "tones": {"paper": {"kind": "flat"}}, "light": [0.0, 0.0, 1.0]}
+    st = MKR.look_set(doc, "vector", vec)
+    bare = MKR.look_set(doc, "vector", vec, hidden=["Reisen_mesh0"])   # a mend's thread, a glitch's figure, hidden
+    assert "Reisen_mesh0" not in bare["subject"] and bare["subject"] == ["cord", "bolt", "wall"]
+    assert bare["ids"] == st["ids"] and st["ids"]["wall"] == 5        # every other piece cut from the same paper
+
+
 def test_a_matte_job_writes_the_back_then_the_coverage(tmp_path):
     from mkmmd.render import compose as CO
     h, w = 4, 6

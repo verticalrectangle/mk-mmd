@@ -161,7 +161,8 @@ class Output:
                                       frame_of=lambda g: P.read(files[g], sz) if g in files else None,
                                       point_of=lambda key, g: CF.read_point(src, key, g, sz),
                                       figure_of=lambda key, g: CF.read_figure(src, key, g, sz),
-                                      plate_of=plates(plan, src, files, sz), preload=verify,
+                                      plate_of=plates(plan, src, files, sz),
+                                      bare_of=lambda key, g: P.read(src / TR.bare_rel(key, g), sz), preload=verify,
                                       paths=GFX.Paths(files, src, sz, plan), breath=breath)
             except FX.FxError as e:
                 raise SetupError(str(e)) from None

@@ -338,6 +338,15 @@ def points(fx):
     return out
 
 
+def bare(fx):
+    """(key, object patterns) of the bare layer a key's `mend` reads on its frames and its trail's, or None without a
+    mend: bare/<key>/, the shot in the cut rendered with the figure's objects hidden (from the camera and from the
+    shadows). The figure is seen where the cut's frame differs from it; keys that mend the same objects share it."""
+    if fx["source"] != "mend":
+        return None
+    return "m" + _fx().figure_key(fx)[1:], list(fx["objects"])
+
+
 def color_at(fx, t, rgb_of):
     """A key's colour at clip second `t` ([r, g, b]): its `color`, or its keys' (`rgb_of(j)`, key j's colour: a pick
     is read from the picture by the caller): each held from its `t`, the next arriving on its own `t`, from where it

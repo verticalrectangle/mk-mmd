@@ -254,11 +254,14 @@ def _frame_fx(plan, proj, size, layers_dir, stems, output, breath=None):
         if layers_dir is None:
             raise FileNotFoundError(f"figure {key} at frame {g}: no layers were rendered")
         return CF.read_figure(layers_dir, key, g, size)
+
+    def bare_of(key, g):
+        return None if layers_dir is None else P.read(layers_dir / TR.bare_rel(key, g), size)
     try:
         return FF.FrameFx(plan["fx"], size, fps=proj.fps, frame0=proj.frame0, frame_of=frame_of, point_of=point_of,
                           figure_of=figure_of, stem_of=stems, hits=FF.project_hits(proj.root, proj.data), output=output,
                           footage_of=FT.source(proj.root), font_of=PFX.font_source(proj.root),
-                          sprite_of=MDF.sprite_source(proj.root), plate_of=plate_of, breath=breath)
+                          sprite_of=MDF.sprite_source(proj.root), plate_of=plate_of, bare_of=bare_of, breath=breath)
     except FX.FxError as e:
         raise UsageError(str(e)) from None
 
