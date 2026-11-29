@@ -66,7 +66,8 @@ KEYS = {"prop": None, "from": None, "drop": None, "height": None, "lift": None, 
         "loop": None, "seat": SEAT_KEYS, "gather": GATHER_KEYS, "scissors": SCISSORS_KEYS, "snip": SNIP_KEYS,
         "ascend": ASCEND_KEYS, "haul": HAUL_KEYS, "crossed": None, "tails": TAILS_KEYS}
 DEFAULTS = {"drop": 0.35, "height": 0.9, "lift": 0.03, "hang": 0.012, "lag": 1.0, "over": 0.4}
-ARMS = ("shoulders", "chest")     # where the threads hold her wrists while she lies on her back
+ARMS = ("shoulders", "chest", "guitar")    # where the threads hold her wrists while she lies on her back; "guitar":
+#                                            her hands stay on the guitar she wears and her threads ride her wrists
 
 DROP_HEIGHT = 2.6           # m the cross falls from before it is caught over her
 ATTACH = 0.08               # s: the falling threads' ends land on her parts over this before `from`
@@ -449,7 +450,7 @@ def _world(spec, P):
     arms = spec.get("arms", "shoulders")
     if arms not in ARMS:
         raise MarionetteError(f"marionette.arms = {arms!r}: one of {list(ARMS)} (where her wrists are held while she "
-                              f"lies on her back)")
+                              f"lies on her back; \"guitar\": her hands stay on the guitar she wears)")
     W["arms"] = arms
     reach = spec.get("reach") or []
     reach = [reach] if isinstance(reach, dict) else reach

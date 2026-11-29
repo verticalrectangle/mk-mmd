@@ -571,9 +571,12 @@ def _world_hands(ctx, name, m, mp, frames):
     """Her hands where the world plan has them (mkmmd.core.marionette_world: held by their threads, lying on the water
     up by her face, reaching, swimming, cut free and swinging, treading the air, out for her balance): each arm IK's
     goal keyed on every frame from the wrist, the hand's direction and its palm, and its elbow's pole. A hand needs a
-    pose table to have an arm IK (`at` anywhere: the threads take it from there)."""
+    pose table to have an arm IK (`at` anywhere: the threads take it from there). With `arms = "guitar"` her hands stay
+    on the guitar she wears: each needs its grip on it (the neck's, the strum's), which keys it, and nothing is keyed
+    here (her threads ride her wrists)."""
     smap = S.semantic_map(m.arm)
     F, Frot = mp["F"], mp["Frot"].to_matrix()
+    guitar = mp["P"]["world"]["arms"] == "guitar"
     out = {}
     for side in ("L", "R"):
         if side not in m.ik:
@@ -581,9 +584,16 @@ def _world_hands(ctx, name, m, mp, frames):
                                f"it: give [pose.{name}.hands.{side}] an `at` (anywhere)")
             continue
         rig = m.hands[side]
-        if rig.get("ride_bone") or (_grip(m, side) and _grip(m, side) != "rest"):
+        grip = _grip(m, side)
+        if guitar:
+            if not grip.endswith((":neck", ":strum")):
+                raise BuildError(f"perform.{name}.marionette: arms = \"guitar\" leaves her hands on the guitar she "
+                                 f"wears: give [pose.{name}.hands.{side}] its grip there (\"<guitar>:neck\" or "
+                                 f"\"<guitar>:strum\")")
+            continue
+        if rig.get("ride_bone") or (grip and grip != "rest"):
             raise BuildError(f"perform.{name}.marionette: her {side} hand rides or grips something, and her threads "
-                             f"move it: give it an `at` alone")
+                             f"move it: give it an `at` alone (or `arms = \"guitar\"` to play the guitar she wears)")
         goal, pole = m.ik[side]
         H = mp["world"]["hands"][side]
         arm = m.arm

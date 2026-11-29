@@ -158,6 +158,16 @@ def test_knotted_on_every_thread_holds_her_again(part):
         assert h[_i(19.0)] == (1.0 if th == "head" else 0.0) and h[_i(20.2)] == 1.0
 
 
+def test_playing_the_guitar_she_wears_she_lies_as_before_and_her_hands_are_left_to_it():
+    lying = {"prop": "strings", "from": -3.5, "lie": [[-3.5, -90]], "raise": LOWER}
+    P0 = MR.normalize(lying, [])
+    W0 = MW.world_plan(TS, P0, MR.cross_plan(TS, P0, MR.LEG_BAR["half"]), RIG)
+    P = MR.normalize(dict(lying, arms="guitar"), [])
+    W = MW.world_plan(TS, P, MR.cross_plan(TS, P, MR.LEG_BAR["half"]), RIG)
+    assert P["world"]["arms"] == "guitar" and W["hands"] == {}                    # the grips and the strum key them
+    assert np.allclose(W["root"]["pos"], W0["root"]["pos"]) and np.allclose(W["theta"], W0["theta"])
+
+
 def test_world_keys_out_of_order_are_refused():
     base = {"prop": "strings", "from": 1.0}
     with pytest.raises(MR.MarionetteError, match="from a fall"):

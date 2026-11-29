@@ -505,9 +505,12 @@ def _to_body(R, pos, x):
 def _hands(ts, P, rig, aims, theta, swing, R, pos, surf, Rg, Tm, swim_w, phase, lift):
     """{side: {wrist, dir, palm, pole}} (n, 3) in her frame: where her threads, the surface and gravity put her hands,
     late; the hand going on along its forearm, turned from the arm's own neutral as each pose asks (mkmmd.core.
-    armtwist), so neither the forearm nor the upper arm turns past a human one."""
+    armtwist), so neither the forearm nor the upper arm turns past a human one. None with `arms = "guitar"`: her hands
+    stay on the guitar she wears (its grips and the strum key them) and her threads ride her wrists."""
     n = len(ts)
     W = P["world"]
+    if W["arms"] == "guitar":
+        return {}
     lag = P["lag"]
     pond, fall, landed, yanked, carry = (Rg[k] for k in ("pond", "fall", "landed", "yanked", "carry"))
     lie_at, lie_pole, lie_sup = LIE_HANDS[W["arms"]]
