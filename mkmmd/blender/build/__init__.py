@@ -149,6 +149,15 @@ class Ctx:
         except (OSError, ValueError) as e:
             raise BuildError(f"{where}: cannot read the timeline {ref!r}: {e}") from None
 
+    def cut_plan(self):
+        """The cut's plan (mkmmd.core.transition.plan; raises its TransitionError). The stamp keeps what the build takes
+        from it (mkmmd.core.buildstamp.cut: the frames each shot lends, the points the layers ask for), not the tables
+        it is made of: an `[[fx]]` number those do not follow builds nothing again."""
+        from ...core import transition as TR
+        from . import reads as RD
+        with RD.derived("cut"):
+            return TR.plan(self.data, self.fps, self.frame0, self.palette)
+
     # solvers
     def solve(self, module, arrays, spec, tag):
         """One solve (`solve_all`): (output arrays, report dict)."""
@@ -397,7 +406,7 @@ def link(obj, coll):
 def build(args):
     import importlib
     from . import reads as RD
-    RD.start()                                         # what the build reads: `mk build` keeps it (core.buildstamp)
+    RD.start(CTX["project"])                           # what the build reads: `mk build` keeps it (core.buildstamp)
     job = {"project": CTX["project"], "config": CTX["config"], "args": args}
     ctx = Ctx(job)
     stages = args.get("stages") or STAGES

@@ -206,7 +206,7 @@ def _reads(ctx, shots):
 
 def _run(ctx, shots):
     try:
-        plan = TR.plan(ctx.data, ctx.fps, ctx.frame0, ctx.palette)
+        plan = ctx.cut_plan()
     except TR.TransitionError as e:
         raise BuildError(str(e)) from None
     needs = TR.needs(plan)                       # {shot: [first, last]}: frames a transition or insert takes from a shot

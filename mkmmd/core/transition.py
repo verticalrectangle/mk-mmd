@@ -862,11 +862,11 @@ def fx_frames(pl, frames, hits=None, before=None):
     return out
 
 
-def needs(pl):
+def needs(pl, dem=None):
     """{shot: [first frame, last frame]} a shot's camera must be keyed over for the plates, mattes and bare frames taken
-    from it."""
+    from it (`dem`: the plan's `demands` when they are made already)."""
     out = {}
-    for f, items in demands(pl).items():
+    for f, items in (demands(pl) if dem is None else dem).items():
         for it in items:
             if it["kind"] in ("plate", "matte", "bare"):
                 lo, hi = out.get(it["shot"], (f, f))

@@ -64,6 +64,13 @@ the 13 skinned meshes' Armature modifiers are a quarter of that CPU (`--python` 
 95 ms), but the clip's depth search needs the skinned bodies, so the bake's loop keeps them.
 
 - A build with nothing changed starts no Blender (docs/design.md: Building; `mkmmd/core/buildstamp.py`): ~1 s.
+- Nor does a change to a table of mk.toml no stage reads: the stamp keys on the tables the build looked at (its
+  `ctx.data` notes them; on Stars Calling its stages looked for 29 table names, present or not, and never at `[[fx]]`,
+  `[post]`, `[audio]`, `[[check]]` or `[project]`, whose fps, frame0, duration and blend are in the job) and on what it
+  takes from the cut's plan (each shot's lent frames, the layers' points), made again from today's mk.toml. On the
+  bench copy of Stars Calling (`FastBuild3`): one `[[fx]]` number changed (a melt's `level`) 1.0 s wall, 1.8 s CPU,
+  where it was a full build (646 s wall, 1,403 s CPU on the same machine at load 3-16, every solve cached). A camera's
+  lens is still a full build: 884 s wall, 1,565 s CPU at load 14-40, all 124 solves from the cache.
 - The clip stage's depth search rides the bake's frame loop (docs/design.md: Clip ranges): on the same saved scene,
   clip + save + bake went from 325 s wall / 904 s CPU to 291 s / 612 s (the machine at load 6-13), the bake's files
   and the cameras' clip keys the same bytes.

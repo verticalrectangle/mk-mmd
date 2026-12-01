@@ -103,7 +103,7 @@ def run(args):
     stamp = key = None
     if not args.bake:                      # --bake bakes again whatever the stamp says
         stamp, key = BS.path(cache, out), _job_key(proj, job)
-        last = None if args.force else BS.check(stamp, key, out)
+        last = None if args.force else BS.check(stamp, key, out, proj.to_job())
         if last is not None:
             last["unchanged"] = {"built": last.get("seconds"), "stamp": str(stamp)}
             last["seconds"] = round(time.time() - t0, 2)
@@ -130,7 +130,7 @@ def run(args):
     res["seconds"] = round(time.time() - t0, 1)
     reads = res.pop("reads", None)
     if stamp is not None and reads is not None:
-        changed = BS.record(stamp, key, reads, out, [cache, str(CFG.cache_dir() / "jobs")], res)
+        changed = BS.record(stamp, key, reads, out, [cache, str(CFG.cache_dir() / "jobs")], res, proj.to_job())
         if changed:                        # the next build runs again: say why
             res["stamp"] = f"not kept: {changed} changed while the build ran"
     emit(res)
@@ -138,11 +138,12 @@ def run(args):
 
 
 def _job_key(proj, job):
-    """The hash of what the build's Blender is given (mkmmd.bridge.run): the project as it gets it (mk.toml resolved with
-    its includes and looks), the stages and paths, the configuration, the Blender binary (its size and mtime) and the
-    solvers' Python."""
+    """The hash of what the build's Blender is given (mkmmd.bridge.run) but mk.toml's tables (the stamp keeps those the
+    build read: mkmmd.core.buildstamp.tables): the project as it gets it, the stages and paths, the configuration, the
+    Blender binary (its size and mtime) and the solvers' Python."""
     cfg = CFG.load()
-    return BS.job_key({"version": BS.VERSION, "args": job, "project": proj.to_job(),
+    project = {k: v for k, v in proj.to_job().items() if k != "data"}
+    return BS.job_key({"version": BS.VERSION, "args": job, "project": project,
                        "config": {k: cfg.get(k) for k in ("blender", "mmd_addon", "assets")},
                        "blender": BS.file_stamp(os.path.realpath(os.path.expanduser(str(cfg["blender"])))),
                        "python": [sys.executable, sys.version]})

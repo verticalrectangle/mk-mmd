@@ -79,6 +79,8 @@ def test_an_unchanged_build_is_not_run_again_and_a_change_to_what_it_read_is(tmp
     assert str(pmx) in files and str(rig) in files                         # the model and its rig were read
     assert any(f.endswith(os.path.join("mkmmd", "blender", "build", "pose.py")) for f in files)   # the code that ran
     assert not any(f.startswith(str(tmp_path / ".mk")) or f.startswith(str(tmp_path / "build")) for f in files)
+    assert {"cast", "pose", "shot"} <= set(stamp["tables"]) and not {"fx", "post", BS.ALL} & set(stamp["tables"])
+    assert stamp["derived"].keys() == {"cut"}                              # the shots and the bake read the cut's plan
 
     code, again = cli(argv, capsys)                                        # nothing changed: Blender is not started
     assert code == 0 and again["unchanged"]["built"] == first["seconds"]
@@ -87,6 +89,11 @@ def test_an_unchanged_build_is_not_run_again_and_a_change_to_what_it_read_is(tmp
     toml.write_text(TOML.format(pmx=pmx, rig=rig, lean=4), encoding="utf-8")   # the job changed
     code, third = cli(argv, capsys)
     assert code == 0 and "unchanged" not in third
+
+    toml.write_text(TOML.format(pmx=pmx, rig=rig, lean=4) + '\n[post]\ncrf = 18\n\n[[fx]]\nkind = "tint"\nfrom = 0.0\n'
+                    'to = 0.5\ncolor = "#FF0000"\n', encoding="utf-8")   # tables no stage reads, a tint the cut takes
+    code, fx = cli(argv, capsys)                                           # nothing from
+    assert code == 0 and "unchanged" in fx and fx["stages"]["shots"]["_cut_effects"]["fx"][0]["kind"] == "tint"
 
     st = os.stat(rig)                                                      # an input touched, the same content
     os.utime(rig, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))

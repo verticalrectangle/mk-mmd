@@ -1517,7 +1517,7 @@ class Lit:
         self.points_error = None
         if ctx is not None:
             try:
-                pl = TR.plan(ctx.data, ctx.fps, ctx.frame0, ctx.palette)
+                pl = ctx.cut_plan()
                 dem = TR.demands(pl) if TR.has_effects(pl) else {}
             except TR.TransitionError as e:
                 dem, self.points_error = {}, str(e)

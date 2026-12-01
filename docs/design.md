@@ -732,17 +732,24 @@ set dressed with a thousand animated props a frame change went from 13 to 4 ms, 
 
 A build with nothing changed is not run again: a build that succeeds leaves a stamp in `<project>/.mk/cache/build/`
 (`mkmmd/core/buildstamp.py`) and the next `mk build` of the same `.blend` answers its report (with `unchanged`) without
-starting Blender when all of it holds: the job is the same (the hash of the project as the Blender side gets it, mk.toml
-resolved with its includes and looks, the stages and paths asked for, the configuration, the Blender binary's size and
-mtime, the solvers' Python); every file the build read is as it was (each by its size and mtime, or else the same content:
-what its Python opened for reading, noted by an audit hook (`mkmmd/blender/build/reads.py`), and what the scene points at on
-disk: images, fonts, libraries and what was appended from them, sounds, clips, caches, volumes); the code of every module it
-ran (the library's, mmd_tools', the solvers') is the same; every folder it listed holds the same names; and the files it
-made (the .blend and the .bake, .wear and .cloth folders beside it) are untouched. The project's cache, what the build wrote
-itself, the job folders, Blender's own folder, /proc, /sys, /dev and /run are no inputs. `--force` builds anyway; `--bake`
-always bakes. A solve whose result was kept under the keys before `solver_code` (they hashed every file of
-`mkmmd/solvers`, up to commit 88c91e3) is taken from there when the solver's code is the same as at that commit, so the
-change of keys solves nothing again (`build/__init__.py`: `_adopt`; it reads that commit's files with git).
+starting Blender when all of it holds: the job is the same (the hash of the project as the Blender side gets it but its
+mk.toml tables, the stages and paths asked for, the configuration, the Blender binary's size and mtime, the solvers'
+Python); every top-level table of mk.toml (resolved with its includes and looks) that the build looked at is the same
+(the build's `ctx.data` notes each table a stage reads, present or not, and a read of the whole of it, an iteration or a
+copy, notes them all: `buildstamp.Tables`); what the build took from the cut's plan is the same (the frames each shot
+lends to transitions, inserts and collages, the points the layers ask for, or the plan's error: `buildstamp.cut`, made
+again from today's mk.toml; the shots and the bake read the plan only through `Ctx.cut_plan`); every file the build read
+is as it was (each by its size and mtime, or else the same content: what its Python opened for reading, noted by an
+audit hook (`mkmmd/blender/build/reads.py`), and what the scene points at on disk: images, fonts, libraries and what was
+appended from them, sounds, clips, caches, volumes); the code of every module it ran (the library's, mmd_tools', the
+solvers') is the same; every folder it listed holds the same names; and the files it made (the .blend and the .bake,
+.wear and .cloth folders beside it) are untouched. So a change to a table no stage reads (`[[fx]]` but for its frames and
+points, `[post]`, `[[check]]`) builds nothing: the answer's report carries the shots stage's `_cut_effects` of today's
+plan. The project's cache, what the build wrote itself, the job folders, Blender's own folder, /proc, /sys, /dev and /run
+are no inputs. `--force` builds anyway; `--bake` always bakes. A solve whose result was kept under the keys before
+`solver_code` (they hashed every file of `mkmmd/solvers`, up to commit 88c91e3) is taken from there when the solver's
+code is the same as at that commit, so the change of keys solves nothing again (`build/__init__.py`: `_adopt`; it reads
+that commit's files with git).
 
 ### Stages
 
