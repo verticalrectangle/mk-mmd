@@ -120,7 +120,11 @@ Command line (the build pipeline runs it as a subprocess):  python -m mkmmd.solv
                     "engine": "auto" | "numpy" | "numba", "threads": null,
                     "loop": a frame (a clip that loops: its frame before clip time 0) or null: the frames after it are
                         simulated again from the state the last frame left (positions, velocities, targets), so they
-                        go on from the clip's end; pose the body there as on the last frame }
+                        go on from the clip's end; pose the body there as on the last frame,
+                    "shapes_total": the shapes the scene had before the caller left out those that never come near
+                        the chains (default: those given). The soft union's reach follows the count (a push is tried
+                        within SMOOTH log(count + 1) of a shape, candidates gathered REACH beyond that), so a solve
+                        given the near shapes and the scene's count is the whole scene's to the bit }
   OUT.npz         quats (F,N,4) bone-local rotations w x y z to key (sign-continuous), x (F,N,3) particle positions,
                   pen (F,3) per frame [deepest, median, bones deeper than 2 mm] penetration in metres, report (JSON
                   text: {"bones", "frames", "engine", "seconds", "report", "loop": {"frame", "residual_mm"} with a
@@ -1615,7 +1619,7 @@ if HAVE_NUMBA:
                     H0, Da, sc, sb, sm, bsc, bsr, wmean, wdisp, wt, wcar,
                     skind, sk, floor_z, has_floor,
                     kv, ae, ph, om, use_wind, use_turb,
-                    dt, gz, samp, sweeps, ftl, xs, Ds, dep, who,
+                    dt, gz, samp, sweeps, ftl, xs, Ds, dep, who, kun,
                     la, lb, ld0, lk, lrr, len_, lmid, sa, sb2, sd0, sk2, ha, hc, hd0, hk, chain_of, is_root,
                     bend, bcos, carries, carry, H0p, Dap):
         """Advance the chains cids (one coupled group, or independent chains) by nsteps substeps in lockstep (substep i
@@ -1625,7 +1629,7 @@ if HAVE_NUMBA:
         sd0 sk2 their shear ties between particles and ha hc hd0 hk to a root head (chain hc). bend / bcos: the bend_max
         cone per bone; carries / carry (per chain): the share of the anchor's move each substep carries a chain along,
         from H0p / Dap (its root and frame on the substep before the first, updated in place)."""
-        K = skind.shape[0]
+        K = skind.shape[0]                                      # kun: the count the union's reach follows (>= K)
         N = x.shape[0]
         nl = la.shape[0]
         cand = np.empty(K + 1, np.int64)
@@ -1635,7 +1639,7 @@ if HAVE_NUMBA:
         hit, cont = np.zeros(N, np.bool_), np.zeros(N, np.bool_)
         lpush, lhit = np.zeros((nl, 3)), np.zeros(nl, np.bool_)
         before = np.empty((N, 3))                               # the targets before this substep's carry
-        tpush = SMOOTH * np.log(K + 1.0) + 1e-6                 # nearer than this (m) to a shape, a push is possible
+        tpush = SMOOTH * np.log(kun + 1.0) + 1e-6               # nearer than this (m) to a shape, a push is possible
         cut = tpush + REACH
         if rec_start >= 0:
             for ci in range(cids.shape[0]):
@@ -1842,8 +1846,8 @@ class _NumbaEngine:
                         self.Dst, self.tgt, blk.H0, blk.Da, sc, sb, sm, bsc, bsr,
                         *[np.ascontiguousarray(a) for a in wind[:4]], self.skind, self.sk, floor[0], floor[1],
                         *wind[4:8], wind[8], wind[9], M.dt, ((-9.81 * M.dt) * M.dt) * blk.g, M.samples, M.sweeps, M.ftl,
-                        self.xs, self.Ds, self.dep,
-                        self.who, *grp[1:], self.chain_of, self.is_root, M.bends, self.bcos, M.carries, self.carry,
+                        self.xs, self.Ds, self.dep, self.who, float(M.kun),
+                        *grp[1:], self.chain_of, self.is_root, M.bends, self.bcos, M.carries, self.carry,
                         self.H0p, self.Dap)
 
         if self.pool is None:
@@ -1927,7 +1931,7 @@ def _smoothstep(x):
 
 def simulate(chains, shapes, src_pos, src_quat, rest_R, rest_p, anchor_src, params, frames, rig, fps=30.0, substeps=10,
              settle_s=1.5, wind=None, log=None, *, use_masks=False, anchor_free=geom.ANCHOR_FREE, engine="auto",
-             threads=None, gravity=None, loop=None):
+             threads=None, gravity=None, loop=None, shapes_total=None):
     """Simulate the chains over frames (f0, f1) inclusive.
 
     chains: geom.Chains whose head / end are already in world space (the armature's world matrix at the first frame
@@ -1943,7 +1947,8 @@ def simulate(chains, shapes, src_pos, src_quat, rest_R, rest_p, anchor_src, para
     last frame) or None: after the run, that frame takes the state the last frame left (positions, velocities,
     targets) and the frames after it are simulated again from it, so they go on from the clip's end. Result.loop is
     then {"frame", "residual_mm"}: how far the second run's last frame lies from the first's (what is left of a jump).
-    Returns a Result."""
+    shapes_total: the count of shapes the soft union's reach follows (the module doc's spec), at least those given;
+    default those given. Returns a Result."""
     if loop is not None and not 0 <= int(loop) < frames[1] - frames[0]:
         raise ValueError(f"strands: loop = {loop}: the frame before clip time 0, inside the frames and before the last")
     t0 = time.perf_counter()
@@ -1953,6 +1958,9 @@ def simulate(chains, shapes, src_pos, src_quat, rest_R, rest_p, anchor_src, para
         raise RuntimeError("strands: numba is not installed (pip install 'mk-mmd[fast]')")
     M = _Model(chains, shapes, src_pos, src_quat, rest_R, rest_p, anchor_src, params, frames, rig, fps, substeps, wind,
                use_masks, anchor_free, gravity)
+    M.kun = M.K if shapes_total is None else int(shapes_total)
+    if M.kun < M.K:
+        raise ValueError(f"strands: shapes_total = {shapes_total}, fewer than the {M.K} shapes given")
     F, N = M.F, M.N
     out = _Out()
     out.xs, out.Ds = np.zeros((F, N, 3)), np.zeros((F, N, 3, 3))
@@ -2125,7 +2133,8 @@ def main(argv=None):
                        float(spec.get("settle_s", 1.5)), wind, log, use_masks=bool(spec.get("use_masks", False)),
                        anchor_free=float(spec.get("anchor_free", geom.ANCHOR_FREE)), engine=spec.get("engine", "auto"),
                        threads=spec.get("threads"), gravity=a.get("gravity"),
-                       loop=None if spec.get("loop") is None else int(spec["loop"]) - frames[0])
+                       loop=None if spec.get("loop") is None else int(spec["loop"]) - frames[0],
+                       shapes_total=spec.get("shapes_total"))
         quats = local_quats(chains, res, bone_rest_R)
         rep = report(chains, res, window)
     except (ValueError, RuntimeError) as e:                                    # bad input, or numba asked for but absent

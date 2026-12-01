@@ -2438,8 +2438,8 @@ def test_a_simulated_skirt_lags_a_spin_its_faces_on_the_cloth_and_a_rebuild_reus
     def build(deg):
         (tmp_path / "mk.toml").write_text(HEAD + f'\n[[cast]]\nname = "mq"\npmx = "{skirted[0]}"\nrig = "{skirted[1]}"\n\n'
                                           + SPIN.format(deg=deg), encoding="utf-8")
-        code, out = cli(["build", "--project", str(tmp_path), "--skip", "sim"], capsys)
-        assert code == 0, out.get("error")
+        code, out = cli(["build", "--project", str(tmp_path), "--skip", "sim", "--force"], capsys)   # a real rebuild,
+        assert code == 0, out.get("error")                    # not the last one's report (mkmmd.core.buildstamp)
         return out["stages"]["cloth"]["mq"]["skirt"]
     rep = build(180)
     assert not rep["cached"] and rep["pen_mm"] < 5.0 and rep["stretch_pct"] < 60.0, rep

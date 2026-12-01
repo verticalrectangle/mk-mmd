@@ -963,6 +963,35 @@ def test_a_lock_pinched_against_her_back_by_a_sweeping_arm_is_pushed_not_flung(e
     assert np.linalg.norm(np.diff(res.x, axis=0), axis=2).max() * fps < 25.0
 
 
+@needs_numba
+def test_a_solve_given_only_the_near_shapes_and_the_scenes_count_is_the_whole_scenes_to_the_bit():
+    """The build leaves out the colliders that never come near a member's chains (`shapes_total`: how many the scene
+    had). The soft union's reach follows that count, so the pinched lock comes out exactly as among all of them."""
+    F, fps = 30, 60.0
+    t = np.arange(F) / fps
+    sweep = np.stack([0 * t, -0.15 + 0.12 * (1 - np.cos(2 * np.pi * t / 0.4)), 0 * t], 1)
+
+    def solve(far, total=None):
+        shapes = geom.Shapes()
+        shapes.add("capsule", ("world", "", ""), "back", a=[0.0, 0.06, TOP - 1.0], b=[0.0, 0.06, TOP + 0.05], R=0.05)
+        for k in range(far):                                  # fingers of a member across the stage
+            shapes.add("capsule", ("world", "", ""), "hand", a=[4.0 + 0.02 * k, 3.0, 1.0], b=[4.0 + 0.02 * k, 3.0, 1.03],
+                       R=0.009)
+        arm = shapes.src("object", "", "arm")
+        shapes.add("capsule", ("object", "", "arm"), "arm", a=[-0.3, 0.0, TOP - 0.06], b=[0.3, 0.0, TOP - 0.06], R=0.04)
+        sc = scene(long_lock_rig(), F, shapes, poses={arm: (sweep, np.tile([1.0, 0.0, 0.0, 0.0], (F, 1)))})
+        return strands.simulate(sc["chains"], sc["shapes"], sc["src_pos"], sc["src_quat"], sc["rest_R"], sc["rest_p"],
+                                sc["anchor_src"], {"back_hair": {"zeta": 1.0, "inertia": 0.75}}, (10, 10 + F - 1),
+                                sc["rig"], fps=fps, substeps=10, settle_s=0.3, engine="numba", shapes_total=total)
+
+    whole, near = solve(400), solve(0, total=402)
+    assert whole.pen[:, 2].max() > 0                                        # it is pressed: pushes happen
+    for a, b in ((whole.x, near.x), (whole.D, near.D), (whole.pen, near.pen)):
+        assert np.array_equal(a, b)
+    with pytest.raises(ValueError, match="shapes_total"):
+        solve(0, total=1)
+
+
 # ---------------------------------------------------------------- gravity over time
 def sideways_scene(F, chains=1):
     """Strands whose anchor is turned a quarter about x for the whole clip: their rest shape sticks out sideways."""

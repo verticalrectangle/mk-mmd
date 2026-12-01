@@ -96,29 +96,79 @@ def hold(fc, w):
     window keep their values, interpolation and handles."""
     kp = fc.keyframe_points
     steps = w["steps"]
+    values = [fc.evaluate(s) for s in steps] + [fc.evaluate(w["to"] - 0.5)]
+    _write(fc, _held(_keys(kp), w, values))
+
+
+KEY_ROWS = (("co", 2), ("handle_left", 2), ("handle_right", 2), ("interpolation", 1), ("handle_left_type", 1),
+            ("handle_right_type", 1), ("easing", 1))
+
+
+def _keys(kp):
+    return {name: _get(kp, name, width) for name, width in KEY_ROWS}
+
+
+def _held(cur, w, values):
+    """The keys `cur` (KEY_ROWS arrays) with window `w` held at `values` (each step's, then its end's): `hold`'s keys."""
+    steps = w["steps"]
     frames = np.asarray([s - 0.5 for s in steps] + [w["to"] - 0.5], np.float64)
-    values = np.asarray([fc.evaluate(s) for s in steps] + [fc.evaluate(w["to"] - 0.5)], np.float64)
-    co = _get(kp, "co", 2)
-    old = {k: _get(kp, k, 2) for k in ("handle_left", "handle_right")}
-    old.update({k: _get(kp, k, 1) for k in ("interpolation", "handle_left_type", "handle_right_type", "easing")})
+    co = cur["co"]
     keep = (co[:, 0] < frames[0] - 1e-6) | (co[:, 0] > frames[-1] + 1e-6)
     before = np.nonzero(co[:, 0] <= frames[-1] + 1e-6)[0]
-    tail = int(old["interpolation"][before[-1]]) if len(before) else K.INTERP["LINEAR"]   # the closing key goes on as it did
+    tail = int(cur["interpolation"][before[-1]]) if len(before) else K.INTERP["LINEAR"]   # the closing key goes on as it did
     n = len(frames)
-    new_co = np.stack([frames, values], 1)
-    rows = {"co": (co[keep], new_co), "handle_left": (old["handle_left"][keep], new_co),
-            "handle_right": (old["handle_right"][keep], new_co),
-            "interpolation": (old["interpolation"][keep],
+    new_co = np.stack([frames, np.asarray(values, np.float64)], 1)
+    rows = {"co": (co[keep], new_co), "handle_left": (cur["handle_left"][keep], new_co),
+            "handle_right": (cur["handle_right"][keep], new_co),
+            "interpolation": (cur["interpolation"][keep],
                               np.asarray([K.INTERP["CONSTANT"]] * (n - 1) + [tail], np.int32)),
-            "handle_left_type": (old["handle_left_type"][keep], np.full(n, AUTO_CLAMPED, np.int32)),
-            "handle_right_type": (old["handle_right_type"][keep], np.full(n, AUTO_CLAMPED, np.int32)),
-            "easing": (old["easing"][keep], np.zeros(n, np.int32))}
+            "handle_left_type": (cur["handle_left_type"][keep], np.full(n, AUTO_CLAMPED, np.int32)),
+            "handle_right_type": (cur["handle_right_type"][keep], np.full(n, AUTO_CLAMPED, np.int32)),
+            "easing": (cur["easing"][keep], np.zeros(n, np.int32))}
     order = np.argsort(np.concatenate([co[keep][:, 0], frames]), kind="stable")
+    return {name: np.concatenate([a, b])[order] for name, (a, b) in rows.items()}
+
+
+def _write(fc, cur):
+    kp = fc.keyframe_points
     kp.clear()
-    kp.add(len(order))
-    for name, (a, b) in rows.items():
-        kp.foreach_set(name, np.concatenate([a, b])[order].ravel())
+    kp.add(len(cur["co"]))
+    for name, a in cur.items():
+        kp.foreach_set(name, a.ravel())
     fc.update()
+
+
+def _moved(cur, w):
+    """Where a curve without Bezier segments reads differently once window `w` is held in `cur` (half-open, in frames):
+    from the key before the window's first key to the key after its closing one."""
+    x = cur["co"][:, 0]
+    a = int(np.searchsorted(x, w["steps"][0] - 0.5 - 1e-6))
+    c = int(np.searchsorted(x, w["to"] - 0.5 + 1e-6)) - 1
+    return (x[a - 1] if a >= 1 else -np.inf), (x[c + 1] if c + 1 < len(x) else np.inf)
+
+
+def hold_all(fc, ws):
+    """`hold` for each window of `ws` in order, a curve with no Bezier segment read and written once (the sim's chain
+    bones: thousands of keys, a window each rewrote). Each window's values are read off the curve as it was: what
+    `hold` reads after the windows before it, as none of them moved the curve where it reads (its steps and its end
+    lie outside each earlier window's `_moved` span; with no Bezier segment no handle is read). Its keys, their
+    interpolation and easing come out as `hold` makes them, and so does the curve on every frame; only the handles,
+    which nothing reads, are those one fc.update() sets. A curve with a Bezier segment, or one an earlier window moved
+    where a later one reads, is held one window after another."""
+    cur = _keys(fc.keyframe_points) if len(ws) > 1 else None
+    if cur is not None and not (cur["interpolation"] == K.INTERP["BEZIER"]).any():
+        spans = []
+        for w in ws:
+            at = list(w["steps"]) + [w["to"] - 0.5]
+            if any(lo <= t < hi for lo, hi in spans for t in at):
+                break
+            cur = _held(cur, w, [fc.evaluate(t) for t in at])
+            spans.append(_moved(cur, w))
+        else:
+            _write(fc, cur)
+            return
+    for w in ws:
+        hold(fc, w)
 
 
 def run(ctx):
@@ -141,13 +191,11 @@ def run(ctx):
             if len(fc.modifiers):
                 skipped += 1
                 continue
-            for w in over:
-                hold(fc, w)
+            hold_all(fc, over)
             held += 1
         straps = _strap_clocks(ctx, name)
         for fc in straps:
-            for w in mine:
-                hold(fc, w)
+            hold_all(fc, mine)
         out[name] = {"windows": [[w["from"], w["to"] - 1] for w in mine], "poses": sum(len(w["steps"]) for w in mine),
                      "curves": held}
         if straps:

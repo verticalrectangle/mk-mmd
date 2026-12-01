@@ -22,7 +22,9 @@ Stages run in order; each reads its own section of mk.toml and records what late
   marionette  a marionette's threads from the cross's anchors to her bones on every frame (after stepped)
   wire     [[flight]] props baked where their targets ended up (lag, heading, bank, perches), their wires drawn
   save     the .blend
-Solvers run as `python -m <module> IN.npz OUT.npz` on the CLI's Python, cached by a hash of their inputs."""
+Solvers run as `python -m <module> IN.npz OUT.npz` on the CLI's Python, side by side, cached by a hash of their inputs and
+of their code."""
+import ast
 import hashlib
 import json
 import os
@@ -32,8 +34,12 @@ import time
 import bpy
 import numpy as np
 
+from ... import memory as MEM
 from ...core import tables as TB
 from ..runtime import CTX, op
+
+PKG = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the mkmmd package's folder
+SOLVE_BYTES = 384e6                         # what a solver process holds beyond a few copies of its input
 
 TIMELINE = "audio/timeline.json"            # where a table's `timeline` defaults to (`mk timeline analyze` writes it)
 STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "flight", "perform", "ribbons", "shots", "lights",
@@ -92,6 +98,7 @@ class Ctx:
             from ...core import breathe as BR
             self.palette = BR.palettes(look)[1]
         self.probe_ready = job["args"].get("probe_ready")   # a probe mk build ran first: {folder, blend, stages, seconds}
+        self.clip = None                         # the clip stage's work when it is left to the bake's loop (clip.py)
         self.start_file = bpy.data.filepath      # the file the job's Blender started from (a probe starts from it too)
         self.log_lines = []
         self.before_save = []          # checks on the finished scene (a pattern that must match what later stages make)
@@ -144,53 +151,220 @@ class Ctx:
 
     # solvers
     def solve(self, module, arrays, spec, tag):
-        """Run `python -m module IN.npz OUT.npz` on the CLI's Python. IN holds `arrays` plus `spec` (JSON text);
-        cached by a hash of all of it and of the solver package's source in <cache>/<solver>/<tag>-<key>.npz (editing
-        a solver invalidates its results). Returns (output arrays, report dict) where report is the solver's `report`
-        JSON text when it writes one."""
-        arrays = dict(arrays, spec=np.array(json.dumps(spec, sort_keys=True, default=str)))
+        """One solve (`solve_all`): (output arrays, report dict)."""
+        return self.solve_all([(module, arrays, spec, tag)])[0]
+
+    def solve_all(self, calls):
+        """Run solvers [(module, arrays, spec, tag)] as `python -m module IN.npz OUT.npz` on the CLI's Python. IN holds
+        `arrays` plus `spec` (JSON text); each is cached by a hash of all of it and of the solver's code (`solver_code`:
+        editing a solver invalidates its results, and only its) in <cache>/<solver>/<tag>-<key>.npz. Those not cached
+        run side by side, as many at once as the cores and the memory hold, the biggest first. Returns [(output
+        arrays, report dict)] in the order of `calls`, report being the solver's `report` JSON text when it writes
+        one."""
+        jobs, todo = [], {}
+        for module, arrays, spec, tag in calls:
+            arrays = dict(arrays, spec=np.array(json.dumps(spec, sort_keys=True, default=str)))
+            h = hashlib.sha256()
+            h.update(module.encode())
+            h.update(solver_code(module).encode())
+            for k in sorted(arrays):
+                a = np.ascontiguousarray(arrays[k])
+                h.update(k.encode())
+                h.update(str(a.dtype).encode() + str(a.shape).encode())
+                h.update(a.tobytes())
+            key = h.hexdigest()[:24]
+            d = os.path.join(self.cache, module.rsplit(".", 1)[-1])
+            os.makedirs(d, exist_ok=True)
+            j = {"module": module, "arrays": arrays, "tag": tag, "key": key, "dir": d,
+                 "out": os.path.join(d, f"{tag}-{key}.npz"), "bytes": sum(np.asarray(a).nbytes for a in arrays.values())}
+            jobs.append(j)
+            if os.path.exists(j["out"]):
+                self.log(f"{module}: cached {os.path.basename(j['out'])}")
+            elif _adopt(module, arrays, tag, d, j["out"]):
+                self.log(f"{module}: cached {os.path.basename(j['out'])} (its result under the key before {LEGACY})")
+            else:
+                todo.setdefault(j["out"], j)
+        if todo:
+            self._run_solvers(list(todo.values()))
+        out = []
+        for j in jobs:
+            with np.load(j["out"], allow_pickle=False) as z:
+                res = {k: z[k] for k in z.files}
+            report = json.loads(str(res.pop("report"))) if "report" in res else {}
+            out.append((res, report))
+        return out
+
+    def _run_solvers(self, todo):
+        """Run the solves `todo` (solve_all's jobs), another whenever `room_for` one; a failure stops the launching,
+        lets the running ones finish (their results are cached) and raises."""
+        if not self.python:
+            raise BuildError("no solver Python configured (the CLI passes its own interpreter)")
+        env = dict(os.environ)
+        env.pop("PYTHONHOME", None)
+        env.pop("PYTHONPATH", None)
+        todo = sorted(todo, key=lambda j: -j["bytes"])
+        running, failed = [], []
+        while running or (todo and not failed):
+            while todo and not failed and room_for(todo[0]["bytes"], running):
+                j = todo.pop(0)
+                mine = os.path.abspath(os.path.join(j["dir"], f"{j['tag']}-{j['key']}.{os.getpid()}"))   # this process's
+                j["inp"], j["part"], j["err"] = mine + ".in.npz", mine + ".npz", mine + ".err"   # own files: a breathe
+                np.savez(j["inp"], **j["arrays"])                                            # probe may solve beside us
+                j["t0"] = time.time()
+                with open(j["err"], "wb") as err:              # run from the mkmmd whose code the key hashed
+                    j["proc"] = subprocess.Popen([self.python, "-m", j["module"], j["inp"], j["part"]],
+                                                 cwd=os.path.dirname(PKG), stdin=subprocess.DEVNULL, stdout=err,
+                                                 stderr=err, env=env)
+                running.append(j)
+            done = [j for j in running if j["proc"].poll() is not None]
+            if not done:
+                time.sleep(0.05)
+                continue
+            running = [j for j in running if j["proc"].returncode is None]   # (jobs hold arrays: no == on them)
+            for j in done:
+                if j["proc"].returncode != 0 or not os.path.exists(j["part"]):   # the input stays for a rerun by hand
+                    kept = os.path.join(j["dir"], f"{j['tag']}.failed.in.npz")
+                    os.replace(j["inp"], kept)
+                    with open(j["err"], encoding="utf-8", errors="replace") as fh:
+                        tail = fh.read()[-3000:]
+                    os.unlink(j["err"])
+                    failed.append(f"{j['module']} failed ({j['proc'].returncode}); its input is kept: "
+                                  f"`{os.path.basename(self.python)} -m {j['module']} {kept} OUT.npz` reruns it:\n{tail}")
+                    if running:
+                        self.log(f"{j['module']} {j['tag']} failed: {len(running)} running solves finish first")
+                    continue
+                os.unlink(j["inp"])
+                os.unlink(j["err"])
+                os.replace(j["part"], j["out"])        # whole or not at all for a build that reads it meanwhile
+                self.log(f"{j['module']}: solved in {time.time() - j['t0']:.1f}s ({j['tag']})")
+        if failed:
+            raise BuildError(failed[0])
+
+
+def room_for(size, running):
+    """Whether another solve may start beside the `running` ones (solve_all's jobs): one a core, and the memory
+    available, less what the solves started in the last 10 s have yet to take, holds it (its input of `size` bytes a
+    few times over and SOLVE_BYTES); the first always starts."""
+    if not running:
+        return True
+    if len(running) >= (os.cpu_count() or 1):
+        return False
+    avail = MEM.available()
+    young = sum(8 * j["bytes"] + SOLVE_BYTES for j in running if time.time() - j["t0"] < 10)
+    return avail is None or avail - young >= 8 * size + SOLVE_BYTES
+
+
+_FILES, _CODE = {}, {}           # solver module -> the files it runs; their stamps -> their hash
+
+
+def solver_code(module):
+    """A hash of the code a solver runs: its module's source and the sources of the mkmmd modules it imports (at any
+    depth of the file, relative or absolute), followed through. Editing a solver, or what it imports, invalidates its
+    results; editing another solver does not."""
+    if module not in _FILES:
+        files, todo = set(), [_module_file(module)]
+        while todo:
+            path = todo.pop()
+            if path is None or path in files:
+                continue
+            files.add(path)
+            with open(path, "rb") as fh:
+                tree = ast.parse(fh.read())
+            here = os.path.relpath(os.path.dirname(path), os.path.dirname(PKG)).split(os.sep)   # the importing package
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    todo += [_module_file(a.name) for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    base = here[:len(here) - node.level + 1] if node.level else []
+                    mod = ".".join(base + (node.module.split(".") if node.module else []))
+                    todo.append(_module_file(mod))
+                    todo += [_module_file(f"{mod}.{a.name}") for a in node.names]
+        _FILES[module] = sorted(files)
+    stamp = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in _FILES[module])
+    if stamp not in _CODE:
         h = hashlib.sha256()
-        h.update(module.encode())
-        pkg = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                           *module.split(".")[1:-1])
-        for fn in sorted(os.listdir(pkg)):
-            if fn.endswith(".py"):
-                with open(os.path.join(pkg, fn), "rb") as fh:
-                    h.update(fn.encode() + fh.read())
-        for k in sorted(arrays):
-            a = np.ascontiguousarray(arrays[k])
-            h.update(k.encode())
-            h.update(str(a.dtype).encode() + str(a.shape).encode())
-            h.update(a.tobytes())
-        key = h.hexdigest()[:24]
-        d = os.path.join(self.cache, module.rsplit(".", 1)[-1])
-        os.makedirs(d, exist_ok=True)
-        out = os.path.join(d, f"{tag}-{key}.npz")
-        if os.path.exists(out):
-            self.log(f"{module}: cached {os.path.basename(out)}")
-        else:
-            if not self.python:
-                raise BuildError("no solver Python configured (the CLI passes its own interpreter)")
-            mine = f"{tag}-{key}.{os.getpid()}"        # this process's own files: a breathe probe may solve it beside us
-            inp, part = os.path.join(d, mine + ".in.npz"), os.path.join(d, mine + ".npz")
-            np.savez(inp, **arrays)
-            t0 = time.time()
-            env = dict(os.environ)
-            env.pop("PYTHONHOME", None)
-            env.pop("PYTHONPATH", None)
-            r = subprocess.run([self.python, "-m", module, inp, part], capture_output=True, text=True, env=env)
-            if r.returncode != 0 or not os.path.exists(part):  # the input stays for a rerun by hand (one per tag)
-                kept = os.path.join(d, f"{tag}.failed.in.npz")
-                os.replace(inp, kept)
-                raise BuildError(f"{module} failed ({r.returncode}); its input is kept: `{os.path.basename(self.python)} -m "
-                                 f"{module} {kept} OUT.npz` reruns it:\n{r.stderr[-3000:]}")
-            os.unlink(inp)
-            os.replace(part, out)                      # whole or not at all for a build that reads it meanwhile
-            self.log(f"{module}: solved in {time.time() - t0:.1f}s")
-        with np.load(out, allow_pickle=False) as z:
-            res = {k: z[k] for k in z.files}
-        report = json.loads(str(res.pop("report"))) if "report" in res else {}
-        return res, report
+        for p, _, _ in stamp:
+            with open(p, "rb") as fh:
+                h.update(os.path.relpath(p, PKG).encode() + fh.read())
+        _CODE[stamp] = h.hexdigest()
+    return _CODE[stamp]
+
+
+def _module_file(name):
+    """The source file of mkmmd module `name` (a package's __init__.py), or None for a name outside mkmmd or one that
+    is no module (an imported function)."""
+    parts = name.split(".")
+    if parts[0] != os.path.basename(PKG):
+        return None
+    base = os.path.join(PKG, *parts[1:])
+    for path in (base + ".py", os.path.join(base, "__init__.py")):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+LEGACY = "88c91e3"               # the last commit whose solver keys hashed every file of mkmmd/solvers, not `solver_code`
+_LEGACY = {}                     # solver module -> [(file name, bytes)] of mkmmd/solvers at LEGACY, or None
+
+
+def _adopt(module, arrays, tag, d, out):
+    """Keep a result solved under LEGACY's key for the same inputs as `out`'s, when the code the solver runs is the
+    same now as then (`_legacy_files`): linked to `out`'s name. The cache of every project made before solver_code then
+    still counts; a solver whose code changed since solves again."""
+    legacy = _legacy_files(module)
+    if legacy is None:
+        return False
+    h = hashlib.sha256()
+    h.update(module.encode())
+    for name, data in legacy:
+        h.update(name.encode() + data)
+    for k in sorted(arrays):
+        a = np.ascontiguousarray(arrays[k])
+        h.update(k.encode())
+        h.update(str(a.dtype).encode() + str(a.shape).encode())
+        h.update(a.tobytes())
+    old = os.path.join(d, f"{tag}-{h.hexdigest()[:24]}.npz")
+    if not os.path.exists(old):
+        return False
+    try:
+        os.link(old, out)
+    except FileExistsError:
+        pass
+    except OSError:
+        import shutil
+        shutil.copyfile(old, out)
+    return True
+
+
+def _legacy_files(module):
+    """mkmmd/solvers' .py files as commit LEGACY had them, [(file name, bytes)] in name order (what its key hashed),
+    when every file `module` runs (solver_code) has the bytes it had then; else None, and without git or the commit."""
+    if module not in _LEGACY:
+        _LEGACY[module] = None
+        repo = os.path.dirname(PKG)
+        try:
+            listing = subprocess.run(["git", "-C", repo, "ls-tree", "-r", LEGACY, "--", "mkmmd"], capture_output=True,
+                                     text=True, check=True).stdout
+            blobs = {}
+            for line in listing.splitlines():
+                meta, path = line.split("\t", 1)
+                blobs[path] = meta.split()[2]
+            solver_code(module)
+            for f in _FILES[module]:
+                with open(f, "rb") as fh:
+                    data = fh.read()
+                rel = "mkmmd/" + os.path.relpath(f, PKG).replace(os.sep, "/")
+                if blobs.get(rel) != hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest():
+                    return None
+            names = sorted(p for p in blobs if p.startswith("mkmmd/solvers/") and p.count("/") == 2 and p.endswith(".py"))
+            got = []
+            for p in names:
+                got.append((p.rsplit("/", 1)[1], subprocess.run(["git", "-C", repo, "cat-file", "blob", blobs[p]],
+                                                                  capture_output=True, check=True).stdout))
+            _LEGACY[module] = got
+        except (OSError, ValueError, IndexError, subprocess.CalledProcessError):
+            return None
+    return _LEGACY[module]
 
 
 def clear_scene():
@@ -222,6 +396,8 @@ def link(obj, coll):
 @op("build")
 def build(args):
     import importlib
+    from . import reads as RD
+    RD.start()                                         # what the build reads: `mk build` keeps it (core.buildstamp)
     job = {"project": CTX["project"], "config": CTX["config"], "args": args}
     ctx = Ctx(job)
     stages = args.get("stages") or STAGES
@@ -249,4 +425,5 @@ def build(args):
         ctx.log(st, "done")
     if ctx.probe:                                      # a breathe probe: saved for the build that started it
         importlib.import_module(f"{__name__}.breathe").save_probe(ctx)
-    return {"stages": report, "log": ctx.log_lines, "frames": [ctx.start, ctx.end], "frame0": ctx.frame0}
+    return {"stages": report, "log": ctx.log_lines, "frames": [ctx.start, ctx.end], "frame0": ctx.frame0,
+            "reads": RD.collect(sorted({f for files in _FILES.values() for f in files}))}

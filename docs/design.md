@@ -723,11 +723,26 @@ height.
 `--until STAGE` stops after a stage and saves, `--skip STAGE` leaves one out). It prints the per-stage report and the build log as
 JSON; `WARNING` lines in the log are findings (a hand short of its goal, a prop over its form limit, a pattern that matches
 nothing). Solvers (secondary motion, grips, the pen) run outside Blender as `python -m <module> IN.npz OUT.npz` on the CLI's
-Python and are cached in `<project>/.mk/cache/` by a hash of their inputs. A stage that samples the scene on every frame (the
+Python, those a stage has at once side by side (as many as the cores and the memory hold, the biggest first), and are cached in
+`<project>/.mk/cache/` by a hash of their inputs and of their code. A stage that samples the scene on every frame (the
 gaze's targets, the shots' mounts and targets, the secondary motion's sources, the folds' bones, the cloth's motion key)
 evaluates only what it reads and what that depends on (`mkmmd.blender.scope`: parents, constraint and driver targets, the
 objects modifiers name), every other object left out of the view layer's evaluation for the pass and put back after: on a
 set dressed with a thousand animated props a frame change went from 13 to 4 ms, the samples the same.
+
+A build with nothing changed is not run again: a build that succeeds leaves a stamp in `<project>/.mk/cache/build/`
+(`mkmmd/core/buildstamp.py`) and the next `mk build` of the same `.blend` answers its report (with `unchanged`) without
+starting Blender when all of it holds: the job is the same (the hash of the project as the Blender side gets it, mk.toml
+resolved with its includes and looks, the stages and paths asked for, the configuration, the Blender binary's size and
+mtime, the solvers' Python); every file the build read is as it was (each by its size and mtime, or else the same content:
+what its Python opened for reading, noted by an audit hook (`mkmmd/blender/build/reads.py`), and what the scene points at on
+disk: images, fonts, libraries and what was appended from them, sounds, clips, caches, volumes); the code of every module it
+ran (the library's, mmd_tools', the solvers') is the same; every folder it listed holds the same names; and the files it
+made (the .blend and the .bake, .wear and .cloth folders beside it) are untouched. The project's cache, what the build wrote
+itself, the job folders, Blender's own folder, /proc, /sys, /dev and /run are no inputs. `--force` builds anyway; `--bake`
+always bakes. A solve whose result was kept under the keys before `solver_code` (they hashed every file of
+`mkmmd/solvers`, up to commit 88c91e3) is taken from there when the solver's code is the same as at that commit, so the
+change of keys solves nothing again (`build/__init__.py`: `_adopt`; it reads that commit's files with git).
 
 ### Stages
 
@@ -3044,8 +3059,17 @@ render the solved particles and the penetration reported is the penetration that
 without launching it, and a lock pinched near its root (a dancer's arm sweeping it against her back) is pushed, not flung:
 the rest-shape targets the damping measures against are held within 6 m/s of riding rigidly with the anchor
 (`TARGET_SPEED`), as the pinched segments' frames flap and the targets below would otherwise swing at tens of m/s and whip
-the lock out. Results are cached in `<project>/.mk/cache/strands/` by a hash of the inputs and of the solver's source, one
+the lock out. Results are cached in `<project>/.mk/cache/strands/` by a hash of the inputs and of the solver's code, one
 entry per member and level.
+
+The members' passes of a level are one job: their sources are sampled in one go over the frames (a later level samples again
+only what the keys of the one before move), each pass is given the colliders that come within its reach on some frame, and
+their solves run side by side. A collider that never comes within the solver's reach of a member's chains (its chains' length
+from their anchors, the soft union's reach and half a metre to spare, on every frame) is left out of that member's solve, and
+the solver is told how many shapes the scene had (`shapes_total`: the soft union's reach follows the count), so the result is
+the one among all of them to the bit and a change far from a member keeps its solve's cache. A member whose sampling reads
+bones another member's sim keys (a collider hung on her hair) is solved after that member, as members were one after another.
+The report's `passes` give each pass's `near`: the colliders it was given.
 
 ```toml
 [sim.rin]
@@ -3085,10 +3109,12 @@ relative to their ends dying in a fraction of a second, a little bending stiffne
 band between is long, and her surface under them (a slack run lies on her chest or her hip). A run's facing goes from
 one end's to the other's and leans into its bow, so a run that sags edge on rolls over. The first frame is held for
 1 s. The band's mesh on every frame is written beside the scene (`<blend>.wear/<strap>.pc2`) and played by a Mesh Cache
-modifier (the bake holds it frame by frame). `--skip sim`, or `sim = false` in the wear's `strap`, leaves the one shape
-that rides the prop: a bar. The hair collides with the strap as it was laid (capsules riding the prop). The report has
-`straps`: per prop `points`, `free`, `runs`, `bow_mm_max` (how far a run hangs from the straight way), `stretch_pct_max`,
-`seconds`.
+modifier (the bake holds it frame by frame); its `.pc2.key` beside it hashes what made it (the solved band in the strap's
+frame, its width and thickness, the code of `band_mesh`), and a build that would make the same frames keeps the file. Every
+cord's sources, and every strap, are sampled in one pass over the frames and solved side by side. `--skip sim`, or
+`sim = false` in the wear's `strap`, leaves the one shape that rides the prop: a bar. The hair collides with the strap as
+it was laid (capsules riding the prop). The report has `straps`: per prop `points`, `free`, `runs`, `bow_mm_max` (how far
+a run hangs from the straight way), `stretch_pct_max`, `seconds`.
 
 ### Folds
 
@@ -3980,7 +4006,12 @@ sight (its widest angle off the axis the picture shows, widened by a tenth, at m
 rays along the ray (`mkmmd/core/clip.py`: `least_distance`); what lies just outside the cone may bring it nearer, never
 farther. `mk look`'s orbit cameras start the same way on each frame and size, and the bake keeps every camera's clip
 range per frame for mk's own renderer. Its report: `cameras`, `frames`, `near_m` (least, median, most) and `touching`
-(frames where something was within 2 mm of a lens). `mk build --skip clip` leaves every camera at 2 cm.
+(frames where something was within 2 mm of a lens). When the bake follows in the same build, the stage leaves its search to
+the bake's loop over the frames (the report's `in`: `bake`; the bake's `loop_seconds.clip` is its time) instead of changing
+frame on its own: the same search on the same scene, so the same keys; the bake keys the cameras after its loop and saves
+the .blend again (Blender's backup of it stays the last build's). A bake whose loop shows the scene otherwise than the build
+left it (render settings or screen type evaluated for the loop: `lit.render_settings`) has the stage's pass run first, on
+the scene as built. `mk build --skip clip` leaves every camera at 2 cm.
 
 ### Looks: silhouette, vector and reflection
 
@@ -8976,7 +9007,8 @@ baked every time). The code is `mkmmd.cache.code`'s fingerprint, not a module's 
 constants that make the result and everything they reach in the package, compared as syntax trees without docstrings, so
 an edit to a comment or to code that does not make the word keeps the cache (the screen words: `_ScreenWord`, the `Lit`
 methods that drive it, `_geom` and the fitter they reach in `mkmmd.core.fitgeo`). Changing hair settings re-runs only the
-hair; nothing else is recomputed; editing a solver invalidates its results.
+hair; nothing else is recomputed. A solver's code in its key is its module's source and that of the mkmmd modules it imports,
+followed through: editing a solver, or what it imports, invalidates its results and only its.
 `<project>/.mk/look/<time>/` is where `mk look` writes by default. The user cache `~/.cache/mk/` (`MK_CACHE`) holds the job folders, serve
 sockets, `empty.blend`, `samples/` and `look/` outside a project, and the reference sets.
 

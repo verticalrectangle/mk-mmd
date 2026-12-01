@@ -53,6 +53,30 @@ over every frame). `cast` 20 -> 4 s: each model's mmd_tools import is kept in `<
 its shared node groups and images and its materials' mmd ids as a fresh import leaves them: the bake the same bytes.
 The whole build: 165 s.
 
+**Stars Calling (2026-12-01): 13 cast members, 3101 frames, every solve cached.** The c2 build took 2,626 s, 2,056 of
+them in the sim (the hair, `FastBuild`'s work since: one sampling pass, colliders within reach, solves side by side).
+Blender's own share, paid by every build even when every solve comes from the cache, was about 500 s: the bake 190
+(frame changes 53, the lit meshes' capture 36, glTF export 21, by-frame meshes 38, check 12), the clip stage 76 (4,134
+camera-frames, each a whole-scene frame change of ~15 ms and a depth search of ~10 ms), stepped 137 (`FastBuild`: 45),
+perform 41, sets 31, yarn 28, pose 27, cast 15, marionette 12, and in the sim the cords' and straps' own passes over the
+frames and the straps' band meshes, ~65 s. A frame change costs 25-31 ms (120 ms of CPU, four cores) on the built scene;
+the 13 skinned meshes' Armature modifiers are a quarter of that CPU (`--python` profile with them switched off: 21 ms,
+95 ms), but the clip's depth search needs the skinned bodies, so the bake's loop keeps them.
+
+- A build with nothing changed starts no Blender (docs/design.md: Building; `mkmmd/core/buildstamp.py`): ~1 s.
+- The clip stage's depth search rides the bake's frame loop (docs/design.md: Clip ranges): on the same saved scene,
+  clip + save + bake went from 325 s wall / 904 s CPU to 291 s / 612 s (the machine at load 6-13), the bake's files
+  and the cameras' clip keys the same bytes.
+- The cords' sources and the straps are sampled in one pass each and solved side by side; a strap whose band did not
+  move keeps its point cache (`.pc2.key`).
+- Grip, cord and strap results solved under the keys before `solver_code` are adopted when the solver's code is the
+  same as at that commit: the first build after the change of keys took 99 results from the cache instead of solving
+  them (~100 grips at 20-30 s each, two cords at ~140 s, six straps at ~40 s).
+
+What is left, per stage, is what every changed build still pays: the bake (the lit meshes' capture, the glTF export and
+the check are the same work for a camera change as for a new scene), the sim's sampling and keying, perform, pose,
+stepped, yarn, sets. Step 6 below is the way to make a change cost what it touches.
+
 ## Steps
 
 1. **Measure.** Done: the bake's report has the parts above (jwin_mv's from its earlier reports; its `frame_set`
@@ -71,7 +95,12 @@ The whole build: 165 s.
    meshes modifiers or geometry nodes make need baking frame by frame. List them per project and draw what mkr can;
    skip frames that do not change; read with `foreach_get`. Status: open, after 1.
 6. **Rebuild only what changed.** Each build stage and each part of the bake keyed by a hash of its inputs, so a change
-   to one shot or one light does not redo the rest (`--until` and `--skip` do it by hand today). Status: open.
+   to one shot or one light does not redo the rest (`--until` and `--skip` do it by hand today). Status: a build with
+   nothing changed is skipped whole (its job, every file it read, the code it ran and what it made, stamped). Next: the
+   shots (and what reads the camera) after everything that moves the cast, with the saved scene of the stages before
+   them kept as a checkpoint keyed like the stamp, so a camera change reopens it and runs shots, clip and the bake's
+   camera rows only; the lit meshes' capture keyed per mesh (its data, skin, shape keys and fit frames), so a cast change
+   captures that member again and nothing else.
 7. **Bake and render together.** mkr draws the frames the bake has written, as `mk post --follow` finishes the video
    while the render draws. Worth it once the bake is the slowest part of a run. Status: later.
 8. **No Blender in the build for MMD models.** The rig, the physics and the shape keys evaluated in Rust from the PMX and

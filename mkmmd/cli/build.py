@@ -4,11 +4,14 @@ import json
 import os
 import resource
 import shutil
+import sys
 import time
 from pathlib import Path
 
 from .. import bridge
+from .. import config as CFG
 from .. import memory as MEM
+from ..core import buildstamp as BS
 from .common import add_project_arg, emit, get_project, UsageError
 
 STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "flight", "perform", "ribbons", "shots", "lights",
@@ -56,8 +59,10 @@ Stages, in order: """ + " ".join(STAGES) + """. Each reads its own sections of m
                                       (docs/design.md: The bake), every frame's bones, morphs, objects, visibility and
                                       shot cameras, the meshes, and the lit scene mkr draws (lights, materials, view LUT)
 Solvers (secondary motion, grips) run outside Blender and are cached in <project>/.mk/cache by a hash of their
-inputs, so a rebuild after a small change is quick. Prints the per-stage report and the build log as JSON; WARNING
-lines in the log are worth reading (a hand short of its goal, a prop over its form limit, a pattern matching nothing).
+inputs, so a rebuild after a small change is quick. A build whose job, files read and code are all as they were, and
+whose .blend and bake are untouched, is not run again: it answers the last build's report with "unchanged" (--force
+builds anyway). Prints the per-stage report and the build log as JSON; WARNING lines in the log are worth reading (a
+hand short of its goal, a prop over its form limit, a pattern matching nothing).
 
 Examples:
   mk build                         # everything, save to [project] blend
@@ -75,6 +80,7 @@ def add(sub):
                    help="skip a stage (repeatable); later stages need what sets, props and cast make")
     p.add_argument("--bake", action="store_true", help="only bake the saved scene ([project] blend or --out) again")
     p.add_argument("--out", help="where to save (default: [project] blend)")
+    p.add_argument("--force", action="store_true", help="build even when nothing it reads changed since the last build")
     add_project_arg(p)
     p.set_defaults(func=run)
 
@@ -94,6 +100,16 @@ def run(args):
     t0 = time.time()
     cache = str(proj.mk_dir / "cache")
     job = {"stages": stages, "out": out, "cache": cache}
+    stamp = key = None
+    if not args.bake:                      # --bake bakes again whatever the stamp says
+        stamp, key = BS.path(cache, out), _job_key(proj, job)
+        last = None if args.force else BS.check(stamp, key, out)
+        if last is not None:
+            last["unchanged"] = {"built": last.get("seconds"), "stamp": str(stamp)}
+            last["seconds"] = round(time.time() - t0, 2)
+            emit(last)
+            return 0
+        BS.forget(stamp)
     memory = {}
     if "breathe" in stages and (proj.data.get("look") or {}).get("breathe"):
         peak, avail = _peak(proj), MEM.available()
@@ -112,8 +128,24 @@ def run(args):
     _record(proj, peak)
     res["memory"] = {"peak_gb": round(peak / 1e9, 1), **memory}
     res["seconds"] = round(time.time() - t0, 1)
+    reads = res.pop("reads", None)
+    if stamp is not None and reads is not None:
+        changed = BS.record(stamp, key, reads, out, [cache, str(CFG.cache_dir() / "jobs")], res)
+        if changed:                        # the next build runs again: say why
+            res["stamp"] = f"not kept: {changed} changed while the build ran"
     emit(res)
     return 0
+
+
+def _job_key(proj, job):
+    """The hash of what the build's Blender is given (mkmmd.bridge.run): the project as it gets it (mk.toml resolved with
+    its includes and looks), the stages and paths, the configuration, the Blender binary (its size and mtime) and the
+    solvers' Python."""
+    cfg = CFG.load()
+    return BS.job_key({"version": BS.VERSION, "args": job, "project": proj.to_job(),
+                       "config": {k: cfg.get(k) for k in ("blender", "mmd_addon", "assets")},
+                       "blender": BS.file_stamp(os.path.realpath(os.path.expanduser(str(cfg["blender"])))),
+                       "python": [sys.executable, sys.version]})
 
 
 def _peak(proj):

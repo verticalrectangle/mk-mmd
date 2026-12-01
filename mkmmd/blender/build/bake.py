@@ -458,11 +458,18 @@ def bake(ctx, out_dir):
     ring_errors = {}
     tints = tint_holders(sc)
     tint_vals = np.zeros((len(tints), n), np.float32)
+    clip = ctx.clip                                # the clip stage's work, left to this loop (clip.py)
+    if clip is not None and (not frames or loop_changes(sc)):   # the loop may see the scene otherwise: the stage's own
+        clip.run(sc)                                             # pass first, on the scene as built, and saved with it
+        _clipped(ctx, clip)
+        clip = None
     part = out_dir + ".part"
     shutil.rmtree(part, ignore_errors=True)
     os.makedirs(part)
     lit = BL.Lit(sc, n, cams, part, ctx.log, ctx=ctx, outputs=outputs, last=out_dir)
-    loop = dict.fromkeys(("frame_set", "transforms", "by_frame", "lit", "rings_tints"), 0.0)   # seconds, all frames
+    if clip is not None:                           # its frames before the clip's, in their order
+        clip.run(sc, [f for f in clip.live if f < frames[0]])
+    loop = dict.fromkeys(("frame_set", "transforms", "by_frame", "lit", "rings_tints", "clip"), 0.0)   # s, all frames
     t_setup = time.time() - t0
     order = {o.name: i for i, o in enumerate(bpy.data.objects)}     # every object's matrix and visibility in one read
     mesh_at = np.array([order[o.name] for o in meshes], int)
@@ -513,9 +520,21 @@ def bake(ctx, out_dir):
             loop["by_frame"] += td - tc
             loop["lit"] += te - td
             loop["rings_tints"] += tf - te
+            if clip is not None:                   # the clip stage's depth search on the frame the bake stands on
+                clip.frame(f)
+                loop["clip"] += time.perf_counter() - tf
     finally:
         FRZ.release()
         lit.restore()                              # the render settings and screen type it changed for the loop
+    if clip is not None:                           # its frames after the clip's; keyed, the .blend saved with them
+        clip.run(sc, [f for f in clip.live if f > frames[-1]])
+        _clipped(ctx, clip)
+        keyed = {bpy.data.objects[c].data.name for c in clip.got}
+        for c in cams:                             # what each camera's clip_start is on the frames, keyed now
+            cd = bpy.data.objects[c].data
+            if cd.name in keyed:
+                fc = cd.animation_data.action.fcurves.find("clip_start")
+                cam_clip[c][:, 0] = [fc.evaluate(f) for f in frames]
 
     keep = [o for o in meshes if shown[o.name].any()]
     if not keep and not any(fx.geoms for fx in flex) and not lit.shows_any():   # a scene built only so far (`--until
@@ -712,6 +731,41 @@ def vertex_spaces(glb, objs, nodes):
         else:
             raise BuildError(f"bake: the glTF exporter put {o.name}'s vertices neither in its own space nor in the world")
     return out
+
+
+def loop_changes(sc):
+    """Whether the bake's loop may evaluate the scene otherwise than the build left it (bake_lit.Lit evaluates what it
+    bakes frame by frame as a render does and shows screen type to the depsgraph in its windows): some object has a
+    modifier shown otherwise in renders, a Subdivision Surface or Multires at another render level, a curve or a
+    metaball at another render resolution, or it is screen type. Every object is asked, not only those the loop bakes
+    frame by frame: a yes may be needless, a no is sure."""
+    for o in sc.objects:
+        if "mk_screen" in o.keys():
+            return True
+        for md in o.modifiers:
+            if md.show_viewport != md.show_render or (md.type in ("SUBSURF", "MULTIRES") and md.levels != md.render_levels):
+                return True
+        d = o.data
+        if o.type in ("CURVE", "FONT", "SURFACE") and any(getattr(d, "render_" + a, 0) and getattr(d, "render_" + a) !=
+                                                          getattr(d, a) for a in ("resolution_u", "resolution_v")):
+            return True
+        if o.type == "META" and d.render_resolution > 0 and d.render_resolution != d.resolution:
+            return True
+    return False
+
+
+def _clipped(ctx, clip):
+    """Key the clip stage's work (clip.py: Clip) and save the .blend again with it, on frame0 as the save stage saves
+    it; Blender's backup of the .blend stays the one the save stage left (the last build's)."""
+    clip.key()
+    bpy.context.scene.frame_set(ctx.frame0)
+    prefs = bpy.context.preferences.filepaths
+    versions = prefs.save_version
+    prefs.save_version = 0
+    try:
+        bpy.ops.wm.save_as_mainfile(filepath=bpy.data.filepath, compress=True)
+    finally:
+        prefs.save_version = versions
 
 
 def run(ctx):

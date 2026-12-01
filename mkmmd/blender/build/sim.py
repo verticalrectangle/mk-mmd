@@ -12,7 +12,8 @@
          the vehicle's velocity enters the air (exposure: the share of its motion the air does not follow); `speed`
          [[t, v], ...] and `direction` [[t, x, y, z], ...] may be keys on clip seconds (the air past a body that flies:
          rising, slowing, turning; linear between, held outside)
-  use_masks = false, anchor_free = 0.25, substeps = 10, settle_s = 1.5, engine = "auto"
+  use_masks = false, anchor_free = 0.25, substeps = 10, settle_s = 1.5, engine = "auto" (or "numpy", "numba", "gpu":
+                              mkmmd.solvers.strands_gpu, the same model stepped on the card in 32-bit floats)
   gravity = [[t, scale], ...] the world's gravity over time (1 as it is, 0 none: the hair floats; linear between keys,
                               held outside them; the first frame settles under the first key's)
   loop = false                a clip that loops: after the run, the frame before clip time 0 takes the state the last
@@ -27,18 +28,27 @@ becomes a chain anchored on the bone it grows from. Trunks and plain chains are 
 branches are solved riding the keyed trunks, level by level. The bodies of every simulated bone are left out of
 the colliders (they move with the hair). Chain bones get LINEAR rotation keys on every frame.
 
+The members' passes of a level are one job: their sources are sampled in one go over the frames, each pass is given
+the colliders that come within its reach on some frame (`near`: the solver would never gather the others, so the
+result is the one of all of them to the bit, and a change far from a member keeps its solve's cache), and their
+solves run side by side (Ctx.solve_all). A member whose sampling reads bones another member's sim keys (a collider hung
+on its hair) waits for that member as it did when members ran one after another (`_rounds`).
+
 Worn props (with or without a [sim.<cast>] table): `simulate_cables` swings their cords (mkmmd.solvers.cable) and
 `simulate_straps` lets their straps move as bands do (mkmmd.solvers.strap)."""
+import hashlib
 import json
 import os
 
 import bpy
 import numpy as np
 
+from ... import cache as CA
 from ...core import cast as CN
 from ...core import families as FAM
 from ...core import tables as TB
 from ...solvers import geom
+from ...solvers import strands as ST
 from .. import keys as K
 from .. import scope as SCOPE
 from ..ops_sample import resolve_collider
@@ -61,29 +71,45 @@ def _quats(R):
     return q
 
 
+def _matmul(A, B):
+    """A @ B for (..., 4, 4) float32 arrays as mathutils' Matrix @ Matrix computes it (each float product summed in
+    double, rounded to float): the same values to the bit, many at once."""
+    P = (A[..., :, :, None] * B[..., None, :, :]).astype(np.float64)
+    return (((P[..., 0, :] + P[..., 1, :]) + P[..., 2, :]) + P[..., 3, :]).astype(np.float32)
+
+
 def sample_sources(sources, frames):
-    """Posed world frames (unscaled) of shape sources on every frame: positions (F, S, 3), rotations (F, S, 3, 3)."""
+    """Posed world frames (unscaled) of shape sources on every frame: positions (F, S, 3), rotations (F, S, 3, 3). Only
+    the sources and what they depend on are evaluated (scope.only). A bone's world matrix is its armature's world
+    matrix @ its pose matrix, as mathutils makes it (`_matmul`), every bone of an armature read at once."""
     sc = bpy.context.scene
     F, S = len(frames), len(sources)
     pos, rot = np.zeros((F, S, 3)), np.tile(np.eye(3), (F, S, 1, 1))
+    buf = np.tile(np.eye(4), (S, 1, 1))                   # one frame's matrices; the world's stays the identity
     arms = {o.name: o for o in bpy.data.objects if o.type == "ARMATURE"}
     reads = [arms[owner] if kind == "bone" else bpy.data.objects[name] for kind, owner, name in sources if kind != "world"]
+    bones = {}                                            # armature -> (columns, its pose bones' indices, a buffer)
+    for j, (kind, owner, name) in enumerate(sources):
+        if kind == "bone":
+            if owner not in bones:
+                order = {pb.name: k for k, pb in enumerate(arms[owner].pose.bones)}
+                bones[owner] = (order, [], [], np.empty(16 * len(order), np.float32))
+            bones[owner][1].append(j)
+            bones[owner][2].append(bones[owner][0][name])
+    objects = [(j, name) for j, (kind, owner, name) in enumerate(sources) if kind == "object"]
     with SCOPE.only(reads):
         for i, f in enumerate(frames):
             sc.frame_set(int(f))
             dg = bpy.context.evaluated_depsgraph_get()
-            evald = {}
-            for j, (kind, owner, name) in enumerate(sources):
-                if kind == "world":
-                    continue
-                if kind == "bone":
-                    if owner not in evald:
-                        evald[owner] = arms[owner].evaluated_get(dg)
-                    ae = evald[owner]
-                    M = geom.unscaled(_mat(ae.matrix_world @ ae.pose.bones[name].matrix))
-                else:
-                    M = geom.unscaled(_mat(bpy.data.objects[name].evaluated_get(dg).matrix_world))
-                pos[i, j], rot[i, j] = M[:3, 3], M[:3, :3]
+            for owner, (_, cols, at, pose) in bones.items():
+                ae = arms[owner].evaluated_get(dg)
+                ae.pose.bones.foreach_get("matrix", pose)    # column by column
+                W = np.array(ae.matrix_world, np.float32)
+                buf[cols] = _matmul(W, pose.reshape(-1, 4, 4)[at].transpose(0, 2, 1))
+            for j, name in objects:
+                buf[j] = bpy.data.objects[name].evaluated_get(dg).matrix_world
+            M = geom.unscaled(buf)
+            pos[i], rot[i] = M[:, :3, 3], M[:, :3, :3]
     return pos, rot
 
 
@@ -136,66 +162,220 @@ def _over(a, b):
     return np.c_[w, v]
 
 
-def solve_pass(ctx, m, spec, rig_pass, fams, items, tag):
-    """Simulate the chains of rig_pass, key them, return (bones, penetration (F, 3), report)."""
+REACH_SLACK = 0.5            # metres a collider must stay beyond a pass's reach on every frame to be left out of it: the
+#                             substeps between frames and a particle overshooting its length within one (`_Pass.near`)
+
+
+def _bounds(it):
+    """A collider item's bounding sphere in its source's frame, as the solver bounds it (strands._NumbaEngine._shapes):
+    centre (3,), radius."""
+    if it["kind"] == "sphere":
+        return np.asarray(it["c"], float), float(it["R"])
+    if it["kind"] == "capsule":
+        a, b = np.asarray(it["a"], float), np.asarray(it["b"], float)
+        return 0.5 * (a + b), float(it["R"]) + 0.5 * float(np.linalg.norm(b - a))
+    M = np.asarray(it["M"], float)
+    if it["kind"] == "box":
+        return M[:3, 3], float(np.linalg.norm(it["half"]))
+    return M[:3, 3], float(np.hypot(it["R"], it["hh"]))
+
+
+class _Pass:
+    """One level of one member's chains (`run`): its chains and the sources it may read (its anchors, its model's
+    bodies, every collider's source); after the sampling (`take`) the colliders within its reach and the solver's call;
+    after the solve (`key`) its bones keyed."""
+
+    def __init__(self, ctx, mem, lv):
+        self.ctx, self.mem, self.m, self.spec = ctx, mem, mem["m"], mem["spec"]
+        self.rig = dict(mem["m"].rig, chains=mem["levels"][lv], bodies=mem["bodies"])
+        self.chains = geom.Chains(self.rig, mem["fams"])
+        self.tag = f"{mem['name']}-L{lv}"
+        self.items = mem["items"]
+        own = self.shapes([])
+        self.total = sum(len(v) for v in own.items.values()) + sum(it["kind"] != "floor" for it in self.items)
+        self.reads = list(dict.fromkeys(own.sources + [tuple(it["source"]) for it in self.items
+                                                       if it["kind"] != "floor"]))
+
+    def shapes(self, items):
+        """The solver's shapes with these collider items: the anchors, the model's bodies, the items (strands.main's
+        order, so the sources come in the order they did)."""
+        arm = self.m.arm.name
+        shapes = geom.Shapes()
+        for a in sorted(set(self.chains.anchor)):
+            shapes.src("bone", arm, a)
+        geom.model_shapes(shapes, self.rig, arm, skip_bones=self.chains.chain_bones)
+        for it in items:
+            shapes.add_item(dict(it))
+        return shapes
+
+    def near(self, where, pos, rot):
+        """The collider items that come within the solver's reach of the chains on some frame (the floor always). A
+        particle stays within its chain's length of the chain's root and the root within its rest distance of its
+        anchor; the solver gathers a shape whose bounding sphere comes within SMOOTH log(count + 1) + REACH of a
+        segment (count: every shape, `shapes_total`) and tries pushes only nearer than that. So a shape that stays
+        farther than that, half the longest segment, the largest particle and REACH_SLACK from every anchor's reach on
+        every frame is never gathered: it is left out. Unknown params keep every item (the solver refuses them)."""
+        ch, arm, A0 = self.chains, self.m.arm, self.A0
+        try:
+            pr = ST.resolve_params(sorted(set(ch.family)), self.spec.get("params"))
+        except ValueError:
+            return list(self.items)
+        r_max = max(min(r * pr[f]["radius"], pr[f]["radius_max"]) for r, f in zip(ch.radius, ch.family))
+        seg = np.linalg.norm(ch.end - ch.head, axis=1)
+        cut = ST.SMOOTH * np.log(self.total + 1.0) + 1e-6 + ST.REACH + 0.5 * seg.max() + r_max + REACH_SLACK
+        head = geom.apply(A0, ch.head)
+        root = np.arange(len(ch))
+        for i in range(len(ch)):                             # parents come before their children
+            if ch.parent[i] >= 0:
+                root[i] = root[ch.parent[i]]
+        anchors = sorted(set(ch.anchor))
+        reach = np.zeros(len(anchors))
+        for k, a in enumerate(anchors):
+            ap = geom.unscaled(A0 @ _mat(arm.data.bones[a].matrix_local))[:3, 3]
+            mine = [i for i in range(len(ch)) if ch.anchor[i] == a]
+            reach[k] = max(np.linalg.norm(head[root[i]] - ap) + ch.arc[i] for i in mine)
+        at = pos[:, [where[("bone", arm.name, a)] for a in anchors]]                  # (F, anchors, 3)
+        keep = []
+        for it in self.items:
+            if it["kind"] != "floor":
+                c, rad = _bounds(it)
+                j = where[tuple(it["source"])]
+                ctr = pos[:, j] + rot[:, j] @ c                                     # (F, 3)
+                if (np.linalg.norm(ctr[:, None] - at, axis=2) - reach[None] - rad).min() > cut:
+                    continue
+            keep.append(it)
+        return keep
+
+    def take(self, where, pos, rot):
+        """After the sampling (`where`: source -> its column of pos (F, U, 3) and rot (F, U, 3, 3)): the colliders near
+        the chains and the solver's call (module, arrays, spec, tag), as this pass alone sampled it."""
+        ctx, m, spec, ch, A0 = self.ctx, self.m, self.spec, self.chains, self.A0
+        frames, arm = ctx.frames, m.arm
+        self.near_items = self.near(where, pos, rot)
+        sources = [list(s) for s in self.shapes(self.near_items).sources]
+        B = arm.data.bones
+        rest_R, rest_p = np.tile(np.eye(3), (len(sources), 1, 1)), np.zeros((len(sources), 3))
+        for j, (kind, owner, bone) in enumerate(sources):
+            if kind == "bone":
+                M = geom.unscaled(A0 @ _mat(bpy.data.objects[owner].data.bones[bone].matrix_local))
+                rest_R[j], rest_p[j] = M[:3, :3], M[:3, 3]
+        cols = [where[tuple(s)] for s in sources]
+        arrays = {"head": geom.apply(A0, ch.head), "end": geom.apply(A0, ch.end),
+                  "bone_rest_R": np.array([geom.unscaled(A0 @ _mat(B[b].matrix_local))[:3, :3] for b in ch.bones]),
+                  "src_pos": pos[:, cols], "src_quat": _quats(rot[:, cols]), "rest_R": rest_R, "rest_p": rest_p}
+        wind = dict(spec.get("wind") or {})
+        carrier = wind.pop("carrier", None)
+        if carrier:
+            veh = getattr(ctx, "vehicles", {}).get(carrier)
+            if veh is None:
+                raise BuildError(f"sim.{m.name}: wind carrier {carrier!r} is not a vehicle")
+            arrays["carrier_vel"] = np.gradient(np.asarray(veh["pos"], float), axis=0) * ctx.fps
+        t0 = ctx.time(frames[0])                                     # the solver's clock: seconds from the first frame
+        for key in ("speed", "direction"):
+            keys = wind.get(key)
+            if isinstance(keys, list) and keys and isinstance(keys[0], list):
+                try:
+                    wind[key] = [[float(k[0]) - t0] + [float(v) for v in k[1:]] for k in keys]
+                except (TypeError, ValueError, IndexError):
+                    raise BuildError(f"sim.{m.name}.wind.{key}: keys are [[t, ...], ...] on clip seconds") from None
+        if spec.get("gravity") is not None:
+            arrays["gravity"] = gravity_scale(spec["gravity"], [ctx.time(f) for f in frames], f"sim.{m.name}")
+        solver_spec = {"rig": self.rig, "families": self.mem["fams"], "armature": arm.name,
+                       "frames": [int(frames[0]), int(frames[-1])], "fps": ctx.fps,
+                       "substeps": int(spec.get("substeps", 10)), "settle_s": float(spec.get("settle_s", 1.5)),
+                       "sources": sources, "model_bodies": True, "colliders": self.near_items,
+                       "shapes_total": self.total, "params": spec.get("params") or {}, "wind": wind or None,
+                       "use_masks": bool(spec.get("use_masks", False)),
+                       "anchor_free": float(spec.get("anchor_free", geom.ANCHOR_FREE)),
+                       "window": [min(ctx.frame0, int(frames[-1]) - 2), int(frames[-1])],   # a still's frame, two before
+                       "engine": spec.get("engine", "auto")}
+        loop = _loop_frame(ctx, m, spec)
+        if loop is not None:
+            solver_spec["loop"] = loop
+        return ("mkmmd.solvers.strands_gpu" if solver_spec["engine"] == "gpu" else "mkmmd.solvers.strands"), arrays, \
+            solver_spec, self.tag
+
+    def key(self, res):
+        """Key the solved chain bones, LINEAR on every frame; a twitch keyed on a chain bone rides the sim."""
+        arm, frames = self.m.arm, self.ctx.frames
+        for i, b in enumerate(self.chains.bones):
+            q = res["quats"][:, i]
+            if b in self.m.twitched:
+                q = _over(q, _keyed_quats(arm, b, frames))
+            K.key_bone_quats(arm, b, frames, q, interp="LINEAR")
+
+
+def _sample(ctx, passes, before=None):
+    """Sample the sources every pass may read in one go over the frames (each armature's world matrix on the first
+    frame first, which a pass reads its rest frames in) and return (each pass's solver call (`_Pass.take`), the
+    samples). `before`: (the samples of the level before, the bones keyed since as (armature, bone) pairs): a source
+    sampled there whose `_support` none of those keys move is taken from them, the others are sampled again."""
     frames = ctx.frames
-    arm = m.arm
-    chains = geom.Chains(rig_pass, fams)
-    shapes = geom.Shapes()
-    for a in sorted(set(chains.anchor)):
-        shapes.src("bone", arm.name, a)
-    geom.model_shapes(shapes, rig_pass, arm.name, skip_bones=chains.chain_bones)
-    for it in items:
-        shapes.add_item(dict(it))
-    sources = [list(s) for s in shapes.sources]
     bpy.context.scene.frame_set(int(frames[0]))
-    A0 = geom.unscaled(_mat(arm.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world))
-    B = arm.data.bones
-    rest_R, rest_p = np.tile(np.eye(3), (len(sources), 1, 1)), np.zeros((len(sources), 3))
-    for j, (kind, owner, bone) in enumerate(sources):
+    dg = bpy.context.evaluated_depsgraph_get()
+    for p in passes:
+        p.A0 = geom.unscaled(_mat(p.m.arm.evaluated_get(dg).matrix_world))
+    union = list(dict.fromkeys(s for p in passes for s in p.reads))
+    old, keyed = before if before is not None else ({}, set())
+    kept = [s for s in union if s in old["where"] and not _support([s]) & keyed] if old else []
+    again = set(union) - set(kept)
+    fresh = [s for s in union if s in again]
+    pos, rot = np.zeros((len(frames), len(union), 3)), np.zeros((len(frames), len(union), 3, 3))
+    where = {s: j for j, s in enumerate(union)}
+    if kept:
+        cols, src = [where[s] for s in kept], [old["where"][s] for s in kept]
+        pos[:, cols], rot[:, cols] = old["pos"][:, src], old["rot"][:, src]
+    if fresh:
+        cols = [where[s] for s in fresh]
+        pos[:, cols], rot[:, cols] = sample_sources(fresh, frames)
+    return [p.take(where, pos, rot) for p in passes], {"where": where, "pos": pos, "rot": rot}
+
+
+def _support(sources):
+    """The bones, as (armature name, bone name), whose keys move what `sources` read: each bone read and its parents,
+    the bone an object hangs from (through the object's parents) and the target bones of their constraints, followed
+    through."""
+    out = set()
+
+    def bone(arm_name, name):
+        arm = bpy.data.objects.get(arm_name)
+        b = arm.data.bones.get(name) if arm is not None and arm.type == "ARMATURE" else None
+        while b is not None and (arm_name, b.name) not in out:
+            out.add((arm_name, b.name))
+            pb = arm.pose.bones.get(b.name)
+            for c in (pb.constraints if pb is not None else ()):
+                targets(c)
+            b = b.parent
+
+    def targets(c):
+        t, sub = getattr(c, "target", None), getattr(c, "subtarget", "")
+        if t is not None and t.type == "ARMATURE" and sub:
+            bone(t.name, sub)
+
+    for kind, owner, name in sources:
         if kind == "bone":
-            M = geom.unscaled(A0 @ _mat(bpy.data.objects[owner].data.bones[bone].matrix_local))
-            rest_R[j], rest_p[j] = M[:3, :3], M[:3, 3]
-    pos, rot = sample_sources([tuple(s) for s in sources], frames)
-    arrays = {"head": geom.apply(A0, chains.head), "end": geom.apply(A0, chains.end),
-              "bone_rest_R": np.array([geom.unscaled(A0 @ _mat(B[b].matrix_local))[:3, :3] for b in chains.bones]),
-              "src_pos": pos, "src_quat": _quats(rot), "rest_R": rest_R, "rest_p": rest_p}
-    wind = dict(spec.get("wind") or {})
-    carrier = wind.pop("carrier", None)
-    if carrier:
-        veh = getattr(ctx, "vehicles", {}).get(carrier)
-        if veh is None:
-            raise BuildError(f"sim.{m.name}: wind carrier {carrier!r} is not a vehicle")
-        arrays["carrier_vel"] = np.gradient(np.asarray(veh["pos"], float), axis=0) * ctx.fps
-    t0 = ctx.time(frames[0])                                     # the solver's clock: seconds from the first frame
-    for key in ("speed", "direction"):
-        keys = wind.get(key)
-        if isinstance(keys, list) and keys and isinstance(keys[0], list):
-            try:
-                wind[key] = [[float(k[0]) - t0] + [float(v) for v in k[1:]] for k in keys]
-            except (TypeError, ValueError, IndexError):
-                raise BuildError(f"sim.{m.name}.wind.{key}: keys are [[t, ...], ...] on clip seconds") from None
-    if spec.get("gravity") is not None:
-        arrays["gravity"] = gravity_scale(spec["gravity"], [ctx.time(f) for f in frames], f"sim.{m.name}")
-    solver_spec = {"rig": rig_pass, "families": fams, "armature": arm.name,
-                   "frames": [int(frames[0]), int(frames[-1])], "fps": ctx.fps,
-                   "substeps": int(spec.get("substeps", 10)), "settle_s": float(spec.get("settle_s", 1.5)),
-                   "sources": sources, "model_bodies": True, "colliders": items,
-                   "params": spec.get("params") or {}, "wind": wind or None,
-                   "use_masks": bool(spec.get("use_masks", False)),
-                   "anchor_free": float(spec.get("anchor_free", geom.ANCHOR_FREE)),
-                   "window": [min(ctx.frame0, int(frames[-1]) - 2), int(frames[-1])],   # a still's frame and two before
-                   "engine": spec.get("engine", "auto")}
-    loop = _loop_frame(ctx, m, spec)
-    if loop is not None:
-        solver_spec["loop"] = loop
-    res, rep = ctx.solve("mkmmd.solvers.strands", arrays, solver_spec, tag=tag)
-    for i, b in enumerate(chains.bones):
-        q = res["quats"][:, i]
-        if b in m.twitched:                                # a twitch keyed on a chain bone: the flick rides the sim
-            q = _over(q, _keyed_quats(arm, b, frames))
-        K.key_bone_quats(arm, b, frames, q, interp="LINEAR")
-    return chains.bones, res["pen"], rep
+            bone(owner, name)
+        o = bpy.data.objects.get(name) if kind == "object" else None
+        while o is not None:
+            if o.parent is not None and o.parent_type == "BONE":
+                bone(o.parent.name, o.parent_bone)
+            for c in o.constraints:
+                targets(c)
+            o = o.parent
+    return out
+
+
+def _rounds(ctx, members):
+    """The members in rounds, each sampled and solved together. Two members of which one reads what the other's sim
+    keys move (`_support`) go one round apart, in the cast's order, as when members ran one after another; the others
+    share round 0."""
+    keyed = [{(m["m"].arm.name, b) for pieces in m["levels"].values() for c in pieces for b in c["bones"]}
+             for m in members]
+    reads = [_support(dict.fromkeys(s for lv in m["levels"] for s in _Pass(ctx, m, lv).reads)) for m in members]
+    rnd = []
+    for i in range(len(members)):
+        rnd.append(max([rnd[j] + 1 for j in range(i) if reads[i] & keyed[j] or reads[j] & keyed[i]], default=0))
+    return [[m for m, r in zip(members, rnd) if r == k] for k in range(max(rnd, default=-1) + 1)]
 
 
 def _loop_frame(ctx, m, spec):
@@ -224,7 +404,7 @@ def families(ctx, name, m):
 
 def run(ctx):
     ctx.check_tables("sim")
-    out = {}
+    out, members = {}, []
     for name, m in ctx.cast.items():
         spec = ctx.section("sim", name)
         if not spec:
@@ -251,22 +431,34 @@ def run(ctx):
             floor = TB.floor_z(spec.get("floor", True), f"[sim.{name}] floor")
         except TB.TableError as e:
             raise BuildError(str(e)) from None
+        if len(members) == 1:            # the members after the first resolved their colliders (an object's scale and
+            bpy.context.scene.frame_set(int(ctx.frames[-1]))    # bounds) on the last frame, where sampling left the scene
         items = collider_items(ctx, spec, m.arm, floor)
-        info = {"families": fams, "colliders": len(items), "floor_z": floor, "passes": [], "bones": 0}
-        pen_max = 0.0
-        k0 = ctx.frame0 - int(ctx.frames[0])
-        for lv in sorted(levels):
-            rig_pass = dict(rig, chains=levels[lv], bodies=bodies)
-            bones, pen, rep = solve_pass(ctx, m, spec, rig_pass, fams, items, tag=f"{name}-L{lv}")
-            pen_max = max(pen_max, float(pen[k0:, 0].max()))
-            info["passes"].append({"level": lv, "chains": len(levels[lv]), "bones": len(bones),
-                                   "engine": rep.get("engine"), "seconds": (rep.get("seconds") or {}).get("total"),
-                                   "report": rep.get("report"), **({"loop": rep["loop"]} if rep.get("loop") else {})})
-            info["bones"] += len(bones)
-        info["penetration_mm_max"] = round(pen_max * 1000, 2)
-        out[name] = info
-        ctx.log("sim", name, json.dumps({k: v for k, v in info.items() if k != "passes"}, ensure_ascii=False),
-                [(p["level"], p["chains"], p["bones"], p["seconds"]) for p in info["passes"]])
+        out[name] = info = {"families": fams, "colliders": len(items), "floor_z": floor, "passes": [], "bones": 0}
+        members.append({"name": name, "m": m, "spec": spec, "fams": fams, "levels": levels, "bodies": bodies,
+                        "items": items, "info": info, "pen": 0.0})
+    k0 = ctx.frame0 - int(ctx.frames[0])
+    for group in _rounds(ctx, members):
+        samples, keyed = None, set()                    # a later level samples again only what the keys since moved
+        for lv in sorted({lv for mem in group for lv in mem["levels"]}):
+            passes = [_Pass(ctx, mem, lv) for mem in group if lv in mem["levels"]]
+            calls, samples = _sample(ctx, passes, None if samples is None else (samples, keyed))
+            for p, (res, rep) in zip(passes, ctx.solve_all(calls)):
+                p.key(res)
+                keyed.update((p.m.arm.name, b) for b in p.chains.bones)
+                mem = p.mem
+                mem["pen"] = max(mem["pen"], float(res["pen"][k0:, 0].max()))
+                mem["info"]["passes"].append({"level": lv, "chains": len(mem["levels"][lv]), "bones": len(p.chains),
+                                              "near": len(p.near_items), "engine": rep.get("engine"),
+                                              "seconds": (rep.get("seconds") or {}).get("total"),
+                                              "report": rep.get("report"),
+                                              **({"loop": rep["loop"]} if rep.get("loop") else {})})
+                mem["info"]["bones"] += len(p.chains)
+    for mem in members:
+        info = mem["info"]
+        info["penetration_mm_max"] = round(mem["pen"] * 1000, 2)
+        ctx.log("sim", mem["name"], json.dumps({k: v for k, v in info.items() if k != "passes"}, ensure_ascii=False),
+                [(p["level"], p["chains"], p["bones"], p["near"], p["seconds"]) for p in info["passes"]])
     cables = simulate_cables(ctx)
     if cables:
         out["cables"] = cables
@@ -288,8 +480,9 @@ def simulate_cables(ctx):
     and the cord falls against the wearer's collision bodies (all but the hair's, ears' and tail's) and the floor it was
     hung on (the wearer's root at the settled base pose: keys may lift her off it). The curve gets a control point every
     few centimetres, keyed on every frame (LINEAR), in place of
-    the hook that only dragged its top."""
-    out = {}
+    the hook that only dragged its top. Every cord's sources are sampled in one pass over the frames and the cords are
+    solved side by side."""
+    out, jobs = {}, []
     skip_fams = FAM.HAIR_FAMILIES | {"ears", "tail"}
     for pname, prop in ctx.props.items():
         worn = getattr(prop, "worn", None)
@@ -310,13 +503,21 @@ def simulate_cables(ctx):
         plug = shapes.src("object", "", a["object"])
         dsrc = shapes.src("object", "", prop.root.name)
         geom.model_shapes(shapes, {"bodies": bodies}, m.arm.name)
-        pos, rot = sample_sources(list(shapes.sources), ctx.frames)
         spec = {"sources": [list(s) for s in shapes.sources], "plug": plug, "dir_src": dsrc,
                 "dir": [float(v) for v in a.get("dir", (0.0, 0.0, -1.0))], "bodies": bodies, "armature": m.arm.name,
                 "floor_z": float(worn["floor_z"]), "radius": float(cs.get("radius", 0.0032)),
                 "fps": ctx.fps, "substeps": CABLE_SUBSTEPS, "settle_s": CABLE_SETTLE_S}
-        res, rep = ctx.solve("mkmmd.solvers.cable", {"shape": shape, "src_pos": pos, "src_quat": _quats(rot)}, spec,
-                             tag=f"cable-{pname}")
+        jobs.append((pname, obj, shape, list(shapes.sources), spec))
+    if not jobs:
+        return out
+    pos, rot = sample_sources([s for job in jobs for s in job[3]], ctx.frames)
+    calls, at = [], 0
+    for pname, obj, shape, sources, spec in jobs:            # each cord's columns, as its own pass gave them
+        p, r = (np.ascontiguousarray(x[:, at:at + len(sources)]) for x in (pos, rot))
+        at += len(sources)
+        calls.append(("mkmmd.solvers.cable", {"shape": shape, "src_pos": p, "src_quat": _quats(r)}, spec,
+                      f"cable-{pname}"))
+    for (pname, obj, *_), (res, rep) in zip(jobs, ctx.solve_all(calls)):
         x = np.asarray(res["x"], float)
         cu = obj.data
         cu.splines.clear()
@@ -362,65 +563,96 @@ def simulate_straps(ctx):
     Playing a worn guitar) with mkmmd.solvers.strap: where it lies on its wearer her skin carries it (a helper mesh
     skinned like her says where, on every frame), at the buttons the prop holds it, and the runs between hang with the
     strap's `slack`, swing and settle. The band's mesh is then played from a point cache beside the scene
-    (<blend>.wear/<strap>.pc2, a Mesh Cache modifier), in place of the one stiff shape that rode the prop."""
+    (<blend>.wear/<strap>.pc2, a Mesh Cache modifier), in place of the one stiff shape that rode the prop. Every strap
+    is sampled in one pass over the frames and the straps are solved side by side."""
     from . import cloth as CLOTH
     from . import wear as WEAR
-    out = {}
+    out, jobs = {}, []
     sc = bpy.context.scene
-    for pname, prop in ctx.props.items():
-        st = (getattr(prop, "worn", None) or {}).get("strap")
-        if not st or not st["sim"]:
-            continue
-        m = ctx.cast[prop.worn["cast"]]
-        obj = bpy.data.objects[st["object"]]
-        path, normals = st["path"], st["normals"]
-        n, F = len(path), len(ctx.frames)
-        real = np.isfinite(st["under"]).all(1)
-        probe = _skinned_points(m.arm, np.vstack([path, path + 0.02 * normals, np.where(real[:, None], st["under"], path)]),
-                                st["bones"], np.tile(st["weights"], (3, 1)))
+    F = len(ctx.frames)
+    try:
+        for pname, prop in ctx.props.items():
+            st = (getattr(prop, "worn", None) or {}).get("strap")
+            if not st or not st["sim"]:
+                continue
+            m = ctx.cast[prop.worn["cast"]]
+            path, normals = st["path"], st["normals"]
+            real = np.isfinite(st["under"]).all(1)
+            probe = _skinned_points(m.arm, np.vstack([path, path + 0.02 * normals,
+                                                      np.where(real[:, None], st["under"], path)]),
+                                    st["bones"], np.tile(st["weights"], (3, 1)))
+            jobs.append({"pname": pname, "prop": prop, "m": m, "st": st, "obj": bpy.data.objects[st["object"]],
+                         "n": len(path), "real": real, "probe": probe, "skinned": np.zeros((F, 3 * len(path), 3)),
+                         "W": np.zeros((F, 4, 4)), "co": np.empty(9 * len(path))})
+        if not jobs:
+            return out
         bpy.context.view_layer.update()
-        T = prop.worn["T"]                                       # the band as built: in the prop's frame (T is orthonormal)
-        own, own_n = (path - T[:3, 3]) @ T[:3, :3], normals @ T[:3, :3]
-        skinned, W = np.zeros((F, 3 * n, 3)), np.zeros((F, 4, 4))
-        co = np.empty(9 * n)
-        try:
-            with SCOPE.only([m.arm, prop.root, obj, probe]):
-                for i, f in enumerate(ctx.frames):
-                    sc.frame_set(int(f))
-                    dg = bpy.context.evaluated_depsgraph_get()
-                    pe = probe.evaluated_get(dg)
-                    pe.to_mesh().vertices.foreach_get("co", co)
+        with SCOPE.only([x for j in jobs for x in (j["m"].arm, j["prop"].root, j["obj"], j["probe"])]):
+            for i, f in enumerate(ctx.frames):
+                sc.frame_set(int(f))
+                dg = bpy.context.evaluated_depsgraph_get()
+                for j in jobs:
+                    pe = j["probe"].evaluated_get(dg)
+                    pe.to_mesh().vertices.foreach_get("co", j["co"])
                     pe.to_mesh_clear()
                     M = np.array(pe.matrix_world)
-                    skinned[i] = co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-                    W[i] = np.array(obj.evaluated_get(dg).matrix_world)
-        finally:
-            me = probe.data
-            bpy.data.objects.remove(probe)
+                    j["skinned"][i] = j["co"].reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
+                    j["W"][i] = np.array(j["obj"].evaluated_get(dg).matrix_world)
+    finally:
+        for j in jobs:
+            me = j["probe"].data
+            bpy.data.objects.remove(j["probe"])
             bpy.data.meshes.remove(me)
-        unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)   # noqa: E731
+    unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)   # noqa: E731
+    calls = []
+    for j in jobs:
+        st, n, W, skinned = j["st"], j["n"], j["W"], j["skinned"]
+        T = j["prop"].worn["T"]                                  # the band as built: in the prop's frame (T is orthonormal)
+        own, own_n = (st["path"] - T[:3, 3]) @ T[:3, :3], st["normals"] @ T[:3, :3]
         under = skinned[:, 2 * n:].copy()
-        under[:, ~real] = np.nan
-        res, rep = ctx.solve("mkmmd.solvers.strap",
-                             {"rest": path, "kind": st["kind"],
-                              "held": np.einsum("fij,nj->fni", W[:, :3, :3], own) + W[:, None, :3, 3],
-                              "held_n": unit(np.einsum("fij,nj->fni", W[:, :3, :3], own_n)),
-                              "carried": skinned[:, :n], "carried_n": unit(skinned[:, n:2 * n] - skinned[:, :n]),
-                              "under": under},
-                             {"fps": ctx.fps, "substeps": STRAP_SUBSTEPS, "slack": st["slack"], "standoff": st["standoff"],
-                              "settle_s": STRAP_SETTLE_S}, tag=f"strap-{pname}")
+        under[:, ~j["real"]] = np.nan
+        calls.append(("mkmmd.solvers.strap",
+                      {"rest": st["path"], "kind": st["kind"],
+                       "held": np.einsum("fij,nj->fni", W[:, :3, :3], own) + W[:, None, :3, 3],
+                       "held_n": unit(np.einsum("fij,nj->fni", W[:, :3, :3], own_n)),
+                       "carried": skinned[:, :n], "carried_n": unit(skinned[:, n:2 * n] - skinned[:, :n]),
+                       "under": under},
+                      {"fps": ctx.fps, "substeps": STRAP_SUBSTEPS, "slack": st["slack"], "standoff": st["standoff"],
+                       "settle_s": STRAP_SETTLE_S}, f"strap-{j['pname']}"))
+    for j, (res, rep) in zip(jobs, ctx.solve_all(calls)):
+        st, obj, W = j["st"], j["obj"], j["W"]
         Wi = np.linalg.inv(W)                                    # the band on every frame, in the strap object's frame
         x = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["x"], float)) + Wi[:, None, :3, 3]
         nr = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["n"], float))
-        X = np.stack([WEAR.band_mesh(x[i], nr[i], st["width"], st["thick"]).V for i in range(F)])
-        if X.shape[1] != len(obj.data.vertices):
-            raise BuildError(f"prop {pname!r}: the strap's mesh has {len(obj.data.vertices)} points, its frames {X.shape[1]}")
         side = os.path.splitext(ctx.path(ctx.out))[0] + ".wear" if ctx.out else os.path.join(ctx.cache, "strap")
         os.makedirs(side, exist_ok=True)
         pc2 = os.path.join(side, f"{obj.name}.pc2")
-        CLOTH.write_pc2(pc2, X)
+        key = hashlib.sha256(np.ascontiguousarray(x).tobytes() + np.ascontiguousarray(nr).tobytes() + json.dumps(
+            [st["width"], st["thick"], len(obj.data.vertices), CA.code(WEAR, "band_mesh")]).encode()).hexdigest()
+        if not _band_kept(pc2, key, F, len(obj.data.vertices)):
+            X = np.stack([WEAR.band_mesh(x[i], nr[i], st["width"], st["thick"]).V for i in range(F)])
+            if X.shape[1] != len(obj.data.vertices):
+                raise BuildError(f"prop {j['pname']!r}: the strap's mesh has {len(obj.data.vertices)} points, its "
+                                 f"frames {X.shape[1]}")
+            if os.path.exists(pc2 + ".key"):
+                os.unlink(pc2 + ".key")
+            CLOTH.write_pc2(pc2, X)
+            with open(pc2 + ".key", "w", encoding="utf-8") as fh:
+                fh.write(key)
         mc = obj.modifiers.new("frames", "MESH_CACHE")
         mc.cache_format, mc.filepath, mc.frame_start = "PC2", pc2, float(ctx.frames[0])
-        out[pname] = rep
-        ctx.log("strap", pname, json.dumps(rep))
+        out[j["pname"]] = rep
+        ctx.log("strap", j["pname"], json.dumps(rep))
     return out
+
+
+def _band_kept(pc2, key, frames, points):
+    """Whether the point cache `pc2` already holds the band made from the inputs `key` hashes (its `.key` file, written
+    after it): `frames` frames of `points` points. A strap whose solve and wearer did not move since the last build
+    keeps its frames."""
+    try:
+        with open(pc2 + ".key", encoding="utf-8") as fh:
+            kept = fh.read()
+        return kept == key and os.path.getsize(pc2) == 32 + 12 * frames * points
+    except OSError:
+        return False
