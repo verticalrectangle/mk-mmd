@@ -10,6 +10,7 @@ the ones they read, so a key added to a stage is added here too."""
 from . import fretting
 from . import marionette
 from . import perform as PF
+from . import sticks
 from . import strum
 
 SIDES = ("L", "R")
@@ -50,6 +51,7 @@ PERFORM = {
                                   "kick", "windmill", "windmill_dur", "ring", "technique") + tuple(strum.DEFAULTS)
                                  + tuple(strum.FINGERS))),
     "drum": ("hand", "fingers", "deg", "lift", "roll", "timeline", "beats", "downbeat_accent", "from", "to"),
+    "sticks": sticks.KEYS,
     "marionette": marionette.KEYS,
 }
 

@@ -1388,6 +1388,9 @@ def run(ctx):
             info["strum"] = _strum(ctx, name, m, spec["strum"])
         if spec.get("drum"):
             info["drum"] = _drum(ctx, name, m, spec["drum"], ts, frames)
+        if spec.get("sticks"):                                   # a drummer: the hands' goals and the kick foot
+            from . import sticks as STICKS
+            info["sticks"] = STICKS.play(ctx, name, m, spec["sticks"])
         if spec.get("squash"):
             info["squash"] = _squash(ctx, name, m, spec["squash"], ts, frames)
         if mp is not None:                                       # after the strum: the guitar, a cut hand, the hand bar

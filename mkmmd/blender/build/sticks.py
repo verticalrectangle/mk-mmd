@@ -1,0 +1,171 @@
+"""sticks: a drummer plays a drum kit prop hit for hit (docs/design.md: Perform, Sticks; the maths is
+mkmmd/core/sticks.py). `[perform.<cast>] sticks = {prop, hits, from, to, loop, hold, ...}` (or a list of such tables
+sharing the first's prop, hits and numbers, each with its own window): both hands grip the kit's sticks
+(`[pose.<cast>.hands.<side>] grip = "<kit>:stick_L"` / `"<kit>:stick_R"`), each stick is bound to its fist where the
+pose's grip holds it, and the hands' IK goals are keyed every frame (LINEAR; a `[[stepped]]` window with `on` = the hit
+times then draws each hit ON its frame) so the tip of each stick is ON its drum's struck point (the card's `use.anchor`
+`snare`, `hat`, `cymbal`) at each hit, lifted before it and coming off after it; the kick's hits lift and drop the
+foot on its pedal (the leg IK bone, on top of the pose's offset)."""
+import math
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Quaternion, Vector
+
+from ...core import sticks as ST
+from .. import keys as K
+from .. import scene as S
+from . import BuildError
+from .pose import attach_to_bone
+
+
+def _goal_rest(tgt, f1):
+    act = tgt.animation_data.action if tgt.animation_data else None
+    if act is None or act.fcurves.find("location", index=0) is None:
+        return np.array(tgt.location), np.array(tgt.rotation_quaternion.to_matrix())
+    loc = np.array([act.fcurves.find("location", index=i).evaluate(f1) for i in range(3)])
+    q = Quaternion([act.fcurves.find("rotation_quaternion", index=i).evaluate(f1) for i in range(4)])
+    return loc, np.array(q.to_matrix())
+
+
+def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1):
+    """Put a stick through the fist that holds it on the settled frame and bone-parent it to the hand: its grip (the
+    object's origin) between the fingers' base and middle knuckles, its axis across the curled fingers from the little
+    finger's side to the index's (out between thumb and index, toward the tip). Returns (grip, tip) in the kit's frame
+    then: the stick's rest that the hand's goal path turns."""
+    sc = bpy.context.scene
+    keep = sc.frame_current
+    sc.frame_set(int(f1))
+    dg = bpy.context.evaluated_depsgraph_get()
+    ae = m.arm.evaluated_get(dg)
+
+    def head(sem):
+        return np.array(ae.matrix_world @ ae.pose.bones[smap[sem]].head)
+
+    fingers = [f for f in ("index", "middle", "ring", "little") if f"{f}1.{side}" in smap and f"{f}2.{side}" in smap]
+    if len(fingers) < 2 or "index" not in fingers:
+        sc.frame_set(keep)
+        raise BuildError(f"the {side} hand has no finger joints to hold a stick (index1, index2 and another finger)")
+    c1 = np.mean([head(f"{f}1.{side}") for f in fingers], axis=0)
+    c2 = np.mean([head(f"{f}2.{side}") for f in fingers], axis=0)
+    grip = 0.5 * (c1 + c2)
+    across = head(f"index2.{side}") - head(f"{fingers[-1]}2.{side}")
+    across = across / max(float(np.linalg.norm(across)), 1e-9)
+    a_l = np.asarray(axis_local, float) / max(float(np.linalg.norm(axis_local)), 1e-9)
+    turn = Vector(tuple(a_l)).rotation_difference(Vector(tuple(across))).to_matrix()
+    M = Matrix.Translation(Vector(tuple(grip))) @ turn.to_4x4()
+    hand = ae.matrix_world @ ae.pose.bones[smap[f"wrist.{side}"]].matrix
+    kit_inv = prop.root.evaluated_get(dg).matrix_world.inverted()
+    g_k = np.array(kit_inv @ Vector(tuple(grip)))
+    t_k = np.array(kit_inv @ Vector(tuple(grip + length * across)))
+    sc.frame_set(keep)
+    attach_to_bone(obj, m.arm, smap[f"wrist.{side}"], hand.inverted() @ M)
+    return g_k, t_k
+
+
+def _held(ctx, name, fr):
+    """For each frame of `fr`, the index in `fr` of the frame whose pose it shows on the member's [[stepped]] windows
+    (mkmmd.core.stepped.held: the last step at or before it; itself outside the windows)."""
+    from ...core import stepped as STP
+    try:
+        wins = [w for w in STP.normalize(ctx.data.get("stepped", []), list(ctx.cast), ctx.fps, ctx.frame0, ctx.end)
+                if name in w["cast"]] if ctx.data.get("stepped") else []
+    except STP.StepError as e:
+        raise BuildError(str(e)) from None
+    first = int(fr[0])
+    out = np.arange(len(fr))
+    for w in wins:
+        for j, f in enumerate(fr):
+            if w["from"] <= f < w["to"]:
+                out[j] = max(first, STP.held(w, int(f))) - first
+    return out
+
+
+def play(ctx, name, m, specs):
+    """Key both hands' goals and the kick foot from the hits; returns the report's numbers."""
+    specs = [specs] if isinstance(specs, dict) else list(specs)
+    where = f"perform.{name}.sticks"
+    if not specs or not all(isinstance(s, dict) for s in specs):
+        raise BuildError(f"{where}: a table {{prop, hits, from, to, ...}} or a list of them")
+    first = specs[0]
+    try:
+        p = ST.params(first)
+        for sp in specs[1:]:
+            ST.params(sp)
+        wins = ST.windows(specs)
+        src = first.get("hits")
+        hits = ST.read_hits(ctx.path(src) if isinstance(src, str) else src)
+    except (ST.SticksError, OSError, ValueError, KeyError) as e:
+        raise BuildError(f"{where}: {e}") from None
+    prop = ctx.props.get(first.get("prop"))
+    if prop is None:
+        raise BuildError(f"{where}: give `prop` = the name of the drum kit (props: {sorted(ctx.props)})")
+    hits = [(ctx.time(round(ctx.frame(t))), lane) for t, lane in ST.looped(hits, first.get("loop"))]   # ON a frame
+    holds = [(float(a), float(b)) for a, b in first.get("hold", [])]
+    plan = ST.assign(hits, wins, float(p["fill"]))
+    names = dict(ST.GRIPS, **(first.get("grips") or {}))
+    tnames = dict({k: k for k in ("snare", "hat", "cymbal")}, **(first.get("targets") or {}))
+    targets = {}
+    for tg, anchor in tnames.items():
+        try:
+            targets[tg] = list(prop.use("anchor", anchor)["point"])
+        except BuildError:
+            if any(s[1] == tg for side in ("L", "R") for s in plan[side]):
+                raise BuildError(f"{where}: the kit {prop.name!r} has no use.anchor {anchor!r} to strike ({tg})") from None
+    f1 = ctx.start + ctx.settle
+    a0 = min(a for a, _b in wins) - 0.8
+    b0 = max(b for _a, b in wins) + 0.8
+    fr = np.arange(max(f1 + 1, math.floor(ctx.frame(a0))), min(ctx.end, math.ceil(ctx.frame(b0))) + 1)
+    times = np.array([ctx.time(f) for f in fr])
+    smap = S.semantic_map(m.arm)
+    out = {"hits": len(hits), "dropped": len(plan["dropped"]), "frames": [int(fr[0]), int(fr[-1])] if len(fr) else []}
+    for side in ("L", "R"):
+        if side not in m.ik:
+            raise BuildError(f"{where}: the {side} hand needs `[pose.{name}.hands.{side}]` (`at` before her, a "
+                             f"curled hand: the stick is put through its fingers)")
+        tgt = m.ik[side][0]
+        if tgt.parent is not prop.root:
+            raise BuildError(f"{where}: the {side} hand's goal must ride the kit {prop.name!r} (seat her on it: "
+                             f"`sit = \"{prop.name}:seat\"`)")
+        try:
+            g = prop.use("grip", names[side])
+        except BuildError:
+            raise BuildError(f"{where}: the kit {prop.name!r} has no use.grip {names[side]!r} (a stick)") from None
+        if "tip" not in g or "object" not in g:
+            raise BuildError(f"{where}: the kit's grip {names[side]!r} needs `tip` and `object` (the stick)")
+        obj = bpy.data.objects.get(g["object"])
+        if obj is None:
+            raise BuildError(f"{where}: no stick object {g['object']!r}")
+        axis_w = prop.root.matrix_world.to_3x3() @ Vector(tuple(np.subtract(g["tip"], g["center"])))
+        length = float(axis_w.length)
+        axis_local = obj.matrix_world.to_3x3().normalized().inverted() @ axis_w.normalized()
+        try:
+            grip, tip = _bind(ctx, m, smap, side, obj, tuple(axis_local), length, prop, f1)
+        except BuildError as e:
+            raise BuildError(f"{where}: {e}") from None
+        loc0, R0 = _goal_rest(tgt, f1)
+        strikes = plan[side]
+        locs, rots, tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p)
+        quats = K.continuous([tuple(Matrix(r.tolist()).to_quaternion()) for r in rots])
+        q0 = np.array(Matrix(R0.tolist()).to_quaternion())
+        if len(quats) and float(np.dot(quats[0], q0)) < 0:
+            quats = -quats
+        if len(fr):                     # the goals ride the kit, outside her root: the stepped stage cannot hold them,
+            step = _held(ctx, name, fr)  # so they are keyed on her steps here (CONSTANT: each frame its step's pose)
+            K.key_vec(tgt, "location", fr, locs[step], interp="CONSTANT", replace=False)
+            K.key_vec(tgt, "rotation_quaternion", fr, quats[step], interp="CONSTANT", replace=False)
+        on = [j for j, x in enumerate(times) if any(abs(x - s[0]) < 0.5 / ctx.fps for s in strikes)]
+        miss = [float(np.linalg.norm(tips[j] - np.asarray(targets[s[1]], float))) for s in strikes
+                for j in [int(np.argmin(np.abs(times - s[0])))] if len(times)]
+        out[side] = {"strikes": len(strikes), "targets": sorted({s[1] for s in strikes}),
+                     "tip_miss_mm": round(max(miss) * 1000, 1) if miss else 0.0, "on_frames": len(on)}
+    foot = p["foot"]
+    ik = smap.get(f"leg_ik.{foot}")
+    if plan["kick"] and ik and len(fr):
+        W = m.arm.matrix_world.to_3x3().normalized()
+        up = np.array(W @ Vector((0.0, 0.0, 1.0)))
+        base = np.array((m.base or {}).get("feet", {}).get(foot, (0.0, 0.0, 0.0)), float)
+        lift = ST.foot_lift(times, plan["kick"], holds, float(p["kick"]), float(p["long"]))
+        K.key_bone_locs(m.arm, ik, fr, [tuple(base + up * h) for h in lift], interp="LINEAR", replace=False)
+        out["kick"] = {"foot": foot, "kicks": len(plan["kick"]), "lift_mm": round(float(lift.max()) * 1000, 1)}
+    return out

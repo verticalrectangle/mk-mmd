@@ -3,8 +3,9 @@ window of clip seconds, the way hand-drawn animation is shot: a new pose `fps` t
 held until the next, while the cameras keep every frame. The build's `stepped` stage keys the holds
 (mkmmd/blender/build/stepped.py)."""
 
-KEYS = ("from", "to", "cast", "fps")
+KEYS = ("from", "to", "cast", "fps", "on")
 FPS = 12.0                   # poses a second: on twos
+MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
 
 
 class StepError(ValueError):
@@ -21,6 +22,23 @@ def steps(f0, f1, clip_fps, fps):
         if not out or g > out[-1]:
             out.append(g)
         k += 1
+
+
+def phased(f0, f1, clip_fps, fps, on=()):
+    """The frames in [f0, f1) a new pose is drawn on when some moments must each be drawn ON their own frame (a stick on
+    a drum, a foot on a beat): the grid of `steps` from f0, re-phased at each frame of `on` (a pose ON it, then every
+    clip_fps / fps frames after it until the next), a step closer than MIN_GAP frames before one of `on` dropped, so the
+    pose before it holds that much longer. Frames of `on` outside [f0, f1) are ignored."""
+    marks = sorted({int(round(f)) for f in on if f0 <= int(round(f)) < f1})
+    starts = [f0] + [m for m in marks if m > f0]
+    out = []
+    for i, s in enumerate(starts):
+        last = i + 1 == len(starts)
+        seg = steps(s, f1 if last else starts[i + 1], clip_fps, fps)
+        if not last and len(seg) > 1 and starts[i + 1] - seg[-1] < MIN_GAP:
+            seg = seg[:-1]
+        out.extend(seg)
+    return out
 
 
 def held(window, frame):
@@ -65,8 +83,11 @@ def normalize(entries, cast, fps, frame0, last_frame=None):
         if missing:
             raise StepError(f"{where}: no cast member {', '.join(repr(n) for n in missing)} "
                             f"(cast: {', '.join(cast) or 'none'})")
+        on = e.get("on", [])
+        if not isinstance(on, list) or not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in on):
+            raise StepError(f"{where}: on = {on!r}: a list of clip seconds, each drawn ON its frame")
         out.append({"index": i, "cast": names, "from": f0, "to": f1, "fps": float(rate),
-                    "steps": steps(f0, f1, fps, float(rate))})
+                    "steps": phased(f0, f1, fps, float(rate), [frame0 + t * fps for t in on])})
     out.sort(key=lambda w: w["from"])
     for a in out:
         for b in out:
