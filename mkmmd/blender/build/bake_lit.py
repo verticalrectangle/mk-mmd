@@ -1056,6 +1056,33 @@ class _ObjectAttrs:
         return out
 
 
+class Meshes:
+    """The evaluated meshes of one frame (`get`: an evaluated object's to_mesh, made the first time it is asked for, the
+    same failure each time it fails), let go together (`clear`): the bake's frame-by-frame geometry (bake.py's Flex)
+    and the lit section's (`_Flex`) read one mesh an object a frame instead of having Blender make it twice."""
+
+    def __init__(self):
+        self.got = {}
+
+    def get(self, ev):
+        name = ev.original.name
+        if name not in self.got:
+            try:
+                self.got[name] = (ev, ev.to_mesh(), None)
+            except RuntimeError as e:
+                self.got[name] = (ev, None, e)
+        ev, me, err = self.got[name]
+        if err is not None:
+            raise err
+        return me
+
+    def clear(self):
+        for ev, me, err in self.got.values():
+            if err is None:
+                ev.to_mesh_clear()
+        self.got = {}
+
+
 class _Flex:
     """An object baked frame by frame: its evaluated mesh in its own space, with what its materials read, and its world
     matrix, on each frame it shows; a geometry equal to the last one is not stored again, nor an array equal to the
@@ -1074,7 +1101,7 @@ class _Flex:
                          if hasattr(data, "texspace_location") else None)
         self.oattr = _ObjectAttrs.of([bpy.data.materials[m] for m in ST.look_materials(o)], n)
 
-    def add(self, k, dg):
+    def add(self, k, dg, meshes):
         if self.why is not None:
             return
         ev = self.ob.evaluated_get(dg)
@@ -1082,18 +1109,15 @@ class _Flex:
         if abs(np.linalg.det(W[:3, :3])) < 1e-12:
             return                                               # scaled to nothing: it shows nothing
         try:
-            me = ev.to_mesh()
+            me = meshes.get(ev)
         except RuntimeError as e:
             self.why = f"cannot be evaluated: {e}"
             return
-        try:
-            if me is None:
-                return
-            mats = [s.material.name if s.material else None for s in ev.material_slots] or [None]
-            orco = self.orco if self.orco is not None and len(self.orco) == len(me.vertices) else None
-            g = _geom(me, self.reads, len(mats), orco=orco, texspace=self.texspace, generated="generated" in self.reads)
-        finally:
-            ev.to_mesh_clear()
+        if me is None:
+            return
+        mats = [s.material.name if s.material else None for s in ev.material_slots] or [None]
+        orco = self.orco if self.orco is not None and len(self.orco) == len(me.vertices) else None
+        g = _geom(me, self.reads, len(mats), orco=orco, texspace=self.texspace, generated="generated" in self.reads)
         if g is None:
             return
         self.M[k] = W
@@ -1429,6 +1453,28 @@ class _Inst:
         self.oattr = _ObjectAttrs.of([s.material for s in bpy.data.objects[of].material_slots], n)
 
 
+def point_shots(dem, frame0, n):
+    """{key: (expression, {k: shot})}: the points the cut's layers ask for (mkmmd.core.transition.demands) on the clip's
+    frames (k counted from frame0), with the shot cutting on each, in the order the demands first ask for them."""
+    out = {}
+    for f, items in dem.items():
+        for it in items:
+            if it["kind"] == "point" and 0 <= int(f) - frame0 < n:
+                out.setdefault(it["key"], (it["expr"], {}))[1][int(f) - frame0] = it["shot"]
+    return out
+
+
+def point_runs(shots):
+    """A point's frames ({k: shot}) as runs [k0, k1, shot] of frames the same shot cuts on (lit.points' `frames`)."""
+    runs = []
+    for k in sorted(shots):
+        if runs and runs[-1][1] == k and runs[-1][2] == shots[k]:
+            runs[-1][1] = k + 1
+        else:
+            runs.append([k, k + 1, shots[k]])
+    return runs
+
+
 # ================================================================================================= the section
 class Lit:
     """The lit section (module docstring): made before the bake's frame loop, `sample`d on every frame, `capture`d on
@@ -1521,13 +1567,10 @@ class Lit:
                 dem = TR.demands(pl) if TR.has_effects(pl) else {}
             except TR.TransitionError as e:
                 dem, self.points_error = {}, str(e)
-            for f, items in dem.items():
-                for it in items:
-                    if it["kind"] == "point" and 0 <= int(f) - self.frame0 < n:
-                        p = self.points.setdefault(it["key"], {"expr": it["expr"], "shots": {}, "errors": {},
-                                                               "code": compile(it["expr"], "<mk point>", "eval"),
-                                                               "xyz": np.full((n, 3), np.nan, np.float32)})
-                        p["shots"][int(f) - self.frame0] = it["shot"]
+            for key, (expr, shots) in point_shots(dem, self.frame0, n).items():
+                self.points[key] = {"expr": expr, "shots": shots, "errors": {},
+                                    "code": compile(expr, "<mk point>", "eval"),
+                                    "xyz": np.full((n, 3), np.nan, np.float32)}
         self.cams = list(cams)
         self.cam_rows = {c: np.zeros((n, CAMERA_FLOATS), np.float32) for c in cams}
         self.chans = []                                   # (owner kind, owner name, node, socket, io, values)
@@ -1679,7 +1722,9 @@ class Lit:
         return any(ps.settings.render_type in ("OBJECT", "COLLECTION") for ps in getattr(o, "particle_systems", ()))
 
     # ------------------------------------------------------------------------------------------------- every frame
-    def sample(self, k, dg):
+    def sample(self, k, dg, meshes):
+        """Frame k's values, the by-frame meshes read from `meshes` (Meshes: the frame's evaluated meshes, shared with
+        the bake's own frame-by-frame geometry)."""
         look = tuple(getattr(self.vs, key) for key in VIEW_KEYS)  # the view settings the frame is saved through
         if look != self.view_own:
             i = self.view_looks.get(look)
@@ -1718,7 +1763,7 @@ class Lit:
         t = self._tick("instances", t)
         for fx in self.flex:
             if self.shown[fx.ob.name][k]:
-                fx.add(k, dg)
+                fx.add(k, dg, meshes)
         t = self._tick("by_frame", t)
         if self.screen:
             self._screen(k)
@@ -2110,13 +2155,7 @@ class Lit:
                 records[name] = {"collections": list(r.collections), "props": sorted(r.props)}
         points = {}
         for key, p in sorted(self.points.items()):
-            runs = []
-            for k in sorted(p["shots"]):
-                if runs and runs[-1][1] == k and runs[-1][2] == p["shots"][k]:
-                    runs[-1][1] = k + 1
-                else:
-                    runs.append([k, k + 1, p["shots"][k]])
-            points[key] = {"expr": p["expr"], "offset": put(p["xyz"], per_frame=True), "frames": runs,
+            points[key] = {"expr": p["expr"], "offset": put(p["xyz"], per_frame=True), "frames": point_runs(p["shots"]),
                            "errors": [{"error": e, "frames": fs} for e, fs in p["errors"].items()]}
         if self.screen_doc is not None:
             self.screen_doc.update(meshes=screen, left_out=screen_left)

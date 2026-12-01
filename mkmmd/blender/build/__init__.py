@@ -99,6 +99,9 @@ class Ctx:
             self.palette = BR.palettes(look)[1]
         self.probe_ready = job["args"].get("probe_ready")   # a probe mk build ran first: {folder, blend, stages, seconds}
         self.clip = None                         # the clip stage's work when it is left to the bake's loop (clip.py)
+        self.shot_samples = None                 # what the shots stage read of the scene (shots.Sampler)
+        self.clip_reach = None                   # where the objects the clip search saw were (clip.Reach)
+        self.camera_states = self.camera_facts = None   # for a camera made again on the built scene (recamera.py)
         self.start_file = bpy.data.filepath      # the file the job's Blender started from (a probe starts from it too)
         self.log_lines = []
         self.before_save = []          # checks on the finished scene (a pattern that must match what later stages make)
@@ -406,7 +409,10 @@ def link(obj, coll):
 def build(args):
     import importlib
     from . import reads as RD
+    from . import recamera as RC
+    from . import targets
     RD.start(CTX["project"])                           # what the build reads: `mk build` keeps it (core.buildstamp)
+    targets.CAMERA.clear()
     job = {"project": CTX["project"], "config": CTX["config"], "args": args}
     ctx = Ctx(job)
     stages = args.get("stages") or STAGES
@@ -417,6 +423,7 @@ def build(args):
         if st not in stages:
             continue
         t0 = time.time()
+        RD.stage(st)
         if st == "save":
             out = ctx.path(args["out"])
             os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -425,14 +432,26 @@ def build(args):
                 p.root["mk_use"] = json.dumps(p.card.get("use", {}))
             for check in ctx.before_save:
                 check()
+            RC.facts(ctx)
             bpy.context.scene.frame_set(ctx.frame0)
             bpy.ops.wm.save_as_mainfile(filepath=out, compress=True)
             report["save"] = {"out": out}
         else:
             report[st] = importlib.import_module(f"{__name__}.{st}").run(ctx) or {}
+            if st == "shots":
+                RC.watch(ctx)
         report[st]["seconds"] = round(time.time() - t0, 2)
         ctx.log(st, "done")
     if ctx.probe:                                      # a breathe probe: saved for the build that started it
         importlib.import_module(f"{__name__}.breathe").save_probe(ctx)
+    reads = RD.collect(sorted({f for files in _FILES.values() for f in files}))
+    reads["camera"] = RC.record(ctx, args.get("samples"))
     return {"stages": report, "log": ctx.log_lines, "frames": [ctx.start, ctx.end], "frame0": ctx.frame0,
-            "reads": RD.collect(sorted({f for files in _FILES.values() for f in files}))}
+            "reads": reads}
+
+
+@op("build_camera")
+def build_camera(args):
+    """Some shots' cameras made again on the scene the last build saved (recamera.py)."""
+    from . import recamera
+    return recamera.run(args)

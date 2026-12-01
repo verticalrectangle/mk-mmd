@@ -169,12 +169,126 @@ def _fixed(v):
     return 1.0 if isinstance(v, (list, tuple)) else 0.0
 
 
+class Missing(LookupError):
+    """A camera made again (`replay`) reads a target or a mount on a frame the shots stage did not read it on."""
+
+
+class Sampler:
+    """What the cameras read of the scene: `at(f)` goes to frame f, then `point(ref)` is a target's world point there and
+    `mount(name)` the matrix of what the camera rides. Live (the stage) it reads the scene and keeps every reading
+    (`dump`); made from a dump it answers those readings, the same values to the bit, and reads nothing (`replay`: the
+    stages after shots move what the cameras read, stepped holds the cast on twos, the sim keys the hair)."""
+
+    def __init__(self, ctx, kept=None):
+        self.ctx, self.f, self.live = ctx, None, kept is None
+        kept = kept or {}
+        self.points = {k: {int(f): v for f, v in d.items()} for k, d in (kept.get("points") or {}).items()}
+        self.mounts = {k: {int(f): v for f, v in d.items()} for k, d in (kept.get("mounts") or {}).items()}
+        self.refs = dict(kept.get("refs") or {})
+
+    def at(self, f):
+        self.f = int(f)
+        if self.live:
+            bpy.context.scene.frame_set(self.f)
+
+    def point(self, ref):
+        if SP.is_point(ref):
+            return Vector(ref)                       # as targets.point: a world point reads nothing
+        key = SP.ref_key(ref)
+        if self.live:
+            p = targets.point(self.ctx, ref)
+            self.refs.setdefault(key, ref)
+            self.points.setdefault(key, {})[self.f] = tuple(p)
+            return p
+        try:
+            return Vector(self.points[key][self.f])
+        except KeyError:
+            raise Missing(f"target {key} on frame {self.f}") from None
+
+    def mount(self, name):
+        if not name:
+            return Matrix()
+        if self.live:
+            M = _mount(self.ctx, name).matrix_world.copy()
+            self.mounts.setdefault(name, {})[self.f] = tuple(tuple(r) for r in M)
+            return M
+        try:
+            return Matrix(self.mounts[name][self.f])
+        except KeyError:
+            raise Missing(f"mount {name!r} on frame {self.f}") from None
+
+    def fill(self, frames):
+        """Read every target and mount kept on each frame of `frames` it was not read on, so that a camera whose frames
+        move (a cut's time) finds them too; the scene is left on the frame it was on."""
+        last = self.f
+        for f in frames:
+            f = int(f)
+            points = [k for k, d in self.points.items() if f not in d]
+            mounts = [n for n, d in self.mounts.items() if f not in d]
+            if not points and not mounts:
+                continue
+            self.at(f)
+            for k in points:
+                self.point(self.refs[k])
+            for n in mounts:
+                self.mount(n)
+        if last is not None and self.f != last:
+            self.at(last)
+
+    def dump(self):
+        """The readings as JSON (each value exactly: a float32 written as the double that holds it)."""
+        return {"points": {k: {str(f): list(v) for f, v in sorted(d.items())} for k, d in self.points.items()},
+                "mounts": {k: {str(f): [list(r) for r in v] for f, v in sorted(d.items())} for k, d in self.mounts.items()},
+                "refs": self.refs}
+
+
 def run(ctx):
     shots = ctx.data.get("shot", [])
     if not shots:
         return {}
     with SCOPE.only(_reads(ctx, shots)):           # the cameras sample their mounts and targets on every frame
-        return _run(ctx, shots)
+        sampler = Sampler(ctx)
+        report = _run(ctx, shots, sampler)
+        sampler.fill(range(ctx.start, ctx.end + 1))
+    ctx.shot_samples = sampler                     # kept beside the build's stamp (build.camera_record)
+    return report
+
+
+def replay(ctx, names, kept):
+    """On the built scene, make the cameras of the shots `names` again from what the build's shots stage read (`kept`:
+    Sampler.dump), every other camera kept as it is; the markers, the shot table and the scene camera as the stage
+    leaves them. Each look's table is the scene's (a camera change leaves the looks alone, and the stages after shots
+    may have added materials its rules were scoped with). Raises Missing when a camera reads what was not kept.
+    Answers the stage's report of the shots made again."""
+    sc = bpy.context.scene
+    old = json.loads(sc.get("mk_shots", "[]"))
+    coll = collection("Cameras")
+    order = [o.name for o in coll.objects]
+    for e in old:
+        if e["name"] in names:
+            for cam in e["cameras"].values():
+                _remove_camera(bpy.data.objects.get(cam))
+    report = _run(ctx, ctx.data.get("shot", []), Sampler(ctx, kept), only=set(names), old=old)
+    for name in order:                             # the collection's order as the stage made it
+        ob = bpy.data.objects.get(name)
+        if ob is not None:
+            coll.objects.unlink(ob)
+            coll.objects.link(ob)
+    bpy.context.view_layer.update()                # its list of objects without the ones taken away
+    return {name: report[name] for name in names if name in report}
+
+
+def _remove_camera(ob):
+    """A shot camera gone with its data and their actions, so one made again takes its names."""
+    if ob is None:
+        return
+    cd = ob.data
+    acts = [x.animation_data.action for x in (ob, cd) if x.animation_data and x.animation_data.action]
+    bpy.data.objects.remove(ob)
+    bpy.data.cameras.remove(cd)
+    for act in acts:
+        if act.users == 0:
+            bpy.data.actions.remove(act)
 
 
 def _reads(ctx, shots):
@@ -187,24 +301,18 @@ def _reads(ctx, shots):
         for out in outs:
             try:
                 sp = SP.merged(spec, (spec.get("aspect") or {}).get(out["name"]))
-                refs = [sp.get("at"), sp.get("look")] + [k.get(x) for k in sp.get("keys") or [] for x in ("at", "look")]
+                refs = SP.refs(sp)
                 reads.append(_mount(ctx, sp.get("mount")))
             except (AttributeError, TypeError, SP.ShotError, BuildError):
                 continue                               # refused with its error where the shot is made
-            for table, key in (("follow", "target"), ("dof", "focus")):
-                if isinstance(sp.get(table), dict):
-                    refs.append(sp[table].get(key))
-            if isinstance(sp.get("frame"), dict):
-                subj = sp["frame"].get("subject")
-                refs += subj if isinstance(subj, list) and not (len(subj) == 3 and all(
-                    isinstance(v, (int, float)) for v in subj)) else [subj]
             for ref in refs:
-                if ref is not None:
-                    reads += targets.objects(ctx, ref)
+                reads += targets.objects(ctx, ref)
     return reads
 
 
-def _run(ctx, shots):
+def _run(ctx, shots, S, only=None, old=None):
+    """The stage, reading the scene through the Sampler `S`. With `only` (shot names) and `old` (the scene's shot table):
+    `replay`'s, the other shots' cameras and looks as `old` has them."""
     try:
         plan = ctx.cut_plan()
     except TR.TransitionError as e:
@@ -219,7 +327,9 @@ def _run(ctx, shots):
         except SP.ShotError as e:
             raise BuildError(str(e)) from None
     table, report, later, fisheyes = [], {}, [], {}
-    ctx.before_save.append(lambda: _check_looks(ctx, later))
+    olds = {e["name"]: e for e in old or []}
+    if only is None:
+        ctx.before_save.append(lambda: _check_looks(ctx, later))
     for m in list(sc.timeline_markers):
         sc.timeline_markers.remove(m)
     for spec in shots:
@@ -242,165 +352,17 @@ def _run(ctx, shots):
         cams, moves = {}, {}
         for out in outs:
             asp = out["name"]
-            sp = SP.merged(spec, (spec.get("aspect") or {}).get(asp))
-            mount = _mount(ctx, sp.get("mount"))
-            try:
-                fol = SP.follow_spec(sp, f"shot {name!r} ({asp})")
-                fe = SP.fisheye_spec(sp, f"shot {name!r} ({asp})")
-            except SP.ShotError as e:
-                raise BuildError(str(e)) from None
-            fr = sp.get("frame")
-            if fr and "subject" not in fr:
-                raise BuildError(f"shot {name!r} ({asp}): `frame` needs a `subject` (a target or a list of targets)")
-            subj = (fr["subject"] if isinstance(fr["subject"], list) else [fr["subject"]]) if fr else []
-            dolly = bool(fr) and fr.get("solve", "lens") == "dolly"
-            roll0 = float(sp.get("roll", 0.0))
-            cd = bpy.data.cameras.new(f"{name}@{asp}")
-            cd.sensor_fit, cd.sensor_width = "AUTO", SENSOR
-            cd.clip_start, cd.clip_end = 0.02, 5000.0
-            if fe:                                   # a panoramic camera: its lens puts the image circle where `fill` says
-                for attr, value in FE.blender(fe, out["size"]).items():
-                    setattr(cd, attr, value)
-                fisheyes[(name, asp)] = dict(fe, lens_mm=round(cd.fisheye_lens, 4))
-            cam = bpy.data.objects.new(f"{name}@{asp}", cd)
-            coll.objects.link(cam)
-            cam.rotation_mode = "QUATERNION"
-            keys = sorted(sp.get("keys", []), key=lambda k: k["t"])
-            base_shift = (0.0, 0.0)
-            if sp.get("shift") is not None:
-                base_shift = SS.shift_pair(sp["shift"], f"shot {name!r} ({asp}) shift")
-            for k in keys:
-                if "shift" in k:
-                    SS.shift_pair(k["shift"], f"shot {name!r} ({asp}) keys[].shift")
-            # per frame: camera position (world), aim point (world), lens, roll, lens shift, mount matrix; for a follow the
-            # target's point and the shares of the position and aim that are fixed points (they move with it); for a
-            # dolly the subject's middle
-            pos, aim, lens, rolls, mounts, shifts, w_at, w_look, held, middle = [], [], [], [], [], [], [], [], [], []
-            for f in frames:
-                sc.frame_set(int(f))
-                t = ctx.time(f)
-                at, look, ln, rl = sp.get("at", (0, 0, 0)), sp.get("look"), float(sp.get("lens", 35.0)), roll0
-                sh = base_shift
-                M = mount.matrix_world.copy() if mount is not None else Matrix()
-
-                def place(a, M=M):                       # a list is in the mount's frame, a dict target is in the world
-                    return targets.point(ctx, a) if isinstance(a, dict) else M @ Vector(a)
-                if keys:
-                    k1 = next((k for k in keys if k["t"] >= t), keys[-1])
-                    k0 = next((k for k in reversed(keys) if k["t"] <= t), keys[0])
-                    u = 0.0 if k1 is k0 else float(PF.smooth((t - k0["t"]) / max(k1["t"] - k0["t"], 1e-6)))
-                    p = place(k0.get("at", at)).lerp(place(k1.get("at", at)), u)
-                    ln = k0.get("lens", ln) * (1 - u) + k1.get("lens", ln) * u
-                    rl = float(k0.get("roll", roll0)) * (1 - u) + float(k1.get("roll", roll0)) * u
-                    look = k0.get("look", look) if u < 0.5 else k1.get("look", look)
-                    sh = tuple(np.asarray(k0.get("shift", base_shift), float) * (1 - u)
-                               + np.asarray(k1.get("shift", base_shift), float) * u)
-                    wa = (1 - u) * _fixed(k0.get("at", at)) + u * _fixed(k1.get("at", at))
-                else:
-                    p, wa = place(at), _fixed(at)
-                if look is None:
-                    a, wl = p + (M.to_3x3() @ Vector((0, -1, 0))) * 10.0, wa      # straight ahead of where it stands
-                else:
-                    a, wl = targets.point(ctx, look), _fixed(look)
-                if fol:
-                    held.append(tuple(targets.point(ctx, fol["target"])))
-                if dolly:
-                    middle.append(tuple(np.mean([tuple(targets.point(ctx, s)) for s in subj], axis=0)))
-                pos.append(tuple(p))
-                aim.append(tuple(a))
-                lens.append(ln)
-                rolls.append(rl)
-                w_at.append(wa)
-                w_look.append(wl)
-                shifts.append(sh)
-                mounts.append(M)
-            pos, aim, lens = np.array(pos), np.array(aim), np.array(lens)
-            if float(sp.get("lag", 0.0)) > 0:
-                # operator lag is felt in the mount's frame: a camera in a car lags the subject, not the road
-                local = np.array([tuple(Mi.inverted() @ Vector(a)) for Mi, a in zip(mounts, aim)])
-                local = PF.lowpass(local, float(sp["lag"]) * ctx.fps)
-                aim = np.array([tuple(Mi @ Vector(a)) for Mi, a in zip(mounts, local)])
-            follow_m = None
-            if fol:                                  # after the aim's lag: a pure translation, so the camera never turns
-                f0 = int(round(ctx.frame(fol["from"]))) if fol["from"] is not None else f_from
-                hold = np.array(held)
-                if frames[0] <= f0 <= frames[-1]:
-                    ref = hold[f0 - frames[0]]
-                else:
-                    sc.frame_set(f0)
-                    ref = np.array(tuple(targets.point(ctx, fol["target"])))
-                moved = np.zeros_like(hold)
-                for ax in fol["axes"]:
-                    moved[:, ax] = hold[:, ax] - ref[ax]
-                if fol["lag"] > 0:
-                    moved = PF.lowpass(moved, fol["lag"] * ctx.fps)
-                pos = pos + moved * np.array(w_at)[:, None]
-                aim = aim + moved * np.array(w_look)[:, None]
-                follow_m = round(float(np.abs(moved).max()), 3)
-            dolly_m = None
-            if fr:
-                hs, tall = [], []
-                for f in own[:: max(1, len(own) // 12)]:
-                    sc.frame_set(int(f))
-                    P = np.array([tuple(targets.point(ctx, s)) for s in subj])
-                    k = int(np.argmin(np.abs(frames - f)))
-                    d = np.linalg.norm(P.mean(0) - pos[k])
-                    ext = max(P[:, 2].max() - P[:, 2].min(), 0.25)        # at least a head's height
-                    hs.append((ext + 0.15) / d)                            # angular height (with headroom)
-                    tall.append(ext + 0.15)
-                ang = float(np.median(hs))
-                fill = float(fr.get("fill", 0.45))
-                half = _vfov_scale(out["size"])
-                solve = fr.get("solve", "lens")
-                if solve == "lens":
-                    lens[:] = fill * 2 * half / ang
-                elif solve == "distance":                                  # one dolly along the aim line
-                    want = fill * 2 * half / lens.mean()
-                    scale = ang / want
-                    pos = aim + (pos - aim) * scale
-                else:                                                      # a dolly on every frame, against the keyed lens
-                    d = np.linalg.norm(np.array(middle) - pos, axis=1)
-                    scale = (float(np.median(tall)) / d) / (fill * 2 * half / lens)
-                    pos = aim + (pos - aim) * scale[:, None]
-                    away = np.linalg.norm(np.array(middle) - pos, axis=1)
-                    dolly_m = [round(float(away.min()), 3), round(float(away.max()), 3)]
-            shake = float(sp.get("shake", 0.0))
-            rng = np.random.default_rng(zlib.crc32(f"{name}@{asp}".encode()))
-            jit = PF.lowpass(rng.normal(0, 1, (len(frames), 3)), 6.0) * math.radians(shake) * 2.5 if shake else None
-            quats = []
-            for i in range(len(frames)):
-                d = Vector(aim[i]) - Vector(pos[i])
-                q = d.to_track_quat("-Z", "Y")
-                q = q @ Quaternion((0, 0, 1), math.radians(rolls[i]))
-                if jit is not None:
-                    q = q @ Quaternion((1, 0, 0), jit[i, 0]) @ Quaternion((0, 1, 0), jit[i, 1]) @ \
-                        Quaternion((0, 0, 1), jit[i, 2] * 0.5)
-                quats.append(tuple(q))
-            K.key_vec(cam, "location", frames, pos, interp="LINEAR")
-            K.key_vec(cam, "rotation_quaternion", frames, K.continuous(quats), interp="LINEAR")
-            if not fe:                               # a fisheye's lens is its own (sized above), never keyed
-                K.set_fcurve(cd, "lens", 0, frames, lens, interp="LINEAR")
-            if any("shift" in k for k in keys):
-                shifts = np.array(shifts)
-                K.set_fcurve(cd, "shift_x", 0, frames, shifts[:, 0], interp="LINEAR")
-                K.set_fcurve(cd, "shift_y", 0, frames, shifts[:, 1], interp="LINEAR")
-            else:
-                cd.shift_x, cd.shift_y = base_shift
-            if sp.get("dof"):
-                cd.dof.use_dof = True
-                cd.dof.aperture_fstop = float(sp["dof"].get("fstop", 2.8))
-                off = float(sp["dof"].get("offset", 0.0))
-                dist = []
-                for i, f in enumerate(frames):
-                    sc.frame_set(int(f))
-                    dist.append(max((targets.point(ctx, sp["dof"]["focus"]) - Vector(pos[i])).length - off, 0.05))
-                K.set_fcurve(cd, "dof.focus_distance", 0, frames, dist, interp="LINEAR")
-            cams[asp] = cam.name
-            if follow_m is not None:
-                moves.setdefault(asp, {})["follow_m"] = follow_m
-            if dolly_m is not None:
-                moves.setdefault(asp, {})["dolly_m"] = dolly_m
-        styles = _styles(ctx, spec, outs, name, later)
+            if only is not None and name not in only:                # kept as built
+                cams[asp] = olds[name]["cameras"][asp]
+                cd = bpy.data.objects[cams[asp]].data
+                fe = SP.fisheye_spec(SP.merged(spec, (spec.get("aspect") or {}).get(asp)), f"shot {name!r} ({asp})")
+                if fe:
+                    fisheyes[(name, asp)] = dict(fe, lens_mm=round(cd.fisheye_lens, 4))
+                continue
+            cams[asp], moved = _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes)
+            if moved:
+                moves[asp] = moved
+        styles = _styles(ctx, spec, outs, name, later) if only is None else olds[name].get("styles") or {}
         entry = {"name": name, "from": f_from, "to": f_to, "cameras": cams, "keyed": [int(frames[0]), int(frames[-1])]}
         if plate:
             entry["plate"] = True                                    # not in the cut: no marker, rendered where wanted
@@ -421,7 +383,8 @@ def _run(ctx, shots):
         if lenses:
             report[name]["fisheye"] = lenses                         # per output: fov, projection, fill, lens_mm
         ctx.log("shot", name, f_from, f_to, "(plate)" if plate else "")
-    _scope(ctx, [e["styles"] for e in table if e.get("styles")])
+    if only is None:
+        _scope(ctx, [e["styles"] for e in table if e.get("styles")])
     sc["mk_shots"] = json.dumps(table)
     first = min((e for e in table if not e.get("plate")) or table, key=lambda s: s["from"])
     sc.camera = bpy.data.objects[first["cameras"][outs[0]["name"]]]
@@ -436,6 +399,8 @@ def _run(ctx, shots):
         for norm in w["styles"].values():
             _later(later, f"medium {w['index']}", norm)
     _fisheye_media(table, media, fisheyes)
+    if only is not None:                         # the looks of the windows, their rings and the freezes are as built
+        return report
     _scope(ctx, [w["styles"] for w in media])
     sc["mk_medium"] = json.dumps(media)                          # mk render / mk look draw these frames in their look
     if media:
@@ -451,6 +416,166 @@ def _run(ctx, shots):
     if freezes:
         report["_freezes"] = freezes
     return report
+
+
+def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
+    """One output's camera of a shot, keyed on `frames` (`own`: the shot's own of them, for its framing) from what the
+    Sampler `S` reads: (its name, its moves or None: the follow's farthest, the dolly's range)."""
+    name, asp = spec["name"], out["name"]
+    sp = SP.merged(spec, (spec.get("aspect") or {}).get(asp))
+    if S.live:
+        _mount(ctx, sp.get("mount"))                                 # an unknown name is refused before anything
+    try:
+        fol = SP.follow_spec(sp, f"shot {name!r} ({asp})")
+        fe = SP.fisheye_spec(sp, f"shot {name!r} ({asp})")
+    except SP.ShotError as e:
+        raise BuildError(str(e)) from None
+    fr = sp.get("frame")
+    if fr and "subject" not in fr:
+        raise BuildError(f"shot {name!r} ({asp}): `frame` needs a `subject` (a target or a list of targets)")
+    subj = (fr["subject"] if isinstance(fr["subject"], list) else [fr["subject"]]) if fr else []
+    dolly = bool(fr) and fr.get("solve", "lens") == "dolly"
+    roll0 = float(sp.get("roll", 0.0))
+    cd = bpy.data.cameras.new(f"{name}@{asp}")
+    cd.sensor_fit, cd.sensor_width = "AUTO", SENSOR
+    cd.clip_start, cd.clip_end = 0.02, 5000.0
+    if fe:                                   # a panoramic camera: its lens puts the image circle where `fill` says
+        for attr, value in FE.blender(fe, out["size"]).items():
+            setattr(cd, attr, value)
+        fisheyes[(name, asp)] = dict(fe, lens_mm=round(cd.fisheye_lens, 4))
+    cam = bpy.data.objects.new(f"{name}@{asp}", cd)
+    coll.objects.link(cam)
+    cam.rotation_mode = "QUATERNION"
+    keys = sorted(sp.get("keys", []), key=lambda k: k["t"])
+    base_shift = (0.0, 0.0)
+    if sp.get("shift") is not None:
+        base_shift = SS.shift_pair(sp["shift"], f"shot {name!r} ({asp}) shift")
+    for k in keys:
+        if "shift" in k:
+            SS.shift_pair(k["shift"], f"shot {name!r} ({asp}) keys[].shift")
+    # per frame: camera position (world), aim point (world), lens, roll, lens shift, mount matrix; for a follow the
+    # target's point and the shares of the position and aim that are fixed points (they move with it); for a
+    # dolly the subject's middle
+    pos, aim, lens, rolls, mounts, shifts, w_at, w_look, held, middle = [], [], [], [], [], [], [], [], [], []
+    for f in frames:
+        S.at(f)
+        t = ctx.time(f)
+        at, look, ln, rl = sp.get("at", (0, 0, 0)), sp.get("look"), float(sp.get("lens", 35.0)), roll0
+        sh = base_shift
+        M = S.mount(sp.get("mount"))
+
+        def place(a, M=M):                       # a list is in the mount's frame, a dict target is in the world
+            return S.point(a) if isinstance(a, dict) else M @ Vector(a)
+        if keys:
+            k1 = next((k for k in keys if k["t"] >= t), keys[-1])
+            k0 = next((k for k in reversed(keys) if k["t"] <= t), keys[0])
+            u = 0.0 if k1 is k0 else float(PF.smooth((t - k0["t"]) / max(k1["t"] - k0["t"], 1e-6)))
+            p = place(k0.get("at", at)).lerp(place(k1.get("at", at)), u)
+            ln = k0.get("lens", ln) * (1 - u) + k1.get("lens", ln) * u
+            rl = float(k0.get("roll", roll0)) * (1 - u) + float(k1.get("roll", roll0)) * u
+            look = k0.get("look", look) if u < 0.5 else k1.get("look", look)
+            sh = tuple(np.asarray(k0.get("shift", base_shift), float) * (1 - u)
+                       + np.asarray(k1.get("shift", base_shift), float) * u)
+            wa = (1 - u) * _fixed(k0.get("at", at)) + u * _fixed(k1.get("at", at))
+        else:
+            p, wa = place(at), _fixed(at)
+        if look is None:
+            a, wl = p + (M.to_3x3() @ Vector((0, -1, 0))) * 10.0, wa      # straight ahead of where it stands
+        else:
+            a, wl = S.point(look), _fixed(look)
+        if fol:
+            held.append(tuple(S.point(fol["target"])))
+        if dolly:
+            middle.append(tuple(np.mean([tuple(S.point(s)) for s in subj], axis=0)))
+        pos.append(tuple(p))
+        aim.append(tuple(a))
+        lens.append(ln)
+        rolls.append(rl)
+        w_at.append(wa)
+        w_look.append(wl)
+        shifts.append(sh)
+        mounts.append(M)
+    pos, aim, lens = np.array(pos), np.array(aim), np.array(lens)
+    if float(sp.get("lag", 0.0)) > 0:
+        # operator lag is felt in the mount's frame: a camera in a car lags the subject, not the road
+        local = np.array([tuple(Mi.inverted() @ Vector(a)) for Mi, a in zip(mounts, aim)])
+        local = PF.lowpass(local, float(sp["lag"]) * ctx.fps)
+        aim = np.array([tuple(Mi @ Vector(a)) for Mi, a in zip(mounts, local)])
+    moved = {}
+    if fol:                                  # after the aim's lag: a pure translation, so the camera never turns
+        f0 = int(round(ctx.frame(fol["from"]))) if fol["from"] is not None else f_from
+        hold = np.array(held)
+        if frames[0] <= f0 <= frames[-1]:
+            ref = hold[f0 - frames[0]]
+        else:
+            S.at(f0)
+            ref = np.array(tuple(S.point(fol["target"])))
+        shift = np.zeros_like(hold)
+        for ax in fol["axes"]:
+            shift[:, ax] = hold[:, ax] - ref[ax]
+        if fol["lag"] > 0:
+            shift = PF.lowpass(shift, fol["lag"] * ctx.fps)
+        pos = pos + shift * np.array(w_at)[:, None]
+        aim = aim + shift * np.array(w_look)[:, None]
+        moved["follow_m"] = round(float(np.abs(shift).max()), 3)
+    if fr:
+        hs, tall = [], []
+        for f in own[:: max(1, len(own) // 12)]:
+            S.at(f)
+            P = np.array([tuple(S.point(s)) for s in subj])
+            k = int(np.argmin(np.abs(frames - f)))
+            d = np.linalg.norm(P.mean(0) - pos[k])
+            ext = max(P[:, 2].max() - P[:, 2].min(), 0.25)        # at least a head's height
+            hs.append((ext + 0.15) / d)                            # angular height (with headroom)
+            tall.append(ext + 0.15)
+        ang = float(np.median(hs))
+        fill = float(fr.get("fill", 0.45))
+        half = _vfov_scale(out["size"])
+        solve = fr.get("solve", "lens")
+        if solve == "lens":
+            lens[:] = fill * 2 * half / ang
+        elif solve == "distance":                                  # one dolly along the aim line
+            want = fill * 2 * half / lens.mean()
+            scale = ang / want
+            pos = aim + (pos - aim) * scale
+        else:                                                      # a dolly on every frame, against the keyed lens
+            d = np.linalg.norm(np.array(middle) - pos, axis=1)
+            scale = (float(np.median(tall)) / d) / (fill * 2 * half / lens)
+            pos = aim + (pos - aim) * scale[:, None]
+            away = np.linalg.norm(np.array(middle) - pos, axis=1)
+            moved["dolly_m"] = [round(float(away.min()), 3), round(float(away.max()), 3)]
+    shake = float(sp.get("shake", 0.0))
+    rng = np.random.default_rng(zlib.crc32(f"{name}@{asp}".encode()))
+    jit = PF.lowpass(rng.normal(0, 1, (len(frames), 3)), 6.0) * math.radians(shake) * 2.5 if shake else None
+    quats = []
+    for i in range(len(frames)):
+        d = Vector(aim[i]) - Vector(pos[i])
+        q = d.to_track_quat("-Z", "Y")
+        q = q @ Quaternion((0, 0, 1), math.radians(rolls[i]))
+        if jit is not None:
+            q = q @ Quaternion((1, 0, 0), jit[i, 0]) @ Quaternion((0, 1, 0), jit[i, 1]) @ \
+                Quaternion((0, 0, 1), jit[i, 2] * 0.5)
+        quats.append(tuple(q))
+    K.key_vec(cam, "location", frames, pos, interp="LINEAR")
+    K.key_vec(cam, "rotation_quaternion", frames, K.continuous(quats), interp="LINEAR")
+    if not fe:                               # a fisheye's lens is its own (sized above), never keyed
+        K.set_fcurve(cd, "lens", 0, frames, lens, interp="LINEAR")
+    if any("shift" in k for k in keys):
+        shifts = np.array(shifts)
+        K.set_fcurve(cd, "shift_x", 0, frames, shifts[:, 0], interp="LINEAR")
+        K.set_fcurve(cd, "shift_y", 0, frames, shifts[:, 1], interp="LINEAR")
+    else:
+        cd.shift_x, cd.shift_y = base_shift
+    if sp.get("dof"):
+        cd.dof.use_dof = True
+        cd.dof.aperture_fstop = float(sp["dof"].get("fstop", 2.8))
+        off = float(sp["dof"].get("offset", 0.0))
+        dist = []
+        for i, f in enumerate(frames):
+            S.at(f)
+            dist.append(max((S.point(sp["dof"]["focus"]) - Vector(pos[i])).length - off, 0.05))
+        K.set_fcurve(cd, "dof.focus_distance", 0, frames, dist, interp="LINEAR")
+    return cam.name, moved or None
 
 
 def _fisheye_media(table, media, fisheyes):

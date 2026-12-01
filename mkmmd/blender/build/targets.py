@@ -18,6 +18,9 @@ from mathutils import Vector
 from .. import scene as S
 from . import BuildError
 
+CAMERA = set()                  # the active camera read as a target (a light aimed at it) since the build began: a
+#                                 camera made again on the built scene (build.recamera) would leave what aimed at it
+
 
 def path_point(ctx, ref):
     """{path = "set:path", s, offset (m or lane name), z}: a point beside a set's path, in world space."""
@@ -63,6 +66,7 @@ def objects(ctx, ref):
     if not isinstance(ref, str):
         return []
     if ref == "camera":
+        CAMERA.add(ref)
         return [bpy.context.scene.camera] if bpy.context.scene.camera is not None else []
     if ref.startswith("cast:"):
         m = ctx.cast.get(ref[5:].partition(".")[0])
@@ -101,6 +105,7 @@ def point(ctx, ref, frame=None):
         return path_point(ctx, ref)
     if isinstance(ref, str):
         if ref == "camera":
+            CAMERA.add(ref)
             cam = bpy.context.scene.camera
             if cam is None:
                 raise BuildError("target \"camera\": there is no camera yet (the shots stage makes them), so `camera` is only valid "

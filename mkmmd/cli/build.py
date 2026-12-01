@@ -61,8 +61,10 @@ Stages, in order: """ + " ".join(STAGES) + """. Each reads its own sections of m
 Solvers (secondary motion, grips) run outside Blender and are cached in <project>/.mk/cache by a hash of their
 inputs, so a rebuild after a small change is quick. A build whose job, files read and code are all as they were, and
 whose .blend and bake are untouched, is not run again: it answers the last build's report with "unchanged" (--force
-builds anyway). Prints the per-stage report and the build log as JSON; WARNING lines in the log are worth reading (a
-hand short of its goal, a prop over its form limit, a pattern matching nothing).
+builds anyway). A change to some shots' cameras alone (a lens, a move, a cut's time) is made on the saved scene: those
+cameras, their clip ranges and their rows of the bake, the report's "cameras" says which. Prints the per-stage report
+and the build log as JSON; WARNING lines in the log are worth reading (a hand short of its goal, a prop over its form
+limit, a pattern matching nothing).
 
 Examples:
   mk build                         # everything, save to [project] blend
@@ -103,13 +105,21 @@ def run(args):
     stamp = key = None
     if not args.bake:                      # --bake bakes again whatever the stamp says
         stamp, key = BS.path(cache, out), _job_key(proj, job)
+        job["samples"] = str(stamp.with_suffix(".shots.json"))   # what the shots stage read (BS.cameras)
         last = None if args.force else BS.check(stamp, key, out, proj.to_job())
         if last is not None:
             last["unchanged"] = {"built": last.get("seconds"), "stamp": str(stamp)}
             last["seconds"] = round(time.time() - t0, 2)
             emit(last)
             return 0
+        redo = None if args.force else BS.cameras(stamp, key, out, proj.to_job())
         BS.forget(stamp)
+        if redo is not None:
+            res = _cameras(proj, out, dict(job, shots=redo["shots"], samples=redo["samples"], reach=redo["reach"]),
+                           stamp, key, redo, t0)
+            if res is not None:
+                emit(res)
+                return 0
     memory = {}
     if "breathe" in stages and (proj.data.get("look") or {}).get("breathe"):
         peak, avail = _peak(proj), MEM.available()
@@ -135,6 +145,33 @@ def run(args):
             res["stamp"] = f"not kept: {changed} changed while the build ran"
     emit(res)
     return 0
+
+
+def _cameras(proj, out, job, stamp, key, redo, t0):
+    """The cameras of the shots `redo` names (mkmmd.core.buildstamp.cameras) made again on the scene the last build
+    saved (mkmmd.blender.build.recamera, given the build's `job` with those shots and what it kept), its stamp kept
+    for the new mk.toml: the last build's report with what was made again (`cameras`). None when that cannot be done:
+    the build then runs whole."""
+    try:
+        got = bridge.run("build_camera", job, blend=out, project=proj, timeout=3600)
+    except bridge.BlenderError as e:
+        print(f"mk build: the cameras could not be made again on the saved scene ({e}); building it whole",
+              file=sys.stderr)
+        return None
+    if "refused" in got:
+        print(f"mk build: {got['refused']}; building it whole", file=sys.stderr)
+        return None
+    res = redo["result"]
+    (res.setdefault("stages", {}).setdefault("shots", {})).update(got["stages"]["shots"])
+    res["cameras"] = {"shots": redo["shots"], "made": got["cameras"], "seconds": got["seconds"],
+                      **{k: got["stages"][k] for k in ("clip", "bake") if k in got["stages"]}}
+    res["log"] = got["log"]
+    res["seconds"] = round(time.time() - t0, 1)
+    changed = BS.record(stamp, key, BS.carry(redo["doc"], got["reads"]), out,
+                        [job["cache"], str(CFG.cache_dir() / "jobs")], res, proj.to_job())
+    if changed:
+        res["stamp"] = f"not kept: {changed} changed while the cameras were made"
+    return res
 
 
 def _job_key(proj, job):

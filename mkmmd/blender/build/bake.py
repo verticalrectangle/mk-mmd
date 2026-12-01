@@ -66,6 +66,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import time
 
 import bpy
@@ -73,8 +74,10 @@ import numpy as np
 
 from ...core import fisheye as FE
 from ...core import rings as RG
+from ...core import transition as TR
 from .. import fisheye as FEB
 from .. import freeze as FRZ
+from .. import scope as SCOPE
 from .. import styles as ST
 from . import BuildError
 from . import bake_lit as BL
@@ -340,15 +343,12 @@ class Flex:
         self.size = 0
         self.why = None
 
-    def add(self, k, dg):
+    def add(self, k, dg, meshes):
+        """Frame k's geometry, from the evaluated mesh `meshes` (bake_lit.Meshes) makes once a frame."""
         if self.why is not None or self.ob.hide_render:
             return
         ev = self.ob.evaluated_get(dg)
-        me = ev.to_mesh()
-        try:
-            vn, tri = _mesh_arrays(ev, me)
-        finally:
-            ev.to_mesh_clear()
+        vn, tri = _mesh_arrays(ev, meshes.get(ev))
         if self.geoms and np.array_equal(vn, self.verts[self.geoms[-1][0]]):
             if np.array_equal(tri, self.tris[self.geoms[-1][2]]):
                 self.frames[k] = len(self.geoms) - 1
@@ -498,11 +498,15 @@ def bake(ctx, out_dir):
                 cam_data[c][k, 12:] = (ob.data.lens, ob.data.shift_x, ob.data.shift_y)
                 cam_clip[c][k] = (ob.data.clip_start, ob.data.clip_end)
             dg = bpy.context.evaluated_depsgraph_get()
+            evaluated = BL.Meshes()                # each by-frame object's evaluated mesh, made once for both passes
             tc = time.perf_counter()
-            for fx in flex:
-                fx.add(k, dg)
-            td = time.perf_counter()
-            lit.sample(k, dg)
+            try:
+                for fx in flex:
+                    fx.add(k, dg, evaluated)
+                td = time.perf_counter()
+                lit.sample(k, dg, evaluated)
+            finally:
+                evaluated.clear()
             te = time.perf_counter()
             if point_rings:
                 live = {r["index"] for r in RG.live(rings, (f - ring_tab["frame0"]) / ring_tab["fps"])}
@@ -773,3 +777,74 @@ def run(ctx):
     if not blend:
         raise BuildError("bake: the scene is not saved (the bake goes beside the .blend)")
     return bake(ctx, os.path.splitext(blend)[0] + ".bake")
+
+
+def recamera(ctx, out_dir, cams):
+    """Write what the bake holds of the shot cameras `cams` (made again on the built scene: build.recamera) as a bake
+    of the scene as it now stands writes it: their rows of bake.bin (where each is, its lens, shift and clip range, and
+    the lit section's depth of field on every frame, read as the bake's loop reads them) and bake.json's cut and shot
+    table; everything else is as it is. The bake is copied (a reflink where the file system makes them), the copy
+    written and put in the bake's place."""
+    t0 = time.time()
+    sc = bpy.context.scene
+    with open(os.path.join(out_dir, "bake.json"), encoding="utf-8") as fh:
+        doc = json.load(fh)
+    n = int(round(ctx.duration * ctx.fps))
+    frames = [ctx.frame0 + k for k in range(n)]
+    recs, lit = {r["name"]: r for r in doc["cameras"]}, doc["lit"]["cameras"]
+    have = sorted({c for e in _table(sc) for c in (e.get("cameras") or {}).values() if c in bpy.data.objects})
+    if doc.get("version") != 5 or doc["frames"] != n or doc["frame0"] != ctx.frame0 or sorted(recs) != have \
+            or sorted(lit) != have:
+        raise BuildError("bake: the bake beside the scene is not of its cameras (`mk build --bake` bakes it again)")
+    obs = [bpy.data.objects[c] for c in cams]
+    data = {c: np.empty((n, 15), np.float32) for c in cams}
+    clips = {c: np.empty((n, 2), np.float32) for c in cams}
+    rows = {c: np.zeros((n, BL.CAMERA_FLOATS), np.float32) for c in cams}
+    wins = FRZ.windows(sc)
+    with SCOPE.only(obs):                          # the frames of the cameras alone, as the bake's loop reads them
+        try:
+            for k, f in enumerate(frames):
+                FRZ.frame_set(sc, f, wins)
+                for c, ob in zip(cams, obs):
+                    data[c][k, :12] = affine(gl(np.array(ob.matrix_world)))
+                    data[c][k, 12:] = (ob.data.lens, ob.data.shift_x, ob.data.shift_y)
+                    clips[c][k] = (ob.data.clip_start, ob.data.clip_end)
+                    rows[c][k] = BL.Lit._camera_row(ob)
+        finally:
+            FRZ.release()
+    t_frames = time.time() - t0
+    for c, ob in zip(cams, obs):                   # the clip range as keyed (bake: what the clip stage keyed)
+        ad = ob.data.animation_data
+        fc = ad.action.fcurves.find("clip_start") if ad is not None and ad.action is not None else None
+        if fc is not None:
+            clips[c][:, 0] = [fc.evaluate(f) for f in frames]
+        rec = {"name": c, "sensor": float(ob.data.sensor_width), "sensor_height": float(ob.data.sensor_height),
+               "fit": ob.data.sensor_fit, "offset": recs[c]["offset"], "clip_at": recs[c]["clip_at"]}
+        fish = FE.params(FEB.fields(ob.data))
+        if fish is not None:
+            rec["fisheye"] = {"projection": fish[0], "lens": fish[1], "field": fish[2]}
+        if rec != recs[c] or lit[c]["type"] != ob.data.type:
+            raise BuildError(f"bake: camera {c!r} is not the camera the bake holds (`mk build --bake` bakes it again)")
+    part = out_dir + ".part"
+    shutil.rmtree(part, ignore_errors=True)
+    subprocess.run(["cp", "-a", "--reflink=auto", out_dir, part], check=True)
+    with open(os.path.join(part, "bake.bin"), "r+b") as fh:
+        for c in cams:
+            for arr, at in ((data[c], recs[c]["offset"]), (clips[c], recs[c]["clip_at"]), (rows[c], lit[c]["offset"])):
+                fh.seek(4 * at)
+                fh.write(np.ascontiguousarray(arr, "<f4").tobytes())
+    doc["cut"], doc["shots"] = _cut(sc, ctx, doc["outputs"]), _table(sc)
+    points = doc["lit"].get("points") or {}
+    if points:                                     # the shot cutting on each point's frame (a cut's time moved)
+        plan = ctx.cut_plan()
+        asked = BL.point_shots(TR.demands(plan) if TR.has_effects(plan) else {}, ctx.frame0, n)
+        if sorted(asked) != sorted(points) or any(asked[k][0] != points[k]["expr"] for k in asked):
+            raise BuildError("bake: the layers ask for other points than the bake holds (`mk build --bake`)")
+        for key, (_, shots) in asked.items():
+            points[key]["frames"] = BL.point_runs(shots)
+    with open(os.path.join(part, "bake.json"), "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False)
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.replace(part, out_dir)
+    return {"out": out_dir, "cameras": list(cams), "frames_seconds": round(t_frames, 2),
+            "seconds": round(time.time() - t0, 2)}

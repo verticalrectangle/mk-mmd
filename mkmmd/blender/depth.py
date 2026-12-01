@@ -29,10 +29,11 @@ class Depth:
 
     def frame(self):
         """Take what the scene renders on its current frame: every drawn object's box, frame and (when it is wanted)
-        triangles; instances of geometry made by other objects count as solid boxes."""
+        triangles; instances of geometry made by other objects count as solid boxes. `names`: whose each box is (an
+        instance's instancer)."""
         dg = bpy.context.evaluated_depsgraph_get()
         vl = bpy.context.view_layer.objects
-        boxes, mats, self.gets, self.read = [], [], [], {}
+        boxes, mats, self.gets, self.read, self.names = [], [], [], {}, []
         for inst in dg.object_instances:
             ob = inst.object
             if ob.type not in GEOMETRY and ob.type not in BOXES:
@@ -52,6 +53,7 @@ class Depth:
             boxes.append(self._box(ob, orig) if not inst.is_instance else _bounds(ob))
             mats.append(np.array(inst.matrix_world, float))
             self.gets.append(get)
+            self.names.append(inst.parent.original.name if inst.is_instance and inst.parent is not None else orig.name)
         B = np.array(boxes, float).reshape(-1, 2, 3)
         self.lo, self.hi = B[:, 0], B[:, 1]
         self.M = np.array(mats, float).reshape(-1, 4, 4)

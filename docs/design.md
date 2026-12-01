@@ -751,6 +751,30 @@ are no inputs. `--force` builds anyway; `--bake` always bakes. A solve whose res
 code is the same as at that commit, so the change of keys solves nothing again (`build/__init__.py`: `_adopt`; it reads
 that commit's files with git).
 
+A change to some shots' cameras alone is made on the scene the last build saved instead of building it again
+(`mkmmd/blender/build/recamera.py`, the `build_camera` op). The stamp notes which stages read each table
+(`buildstamp.Tables.by`), and the shots stage keeps beside it what it read of the scene: every target's world point
+and every mount's matrix, on every frame of the scene (`shots.Sampler`; the frames no shot read them on are read after
+the cameras are made, so a camera whose frames move finds them too). When the stamp holds for everything but
+`[[shot]]` entries that differ only in what makes their cameras (`from`, `to`, `mount`, `at`, `look`, `lens`, `roll`,
+`lag`, `shake`, `keys`, `frame`, `shift`, `dof`, `follow`, in the shot or an output's table:
+`mkmmd.core.shotspec.CAMERA`), `mk build` opens the saved scene and makes those shots' cameras again from what the
+stage read, not from the scene (the stages after shots move what the cameras read: stepped holds the cast on twos, the
+sim keys the hair); the markers, the shot table and the scene camera as the stage makes them. Their clip ranges are
+searched again on their frames with only the objects that can come into their view evaluated ([Clip
+ranges](#clip-ranges)), their rows of the bake written as its loop writes them (where each is, its lens, shift and
+clip range, the lit section's depth of field, on every frame) with bake.json's cut and shot table, into a copy of the
+bake that then takes its place, and the scene is saved before the build answers (the saved scene of Stars Calling, 600
+MB, in about 2 s): nothing that reads the scene sees one older than its bake. Scene and bake are what a build of the
+same mk.toml makes, to the bit (`tests/test_build_camera.py`: every file of the bake but mmd_tools' per-run node names
+in bake.json, every camera's keys, the markers). It builds whole instead when another table changed too, a stage
+other than shots read `[[shot]]` (the text stage's lyric zones read the cut), the cut's plan gives transitions, inserts
+or points other frames, a camera reads a target or mount the stage never read, a stage after shots changed one of
+those cameras (a `[[key]]` on it), or something else reads a shot camera: a target aimed at the camera (a light's
+`look = "camera"`), an object riding one or pointing at one (a constraint, a modifier), a driver or a node that reads
+one or the scene's camera, a layer's point or a ring's centre whose expression may read one (`buildstamp.camera_free`),
+screen type or type placed per shot.
+
 ### Stages
 
 Stages run in this order and each reads its own sections; a stage sees what the earlier ones made (a target that names a cast
@@ -798,7 +822,8 @@ glTF's axes (+Y up); what node graphs read (Generated coordinates, attributes) s
 exporter writes `scene.glb` a node socket's `links` come from a table made once per node tree (`bake.quick_links`):
 Blender's own property walks every link of the tree on each read and the exporter reads it at every step of its search
 behind each material socket, which was 93 of the 109 s a scene with a hundred procedural materials took to export (12 s
-with the table, the same file byte for byte).
+with the table, the same file byte for byte). An object baked frame by frame for both bake.bin and the lit section has
+its evaluated mesh made once a frame and read by both (`bake_lit.Meshes`).
 
 - View: Blender's display transform for the scene's view settings (transform, look, exposure, gamma, curves, display), captured
   by saving a float image of a 65³ grid of scene-linear values (2^-12.5 to 2^12.5 on a log2 scale) through them as a 16-bit
@@ -4018,7 +4043,12 @@ the bake's loop over the frames (the report's `in`: `bake`; the bake's `loop_sec
 frame on its own: the same search on the same scene, so the same keys; the bake keys the cameras after its loop and saves
 the .blend again (Blender's backup of it stays the last build's). A bake whose loop shows the scene otherwise than the build
 left it (render settings or screen type evaluated for the loop: `lit.render_settings`) has the stage's pass run first, on
-the scene as built. `mk build --skip clip` leaves every camera at 2 cm.
+the scene as built. `mk build --skip clip` leaves every camera at 2 cm. The search keeps where each object it saw was
+(`clip.Reach`: per 16 frames, the box in the world round every box it had there, kept beside the build's stamp), so a
+camera made again on the built scene ([Building](#building)) is searched with only the objects whose box comes into its
+view on one of its frames evaluated: one that never does is outside the view on every frame and never counts, so the
+keys are the same, and a frame change of those few objects is a fraction of the scene's (on Stars Calling's saved
+scene, a close-up's 112 frames: 3.9 s with the whole scene evaluated, 1.2 s with the 24 objects in its view).
 
 ### Looks: silhouette, vector and reflection
 

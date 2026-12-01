@@ -163,3 +163,68 @@ def test_what_cannot_be_derived_here_never_vouches_for_a_build(tmp_path, monkeyp
     other = copy.deepcopy(base)
     other["data"]["post"]["crf"] = 20                                     # unread, but the cut cannot be told the same
     assert BS.check(stamp, "k", out, other) is None
+
+
+def _camera_project(tmp_path, **record):
+    """A stamp of a build whose shots stage kept what it read (`camera`), its two shots a (a lens) and b."""
+    model, code, out, cache, reads, stamp = _project(tmp_path)
+    samples = cache / "build" / "s.shots.json"
+    samples.parent.mkdir(parents=True, exist_ok=True)
+    samples.write_text("{}")
+    shots = [{"name": "a", "from": 0.0, "to": 2.0, "at": [0, -4, 1], "look": "cast:rin.head", "lens": 35},
+             {"name": "b", "from": 2.0, "to": 4.0, "at": [1, -3, 1], "look": [0, 0, 1], "mount": "car",
+              "aspect": {"t": {"lens": 50}}}]
+    base = dict(_plan_project([], shots), outputs=[{"name": "t", "size": [64, 36]}])   # (Project.to_job())
+    reads.update(tables=["output", "project", "shot", "cast"], derived=["cut"],
+                 by={"shot": ["shots"], "cast": ["cast", "pose"], "output": ["scene"], "project": [""]},
+                 camera={"samples": str(samples), "points": ['"cast:rin.head"'], "mounts": ["car"], "refused": [],
+                         "touched": [], **record})
+    BS.record(stamp, "k", reads, out, [cache], {"stages": {"shots": {}}}, base)
+    return out, stamp, base, reads, cache
+
+
+def test_a_change_to_some_shots_cameras_alone_is_told_apart_from_everything_else(tmp_path):
+    out, stamp, base, reads, cache = _camera_project(tmp_path)
+
+    def redo(change):
+        p = copy.deepcopy(base)
+        change(p["data"])
+        got = BS.cameras(stamp, "k", out, p)
+        return got and got["shots"]
+    assert redo(lambda d: d["shot"][0].update(lens=40)) == ["a"]
+    assert redo(lambda d: d["shot"][1]["aspect"]["t"].update(lens=60, roll=3)) == ["b"]
+    assert redo(lambda d: (d["shot"][0].update(to=2.5), d["shot"][1].update(**{"from": 2.5}))) == ["a", "b"]
+    assert redo(lambda d: d["shot"][1].update(keys=[{"t": 2.0}, {"t": 4.0, "at": [2, -3, 1]}])) == ["b"]
+    assert not redo(lambda d: d["shot"][0].update(style="vector"))            # a look: not the camera alone
+    assert not redo(lambda d: d["shot"][0].update(name="c"))
+    assert not redo(lambda d: d["shot"][1]["aspect"]["t"].update(style="vector"))
+    assert not redo(lambda d: d["shot"].append({"name": "c", "from": 4.0, "to": 5.0}))
+    assert not redo(lambda d: (d["shot"][0].update(lens=40), d.update(cast=[1])))   # another table too
+    assert not redo(lambda d: d["shot"][0].update(look="cast:rin.hand.L"))   # a target the stage never read
+    assert not redo(lambda d: d["shot"][1].update(mount="bus"))
+    assert redo(lambda d: d["shot"][0].update(**{"from": 1.0})) == ["a"]  # where it cuts in: its camera alone
+    assert redo(lambda d: d["shot"][0].update(look=[0, 0, 1])) == ["a"]   # a world point reads nothing
+    lens = [dict(base["data"]["shot"][0], lens=40), base["data"]["shot"][1]]
+    for name, record in (("refused", {"refused": ["a target names the camera (a light's look)"]}),
+                         ("touched", {"touched": ["a@t"]})):
+        (tmp_path / name).mkdir()
+        out, stamp, base, reads, cache = _camera_project(tmp_path / name, **record)
+        assert BS.cameras(stamp, "k", out, dict(base, data=dict(base["data"], shot=lens))) is None
+    (tmp_path / "text").mkdir()
+    out, stamp, base, reads, cache = _camera_project(tmp_path / "text")
+    reads["by"]["shot"] = ["shots", "text"]                                # the lyric zones read the cut
+    BS.record(stamp, "k", reads, out, [cache], {"ok": 1}, base)
+    assert BS.cameras(stamp, "k", out, dict(base, data=dict(base["data"], shot=lens))) is None
+
+
+def test_an_expression_that_may_read_a_camera_is_told():
+    cams = ["a@16x9", "a@16x9.001"]
+    free = ["(lambda o: o.matrix_world @ Vector(o.data.splines[0].points[0].co[:3]))(bpy.data.objects['red_thread']"
+            ".evaluated_get(bpy.context.evaluated_depsgraph_get()))", "Vector((-0.2, 0.15, 3.07))",
+            "bone('head').head", "obj('hole').loc", "arm('rin').matrix_world.translation"]
+    reads = ["screen(bone('head').head)", "cam().loc", "bpy.context.scene.camera.location", "scene.frame_current",
+             "bpy.data.objects['a@16x9'].location", "obj('a@16x9').loc", "[o.location for o in bpy.data.objects]",
+             "bpy.data.objects['hole'].parent.location", "getattr(bpy.data, 'cameras')", "obj(name).loc",
+             "bpy.data.objects['hole'].constraints[0].target.location", "not valid python ("]
+    assert [e for e in free if not BS.camera_free(e, cams)] == []
+    assert [e for e in reads if BS.camera_free(e, cams)] == []

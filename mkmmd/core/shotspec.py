@@ -1,6 +1,8 @@
 """The `[[shot]]` table, bpy-free (docs/design.md: Shots): the keys a shot takes, the per-output tables laid over it, and the
 checks the shots stage makes before it builds a camera. The stage reads the keys; this is the list of the ones it reads (and
 `mkmmd.core.shotstyle` the look's, `mkmmd.core.fisheye` the fisheye's), so a key added to the stage is added here too."""
+import json
+
 from . import fisheye as FE
 from .screentype import deep_merge
 
@@ -137,3 +139,31 @@ def merged(spec, over):
     for k, v in (over or {}).items():
         out[k] = deep_merge(spec[k], v) if k in TABLES and isinstance(v, dict) and isinstance(spec.get(k), dict) else v
     return out
+
+
+CAMERA = ("from", "to", "mount", "at", "look", "lens", "roll", "lag", "shake", "keys", "frame", "shift", "dof", "follow")
+#        what makes a shot's cameras and nothing else of the scene (a change to these alone: mkmmd.core.buildstamp.cameras)
+
+
+def refs(sp):
+    """The targets one output's version of a shot (`merged`) reads on every frame: its `at`, `look`, its keys' `at` and
+    `look`, `follow.target`, `dof.focus` and each of `frame.subject` (one world point written `[[x, y, z]]`)."""
+    out = [sp.get("at"), sp.get("look")] + [k.get(x) for k in sp.get("keys") or [] for x in ("at", "look")]
+    for table, key in (("follow", "target"), ("dof", "focus")):
+        if isinstance(sp.get(table), dict):
+            out.append(sp[table].get(key))
+    if isinstance(sp.get("frame"), dict):
+        subj = sp["frame"].get("subject")
+        out += subj if isinstance(subj, list) and not (len(subj) == 3 and all(
+            isinstance(v, (int, float)) for v in subj)) else [subj]
+    return [r for r in out if r is not None]
+
+
+def is_point(ref):
+    """Whether a target is a world point `[x, y, z]`: it reads nothing of the scene."""
+    return isinstance(ref, (list, tuple)) and len(ref) == 3
+
+
+def ref_key(ref):
+    """A target as one string (what the shots stage keeps its readings under)."""
+    return json.dumps(ref, sort_keys=True, ensure_ascii=False)

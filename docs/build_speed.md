@@ -69,8 +69,22 @@ the 13 skinned meshes' Armature modifiers are a quarter of that CPU (`--python` 
   `[post]`, `[audio]`, `[[check]]` or `[project]`, whose fps, frame0, duration and blend are in the job) and on what it
   takes from the cut's plan (each shot's lent frames, the layers' points), made again from today's mk.toml. On the
   bench copy of Stars Calling (`FastBuild3`): one `[[fx]]` number changed (a melt's `level`) 1.0 s wall, 1.8 s CPU,
-  where it was a full build (646 s wall, 1,403 s CPU on the same machine at load 3-16, every solve cached). A camera's
-  lens is still a full build: 884 s wall, 1,565 s CPU at load 14-40, all 124 solves from the cache.
+  where it was a full build (646 s wall, 1,403 s CPU on the same machine at load 3-16, every solve cached).
+- A change to some shots' cameras alone (a lens, a move key, a cut's time) is made on the saved scene
+  (docs/design.md: Building; `mkmmd/blender/build/recamera.py`): those cameras made again from what the shots stage
+  read, their clip ranges searched on their frames, their rows of the bake written, the scene saved. It was a full
+  build: 884 s wall, 1,565 s CPU at load 14-40 (`FastBuild3`'s c1, rin2's end lens 42 -> 43, all 124 solves cached).
+  The same change made on FastBuild2's saved scene of the base (`FastBuild4`, load 5-12): 15.4 s wall and 49 s CPU for
+  the whole Blender run (starting Blender and opening the 600 MB scene ~6.5 s; the op 8.7 s: shots 0.5, the clip
+  search of rin2's 112 frames 3.9 with the whole scene evaluated, the bake's rows 2.6, the save 1.8), and the result
+  against c1, the same mk.toml built whole: bake.bin (990 MB), lit.bin, scene.glb, the LUTs and images byte for byte
+  the same, bake.json the same but for mmd_tools' per-run node names, all 228 camera curves, the markers, the scene
+  camera and the shot table the same. With the reach a full build now keeps (where the clip search saw each object),
+  the search evaluates only the objects that can come into the camera's view: 1.2 s instead of 3.9 on that shot.
+- The bake's two frame-by-frame passes (bake.bin's geometry and the lit section's) read one evaluated mesh an object a
+  frame (`bake_lit.Meshes`). Measured on the saved scene (43 such objects, every 40th frame, load 2-8): Blender making
+  them was 0.9 ms a frame of it, bake.bin's pass 6.5 ms, the lit section's 44 ms: the lit capture (`_geom`: corner
+  data, attributes, the split, in numpy per object per frame) is what costs, not the evaluation.
 - The clip stage's depth search rides the bake's frame loop (docs/design.md: Clip ranges): on the same saved scene,
   clip + save + bake went from 325 s wall / 904 s CPU to 291 s / 612 s (the machine at load 6-13), the bake's files
   and the cameras' clip keys the same bytes.
@@ -80,9 +94,9 @@ the 13 skinned meshes' Armature modifiers are a quarter of that CPU (`--python` 
   same as at that commit: the first build after the change of keys took 99 results from the cache instead of solving
   them (~100 grips at 20-30 s each, two cords at ~140 s, six straps at ~40 s).
 
-What is left, per stage, is what every changed build still pays: the bake (the lit meshes' capture, the glTF export and
-the check are the same work for a camera change as for a new scene), the sim's sampling and keying, perform, pose,
-stepped, yarn, sets. Step 6 below is the way to make a change cost what it touches.
+What is left, per stage, is what every changed build but a camera change still pays: the bake (the lit meshes'
+capture, the glTF export and the check are the same work for a pose change as for a new scene), the sim's sampling and
+keying, perform, pose, stepped, yarn, sets. Step 6 below is the way to make a change cost what it touches.
 
 ## Steps
 
@@ -103,11 +117,15 @@ stepped, yarn, sets. Step 6 below is the way to make a change cost what it touch
    skip frames that do not change; read with `foreach_get`. Status: open, after 1.
 6. **Rebuild only what changed.** Each build stage and each part of the bake keyed by a hash of its inputs, so a change
    to one shot or one light does not redo the rest (`--until` and `--skip` do it by hand today). Status: a build with
-   nothing changed is skipped whole (its job, every file it read, the code it ran and what it made, stamped). Next: the
-   shots (and what reads the camera) after everything that moves the cast, with the saved scene of the stages before
-   them kept as a checkpoint keyed like the stamp, so a camera change reopens it and runs shots, clip and the bake's
-   camera rows only; the lit meshes' capture keyed per mesh (its data, skin, shape keys and fit frames), so a cast change
-   captures that member again and nothing else.
+   nothing changed is skipped whole (its job, every file it read, the code it ran and what it made, stamped); a change
+   to a table no stage reads builds nothing; a change to some shots' cameras alone is made on the saved scene from what
+   the shots stage read (the stamp notes which stage read each table). Next: one cast member's change (a pose, a
+   perform or a sim key): the stamp notes which stage read which member's entries, a checkpoint of the scene after the
+   stages before the first that reads them, that member's stages run again on it, its solve, its rows of the bake; the
+   lit meshes' capture, the glTF export and the self-check kept per mesh (its data, skin, shape keys and fit frames)
+   when the mesh did not change; the rules of what one member's change reaches written and checked (a collider within
+   the solver's reach, a gaze target, a grip on a prop another holds, a thread or yarn between two, a camera following
+   a bone), a full build where a rule cannot tell.
 7. **Bake and render together.** mkr draws the frames the bake has written, as `mk post --follow` finishes the video
    while the render draws. Worth it once the bake is the slowest part of a run. Status: later.
 8. **No Blender in the build for MMD models.** The rig, the physics and the shape keys evaluated in Rust from the PMX and

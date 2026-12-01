@@ -14,6 +14,7 @@ build's report and Blender is not started. A table no stage reads (`[[fx]]`, `[p
 What is not an input either: the project's cache (each entry is keyed by its own inputs), what the build itself wrote or
 read and removed (its scratch), the job folders, Blender's own folder (the binary's size and mtime are in the job key),
 /proc, /sys, /dev and /run."""
+import ast
 import contextlib
 import copy
 import hashlib
@@ -43,15 +44,16 @@ def _digest(value):
 class Tables(dict):
     """mk.toml's tables as a build reads them (the job's project `data` in the build's Blender, `Ctx.data`:
     mkmmd.blender.build.reads): `read` holds the names of the top-level tables looked at (`get`, `[]`, `in`,
-    `setdefault`, `pop`, a write), present or not; a read of the whole (iteration, `keys`, `items`, `values`, `len`,
-    `update`, a copy, a comparison, `repr`, JSON, pickling) notes every table (ALL). Inside `taking(name)` nothing is
-    noted and `name` goes into `taken` (what the build takes through DERIVED). Python's fast paths that read a dict
-    without its methods (`dict(d)`, `{**d}`, `f(**d)`) go through `keys` for a subclass with an `__iter__` of its own."""
-    __slots__ = ("read", "taken", "_quiet")
+    `setdefault`, `pop`, a write), present or not, and `by` the stages that looked at each (`stage`: the one running,
+    "" outside the stages); a read of the whole (iteration, `keys`, `items`, `values`, `len`, `update`, a copy, a
+    comparison, `repr`, JSON, pickling) notes every table (ALL). Inside `taking(name)` nothing is noted and `name` goes
+    into `taken` (what the build takes through DERIVED). Python's fast paths that read a dict without its methods
+    (`dict(d)`, `{**d}`, `f(**d)`) go through `keys` for a subclass with an `__iter__` of its own."""
+    __slots__ = ("read", "taken", "by", "stage", "_quiet")
 
     def __init__(self, data):
         super().__init__(data)
-        self.read, self.taken, self._quiet = set(), set(), 0
+        self.read, self.taken, self.by, self.stage, self._quiet = set(), set(), {}, "", 0
 
     @contextlib.contextmanager
     def taking(self, name):
@@ -65,10 +67,10 @@ class Tables(dict):
     def _note(self, key):
         if not self._quiet:
             self.read.add(key)
+            self.by.setdefault(key, set()).add(self.stage)
 
     def _whole(self):
-        if not self._quiet:
-            self.read.add(ALL)
+        self._note(ALL)
 
     def __getitem__(self, key):
         self._note(key)
@@ -199,10 +201,18 @@ def cut(project):
 DERIVED = {"cut": cut}                        # what Ctx takes from mk.toml through these, by name (build.reads.derived)
 
 
-def derived(project, names):
-    """({name: hash} of what DERIVED's `names` give for `project`, {name: their second value}). A function that fails
-    here gives None, which no stamp takes for the same: what Blender made of those tables cannot be told, so the build
-    runs (and says what is wrong, if anything)."""
+def cut_frames(value):
+    """What the build takes from the cut's plan (`cut`'s first value) but the shot cutting on each point's frame: all a
+    move of a cut's time changes in it, besides the cameras (mkmmd.blender.build.bake.recamera writes those again)."""
+    if not isinstance(value, dict) or "points" not in value:
+        return value
+    return {"needs": value["needs"], "points": [p[:3] for p in value["points"]]}
+
+
+def derived(project, names, values=None):
+    """({name: hash} of what DERIVED's `names` give for `project`, {name: their second value}); `values` (a dict) is
+    given what they give. A function that fails here gives None, which no stamp takes for the same: what Blender made
+    of those tables cannot be told, so the build runs (and says what is wrong, if anything)."""
     hashes, extra = {}, {}
     for n in names:
         try:
@@ -211,6 +221,8 @@ def derived(project, names):
             hashes[n] = None
             continue
         hashes[n] = _digest(value)
+        if values is not None:
+            values[n] = value
     return hashes, extra
 
 
@@ -302,13 +314,42 @@ def record(stamp, key, reads, out, skip, result, project):
     for d in reads.get("dirs") or []:
         if not _under(d, roots) and os.path.isdir(d):
             dirs[d] = _names(d)
-    data = project.get("data") or {}
+    data, values = project.get("data") or {}, {}
     doc = {"version": VERSION, "key": key, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "data": _digest(data),
-           "tables": tables(data, reads["tables"] if "tables" in reads else [ALL]),
-           "derived": derived(project, reads.get("derived") or [])[0], "files": files, "dirs": dirs, "made": made(out),
-           "result": result}
+           "tables": tables(data, reads["tables"] if "tables" in reads else [ALL]), "by": reads.get("by"),
+           "derived": derived(project, reads.get("derived") or [], values)[0], "files": files, "dirs": dirs,
+           "made": made(out), "result": result}
+    if reads.get("camera"):                        # what the shots stage read, for a camera made again (`cameras`)
+        doc["camera"] = dict(reads["camera"], shot=data.get("shot"), cut_frames=_digest(cut_frames(values.get("cut"))))
     _write(stamp, doc)
     return None
+
+
+def _load(stamp, key, out):
+    """The stamp's document when it is of this version and job and what the build made is untouched; else None."""
+    try:
+        doc = json.loads(Path(stamp).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if doc.get("version") != VERSION or doc.get("key") != key or made(out) != doc.get("made"):
+        return None
+    return doc
+
+
+def _inputs(doc):
+    """(whether every file and folder the build read is as it was, whether a file's mtime moved with its content the
+    same: its new mtime is then written into `doc`)."""
+    moved = False
+    for p, (size, mtime, fp) in doc["files"].items():
+        now = file_stamp(p)
+        if now is None or now[0] != size:
+            return False, moved
+        if now[1] != mtime:
+            if CA.fingerprint(p) != fp:
+                return False, moved
+            doc["files"][p] = [size, now[1], fp]
+            moved = True
+    return all(_names(d) == names for d, names in doc["dirs"].items()), moved
 
 
 def check(stamp, key, out, project):
@@ -316,29 +357,16 @@ def check(stamp, key, out, project):
     there; else None. A file whose mtime moved but whose content is the same keeps the stamp (its new mtime is written
     into it). The tables the build read and what it derived from mk.toml are compared only when mk.toml is not the
     same as a whole (`data`): with every file the same, the same mk.toml derives the same."""
-    try:
-        doc = json.loads(Path(stamp).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if doc.get("version") != VERSION or doc.get("key") != key or made(out) != doc.get("made"):
+    doc = _load(stamp, key, out)
+    if doc is None:
         return None
     data = project.get("data") or {}
     same = _digest(data) == doc["data"]
     if not same and tables(data, doc["tables"]) != doc["tables"]:
         return None
-    moved = False
-    for p, (size, mtime, fp) in doc["files"].items():
-        now = file_stamp(p)
-        if now is None or now[0] != size:
-            return None
-        if now[1] != mtime:
-            if CA.fingerprint(p) != fp:
-                return None
-            doc["files"][p] = [size, now[1], fp]
-            moved = True
-    for d, names in doc["dirs"].items():
-        if _names(d) != names:
-            return None
+    held, moved = _inputs(doc)
+    if not held:
+        return None
     if not same:                                         # last: the cut's plan is the dearest to make
         hashes, extra = derived(project, doc["derived"])
         if hashes != doc["derived"] or None in hashes.values():
@@ -347,6 +375,134 @@ def check(stamp, key, out, project):
     if moved or not same:
         _write(stamp, doc)
     return doc["result"]
+
+
+def cameras(stamp, key, out, project):
+    """When a build of `project` would differ from the last one only in some shots' cameras: {shots: their names,
+    samples and reach: the files of what the last build's shots stage read and of where its clip search saw each
+    object, result: its report (`_report`'s), doc: the stamp}, else None. That is when the stamp holds (`check`) for
+    everything but `[[shot]]` entries that differ only in what makes their cameras (mkmmd.core.shotspec.CAMERA, in the
+    shot or in an output's table: `camera_shots`), no stage but shots read `[[shot]]` (the text stage's lyric zones read
+    the cut), the cut's plan gives the same but, maybe, which shot cuts on a point's frame (`cut_frames`), the build
+    kept its readings and found nothing else that reads a camera (`camera`: mkmmd.blender.build.recamera), no stage
+    after shots touched those cameras, and every target and mount they read was read on every frame."""
+    from . import shotspec as SP
+    doc = _load(stamp, key, out)
+    cam = (doc or {}).get("camera")
+    if not cam or cam.get("refused") or ALL in doc["tables"] or not isinstance(doc.get("by"), dict):
+        return None
+    data = project.get("data") or {}
+    now = tables(data, doc["tables"])
+    if [n for n in now if now[n] != doc["tables"][n]] != ["shot"] or doc["by"].get("shot") != ["shots"]:
+        return None
+    names = camera_shots(cam.get("shot"), data.get("shot"))
+    if not names or not os.path.isfile(cam.get("samples") or ""):
+        return None
+    outs = [o["name"] for o in project.get("outputs") or []] or ["main"]
+    for spec in data["shot"]:
+        if spec["name"] not in names:
+            continue
+        for o in outs:
+            sp = SP.merged(spec, (spec.get("aspect") or {}).get(o))
+            if f"{spec['name']}@{o}" in cam.get("touched", ()) or (sp.get("mount") and sp["mount"] not in cam["mounts"]):
+                return None
+            if any(not SP.is_point(r) and SP.ref_key(r) not in cam["points"] for r in SP.refs(sp)):
+                return None
+    held, _ = _inputs(doc)
+    if not held:
+        return None
+    values = {}
+    hashes, extra = derived(project, doc["derived"], values)
+    if None in hashes.values() or any(hashes[n] != doc["derived"][n] and (
+            n != "cut" or _digest(cut_frames(values["cut"])) != cam.get("cut_frames")) for n in hashes):
+        return None
+    return {"shots": names, "samples": cam["samples"], "reach": cam.get("reach"), "result": _report(doc["result"], extra),
+            "doc": doc}
+
+
+def camera_shots(old, new):
+    """The names of the `[[shot]]` entries of `new` that differ from those of `old` only in what makes their cameras
+    (mkmmd.core.shotspec.CAMERA, in the shot or in its `aspect` tables); None when anything else differs: an entry
+    added, removed, renamed or moved, a look, a plate, a fisheye."""
+    from . import shotspec as SP
+    if not isinstance(old, list) or not isinstance(new, list) or len(old) != len(new):
+        return None
+    names = []
+    for a, b in zip(old, new):
+        if not (isinstance(a, dict) and isinstance(b, dict)) or a.get("name") != b.get("name"):
+            return None
+        if a != b:
+            if not _camera_only(a, b, SP.CAMERA):
+                return None
+            names.append(b["name"])
+    return names
+
+
+def _camera_only(a, b, keys, aspect=True):
+    for k in set(a) | set(b):
+        if k in keys or a.get(k) == b.get(k):
+            continue
+        x, y = a.get(k), b.get(k)
+        if not (aspect and k == "aspect" and isinstance(x, dict) and isinstance(y, dict) and set(x) == set(y)):
+            return False
+        if not all(isinstance(x[o], dict) and isinstance(y[o], dict) and _camera_only(x[o], y[o], keys, False)
+                   for o in x):
+            return False
+    return True
+
+
+_CALLS = {"screen", "cam", "scene", "obj", "getattr", "setattr", "eval", "exec", "globals", "locals", "vars", "compile",
+          "__import__"}
+_LEADS = {"camera", "cameras", "scene", "scenes", "view_layer", "view_layers", "object_instances", "all_objects",
+          "collection", "collections", "users_collection", "children", "children_recursive", "parent", "target",
+          "targets", "object", "focus_object", "instance_object", "users_scene", "window", "screen", "area", "region",
+          "space_data", "active_object", "selected_objects", "objects"}
+
+
+def camera_free(expr, cameras):
+    """Whether an expression of mk's namespace (mkmmd.blender.ops_core._namespace: a layer's point, a ring's centre)
+    surely reads no camera: it names none of `cameras`, calls neither `screen` nor `cam` nor reads `scene` (which holds
+    the camera), reaches an object only as `….objects["name"]` or `obj("name")` by a name that is no camera, and goes
+    from nothing to another object (a parent, a constraint's target, a collection, a scene)."""
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except SyntaxError:
+        return False
+    cams, named = set(cameras), set()
+
+    def name(node):
+        return isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value not in cams
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "objects" \
+                and name(node.slice):
+            named.add(id(node.value))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "obj" \
+                and len(node.args) == 1 and not node.keywords and name(node.args[0]):
+            named.add(id(node.func))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in cams:
+            return False
+        if isinstance(node, ast.Name) and node.id in _CALLS and id(node) not in named:
+            return False
+        if isinstance(node, ast.Attribute) and (node.attr.startswith("_") or node.attr in _LEADS and id(node) not in named):
+            return False
+    return True
+
+
+def carry(doc, reads):
+    """What a build that made some cameras again on the last build's scene read (`reads`, its Blender's) with what that
+    build read (its stamp `doc`, as `cameras` found it): files, folders, code, the tables and their readers, what it
+    derived, its kept readings (`camera`). For `record`."""
+    by = {k: set(v) for k, v in (doc.get("by") or {}).items()}
+    for k, v in (reads.get("by") or {}).items():
+        by.setdefault(k, set()).update(v)
+    files = {p: v[:2] for p, v in doc["files"].items()}
+    files.update(reads.get("files") or {})
+    return {"files": files, "dirs": sorted(set(doc["dirs"]) | set(reads.get("dirs") or [])),
+            "code": reads.get("code") or [], "tables": sorted(set(doc["tables"]) | set(reads.get("tables") or [])),
+            "by": {k: sorted(v) for k, v in sorted(by.items())},
+            "derived": sorted(set(doc["derived"]) | set(reads.get("derived") or [])),
+            "camera": {k: v for k, v in doc["camera"].items() if k != "shot"}}
 
 
 def _write(stamp, doc):
