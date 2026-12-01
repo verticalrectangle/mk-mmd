@@ -4,8 +4,10 @@ the armature and its bones, the hands' goals, the morphs' placeholder) and the s
 the window's last step (mkmmd.core.stepped) until the next one, keyed CONSTANT from half a frame before each step so no
 frame's shutter spans a step, while the cameras keep every frame. A VMD playing on an NLA strip (the motion stage's) is
 held through the strip's own clock (Animated Strip Time, keyed to play as it did). It runs after everything that keys
-the cast (pose, motion, perform, keys, sim, folds), so the hair steps with her; a garment's cloth copy that Blender
-simulates does not step, and a curve with modifiers (none of mk's own) is left as it is and counted."""
+the cast (pose, motion, perform, keys, sim, folds), so the hair steps with her, and so does the strap of what she wears
+(its band plays from a point cache: the cache's own clock is held); a garment's cloth copy that Blender simulates does
+not step, and a curve with modifiers (none of mk's own) is left as it is and counted."""
+import bpy
 import numpy as np
 
 from ...core import stepped as STP
@@ -59,6 +61,26 @@ def _curves(m, windows):
                 over = [w for w in windows if w["from"] < s.frame_end and w["to"] > s.frame_start]
                 if over:
                     out.append((_clock(s), over))
+    return out
+
+
+def _strap_clocks(ctx, name):
+    """The point caches of the straps member `name` wears (the sim stage's Mesh Cache modifiers), each as an fcurve of
+    the cache frame it shows, keyed to play as it did: the band then steps with its wearer instead of sliding on her
+    between two of her poses."""
+    out = []
+    for prop in ctx.props.values():
+        worn = getattr(prop, "worn", None) or {}
+        st = worn.get("strap")
+        ob = bpy.data.objects.get(st["object"]) if st and worn.get("cast") == name else None
+        mc = next((m for m in ob.modifiers if m.type == "MESH_CACHE"), None) if ob is not None else None
+        if mc is None:
+            continue
+        mc.play_mode, mc.time_mode = "CUSTOM", "FRAME"
+        first, last = float(ctx.frames[0]), float(ctx.frames[-1])
+        path = f'modifiers["{mc.name}"].eval_frame'
+        K.set_fcurve(ob, path, 0, [first, last], [first - mc.frame_start, last - mc.frame_start], interp="LINEAR")
+        out.append(ob.animation_data.action.fcurves.find(path))
     return out
 
 
@@ -122,8 +144,14 @@ def run(ctx):
             for w in over:
                 hold(fc, w)
             held += 1
+        straps = _strap_clocks(ctx, name)
+        for fc in straps:
+            for w in mine:
+                hold(fc, w)
         out[name] = {"windows": [[w["from"], w["to"] - 1] for w in mine], "poses": sum(len(w["steps"]) for w in mine),
                      "curves": held}
+        if straps:
+            out[name]["straps"] = len(straps)
         if skipped:
             out[name]["curves_with_modifiers"] = skipped
         ctx.log("stepped", name, out[name]["windows"], out[name]["poses"], "poses over", held, "curves")

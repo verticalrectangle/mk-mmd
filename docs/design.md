@@ -3109,9 +3109,11 @@ Every animated datablock under the member's root (the root, the armature and its
 placeholder, the meshes' shape keys) holds its value at each step from half a frame before it to half a frame before the next,
 keyed CONSTANT so no frame's shutter spans a step (motion blur leaves a stepped figure sharp), and takes up its own curve
 again half a frame before the window ends; keys outside the window keep their values, interpolation and handles. A VMD on an
-NLA strip ([Motion](#motion)) is held through the strip's own clock (Animated Strip Time, keyed to play as it did). A
-garment's cloth copy that Blender simulates does not step, and a curve with modifiers is left alone and counted. The report
-has per member `windows` (Blender frames), `poses` and `curves`.
+NLA strip ([Motion](#motion)) is held through the strip's own clock (Animated Strip Time, keyed to play as it did). The
+strap of a prop she wears steps with her: its band plays from a point cache, and that cache's clock is held as her
+curves are, so the band does not slide on her between two of her poses (and the bake keeps one shape a pose, not one a
+frame). A garment's cloth copy that Blender simulates does not step, and a curve with modifiers is left alone and
+counted. The report has per member `windows` (Blender frames), `poses`, `curves` and `straps`.
 
 ```toml
 [[stepped]]           # the cartoon flash on the snare: she moves on twos, the camera glides

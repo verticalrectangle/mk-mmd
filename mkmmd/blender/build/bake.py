@@ -81,7 +81,8 @@ from . import bake_lit as BL
 
 AXES = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
 FLEX_TYPES = ("CURVE", "SURFACE", "FONT", "META")           # evaluated into a mesh on every frame
-FLEX_CAP = 20_000_000                                        # floats one object may add to bake.bin (80 MB)
+FLEX_CAP = 50_000_000                                        # floats one object may add to bake.bin (200 MB): a worn
+#                                                              strap's band is 63 000 a pose, 12 poses a second
 IMAGE_NODES = ("TEX_IMAGE", "TEX_ENVIRONMENT")
 
 
