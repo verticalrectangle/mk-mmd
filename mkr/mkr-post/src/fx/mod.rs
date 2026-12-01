@@ -57,12 +57,21 @@ pub mod silk;
 pub mod shapes;
 pub mod key;
 pub mod rect;
+pub mod star;
+pub mod mist;
+pub mod sheet;
+pub mod lines;
+pub mod fuse;
+pub mod thread;
+pub mod clip;
+pub mod farneback;
+pub mod sky;
 
 /// The ops mkr-post draws (`mkr-post info`).
 pub const OPS: &[&str] = &["warp", "echo", "slitscan", "lens", "shock", "push", "slab", "split", "melt", "footage", "flood",
                            "spiral", "kaleido", "liquid", "tunnel", "mandala", "trails", "scope", "grid", "stack",
                            "pixelsort", "doodle", "mosh", "film", "tint", "halftone", "invert", "inks", "camcorder",
-                           "shapes", "key", "rect"];
+                           "shapes", "key", "rect", "star", "mist", "sheet", "fuse", "thread", "sky"];
 
 /// One frame effect's picture work.
 #[derive(Debug, Clone, Deserialize)]
@@ -100,6 +109,12 @@ pub enum Op {
     Shapes(shapes::Shapes),
     Key(key::Key),
     Rect(rect::Rect),
+    Star(star::Star),
+    Mist(mist::Mist),
+    Sheet(sheet::Sheet),
+    Fuse(fuse::Fuse),
+    Thread(thread::Thread),
+    Sky(sky::Sky),
 }
 
 impl Op {
@@ -137,6 +152,12 @@ impl Op {
             Op::Shapes(o) => o,
             Op::Key(o) => o,
             Op::Rect(o) => o,
+            Op::Star(o) => o,
+            Op::Mist(o) => o,
+            Op::Sheet(o) => o,
+            Op::Fuse(o) => o,
+            Op::Thread(o) => o,
+            Op::Sky(o) => o,
         }
     }
 }
@@ -172,6 +193,9 @@ pub enum Input {
     Rgb { path: String, size: [u32; 2], keep: bool },
     /// `count` float32 Python wrote once for many frames (a sticker tile), kept on disk; cached as a PNG is.
     Kept { path: String, count: usize },
+    /// A clip's frame as the true read decodes it (fx/clip.rs: one long-lived ffmpeg a clip, the frames it read last
+    /// kept there); never cached here.
+    Clip { source: clip::Source, index: u32 },
 }
 
 /// An input once read.
@@ -182,6 +206,8 @@ pub enum Decoded {
     /// words the kernels read: Ctx::upload), and where it covers anything.
     Figure(Vec<u8>, Cover),
     Floats(Vec<f32>),
+    /// A clip frame's planes as ffmpeg gives them (fx/clip.rs).
+    Planes(Arc<Vec<u8>>),
 }
 
 impl Decoded {
@@ -190,6 +216,7 @@ impl Decoded {
             Decoded::Packed(v) => bytemuck::cast_slice(v),
             Decoded::Figure(v, _) => v,
             Decoded::Floats(v) => bytemuck::cast_slice(v),
+            Decoded::Planes(v) => v,
         }
     }
 
@@ -331,7 +358,7 @@ pub fn read(input: &Input, w: u32, h: u32) -> Result<Arc<Decoded>> {
                 }
                 Input::Png(path, kind) => Decoded::Packed(pngio::read(std::path::Path::new(path), w, h, *kind)?),
                 Input::Kept { path, count } => Decoded::Floats(floats(path, *count)?),
-                Input::F32 { .. } | Input::Rgb { .. } => unreachable!(),
+                Input::F32 { .. } | Input::Rgb { .. } | Input::Clip { .. } => unreachable!(),
             });
             if std::env::var_os("MKR_POST_PROFILE").is_some() {
                 let what = if matches!(input, Input::Png(..)) { "png" } else { "kept" };
@@ -341,6 +368,7 @@ pub fn read(input: &Input, w: u32, h: u32) -> Result<Arc<Decoded>> {
             DECODED.lock().unwrap().get_or_insert_with(|| Lru::new(DECODED_BYTES)).put(input.clone(), got.clone(), bytes);
             Ok(got)
         }
+        Input::Clip { source, index } => Ok(Arc::new(Decoded::Planes(clip::read(source, *index)?))),
         Input::F32 { path, count } => {
             let got = floats(path, *count)?;
             std::fs::remove_file(path).ok();

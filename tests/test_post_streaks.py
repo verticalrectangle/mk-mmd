@@ -62,7 +62,7 @@ def test_post_streaks_the_lights_in_the_picture_but_never_the_screen_type(tmp_pa
     (d / "screen").mkdir()
     Image.fromarray(lay, "RGBA").save(d / SR.layer_rel(5))
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--no-audio", "--crf", "1", "--project", str(tmp_path)])
+        MAIN.main(["post", "--preset", "draft", "--no-audio", "--crf", "1", "--encoder", "x264", "--project", str(tmp_path)])
     assert e.value.code == 0, capsys.readouterr().out
     r = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(tmp_path / "out" / "t_wide_draft.mp4"), "-frames:v", "1",
                         "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True)

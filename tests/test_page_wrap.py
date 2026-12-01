@@ -114,7 +114,7 @@ def run_post(root, capsys, monkeypatch):
     enc = Encoder()
     monkeypatch.setattr(POST, "encode", lambda *a, **k: enc)
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--no-audio", "--project", str(root)])
+        MAIN.main(["post", "--preset", "draft", "--no-audio", "--encoder", "x264", "--project", str(root)])
     out = capsys.readouterr().out
     rep = json.loads(out[out.index("{"):])
     assert e.value.code == 0, rep

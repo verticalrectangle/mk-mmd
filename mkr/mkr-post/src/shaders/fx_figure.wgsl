@@ -43,10 +43,15 @@ fn here(id: vec3<u32>) -> i32 {
 // `taps` holds getGaussianKernel(n, sigma, CV_32F); blur_h runs along the rows, then blur_v down the columns. blur_h
 // takes a run of 256 pixels of a row per workgroup: the run and its reach are read into the workgroup's memory once
 // (BLUR_TILE pixels: a reach up to 256 px), then each pixel's taps summed in order from there; blur_h_wide, for a reach
-// past that, reads each tap from the plane.
+// past that, reads each tap from the plane. Past the plane's edge they read OpenCV's default border
+// (BORDER_REFLECT_101), or the edge repeated with P.flag 1 (BORDER_REPLICATE).
 const BLUR_RUN: u32 = 256u;
 const BLUR_TILE: u32 = 768u;
 var<workgroup> blur_tile: array<vec4<f32>, 768>;
+
+fn blur_border() -> u32 {
+    return select(BORDER_REFLECT_101, BORDER_REPLICATE, P.flag == 1u);
+}
 
 @compute @workgroup_size(256)
 fn blur_h(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) t: u32) {
@@ -56,7 +61,7 @@ fn blur_h(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
     let len = BLUR_RUN + P.n - 1u;
     let row = y * P.w;
     for (var k = t; k < len; k = k + BLUR_RUN) {
-        let x = border(i32(first + k) - r, i32(P.w), BORDER_REFLECT_101);
+        let x = border(i32(first + k) - r, i32(P.w), blur_border());
         blur_tile[k] = src[row + u32(x)];
     }
     workgroupBarrier();
@@ -81,7 +86,7 @@ fn blur_h_wide(@builtin(global_invocation_id) id: vec3<u32>) {
     let row = id.y * P.w;
     var s = vec4<f32>(0.0);
     for (var j = 0; j < i32(P.n); j = j + 1) {
-        let x = border(i32(id.x) + j - r, i32(P.w), BORDER_REFLECT_101);
+        let x = border(i32(id.x) + j - r, i32(P.w), blur_border());
         s = s + taps[j] * src[row + u32(x)];
     }
     dst[i] = s;
@@ -96,7 +101,7 @@ fn blur_v(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = i32(P.n / 2u);
     var s = vec4<f32>(0.0);
     for (var j = 0; j < i32(P.n); j = j + 1) {
-        let y = border(i32(id.y) + j - r, i32(P.h), BORDER_REFLECT_101);
+        let y = border(i32(id.y) + j - r, i32(P.h), blur_border());
         s = s + taps[j] * src[u32(y) * P.w + id.x];
     }
     dst[i] = s;

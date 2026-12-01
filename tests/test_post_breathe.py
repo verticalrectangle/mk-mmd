@@ -210,7 +210,7 @@ def run_post(root, capsys, monkeypatch, *extra):
     enc = Encoder()
     monkeypatch.setattr(POST, "encode", enc)
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--no-audio", "--project", str(root), *extra])
+        MAIN.main(["post", "--preset", "draft", "--no-audio", "--encoder", "x264", "--project", str(root), *extra])
     out = capsys.readouterr().out
     return e.value.code, json.loads(out[out.index("{"):]), dict(zip(range(F0, F0 + 40), enc.frames))
 

@@ -8,6 +8,7 @@ const KERNELS: &[(&str, &str)] = &[
     ("composite", include_str!("../src/shaders/composite.wgsl")),
     ("grade", include_str!("../src/shaders/grade.wgsl")),
     ("quantize", include_str!("../src/shaders/quantize.wgsl")),
+    ("nv12", include_str!("../src/shaders/nv12.wgsl")),
     ("warp", include_str!("../src/shaders/warp.wgsl")),
 ];
 

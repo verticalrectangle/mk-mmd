@@ -39,6 +39,10 @@ enum Cmd {
         /// LE); stdout then carries the frames' bytes alone, as the encoder takes them.
         #[arg(long)]
         stats: Option<i32>,
+        /// The frames go out as NV12 (job::Setup::yuv), the encoder's bytes made on the GPU. A flag, not a setup key:
+        /// a binary without it refuses the flag instead of writing rgb24 to an encoder that reads NV12.
+        #[arg(long)]
+        yuv: bool,
     },
     /// The adapter and the frame effects it draws, as JSON.
     Info,
@@ -46,7 +50,7 @@ enum Cmd {
 
 fn main() -> Result<()> {
     match Cli::parse().cmd {
-        Cmd::Serve { setup, threads, stats } => serve(&setup, threads, stats),
+        Cmd::Serve { setup, threads, stats, yuv } => serve(&setup, threads, stats, yuv),
         Cmd::Info => {
             let gpu = Gpu::new()?;
             let a = &gpu.adapter;
@@ -91,9 +95,10 @@ impl Sink<'_> {
     }
 }
 
-fn serve(setup: &str, threads: usize, stats: Option<i32>) -> Result<()> {
-    let setup: Setup = serde_json::from_slice(&std::fs::read(setup).with_context(|| format!("{setup}: cannot read"))?)
+fn serve(setup: &str, threads: usize, stats: Option<i32>, yuv: bool) -> Result<()> {
+    let mut setup: Setup = serde_json::from_slice(&std::fs::read(setup).with_context(|| format!("{setup}: cannot read"))?)
         .with_context(|| format!("{setup}: not a setup"))?;
+    setup.yuv = yuv;
     // SAFETY: the descriptor is one mk post opened for this process (a pipe's write end) and nothing else here uses it
     let stats = stats.map(|fd| unsafe { File::from_raw_fd(fd) });
     rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build_global().ok();
@@ -145,7 +150,11 @@ fn serve(setup: &str, threads: usize, stats: Option<i32>) -> Result<()> {
                 let out = match inputs.picture {
                     Picture::Finished(rgb) => {
                         let darkest = job.finished.as_ref().map_or(f32::NAN, |f| f.darkest);
-                        Out::Finished { k: job.k, darkest, rgb }
+                        if engine.yuv() {                // made NV12 on the GPU, as the frames drawn there are
+                            Out::Drawn(engine.submit_finished(job.k, darkest, &rgb)?)
+                        } else {
+                            Out::Finished { k: job.k, darkest, rgb }
+                        }
                     }
                     picture => Out::Drawn(engine.submit(&job, Inputs { picture, ..inputs })?),
                 };

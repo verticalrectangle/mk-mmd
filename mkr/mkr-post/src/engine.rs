@@ -18,6 +18,7 @@ const UNPACK: &str = include_str!("shaders/unpack.wgsl");
 const COMPOSITE: &str = include_str!("shaders/composite.wgsl");
 const GRADE: &str = include_str!("shaders/grade.wgsl");
 const QUANTIZE: &str = include_str!("shaders/quantize.wgsl");
+const NV12: &str = include_str!("shaders/nv12.wgsl");
 
 /// Where a frame's picture comes from, read on the CPU.
 pub enum Picture {
@@ -25,7 +26,8 @@ pub enum Picture {
     Packed(wgpu::Buffer),
     /// A worker's float RGB picture, w * h * 3 float32 little endian.
     Raw(Vec<u8>),
-    /// A frame Python finished (Job::finished): the w * h * 3 bytes the encoder takes, handed on as they are.
+    /// A frame Python finished (Job::finished): the w * h * 3 bytes the encoder takes, handed on as they are (as NV12
+    /// made on the GPU with Setup::yuv: Engine::submit_finished).
     Finished(Vec<u8>),
 }
 
@@ -53,7 +55,7 @@ fn staged(device: &wgpu::Device, words: &[u32]) -> Result<wgpu::Buffer> {
     Ok(buf)
 }
 
-/// A finished frame: rgb24 bytes and the darkest luma of the graded picture.
+/// A finished frame: the encoder's bytes (rgb24, or NV12 with Setup::yuv) and the darkest luma of the graded picture.
 pub struct Frame {
     pub k: u32,
     pub darkest: f32,
@@ -183,6 +185,7 @@ struct Kernels {
     negate: wgpu::ComputePipeline,
     grade: wgpu::ComputePipeline,
     quantize: wgpu::ComputePipeline,
+    nv12: wgpu::ComputePipeline,
 }
 
 pub struct Engine {
@@ -202,6 +205,8 @@ pub struct Engine {
     /// The negative layer's coverage, one float a pixel.
     neg: wgpu::Buffer,
     rgb: wgpu::Buffer,
+    /// The encoder's NV12 bytes (Setup::yuv), made from `rgb`.
+    yuv: Option<wgpu::Buffer>,
     darkest: wgpu::Buffer,
     /// Where frames' bytes are read back from, round in turn: the GPU works on the frames after one while its bytes are
     /// taken back and written out (serve's writer thread).
@@ -234,6 +239,9 @@ impl Engine {
         if setup.screen != "graded" && setup.screen != "over" {
             bail!("screen {:?}: graded or over", setup.screen);
         }
+        if setup.yuv && (w % 4 != 0 || setup.plain || setup.floats) {
+            bail!("yuv: NV12 for an encoder, of a width that is a multiple of 4 ({w}x{h}), not with plain or floats");
+        }
         let n = (w * h) as u64;
         let k = Kernels {
             unpack_picture: gpu.kernel("unpack", UNPACK, "unpack_picture"),
@@ -244,6 +252,7 @@ impl Engine {
             negate: gpu.kernel("composite", COMPOSITE, "negate"),
             grade: gpu.kernel("grade", GRADE, "grade"),
             quantize: gpu.kernel("quantize", QUANTIZE, "quantize"),
+            nv12: gpu.kernel("nv12", NV12, "nv12"),
         };
         let lut = gpu.storage_init("lut", bytemuck::cast_slice(&setup.lut));
         let vig = gpu.storage_init("vignette", &floats(&setup.vignette, n as usize)?);
@@ -256,8 +265,9 @@ impl Engine {
         let mask = gpu.storage("mask", n * 4);
         let neg = gpu.storage("negative", n * 4);
         let rgb = gpu.storage("rgb", n * 3);
+        let yuv = setup.yuv.then(|| gpu.storage("yuv", n * 3 / 2));
         let darkest = gpu.storage("darkest", 4);
-        let out_bytes = if setup.floats { n * 16 } else { n * 3 };
+        let out_bytes = if setup.floats { n * 16 } else if setup.yuv { n * 3 / 2 } else { n * 3 };
         let readback = [0; SLOTS].map(|_| gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: out_bytes + 4,
@@ -266,9 +276,55 @@ impl Engine {
         }));
         let stamps = Stamps::new(&gpu);
         Ok(Engine {
-            gpu, setup, w, h, k, lut, vig, grain, packed, raw, img, layer, mask, neg, rgb, darkest, readback,
+            gpu, setup, w, h, k, lut, vig, grain, packed, raw, img, layer, mask, neg, rgb, yuv, darkest, readback,
             slot: std::sync::atomic::AtomicUsize::new(0), res: Resources::default(), stamps,
         })
+    }
+
+    /// Whether frames go out as NV12 (Setup::yuv), the frames Python finished too (submit_finished).
+    pub fn yuv(&self) -> bool {
+        self.yuv.is_some()
+    }
+
+    /// The encoder's bytes of a frame: rgb24 in `rgb`, made NV12 into `yuv` when frames go out so (one pass on the
+    /// GPU); the buffer to read back and how many bytes of it.
+    fn encoded<'a>(&'a self, enc: &mut wgpu::CommandEncoder) -> (&'a wgpu::Buffer, u64) {
+        let (w, h) = (self.w, self.h);
+        match &self.yuv {
+            Some(yuv) => {
+                let blocks = w / 4 * (h / 2);
+                let dims = self.gpu.uniform(bytemuck::bytes_of(&Dims { w, h, a: blocks, b: 0 }));
+                self.gpu.pass(enc, &self.k.nv12, &[(0, &dims), (1, &self.rgb), (2, yuv)], (blocks.div_ceil(256), 1));
+                (yuv, (w * h * 3 / 2) as u64)
+            }
+            None => (&self.rgb, (w * h * 3) as u64),
+        }
+    }
+
+    /// A frame Python finished (`rgb`: its rgb24 bytes, `darkest` its graded picture's darkest luma) made NV12 on the
+    /// GPU, to be taken back by `finish` in the order of the frames submitted (Setup::yuv only).
+    pub fn submit_finished(&self, k: u32, darkest: f32, rgb: &[u8]) -> Result<Pending> {
+        if self.yuv.is_none() {
+            bail!("frame {k}: a finished frame goes out as it is without yuv");
+        }
+        if rgb.len() != (self.w * self.h * 3) as usize {
+            bail!("frame {k}: {} bytes, not a {}x{} rgb24 frame", rgb.len(), self.w, self.h);
+        }
+        let gpu = &self.gpu;
+        let slot = self.slot.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS;
+        gpu.queue.write_buffer(&self.rgb, 0, rgb);
+        gpu.queue.write_buffer(&self.darkest, 0, bytemuck::bytes_of(&darkest.to_bits()));
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("finished") });
+        let (out, bytes) = self.encoded(&mut enc);
+        let readback = &self.readback[slot];
+        enc.copy_buffer_to_buffer(out, 0, readback, 0, bytes);
+        enc.copy_buffer_to_buffer(&self.darkest, 0, readback, bytes, 4);
+        let index = gpu.queue.submit([enc.finish()]);
+        let (tx, done) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            tx.send(r).ok();
+        });
+        Ok(Pending { k, slot, bytes, index, done, marks: Vec::new() })
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -364,17 +420,20 @@ impl Engine {
             }
         }
         stamp(&mut enc, &mut marks, "grade");
-        let bytes = if self.setup.floats { (w * h * 16) as u64 } else { (w * h * 3) as u64 };
         let readback = &self.readback[slot];
-        if self.setup.floats {
+        let bytes = if self.setup.floats {
+            let bytes = (w * h * 16) as u64;
             enc.copy_buffer_to_buffer(&self.img[cur], 0, readback, 0, bytes);
+            bytes
         } else {
             let quads = w * h / 4;
             let qdims = gpu.uniform(bytemuck::bytes_of(&Dims { w, h, a: quads, b: 0 }));
             gpu.pass(&mut enc, &self.k.quantize, &[(0, &qdims), (1, &self.img[cur]), (2, &self.rgb), (3, &self.darkest)],
                      (quads.div_ceil(256), 1));
-            enc.copy_buffer_to_buffer(&self.rgb, 0, readback, 0, bytes);
-        }
+            let (out, bytes) = self.encoded(&mut enc);
+            enc.copy_buffer_to_buffer(out, 0, readback, 0, bytes);
+            bytes
+        };
         enc.copy_buffer_to_buffer(&self.darkest, 0, readback, bytes, 4);
         stamp(&mut enc, &mut marks, "out");
         if let Some(s) = &self.stamps {

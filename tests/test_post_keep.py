@@ -39,7 +39,7 @@ def mask(path, cols):
 
 def run_post(tmp_path, capsys, *extra):
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--project", str(tmp_path), *extra])
+        MAIN.main(["post", "--preset", "draft", "--encoder", "x264", "--project", str(tmp_path), *extra])
     out = capsys.readouterr().out
     return e.value.code, json.loads(out[out.index("{"):])
 

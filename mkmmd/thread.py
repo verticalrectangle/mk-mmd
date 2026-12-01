@@ -75,19 +75,28 @@ def tie_of(ffx, fx, sheet):
     return tie
 
 
-def coverage(pts, size, width, reach=0.0):
-    """((x0, y0, x1, y1), coverage (h, w) float32 0..1): a line through `pts` (frame px) `width` px wide, antialiased,
-    in the box round its part on a frame of `size` (`reach` px more on every side); None when none of it is on it."""
+def outline(pts, size, width, reach=0.0):
+    """The cv2.polylines call that draws a line through `pts` (frame px) `width` px wide on a frame of `size`: ((x0, y0,
+    x1, y1) the box round its part, `reach` px more on every side; its points at SUPER times the size in that box (int32
+    (n, 2), SHIFT fractional bits); its thickness there), or None when none of it is on the frame."""
     W, H = size
     r = width / 2.0 + 2.0 + reach
     x0, y0 = max(int(math.floor(pts[:, 0].min() - r)), 0), max(int(math.floor(pts[:, 1].min() - r)), 0)
     x1, y1 = min(int(math.ceil(pts[:, 0].max() + r)) + 1, W), min(int(math.ceil(pts[:, 1].max() + r)) + 1, H)
     if x1 <= x0 or y1 <= y0:
         return None
-    big = np.zeros(((y1 - y0) * SUPER, (x1 - x0) * SUPER), np.uint8)
     q = ((pts - np.array([x0, y0], float)) * SUPER + (SUPER - 1) / 2.0) * (1 << SHIFT)
-    cv2.polylines(big, [np.rint(q).astype(np.int32).reshape(-1, 1, 2)], False, 255,
-                  max(int(round(width * SUPER)), 1), cv2.LINE_AA, SHIFT)
+    return (x0, y0, x1, y1), np.rint(q).astype(np.int32), max(int(round(width * SUPER)), 1)
+
+
+def coverage(got):
+    """((x0, y0, x1, y1), coverage (h, w) float32 0..1) of an outline (outline()'s; None: None): its line drawn
+    antialiased at SUPER times the size and shrunk by area, so a thread under a pixel wide still shows."""
+    if got is None:
+        return None
+    (x0, y0, x1, y1), q, thick = got
+    big = np.zeros(((y1 - y0) * SUPER, (x1 - x0) * SUPER), np.uint8)
+    cv2.polylines(big, [q.reshape(-1, 1, 2)], False, 255, thick, cv2.LINE_AA, SHIFT)
     cov = cv2.resize(big.astype(np.float32) / 255.0, (x1 - x0, y1 - y0), interpolation=cv2.INTER_AREA)
     return (x0, y0, x1, y1), np.clip(cov, 0.0, 1.0)
 
@@ -104,20 +113,32 @@ def _lay(out, got, color, alpha=1.0, blur=0.0):
     region += (np.asarray(color, np.float32) - region) * k
 
 
-def draw(ffx, fx, frame, img):
-    """Thread `fx` on `frame` over `img`: its shadow, then the thread, from the sticker's tie out to its `end`."""
+def lays(ffx, fx, frame):
+    """What draw lays on `frame`: (strength, [(outline, colour, alpha, blur px)]): its shadow's (when it has one) and
+    the thread's, from the sticker's tie out to its `end`; nothing at strength 0."""
     t = ffx._t(frame)
     s = float(np.clip(FX.strength(fx, t), 0.0, 1.0))
     if s <= 0.0:
-        return img
+        return s, []
     W, H = ffx.size
     tie = tie_of(ffx, fx, sheet_of(ffx, fx))
     pts = TH.shape(tie, (fx["end"][0] * W - 0.5, fx["end"][1] * H - 0.5), t, fx["wave"], fx["lag"], H)
-    out = np.array(img, np.float32)
     w = fx["width"] * ffx.px
+    out = []
     sh = fx["shadow"]
     if sh is not None and sh["alpha"] > 0:
         b = sh["blur"] * ffx.px
-        _lay(out, coverage(pts + np.array(sh["offset"], float) * H, ffx.size, w, 3.0 * b), sh["color"], sh["alpha"], b)
-    _lay(out, coverage(pts, ffx.size, w), fx["color"])
+        out.append((outline(pts + np.array(sh["offset"], float) * H, ffx.size, w, 3.0 * b), sh["color"], sh["alpha"], b))
+    out.append((outline(pts, ffx.size, w), fx["color"], 1.0, 0.0))
+    return s, out
+
+
+def draw(ffx, fx, frame, img):
+    """Thread `fx` on `frame` over `img`: its shadow, then the thread (lays)."""
+    s, laid = lays(ffx, fx, frame)
+    if s <= 0.0:
+        return img
+    out = np.array(img, np.float32)
+    for got, color, alpha, blur in laid:
+        _lay(out, coverage(got), color, alpha, blur)
     return out if s >= 1.0 else (img * (1.0 - s) + out * s).astype(np.float32)

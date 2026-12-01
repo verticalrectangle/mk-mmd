@@ -2,35 +2,136 @@
 FrameFx.key_tolerance the CPU path uses: its keys, a `follow` stem's loudness, a pump on the hits), the centre its
 `spread` opens from (mkr-post takes the spread off each pixel's tolerance, as KeyFx.key_spread does), the planes' splits,
 the constants of the distance and the lay as mkmmd.colorkey works them in float32, and what shows through: a flat
-colour, the cut's frame `delay` before (a PNG mkr-post reads), the picture itself where the cut has no such frame, or a
-clip's frame decoded and fitted here as the footage kind's is (mkmmd.gpufx.footage.hand). mkr-post draws the distance,
-the mattes (kept for the trail as bytes, as the CPU path keeps them), the lay, the mask and the mix. A key that uses
-what mkr-post lacks (mkmmd.core.colorkey.grown: a front that travels, runs in from an edge or is aimed, blocks, noise,
-an ember, a colour that moves or is picked, a sky behind it, a mend, a clip's view or grade) is left to the CPU, whole."""
+colour, the cut's frame `delay` before (a PNG mkr-post reads), the picture itself where the cut has no such frame, a
+clip's frame decoded and fitted here as the footage kind's is (mkmmd.gpufx.footage.hand), a clip seen through the key's
+view and graded in true colour (mkmmd.gpufx.sky.layer: a sky's clip layer), or the picture of the sky it names
+(mkmmd.gpufx.sky.picture). mkr-post draws the distance, the mattes (kept for the trail as bytes, as the CPU path keeps
+them), the lay, the mask and the mix.
+
+A grown key (mkmmd.core.colorkey.grown: KeyFx._key_grown draws it on the CPU) goes as KeyFx.key_mattes and key_ember
+work it out: the block it reads the key in, the numbers of its tolerance on the frame and on each trail frame (`_grid`:
+its front, a ring round its centre, a line in from an edge or a wedge toward a target, as front_past places it; its
+noise's lattice, drawn here from the noise's seed as noise_field draws it, which mkr-post resizes as cv2.resize does
+through IPP), and its ember's constants; mkr-post works out every block's tolerance, the distance as a keyer reads
+4:2:0 video (distance420), the mattes and the ember. One mkr-post does not draw (mkmmd.core.colorkey.unported: a mend,
+a view without its grade or a grade without a view, a colour that moves or is picked, blocks round a figure its ground
+mask keeps; a sky mkmmd.gpufx.sky leaves to the CPU), or with blocks or an ember wider than it reads (CELLS, REACH), is
+left to the CPU, whole."""
+import hashlib
+import math
+import os
+from pathlib import Path
+
 import numpy as np
 
 from .. import colorkey as CKF
 from .. import framefx as FF
 from ..core import colorkey as CK
 from ..core import framefx as FX
+from ..core import sky as SY
+from . import sky as GS
 from .numbers import f32, f32s
 
 SPACES = {"rgb": 0, "chroma": 1, "luma": 2}                 # the codes fx_key.wgsl measures the distance by
+EDGES = {e: i for i, e in enumerate(CK.EDGES)}             # fx_key.wgsl's edge codes
+CELLS = 128                     # px: the largest block mkr-post reads a key in (a row of it summed as numpy sums it)
+REACH = 256                     # cells: the farthest an ember's distance and its share reach on mkr-post
 
 
 def _tolerance(ffx, fx, g):
     """The tolerance a key keys frame `g` at before its spread: (float32 of KeyFx.key_tolerance, the spread's centre px
-    there), as KeyFx.key_spread reads them (the centre on the span's first frame before the span)."""
+    there), as KeyFx.key_spread reads them (the centre on the span's first frame before the span; none for a grown
+    key, whose front `_grid` gives)."""
     centre = [0.0, 0.0]
-    if fx["spread"]:
+    if fx["spread"] and not CK.grown(fx):
         (cx, cy), _ = ffx._at(fx, max(g, fx["f0"]))
         centre = [f32(cx), f32(cy)]
     return f32(ffx.key_tolerance(fx, g)), centre
 
 
+def _front(ffx, fx, g, lead=False):
+    """A grown key's front on frame `g` as KeyFx.key_past places it (its reach there; its centre and target read on the
+    span's first frame before the span), the float32 constants front_past works with: a ring, a line in from an edge,
+    or a wedge (with `lead`, its tip alone)."""
+    w, h = ffx.size
+    reach = CK.reach_at(fx, ffx._t(g))
+    inv = f32(1.0 / h)
+    if fx["edge"] is not None:
+        base = {"top": 0.5, "bottom": h - 0.5, "left": 0.5, "right": w - 0.5}[fx["edge"]]
+        return {"kind": "edge", "edge": EDGES[fx["edge"]], "base": f32(base), "inv": inv, "reach": f32(reach)}
+    gg = max(g, fx["f0"])
+    (cx, cy), _ = ffx._at(fx, gg)
+    if fx["target"] is None:
+        return {"kind": "ring", "centre": [f32(cx), f32(cy)], "inv": inv, "reach": f32(reach)}
+    if fx["target"]["mode"] == "frame":
+        tx, ty = fx["target"]["at"][0] * w - 0.5, fx["target"]["at"][1] * h - 0.5
+    else:
+        (tx, ty), _ = ffx._point_of(f"x{fx['index']}a", gg)
+    vx, vy = tx - cx, ty - cy
+    L = max(math.hypot(vx, vy), 1.0)
+    half = math.radians(fx["angle"] / 2.0)
+    return {"kind": "wedge", "centre": [f32(cx), f32(cy)], "inv": inv, "tip": f32(reach * L), "lead": bool(lead),
+            "u": [f32(vx / L), f32(vy / L)], "cs": [f32(math.cos(half)), f32(math.sin(half))]}
+
+
+def _lattice(ffx, seed, shape):
+    """The noise's lattice (noise_field's draw for `seed`, `shape` (ny, nx)) on disk for mkr-post, in the scratch
+    folder, written once by whichever process asks first (named by what it is: kept for the frames it is redrawn on)."""
+    name = hashlib.sha1(repr((tuple(seed), tuple(shape))).encode()).hexdigest()[:24]
+    p = Path(ffx.paths.scratch) / f"keynoise-{name}.f32"
+    if not p.exists():
+        tmp = p.with_name(f"{p.name}.{os.getpid()}")
+        np.random.default_rng(seed).uniform(-1.0, 1.0, shape).astype(np.float32).tofile(tmp)
+        os.replace(tmp, p)
+    return str(p)
+
+
+def _grid(ffx, fx, g, b):
+    """The numbers of a grown key's tolerance on frame `g` (KeyFx.key_mattes, blocks of `b` px): float32 of
+    key_tolerance, its front, and its noise (the lattice of that frame's drawing, its size and the size cv2.resize
+    makes of it in noise_field, the amount)."""
+    out = {"tol": f32(ffx.key_tolerance(fx, g)), "front": None, "noise": None}
+    if fx["spread"] > 0.0:
+        out["front"] = _front(ffx, fx, g)
+    n = fx["noise"]
+    if n is not None:
+        w, h = ffx.size
+        gh, gw = -(-h // b), -(-w // b)
+        cell = max(float(n["size"] * ffx.px / b), 1.0)
+        ny, nx = int(gh / cell) + 3, int(gw / cell) + 3
+        seed = [n["seed"], CK.noise_step(fx, ffx._t(g)), fx["index"]]
+        out["noise"] = {"lattice": _lattice(ffx, seed, (ny, nx)), "size": [nx, ny],
+                        "big": [int(math.ceil(nx * cell)), int(math.ceil(ny * cell))], "amount": f32(n["amount"])}
+    return out
+
+
+def _ember(ffx, fx, frame, b):
+    """A grown key's ember on `frame` as KeyFx.key_ember and ember_of work it out on blocks of `b` px: its reach in
+    cells, the box its share is blurred over, the Gaussian of its light (None: none), its colours and constants, and
+    the leading edge of its front (a wedge's tip); None when mkr-post does not reach that far (REACH)."""
+    em = fx["ember"]
+    h = ffx.size[1]
+    reach = h * em["width"] / b
+    box = 2 * max(int(round(reach)), 1) + 1
+    if math.ceil(reach + 0.5) + 1 > REACH or box > 2 * REACH + 1:
+        return None
+    sigma = CKF.GLOW * em["width"] * h / b
+    lead = None
+    if fx["spread"] > 0.0:
+        lead = _front(ffx, fx, frame) if fx["target"] is None else _front(ffx, fx, frame, lead=True)
+    return {"reach": reach, "inv": f32(1.0 / reach), "short": f32(1.0 / em["reach"]), "width": f32(1.0 / em["width"]),
+            "box": box, "sigma": sigma if sigma > 0.3 else None, "colors": [f32s(c) for c in em["colors"]],
+            "glow": f32(em["glow"]), "speck": f32(CKF.EMBER_SPECK),
+            "whole": f32(1.0 / (CKF.EMBER_WHOLE - CKF.EMBER_SPECK)), "lead": lead}
+
+
 def ops(ffx, fx, frame):
     paths = ffx.paths
-    if paths is None or paths.scratch is None or CK.grown(fx):
+    if paths is None or paths.scratch is None or CK.unported(fx):
+        return None
+    grown = CK.grown(fx)
+    b = ffx.key_cell(fx) if grown else 1
+    if b > CELLS:
         return None
     t = ffx._t(frame)
     if FX.strength(fx, t) <= 0.0:
@@ -52,7 +153,8 @@ def ops(ffx, fx, frame):
         if not paths.fits(p):
             return None
         tg, cg = _tolerance(ffx, fx, g)
-        trail.append({"path": str(p), "tol": tg, "centre": cg, "factor": f32(fx["fade"] ** j / 255.0)})
+        trail.append({"path": str(p), "tol": tg, "centre": cg, "factor": f32(fx["fade"] ** j / 255.0),
+                      "grid": _grid(ffx, fx, g, b) if grown else None})
     back, clip = {"source": "picture"}, None
     if fx["source"] == "back":
         back = {"source": "colour", "color": f32s(fx["back"])}
@@ -62,14 +164,23 @@ def ops(ffx, fx, frame):
             if not paths.fits(p):
                 return None
             back = {"source": "png", "path": str(p)}
+    elif fx["source"] == "sky":                             # the sky's picture, as the sky draws it (mkmmd.gpufx.sky)
+        e = SY.named(ffx.fxs, fx["sky"])
+        pic = None if e is None or e["kind"] not in SY.KINDS else GS.picture(ffx, e, frame)
+        if pic is None:
+            return None
+        back = {"source": "sky", "picture": pic}
     else:
         if ffx._footage_of is None:
             return None
         c = FF.clip_of(fx, ffx._footage_of)
         i = c.index((frame - fx["f0"]) / ffx.fps, fx["in"], fx["rate"], fx["loop"])
-        clip = {"name": fx["clip"], "index": int(i), "fit": "cover", "focus": [float(v) for v in fx["focus"]],
-                "mirror": bool(fx["mirror"])}
-        back = {"source": "clip"}
+        if fx["view"] is not None:                          # through its view, graded: a sky's clip layer
+            back = {"source": "layer", "layer": GS.layer(ffx, c, i, fx["view"], fx["grade"], 0.0, frame)}
+        else:
+            clip = {"name": fx["clip"], "index": int(i), "fit": "cover", "focus": [float(v) for v in fx["focus"]],
+                    "mirror": bool(fx["mirror"])}
+            back = {"source": "clip"}
     col = np.asarray(fx["color"], np.float32)
     yc = np.float32(col @ CKF.LUMA)
     kb, kr = np.float32((col[2] - yc) / CKF.CB), np.float32((col[0] - yc) / CKF.CR)
@@ -83,5 +194,13 @@ def ops(ffx, fx, frame):
           "spill": None if spill is None else {"color": f32s(spill["color"]), "amount": f32(spill["amount"]),
                                                "edge": f32(fx["soft"] + spill["reach"]),
                                                "inv": f32(1.0 / spill["reach"])},
-          "mask": mask, "s": [f32(s), f32(1.0 - s)]}
+          "mask": mask, "s": [f32(s), f32(1.0 - s)], "grown": None}
+    if grown:
+        ember = None
+        if fx["ember"] is not None:
+            ember = _ember(ffx, fx, frame, b)
+            if ember is None:
+                return None
+        op["grown"] = {"cell": b, "grid": _grid(ffx, fx, frame, b), "spread": f32(fx["spread"]), "ember": ember,
+                       "third": f32(1.0 / 3.0), "luma": f32s(CKF.LUMA), "green": f32(1.0 / CKF.LUMA[1])}
     return [op]

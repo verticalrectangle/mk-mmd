@@ -25,6 +25,11 @@ pub struct Setup {
     /// With `plain`: each frame's record carries the picture as float32 RGBA (w * h * 16 bytes), not quantised.
     #[serde(default)]
     pub floats: bool,
+    /// The frames go out as NV12 (w * h luma bytes, then w * h / 2 interleaved chroma: BT.709, limited range), made on
+    /// the GPU from the rgb24 levels, for an encoder that takes them as they are (a width that is a multiple of 4).
+    /// Set by `serve --yuv`, never read from the file: a binary without the flag refuses it rather than writing rgb24.
+    #[serde(skip)]
+    pub yuv: bool,
 }
 
 /// mkmmd.post.Grade.grain: `count` frames of w * h float32 in one file, frame k uses k % count.

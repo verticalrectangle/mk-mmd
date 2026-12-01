@@ -31,7 +31,7 @@ def still(tmp_path, post=""):
 
 def run_post(tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--project", str(tmp_path)])
+        MAIN.main(["post", "--preset", "draft", "--encoder", "x264", "--project", str(tmp_path)])
     out = capsys.readouterr().out
     return e.value.code, json.loads(out[out.index("{"):])
 

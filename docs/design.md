@@ -6353,7 +6353,8 @@ sort) drag it away with the paper. The live sticker is the figure of the cut's f
 out: put the sheet first, before what moves the picture), or of a plate `shot`, set in by `at` and `height` about its
 `pivot` and moved by `keys`, exactly as a collage's ([Footage, stickers and figure
 moves](#footage-stickers-and-figure-moves)). About 0.15 s a 1080 x 1920 frame; the first frame of an output makes its
-paper (about a second).
+paper (about a second). With `mk post --gpu` mkr-post draws a sheet that is its live sticker alone (`paper = false`, no
+hollows, doodles, tapes or scribbles) in about 2 ms of the card a frame ([Post](#post)).
 
 | Key | Meaning |
 |---|---|
@@ -6765,9 +6766,16 @@ the second `at` as it reached the key (the effects before it in the table on it:
 real colours), inside the key's span: nobody knows a clip's sky colour beforehand. Everything is a function of the
 frame (a frame comes out the same in any order). A key that uses any of
 these (a front that is not a point, blocks, noise, an ember, colour keys or a pick, a sky, a mend, a clip's view or grade) is
-drawn on the CPU, whole (mkmmd.core.colorkey.grown): about 0.4 s a 1080 x 1920 frame with blocks, an ember and a
-clip, 0.6 s without blocks; the rest 0.1 s, 0.25 s with a spill, a mask and a trail, and `--gpu` draws those on
-mkr-post ([Post](#post)), a pass a frame of the trail more.
+drawn whole by KeyFx._key_grown (mkmmd.core.colorkey.grown): about 0.4 s a 1080 x 1920 frame with blocks, an ember and
+a clip, 0.6 s without blocks, on the CPU; the rest 0.1 s, 0.25 s with a spill, a mask and a trail. `--gpu` draws both
+on mkr-post ([Post](#post)), a pass a frame of the trail more, a grown key but for what it does not draw
+(mkmmd.core.colorkey.unported: a mend, colour keys or a pick, a `view` without its `grade` or a grade without a view,
+blocks round a figure a `ground` mask keeps in a space other than luma, read pixel by pixel there; and a sky
+mkmmd.gpufx.sky leaves to the CPU): its tolerance worked out block by block from its front and its noise (the
+noise's lattice drawn by the workers from its seed, resized on the GPU as cv2.resize resizes it through IPP, number for
+number), the distance read as 4:2:0 video, the mattes, and the ember on the blocks (their means summed as numpy sums
+them, the chamfer distance to the hole, its share round each block, the glow), what shows through a sky's picture or a
+clip seen through its view as the sky draws them ([Skies](#skies-clip-after-clip-smeared-melting)).
 
 | Key | Meaning |
 |---|---|
@@ -6878,7 +6886,7 @@ fairy lights out of focus. `mkmmd/core/haze.py` checks them and lays out a bokeh
 them (numpy and OpenCV). Every frame is a function of the entry, its `seed` and the clip second, so any frame comes out
 the same in any order; lengths are short sides of the frame, so every output shows the same haze. `strength` scales the
 mist's light, the fog's thickness and the lights' level. About 0.15 s (mist), 0.05 s (fog) and 0.03 s (bokeh) a 1080p
-frame on the CPU; `--gpu` leaves them to it.
+frame on the CPU; `--gpu` draws a mist on the GPU and leaves a fog and a bokeh to the CPU.
 
 - **`mist`**: a bloom. What each pixel has over `threshold` is spread round it and screened back on, so lights glow and
   whites breathe; only what is over the threshold spreads (a bright ground does not wash out: raise `threshold` until
@@ -8432,10 +8440,15 @@ OpenCV seeking to the exact frame (checked on every clip frame Crimson and Clove
 16:9 cut (900 frames, four workers) 883 frames are byte for byte today's; of the 17 others, those checked differ in one
 pixel by one level.
 
-The encoder is `[post] encoder` or `--encoder`: `x264` (the default: libx264 at `[post] x264_preset` or `--x264-preset`,
-CRF `--crf`; without either `slow` for the final preset and `veryfast` for the others, whose videos are for review: 20 of
-the 62 s a 22 s draft took to post at 960 x 540) or `vaapi` (the GPU's H.264 encoder on the config's `vaapi_device`,
-constant QP `--crf`: some 250 frames a second at 1080p against x264 slow's 14, larger files).
+The encoder is `[post] encoder` or `--encoder`: `vaapi`, the default for every preset (the card's H.264 encoder on the
+config's `vaapi_device`, constant QP `--crf`: 10 for the final preset, 18 for the others), or `x264` only when asked
+(libx264 at `[post] x264_preset` or `--x264-preset`, CRF `--crf` 15; without a preset `slow` for the final preset and
+`veryfast` for the others). QP 10 is visually lossless where x264 slow at CRF 15 was not quite: on 600 final frames of
+Stars Keep On Calling (1080 x 1920), against the same frames converted losslessly, its luma is 51.0 dB on the mean frame
+and 49.3 on the worst (x264 slow: 51.7 and 44.2), no pixel off by more than 8 levels (x264 slow: 49) and 0.07 % of them
+by more than 2 (2.3 %), at 2.7 times the file (the file is uploaded and encoded again anyway); QP 18 is 45.8 dB, x264
+slow's size. x264 slow took 26 s for those frames on the machine's CPU, the card 11 s with the frames' YUV still made on
+the CPU.
 
 `--gpu` or `[post] gpu = true` hands what mkr-post can do of each frame to the GPU (`mkr/mkr-post`, driven by
 `mkmmd/postgpu.py`): the frame effects it draws, the screen type (the ordinary layer over the picture, then a frame's negative
@@ -8479,12 +8492,16 @@ the CPU:
 | `pixelsort` | lines over 4096 px; and it is always the first op of its frame (below) |
 | `footage` (the clip decoded and fitted by OpenCV as the CPU path reads it, in the planning process, and handed over as rgb24: an enlarging fit's bicubic is IPP's, which no kernel would match) | a pattern round a contained clip |
 | `liquid`, `flood`, `spiral`, `tint`, `invert`, `halftone` | |
-| `shapes` (the cells, their deal and each pixel's cell worked out by the workers, the box blur at each cell's middle and the shapes drawn by mkr-post; the layout before too while a new one pops in), `key` (a `burn`'s frames read from the cut's PNGs and keyed again at their own tolerance, a `clip` back decoded and fitted as `footage`'s is, a `delay` frame read as an echo's) | a figure layer, or a cut frame a `burn` or `delay` reads, that is not an 8-bit PNG of the output's size |
+| `shapes` (the cells, their deal and each pixel's cell worked out by the workers, the box blur at each cell's middle and the shapes drawn by mkr-post; the layout before too while a new one pops in), `key` (a `burn`'s frames read from the cut's PNGs and keyed again at their own tolerance, a `clip` back decoded and fitted as `footage`'s is, a `delay` frame read as an echo's; a grown key's front, blocks, noise and ember, a sky's picture or a clip seen through a view and graded behind it, as [Keys pushed too far](#keys-pushed-too-far) says) | a figure layer, or a cut frame a `burn` or `delay` reads, that is not an 8-bit PNG of the output's size; a mend, colour keys or a pick, a `view` without its `grade` or a grade without a view, blocks round a figure a `ground` mask keeps (not in luma), blocks over 128 px or an ember reaching over 256 of them, a sky that stays on the CPU (the key stays there, whole) |
 | `mandala` (sprite, shape and figure rings, the centre figure, pattern backs, googly eyes and smiles) | a figure moved by `keys`, `at` or `height`; a silkscreen fill |
 | `paintapp` that is only stamps (`ui = false`, `cursor = false`, no `bucket`, `eraser` or `undo`: each stamp a sticker in the order it landed, popping, turning, drifting and fading, with its die-cut edge, shadow, googly eyes and smile; the pupils' and sparkles' coverages drawn by the workers, as the CPU path draws them; an `aspect` table's own `at` too) | a paint app with the chrome, a cursor, a `bucket`, an `eraser` or an `undo` (the entry stays on the CPU, every frame of it) |
 | `grid` (colour and picture backs, silkscreen fills) | pattern backs |
 | `stack` | wallpaper bands, era looks, squash, silkscreen and copies under 0.75 |
 | `doodle`, `label`, `camcorder` (strokes, text, leaders, the tape's random parts and its stamp drawn by the workers), `film` (in a `rect` too: its box printed as a picture of its own) | |
+| `star` (its rays, core and glow worked out over the box it reaches, the mask and the burn), `mist` (its blurs made as `mkmmd.haze.blur` makes them: shrunk by area, OpenCV's Gaussian with the edge repeated, enlarged back) | a `mask` whose figure layer is not an 8-bit PNG of the output's size |
+| `sheet` (its live sticker: the figure cut from its plate `shot` or from the picture, laid by the map the workers work out with `SheetFx`'s own methods (`at`, `height`, `pivot`, `keys`, a slap's lift and squash, the desk's `drift`), its rim grown round it or round its core opened by `thin` (live_rim's bounds on the exact distances, whole px squared), its shadow lifted as the slap lifts it, mixed in by the strength) | paper, hollows, doodles, tapes and scribbles; a table (`clip`); a peel from its `t` on; the frames a slap's dust flies on; a sheet a zap or a trail follows |
+| `fuse`, `thread` (their masks drawn by mkr-post as OpenCV 5's antialiased lines draw them, byte for byte: the workers work out each `cv2.line` and `cv2.polylines` call, `mkmmd.fuse.segment`, `mkmmd.thread.outline`; mkr-post works each segment out into OpenCV's own primitives in its integers and doubles, numbers a segment: the quad and round caps of a thick line, each walk's clipped ends and steps, each fill's edges by scanline band, `fx/lines.rs`; every pixel is the GPU's, run through the primitives that reach it in OpenCV's order; then the fuse's glow, embers, sparks, flares, burn and screen, the thread's area shrink, blur and lay, as the CPU path's numpy) | a fuse's `mask` whose figure layer is not an 8-bit PNG of the output's size |
+| `sky` (a clip layer through its `view` and a true-colour grade, its frames decoded by mkr-post itself as the true read decodes them: the clip's own planes from one long-lived ffmpeg a clip, read on in order and started again only on a jump back or 120 frames ahead, on the card (`-hwaccel vaapi` on the config's `vaapi_device`) for an H.264 clip, whose planes it gives byte for byte as the software decoder does; the planes made RGB, carried, warped (OpenCV 5's bilinear and bicubic warps) and graded on the GPU (`fx/clip.rs`, `fx/sky.rs`); the melts; a smear, its held picture kept by mkr-post from frame to frame and worked out again from the smear's start when the frame before went another way, along a made-up motion as the CPU carries it or along the new clip's own: OpenCV's Farneback flow worked out on the GPU in float32, `fx/farneback.rs`, so a block now and then moves a pixel otherwise than the CPU's; a key that names a sky draws it, the entry itself nothing) | a grade by warmth (it reads OpenCV's decode, swscale's YUV to RGB, not the true read), the clear sky's `paper`, a segment of `layers`, a clip's `trails`, a table's segment, a smear out of a table |
 
 An entry limited to a `rect` goes to mkr-post whatever its kind: its ops are bracketed by two generic `rect` ops
 (`mkr/mkr-post/src/fx/rect.rs`, `shaders/fx_rect.wgsl`; `mkmmd.postgpu.ops`): `begin` keeps the picture as it reaches the entry,
@@ -8497,10 +8514,12 @@ four clips shown together (a peak of four keys, each over a clip of its own) are
 on every frame: that thrash was 1.5 s a frame, the whole of a 243 s post of bros' 773 draft frames, which now takes 20 s.
 
 Its kernels follow the numpy and OpenCV code they replace: warps and remaps sample at float coordinates with fused
-multiply-adds as OpenCV 5 does (bit for bit), sorts pack their keys as numpy does, the vignette, the grain and the 1/255
-table come from numpy. Each kind matches the CPU path within a level on every frame of the projects that use it (Crimson
-and Clover, Samurai, Vega, Playing Possum), and `tests/test_gpu_*.py` hold every path to it on synthetic pictures. Over
-Crimson and Clover's 900 final 16:9 frames, every entry but those before its pixel sort drawn by mkr-post, no pixel is
+multiply-adds as OpenCV 5 does (bit for bit), antialiased lines are blended as its drawing.cpp blends them (bit for bit:
+`tests/test_gpu_fuse.py` draws thousands of random lines and polylines both ways), sorts pack their keys as numpy does,
+the vignette, the grain and the 1/255 table come from numpy. Each kind matches the CPU path within a level on every frame
+of the projects that use it (Crimson and Clover, Samurai, Vega, Playing Possum), and `tests/test_gpu_*.py` hold every
+path to it on synthetic pictures. Over Crimson and Clover's 900 final 16:9 frames, every entry but those before its
+pixel sort drawn by mkr-post, no pixel is
 off by more than one level from the CPU path (at most 16,609 pixels a frame off by one, 671 on the median frame). A pixel
 sort is chaotic in its input: a key a float's last bits higher can land in the next of its 16-bit steps, or a pixel cross
 a run's threshold, and pixels move along their runs (1e-6 of noise in the picture moved thousands of pixels of a Crimson

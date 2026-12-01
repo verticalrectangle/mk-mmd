@@ -27,7 +27,7 @@ def clip(tmp_path, rendered):
 
 def run_post(tmp_path, capsys, *extra):
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--project", str(tmp_path), "--no-audio", *extra])
+        MAIN.main(["post", "--preset", "draft", "--project", str(tmp_path), "--no-audio", "--encoder", "x264", *extra])
     out = capsys.readouterr().out
     return e.value.code, json.loads(out[out.index("{"):])
 

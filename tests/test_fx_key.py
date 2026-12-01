@@ -299,17 +299,22 @@ def test_a_key_shows_a_named_sky_which_is_then_drawn_through_its_keys_alone():
     assert np.allclose(out[:, : W // 2], r.sky_picture(fxs[0], F0 + 3)[:, : W // 2], atol=1e-6)
 
 
-def test_mkr_post_leaves_a_grown_key_whole_to_the_cpu():
+def test_mkr_post_leaves_an_unported_key_whole_to_the_cpu():
+    """A grown key (KeyFx._key_grown) goes to mkr-post (tests/test_gpu_keygrown.py) but for what it does not draw
+    (mkmmd.core.colorkey.unported): a colour that moves, a sky behind it, blocks round a figure a ground mask keeps."""
     from types import SimpleNamespace
     from mkmmd.gpufx import key as GK
     plain = entries(key(spread=1.0, center=[0.5, 0.5]))[0]
-    assert not CK.grown(plain)
-    for grown in ({"block": 8}, {"noise": True}, {"ember": True}, {"spread": 1.0, "edge": "top"},
-                  {"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}]}):
+    assert not CK.grown(plain) and not CK.unported(plain)
+    for grown in ({"block": 8}, {"noise": True}, {"ember": True}, {"spread": 1.0, "edge": "top"}):
         fx = entries(key(**grown))[0]
+        assert CK.grown(fx) and not CK.unported(fx)
+    for unported in ({"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}]},
+                     {"block": 8, "mask": "ground", "objects": "a*"}):
+        fx = entries(key(**unported))[0]
         r = runner([fx])
         r.paths = SimpleNamespace(scratch=".")
-        assert CK.grown(fx) and GK.ops(r, fx, F0 + 3) is None
+        assert CK.grown(fx) and CK.unported(fx) and GK.ops(r, fx, F0 + 3) is None
 
 
 @pytest.mark.parametrize("bad, says", [

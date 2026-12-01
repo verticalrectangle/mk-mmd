@@ -5,6 +5,7 @@ flowing mosh's carried picture); heavy frames are planned long before their turn
 go out in order from a thread of their own, and what stops it is what the caller hears; the encoder and the number of
 processes come from [post] or the flags. Tiny synthetic frames, the encoder and mkr-post stood in for; no Blender, no
 ffmpeg."""
+import contextlib
 import json
 import queue
 import shutil
@@ -84,8 +85,13 @@ class Encoder:
 
 
 def run_post(root, capsys, monkeypatch, *extra):
+    """`mk post` on the project at `root` with the encoder stood in for: the card's encoder (the default) needs neither
+    the GPU lock nor a VAAPI device here."""
     enc = Encoder()
     monkeypatch.setattr(POST, "encode", enc)
+    monkeypatch.setattr(POST.GL, "held", lambda what: contextlib.nullcontext())
+    cfg = POST.CFG.load
+    monkeypatch.setattr(POST.CFG, "load", lambda: {**cfg(), "vaapi_device": __file__})
     with pytest.raises(SystemExit) as e:
         MAIN.main(["post", "--preset", "draft", "--no-audio", "--allow-gaps", "--project", str(root), *extra])
     out = capsys.readouterr().out
@@ -111,17 +117,34 @@ def test_workers_give_the_frames_one_process_gives_in_order(tmp_path, capsys, mo
 
 
 def test_the_encoder_and_the_processes_come_from_post_or_the_flags(tmp_path, capsys, monkeypatch):
-    project(tmp_path, 'encoder = "x264"\nx264_preset = "veryfast"\njobs = 2\n')
+    project(tmp_path)
     rendered(tmp_path)
+    code, rep, enc = run_post(tmp_path, capsys, monkeypatch)                # the card's H.264 unless x264 is asked
+    assert code == 0, rep
+    assert (enc.kwargs["encoder"], enc.kwargs["crf"]) == ("vaapi", POST.QP_DRAFT)
+    assert rep["outputs"]["wide"]["encoder"] == f"vaapi qp {POST.QP_DRAFT}"
+    code, rep, enc = run_post(tmp_path, capsys, monkeypatch, "--crf", "9")
+    assert code == 0 and (enc.kwargs["encoder"], enc.kwargs["crf"]) == ("vaapi", 9)
+    project(tmp_path, 'encoder = "x264"\nx264_preset = "veryfast"\njobs = 2\n')
     code, rep, enc = run_post(tmp_path, capsys, monkeypatch)
     assert code == 0, rep
-    assert (enc.kwargs["encoder"], enc.kwargs["preset"]) == ("x264", "veryfast") and rep["outputs"]["wide"]["jobs"] == 2
+    assert (enc.kwargs["encoder"], enc.kwargs["preset"], enc.kwargs["crf"]) == ("x264", "veryfast", POST.CRF)
+    assert rep["outputs"]["wide"]["jobs"] == 2
     code, rep, enc = run_post(tmp_path, capsys, monkeypatch, "--x264-preset", "slow", "--jobs", "1")
     assert code == 0 and enc.kwargs["preset"] == "slow" and rep["outputs"]["wide"]["jobs"] == 1
     for bad, said in (('jobs = 0\n', "jobs"), ('encoder = "nvenc"\n', "encoder"), ('x264_preset = "turbo"\n', "x264_preset")):
         project(tmp_path, bad)
         code, rep, _ = run_post(tmp_path, capsys, monkeypatch)
         assert code == 2 and said in rep["error"], rep
+
+
+def test_the_final_preset_takes_the_cards_encoder_visually_lossless(tmp_path, capsys, monkeypatch):
+    project(tmp_path)
+    rendered(tmp_path)
+    shutil.copytree(tmp_path / "renders" / "draft", tmp_path / "renders" / "final")
+    code, rep, enc = run_post(tmp_path, capsys, monkeypatch, "--preset", "final")
+    assert code == 0, rep
+    assert (enc.kwargs["encoder"], enc.kwargs["crf"]) == ("vaapi", POST.QP_FINAL) and POST.QP_FINAL < POST.QP_DRAFT
 
 
 class Workers:

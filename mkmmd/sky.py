@@ -404,12 +404,9 @@ class SkyFx:
         return out
 
     # ---------------------------------------------------------------- the smear
-    def _smeared(self, key, sm, t0, frame, old, new):
-        """The smear `sm` (key `key`) that starts at clip second `t0`, on `frame`: the picture `old(g)` draws on the
-        frame before `t0`'s held and carried along `new`'s motion (or the made-up flow) frame by frame from `t0`'s, the
-        blocks of `new(g)` breaking through by its order. One step on from the frame before when that was the last
-        asked, the same picture again for the same frame, else worked out again from the start."""
-        f0 = FX.frame_of(t0, self.fps, self.frame0)
+    def _smear_plan(self, key, sm):
+        """(its break order, its made-up flow's (block moves, block px, steps) or None, the small size its own motion is
+        worked out at, its block px) of smear `sm` (key `key`), the order and the flow worked out once."""
         W, H = self.size
         small = (max(int(round(W * SMALL)), 8), max(int(round(H * SMALL)), 8))
         block = sm["block"] * self.px
@@ -417,7 +414,16 @@ class SkyFx:
             flow = sm["flow"] if sm["jump"] is None else jump_flow(sm["jump"], sm["dur"], self.fps, sm["seed"])
             made = None if flow is None else (*_ff().mosh_flow(flow, self.size, block, self.px, sm["seed"]), flow["steps"])
             self._sky_orders[key] = (break_order(self.size, block, sm["patch"], sm["seed"]), made)
-        order, made = self._sky_orders[key]
+        return (*self._sky_orders[key], small, block)
+
+    def _smeared(self, key, sm, t0, frame, old, new):
+        """The smear `sm` (key `key`) that starts at clip second `t0`, on `frame`: the picture `old(g)` draws on the
+        frame before `t0`'s held and carried along `new`'s motion (or the made-up flow) frame by frame from `t0`'s, the
+        blocks of `new(g)` breaking through by its order. One step on from the frame before when that was the last
+        asked, the same picture again for the same frame, else worked out again from the start."""
+        f0 = FX.frame_of(t0, self.fps, self.frame0)
+        W, H = self.size
+        order, made, small, block = self._smear_plan(key, sm)
         state = self._sky_held.get(key)
         if state is not None and state[0] == frame:
             return state[3].copy()

@@ -30,14 +30,17 @@ from ..core import progress as PR
 from ..gpufx import footage as GFT
 from .common import add_project_arg, cut_breath, cut_plan, emit, get_project, UsageError
 
-ENCODERS = ("x264", "vaapi")
+ENCODERS = ("vaapi", "x264")
 X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow", "placebo")
+QP_FINAL = 10              # VAAPI's constant QP for --preset final: visually lossless (docs/design.md: Post, measured)
+QP_DRAFT = 18              # ... for the others, whose videos are looked at and thrown away
+CRF = 15                   # x264's CRF, when x264 is asked for
 SHM = "/dev/shm"            # mkr-post's hand-over folder, in memory where the system has it
 RATES = "aformat=sample_rates=44100|48000"     # the song at 44.1 or 48 kHz, the nearer to its own: what players and
 #                                                platforms take as AAC (a 96 kHz master is resampled, not passed on)
-COLOUR = ("scale=out_color_matrix=bt709:out_range=tv,format={},"     # rgb to yuv by the matrix players take HD for
-          "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv")   # (swscale's own default is
-#                                                                                          BT.601), and tagged so
+TAGS = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"   # BT.709, limited range
+COLOUR = "scale=out_color_matrix=bt709:out_range=tv,format={}," + TAGS   # rgb to yuv by the matrix players take HD for
+#                                                                          (swscale's own default is BT.601), and tagged
 
 HELP = """Grade the rendered frames of each output ([post] in mk.toml: contrast, split tone, the palette floor that keeps
 shadows off black, halation, vignette, grain) and encode them to <project>/out/<name>_<output>[_<preset>].mp4 (the
@@ -84,12 +87,12 @@ same frames whatever their number, --jobs or [post] jobs (default: up to 4, fewe
 not hold them at a worker's peak, about 1.7 GB at 1920 x 1080; one process for a little work). With --gpu (or [post]
 gpu) mkr-post finishes what it can of each frame and writes it into the encoder itself, the workers (default up to 3)
 only planning the frames ahead of it. The outputs are finished one after another, each by workers of its own, counted
-when it starts (the workers of the output before have stopped); a run that uses the GPU (--gpu, or the vaapi encoder)
-holds the GPU lock (mkmmd.gpulock) while it runs. The encoder is [post] encoder
-(or --encoder): "x264" (the default: libx264 at [post] x264_preset or --x264-preset, --crf 15; without either "slow"
-for the final preset and "veryfast" for the others, whose videos are looked at and thrown away: a third off a draft's
-post for a larger file) or "vaapi" (the GPU's H.264 encoder through VAAPI on the config's vaapi_device, constant QP
---crf: many times faster, larger files).
+when it starts (the workers of the output before have stopped); a run that uses the GPU (--gpu, or the vaapi encoder,
+the default) holds the GPU lock (mkmmd.gpulock) while it runs. The encoder is [post] encoder (or --encoder): "vaapi"
+(the default for every preset: the card's H.264 encoder through VAAPI on the config's vaapi_device, constant QP --crf,
+by default 10 for the final preset, visually lossless (its file is uploaded and encoded again anyway), and 18 for the
+others) or "x264", only when asked (libx264 at [post] x264_preset or --x264-preset, CRF --crf, 15 by default; without
+a preset "slow" for the final preset and "veryfast" for the others).
 
 --follow takes the frames as a running `mk render` writes them: each frame once every file the render promised for it
 (its manifest, render.json in the output's folder) is there. The render holds the GPU while it draws, so run them as
@@ -99,8 +102,8 @@ error.
 Examples:
   mk post --preset draft
   mk post --preset final --to ~/share
-  mk post --preset final --encoder vaapi --jobs 3
-  mk post --preset final --gpu --encoder vaapi --follow
+  mk post --preset final --encoder x264 --jobs 3
+  mk post --preset final --gpu --follow
 """
 
 
@@ -116,9 +119,10 @@ def add(sub):
                    "the plain cut where an effect's layer is missing")
     p.add_argument("--no-transitions", action="store_true",
                    help="composite no [[transition]] / [[insert]] / [[glitch]]: plain cuts")
-    p.add_argument("--crf", type=int, default=15, help="quality, lower is better: x264's CRF, VAAPI's constant QP "
-                   "(default 15)")
-    p.add_argument("--encoder", choices=ENCODERS, help="x264 (default, or [post] encoder) or vaapi (the GPU's H.264)")
+    p.add_argument("--crf", type=int, help="quality, lower is better: VAAPI's constant QP (default 10 for --preset final, "
+                   "18 for the others) or x264's CRF (default 15)")
+    p.add_argument("--encoder", choices=ENCODERS, help="vaapi (default, or [post] encoder: the GPU's H.264) or x264 (the "
+                   "CPU's, only when asked)")
     p.add_argument("--x264-preset", choices=X264_PRESETS, help="x264's preset (default [post] x264_preset, else slow "
                    "for --preset final and veryfast for the others)")
     p.add_argument("--jobs", type=int, metavar="N", help="processes that finish the frames of an output (default [post] "
@@ -132,16 +136,17 @@ def add(sub):
     p.set_defaults(func=run)
 
 
-def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="slow", excerpts=()):
-    """ffmpeg reading rgb24 frames of `size` on its stdin and writing `out`: H.264 (yuv420p, converted with the BT.709
+def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="slow", excerpts=(), pix_fmt="rgb24"):
+    """ffmpeg reading frames of `size` on its stdin and writing `out`: H.264 (yuv420p, converted with the BT.709
     matrix to limited range and tagged BT.709: COLOUR) by libx264 at `preset` and CRF `crf`, or by the GPU through VAAPI
-    at constant QP `crf`, with the song's span `audio` (AAC at one of RATES, faded out). Each of `excerpts`
-    (mkmmd.core.excerpt's entries, with the file each goes `out` to) is written beside it as the frames pass: its span
-    cut out of the same stream and encoded alike."""
+    at constant QP `crf`, with the song's span `audio` (AAC at one of RATES, faded out). The frames are rgb24, or with
+    `pix_fmt` "nv12" already BT.709 limited range (mkr-post makes them so on the GPU: mkmmd.postgpu.setup's `yuv`), only
+    tagged here (TAGS). Each of `excerpts` (mkmmd.core.excerpt's entries, with the file each goes `out` to) is written
+    beside it as the frames pass: its span cut out of the same stream and encoded alike."""
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     if encoder == "vaapi":
         cmd += ["-vaapi_device", CFG.load()["vaapi_device"]]
-    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}", "-r", str(fps), "-i", "-"]
+    cmd += ["-f", "rawvideo", "-pix_fmt", pix_fmt, "-s", f"{size[0]}x{size[1]}", "-r", str(fps), "-i", "-"]
     if audio:
         cmd += ["-ss", f"{audio['start']:.6f}", "-t", f"{audio['duration']:.6f}", "-i", audio["file"]]
 
@@ -149,7 +154,8 @@ def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="s
         args = []
         if audio:
             args += ["-map", "0:v", "-map", "1:a", "-af", f"{sound},{RATES}", "-c:a", "aac", "-b:a", "320k"]
-        chain = ([picture] if picture else []) + [COLOUR.format("nv12" if encoder == "vaapi" else "yuv420p")]
+        colour = TAGS if pix_fmt == "nv12" else COLOUR.format("nv12" if encoder == "vaapi" else "yuv420p")
+        chain = ([picture] if picture else []) + [colour]
         args += ["-vf", ",".join(chain + (["hwupload"] if encoder == "vaapi" else []))]
         if encoder == "vaapi":
             args += ["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", str(crf)]
@@ -184,9 +190,11 @@ def mastered(proj, au, f, start, duration):
 
 
 def encoding(args, post):
-    """(encoder, x264 preset) from the flags, else [post] encoder and x264_preset, else x264 at `slow` for the final
-    preset and `veryfast` for the others (videos for review); a UsageError for an unknown one."""
-    enc = args.encoder or post.get("encoder", "x264")
+    """(encoder, x264 preset, quality) from the flags, else [post] encoder and x264_preset, else the card's H.264
+    (vaapi) for every preset at QP_FINAL for the final preset and QP_DRAFT for the others; x264 only when asked, at CRF
+    --crf (CRF) and `slow` for the final preset, `veryfast` for the others; a UsageError for an unknown one or a vaapi
+    with no device."""
+    enc = args.encoder or post.get("encoder", "vaapi")
     if enc not in ENCODERS:
         raise UsageError(f"[post] encoder = {enc!r}: one of {', '.join(map(repr, ENCODERS))}")
     preset = args.x264_preset or post.get("x264_preset") or ("slow" if args.preset == "final" else "veryfast")
@@ -194,8 +202,15 @@ def encoding(args, post):
         raise UsageError(f"[post] x264_preset = {preset!r}: one of {', '.join(X264_PRESETS)}")
     device = CFG.load()["vaapi_device"]
     if enc == "vaapi" and not os.path.exists(device):
-        raise UsageError(f"encoder vaapi: no device {device} (the config's vaapi_device, MK_VAAPI_DEVICE)")
-    return enc, preset
+        raise UsageError(f"encoder vaapi: no device {device} (the config's vaapi_device, MK_VAAPI_DEVICE); "
+                         f"--encoder x264 encodes on the CPU")
+    if args.crf is not None:
+        quality = args.crf
+    elif enc == "vaapi":
+        quality = QP_FINAL if args.preset == "final" else QP_DRAFT
+    else:
+        quality = CRF
+    return enc, preset, quality
 
 
 def run(args):
@@ -212,7 +227,7 @@ def run(args):
     jobs = args.jobs if args.jobs is not None else post.get("jobs")
     if jobs is not None and (isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1):
         raise UsageError(f"[post] jobs / --jobs = {jobs!r}: a whole number of processes, 1 or more")
-    encoder, x264_preset = encoding(args, post)
+    encoder, x264_preset, quality = encoding(args, post)
     try:
         excerpts = [] if still else EX.normalize(proj.data.get("excerpt"), proj.duration, proj.fps,
                                                  [o.name for o in proj.outputs])
@@ -254,7 +269,7 @@ def run(args):
     except FT.FootageError as e:
         raise UsageError(str(e)) from None
     todo = [frames_of(proj, o, args, frames, keep, still, od, excerpts) for o in outs]
-    s = {"plan": plan, "breath": breath, "keep": keep, "frames": frames, "audio": audio, "crf": args.crf,
+    s = {"plan": plan, "breath": breath, "keep": keep, "frames": frames, "audio": audio, "crf": quality,
          "encoder": encoder, "x264_preset": x264_preset, "gpu": gpu, "jobs": jobs, "allow_gaps": args.allow_gaps,
          "still": still}
     post_cache = proj.mk_dir / "cache" / "post"
@@ -414,14 +429,15 @@ def finish(proj, t, s, clips, ready):
     n_jobs = s["jobs"] or PF.jobs(len(frames), size)
     if not s["jobs"] and why_cpu is None:                     # mkr-post finishes them: the workers only plan
         n_jobs = min(n_jobs, PF.GPU_JOBS)
+    yuv = why_cpu is None and not still and size[0] % 4 == 0     # mkr-post makes the encoder's NV12 itself
     ff = None if still else encode(frames, size, proj.fps, out, s["audio"], s["crf"], s["encoder"], s["x264_preset"],
-                                   t["excerpts"])
+                                   t["excerpts"], "nv12" if yuv else "rgb24")
     server = None
     if why_cpu is None and not still:
         scratch = tempfile.mkdtemp(prefix=MEM.scratch_prefix("mkpost"), dir=SHM if os.path.isdir(SHM) else None)
         job.gpu, job.args["gpu"] = Path(scratch), scratch
         try:
-            server = PG.Server(job, scratch, sink=ff.stdin)      # mkr-post writes the frames into the encoder
+            server = PG.Server(job, scratch, sink=ff.stdin, yuv=yuv)   # mkr-post writes the frames into the encoder
         except BaseException:
             ff.kill()
             raise
@@ -468,7 +484,7 @@ def finish(proj, t, s, clips, ready):
     rep = {"image" if still else "video": str(out), "frames": len(frames), "missing": t["missing"], "size": list(size),
            "min_luma": round(lmin, 4), "screen_type_frames": typed}
     if not still:
-        rep["encoder"] = s["encoder"] if s["encoder"] == "vaapi" else f"x264 {s['x264_preset']}"
+        rep["encoder"] = f"vaapi qp {s['crf']}" if s["encoder"] == "vaapi" else f"x264 {s['x264_preset']} crf {s['crf']}"
         rep["jobs"] = n_jobs
         rep["gpu"] = True if why_cpu is None else why_cpu
         rep["seconds"] = round(time.time() - t0, 1)

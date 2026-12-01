@@ -141,7 +141,7 @@ def test_mk_post_says_which_span_is_wrong_before_anything_is_drawn(tmp_path, cap
     monkeypatch.setattr(POST, "encode", lambda *a, **k: pytest.fail("encoded before the error"))
     monkeypatch.setattr(PF.Output, "finish", lambda *a, **k: pytest.fail("a frame finished before the error"))
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--no-audio", "--project", str(root)])
+        MAIN.main(["post", "--no-audio", "--encoder", "x264", "--project", str(root)])
     out = capsys.readouterr().out
     assert e.value.code == 2
     assert json.loads(out[out.index("{"):])["error"] == ("post span 0 (0.0-2.0 s) and post span 1 (1.5-3.0 s) overlap "
@@ -210,7 +210,7 @@ def test_a_still_inside_a_span_is_the_span_s_grade_through_mk_post(tmp_path, cap
             f'size = [{W}, {H}]\n[post]\n{post}{spans}', encoding="utf-8")
         Image.fromarray(picture(5)).save(root / "renders" / "draft" / "wide" / f"{F0:05d}.png")
         with pytest.raises(SystemExit) as e:
-            MAIN.main(["post", "--project", str(root)])
+            MAIN.main(["post", "--encoder", "x264", "--project", str(root)])
         assert e.value.code == 0, capsys.readouterr().out
         pics[name] = (root / "out" / "t_wide_draft.png").read_bytes()
     assert pics["spanned"] == pics["whole"]

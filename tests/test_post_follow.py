@@ -217,8 +217,8 @@ def test_each_output_is_finished_while_the_render_of_the_next_has_not_begun(tmp_
     writer.start()
     monkeypatch.setattr(TJ.POST, "encode", enc)
     with pytest.raises(SystemExit) as e:
-        TJ.MAIN.main(["post", "--preset", "draft", "--no-audio", "--allow-gaps", "--follow", "--jobs", "1", "--project",
-                      str(tmp_path)])
+        TJ.MAIN.main(["post", "--preset", "draft", "--no-audio", "--allow-gaps", "--follow", "--jobs", "1", "--encoder",
+                      "x264", "--project", str(tmp_path)])
     writer.join()
     out = capsys.readouterr().out
     rep = json.loads(out[out.index("{"):])

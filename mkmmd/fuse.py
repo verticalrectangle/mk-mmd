@@ -114,16 +114,25 @@ def clip_segment(p, q, box):
     return (p[0] + u0 * dx, p[1] + u0 * dy), (p[0] + u1 * dx, p[1] + u1 * dy)
 
 
-def stroke(m, p, q, value, thick, box):
-    """Draw the segment p .. q (px) on the uint8 mask `m` at `value` (0..255), `thick` px wide, antialiased, clipped
-    to `box` first (a line toward a point far off the frame)."""
+def segment(p, q, value, thick, box):
+    """The cv2.line call that draws the segment p .. q (px) at `value` (0..255), `thick` px wide, antialiased, clipped
+    to `box` first (a line toward a point far off the frame): (ax, ay, bx, by) in fixed point (SHIFT bits), the byte,
+    the thickness; None when it draws nothing (clipped away, or no light)."""
     seg = clip_segment((float(p[0]), float(p[1])), (float(q[0]), float(q[1])), box)
     if seg is None or value <= 0:
-        return
+        return None
     k = float(1 << SHIFT)
     (ax, ay), (bx, by) = seg
-    cv2.line(m, (int(round(ax * k)), int(round(ay * k))), (int(round(bx * k)), int(round(by * k))),
-             int(min(255, round(value))), max(1, int(round(thick))), cv2.LINE_AA, SHIFT)
+    return (int(round(ax * k)), int(round(ay * k)), int(round(bx * k)), int(round(by * k)), int(min(255, round(value))),
+            max(1, int(round(thick))))
+
+
+def mask(size, segments):
+    """(h, w) uint8: `segments` (segment's) drawn in order on a mask of `size` (w, h)."""
+    m = np.zeros((size[1], size[0]), np.uint8)
+    for ax, ay, bx, by, v, thick in segments:
+        cv2.line(m, (ax, ay), (bx, by), v, thick, cv2.LINE_AA, SHIFT)
+    return m
 
 
 def blob(size, at, radius, falloff="gauss"):
@@ -133,10 +142,21 @@ def blob(size, at, radius, falloff="gauss"):
     xs = np.arange(w, dtype=np.float32) - np.float32(at[0])
     ys = np.arange(h, dtype=np.float32) - np.float32(at[1])
     d2 = ys[:, None] ** 2 + xs[None, :] ** 2
-    r2 = np.float32(max(radius, 1e-3) ** 2)
+    r2 = blob_r2(radius)
     if falloff == "gauss":
         return np.exp(-d2 / r2)
     return np.float32(1.0) / (np.float32(1.0) + d2 / r2)
+
+
+def blob_r2(radius):
+    """float32: blob's r² of a light of `radius` px."""
+    return np.float32(max(radius, 1e-3) ** 2)
+
+
+def glow_gain(sigma, least):
+    """float32: how fast the glow saturates on a cover blurred by `sigma` px beside a lit line `least` px wide (it
+    covers GLOW_PEAK of the picture beside a line that wide)."""
+    return np.float32(-math.log(1.0 - GLOW_PEAK) * math.sqrt(2.0 * math.pi) * sigma / least)
 
 
 def over(paint, cover, top, top_cover):
@@ -233,17 +253,17 @@ class FuseFx:
                 return got[0]
         return None
 
-    def fuse_light(self, fx, frame):
-        """(paint (h, w, 3), cover (h, w), heat (h, w, 3)) float32: the fuse on `frame` at full strength. Paint: the lit
-        threads over their glow, the embers, their sparks and the flares where they arrive, premultiplied by how much of
-        the picture each covers; heat: the white of the hot stretch's middle and of the embers, light to screen over it."""
+    def fuse_marks(self, fx, frame):
+        """What the fuse on `frame` draws, worked out as numbers: (lines, embers, flares, scale). `lines`: the segments
+        (mkmmd.fuse.segment's, in the order they are drawn) of the cool line, the hot line and the white heat down the
+        hot stretch; `embers`: each burning leg's [(leg, px, radius px, strength)] (never thinner than the thread it burns
+        along, flickering, breathing); `flares`: each arrival's [(px, radius px, strength)]; `scale`: the scale the
+        sheet lays a sticker's threads at (1 for the shot in the cut)."""
         w, h = self.size
         px = self.px
         t = self._t(frame)
         box = (-4.0 * w, -4.0 * h, 5.0 * w, 5.0 * h)
-        cool = np.zeros((h, w), np.uint8)
-        hotm = np.zeros((h, w), np.uint8)
-        whitem = np.zeros((h, w), np.uint8)
+        cool, hotm, whitem = [], [], []
         embers, flares = [], []
         scale = 1.0
         for j, leg in enumerate(fx["legs"]):
@@ -265,9 +285,11 @@ class FuseFx:
                     hb, lb = FU.heat(fx, leg, b, t)
                     hot, lit = 0.5 * (ha + hb), 0.5 * (la + lb)
                     thick = max(least, 0.5 * float(wide[k] + wide[k + 1]))
-                    stroke(cool, pa, pb, 255.0 * lit * (1.0 - hot), thick, box)
-                    stroke(hotm, pa, pb, 255.0 * lit * hot, thick, box)
-                    stroke(whitem, pa, pb, 255.0 * hot * hot, max(1.0, 0.45 * thick), box)
+                    for m, v, th in ((cool, 255.0 * lit * (1.0 - hot), thick), (hotm, 255.0 * lit * hot, thick),
+                                     (whitem, 255.0 * hot * hot, max(1.0, 0.45 * thick))):
+                        s = segment(pa, pb, v, th, box)
+                        if s is not None:
+                            m.append(s)
             if FU.burning(leg, t):
                 u = FU.at(leg, t)
                 for run in out:
@@ -285,6 +307,20 @@ class FuseFx:
                         end = got[0]
                 if end is not None:
                     flares.append((end, fl, (t - leg["t"][1]) / FU.FLASH))
+        r0 = fx["ember"] * px * scale
+        embers = [(j, p, max(r0, EMBER_WIDE * wide), (0.82 + 0.36 * flicker(fx, j, frame)) * br)
+                  for j, p, br, wide in embers]
+        flares = [(p, r0 * (2.5 + 5.0 * age), fl) for p, fl, age in flares]
+        return (cool, hotm, whitem), embers, flares, scale
+
+    def fuse_light(self, fx, frame):
+        """(paint (h, w, 3), cover (h, w), heat (h, w, 3)) float32: the fuse on `frame` at full strength (fuse_marks
+        drawn). Paint: the lit threads over their glow, the embers, their sparks and the flares where they arrive,
+        premultiplied by how much of the picture each covers; heat: the white of the hot stretch's middle and of the
+        embers, light to screen over it."""
+        lines, embers, flares, scale = self.fuse_marks(fx, frame)
+        cool, hotm, whitem = (mask(self.size, s) for s in lines)
+        px = self.px
         col, core = np.asarray(fx["color"], np.float32), np.asarray(fx["core"], np.float32)
         f32 = np.float32(1.0 / 255.0)
         ca, ha = cool.astype(np.float32) * f32, hotm.astype(np.float32) * f32
@@ -295,15 +331,10 @@ class FuseFx:
         if fx["glow"] > 0 and cover.any():
             sg = fx["glow"] * px * scale
             bc = cv2.GaussianBlur(cover, (0, 0), sg)
-            gc = np.float32(1.0) - np.exp(-bc * np.float32(-math.log(1.0 - GLOW_PEAK) * math.sqrt(2.0 * math.pi) * sg
-                                                              / least))   # saturating: a near, wide thread's is no wider
+            gc = np.float32(1.0) - np.exp(-bc * glow_gain(sg, least))   # saturating: a near, wide thread's is no wider
             gp = cv2.GaussianBlur(paint, (0, 0), sg) * (gc / np.maximum(bc, np.float32(1e-6)))[..., None]
             paint, cover = over(gp, gc, paint, cover)               # the lit line over its glow
-        r0 = fx["ember"] * px * scale
-        for j, p, br, wide in embers:
-            r = max(r0, EMBER_WIDE * wide)                          # never thinner than the thread it burns along
-            n = flicker(fx, j, frame)
-            k = (0.82 + 0.36 * n) * br
+        for j, p, r, k in embers:
             b1 = blob(self.size, p, r) * np.float32(min(1.0, 1.1 * k))
             paint, cover = over(paint, cover, b1[..., None] * core, b1)
             heat += blob(self.size, p, 0.45 * r)[..., None] * np.float32(2.2 * k) * (np.float32(0.5) * core + 0.5)
@@ -313,20 +344,20 @@ class FuseFx:
                 if sp is not None:
                     paint, cover = over(paint, cover, sp[..., None] * core, sp)
                     heat += sp[..., None] * np.float32(0.4)
-        for p, fl, age in flares:
-            rr = r0 * (2.5 + 5.0 * age)
+        for p, rr, fl in flares:
             b1 = blob(self.size, p, rr) * np.float32(min(1.0, 1.4 * fl))
             paint, cover = over(paint, cover, b1[..., None] * core, b1)
             heat += blob(self.size, p, 3.0 * rr, "soft")[..., None] * np.float32(0.25 * fl) * core
         return paint, cover, heat
 
-    def _fuse_sparks(self, fx, j, frame):
-        """(h, w) float32 or None: the sparks of leg `j` on `frame`, each a short streak from where it was a frame before
-        to where it is, thrown from where the ember was on its spawn frame, falling, fading."""
+    def fuse_sparks(self, fx, j, frame):
+        """The segments (mkmmd.fuse.segment's, in the order they are drawn) of leg `j`'s sparks on `frame`, each a short
+        streak from where it was a frame before to where it is, thrown from where the ember was on its spawn frame,
+        falling, fading."""
         w, h = self.size
-        m = np.zeros((h, w), np.uint8)
         box = (-10.0, -10.0, w + 10.0, h + 10.0)
         hh = float(h)
+        out = []
         for g, vx, vy, life, bright in FU.sparks(fx, j, frame, self.fps, self.frame0):
             if g < fx["f0"]:                                         # its points are drawn on the span's frames only
                 continue
@@ -342,7 +373,14 @@ class FuseFx:
             def pos(a):
                 return (p0[0] + vx * a * hh, p0[1] + (vy * a + 0.5 * GRAVITY * a * a) * hh)
             fade = (1.0 - age / life) ** 2
-            stroke(m, pos(a0), pos(age), 255.0 * bright * fade, max(1.0, 1.6 * self.px), box)
+            s = segment(pos(a0), pos(age), 255.0 * bright * fade, max(1.0, 1.6 * self.px), box)
+            if s is not None:
+                out.append(s)
+        return out
+
+    def _fuse_sparks(self, fx, j, frame):
+        """(h, w) float32 or None: the sparks of leg `j` on `frame` (fuse_sparks) drawn."""
+        m = mask(self.size, self.fuse_sparks(fx, j, frame))
         if not m.any():
             return None
         return m.astype(np.float32) * np.float32(1.0 / 255.0)

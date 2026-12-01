@@ -176,7 +176,7 @@ def grade(g):
 def setup(out, folder, plain=False, floats=False):
     """Write the setup of `out` into `folder`: setup.json, the vignette and the grain as numpy made them; its path. With
     `plain` mkr-post lays no screen type and grades nothing: the picture the ops leave, quantised, or with `floats` as
-    float32 RGBA (kernel tests)."""
+    float32 RGBA (kernel tests). NV12 frames (Server's `yuv`) are asked for by a flag of `serve`, not here."""
     g, (w, h) = out.grade, out.size
     folder = Path(folder)
     np.ascontiguousarray(g.vig[..., 0], np.float32).tofile(folder / "vignette.f32")
@@ -195,16 +195,21 @@ class Server:
     """`mkr-post serve` for one output (`out`, a mkmmd.postframes.Output), its setup and scratch files in `folder`:
     send(job) hands it a frame, receive() the next frame it finished, in the order they were sent: (k, darkest luma,
     rgb24 bytes). With a `sink` (a binary file with a descriptor: the encoder's stdin) mkr-post writes the frames' bytes
-    there itself and receive() gives (k, darkest luma, None). A RuntimeError carries its last words when it stops.
-    `plain` and `floats` as setup's (a frame's data then w * h * 16 bytes)."""
+    there itself and receive() gives (k, darkest luma, None); with `yuv` too those bytes are NV12 (setup), the frames
+    finished here made so on the GPU as well. A RuntimeError carries its last words when it stops. `plain` and
+    `floats` as setup's (a frame's data then w * h * 16 bytes)."""
 
-    def __init__(self, out, folder, plain=False, floats=False, sink=None):
+    def __init__(self, out, folder, plain=False, floats=False, sink=None, yuv=False):
+        if yuv and sink is None:
+            raise ValueError("NV12 frames go to an encoder: a sink")
         self.size = out.size
         self.floats = floats
         self.folder = Path(folder)
         self.sink = sink
         self.log = open(self.folder / "mkr-post.log", "w+b")
         cmd = [binary(), "serve", "--setup", str(setup(out, folder, plain, floats)), "--threads", str(THREADS)]
+        if yuv:                                          # a flag: a binary without NV12 refuses it, never writes rgb24
+            cmd.append("--yuv")
         if sink is None:
             self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
             self.records = self.proc.stdout

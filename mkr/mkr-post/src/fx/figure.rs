@@ -114,6 +114,19 @@ pub fn blur(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, tmp: &wgpu::Bu
 #[allow(clippy::too_many_arguments)]
 pub fn blur_xy(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, tmp: &wgpu::Buffer, w: u32, h: u32, sx: f64,
                sy: f64) {
+    blur_with(cx, src, dst, tmp, (w, h), (sx, sy), false);
+}
+
+/// cv2.GaussianBlur(src, (0, 0), sigma, borderType=BORDER_REPLICATE) of a w x h plane into `dst` (`src` may be `dst`)
+/// through `tmp`.
+pub fn blur_replicate(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, tmp: &wgpu::Buffer, w: u32, h: u32,
+                      sigma: f64) {
+    blur_with(cx, src, dst, tmp, (w, h), (sigma, sigma), true);
+}
+
+/// The Gaussian blur passes, the plane's edge read as OpenCV's default border (BORDER_REFLECT_101) or repeated.
+fn blur_with(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, tmp: &wgpu::Buffer, (w, h): (u32, u32),
+             (sx, sy): (f64, f64), replicate: bool) {
     let tx = gaussian_taps(sx);
     let bx = cx.table("gauss", &tx);
     let (ny, by) = if sy == sx {
@@ -122,7 +135,7 @@ pub fn blur_xy(cx: &mut Ctx, src: &wgpu::Buffer, dst: &wgpu::Buffer, tmp: &wgpu:
         let ty = gaussian_taps(sy);
         (ty.len(), cx.table("gauss", &ty))
     };
-    let size = Params::size(w, h);
+    let size = Params { flag: replicate as u32, ..Params::size(w, h) };
     let p = Params { n: tx.len() as u32, ..size };
     if BLUR_RUN + p.n - 1 <= BLUR_TILE {
         run_how(cx, "blur_h", p, &[(1, src), (2, tmp), (3, &bx)], Dispatch::Groups(w.div_ceil(BLUR_RUN), h));

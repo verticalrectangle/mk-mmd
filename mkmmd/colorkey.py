@@ -249,7 +249,8 @@ def ember_of(hole, short, lead, em, cell, H, where=None):
 class KeyFx:
     """The keys' part of mkmmd.framefx.FrameFx (a mixin: it uses FrameFx's size, px, fps, frame0, fxs, _t, _get, _at,
     _point_of, _hit_times, _masked, _mix, _stem_of and _footage_of, and SkyFx's sky_picture). A key that uses what
-    mkr-post does not draw (mkmmd.core.colorkey.grown) is drawn by `_key_grown`."""
+    `_key` does not draw (mkmmd.core.colorkey.grown: a front that travels, blocks, noise, an ember ...) is drawn by
+    `_key_grown` (mkmmd.gpufx.key draws it on mkr-post too, but for mkmmd.core.colorkey.unported)."""
 
     def _key_init(self):
         self._key_levels = {}             # (index, stem, timeline, smooth, range) -> the stem's loudness per frame
@@ -415,7 +416,7 @@ class KeyFx:
                   self._masked(fx, frame))
         return self._mix(fx, frame, img, out)
 
-    # ---------------------------------------------------------------- what mkr-post does not draw
+    # ---------------------------------------------------------------- the grown keys
     def key_cell(self, fx):
         """The px of a key's blocks (its `block`, at 1080), 1 without."""
         return max(int(round(fx["block"] * self.px)), 1) if fx["block"] > 0.0 else 1
