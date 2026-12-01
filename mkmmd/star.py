@@ -15,6 +15,7 @@ from .lasers import burn
 PLANES = ((1.0, 0.07), (0.0, 0.0), (-0.75, -0.06))   # per colour plane: (its width's share of `fringe`, its length's)
 CORE_HOT = 3.0               # the core's light at its middle (it burns white)
 HALO = 0.22                  # the long soft tail of the glow, as a share of its light
+HALO_REACH = 10.0            # glows: the box the star is worked out in reaches this far, its halo fading to nothing there
 TAPER = 0.75                 # a ray narrows by this share of its width toward its tip
 
 
@@ -40,7 +41,7 @@ def star_light(size, c, length, long, angle, width, core, glow, color, fringe, l
     `core` px, a glow of `glow` px, in `color` (rgb), its planes `fringe` apart, its light `light` and each ray's length
     a factor of `rays`."""
     w, h = int(size[0]), int(size[1])
-    reach = max(length * max(long, 1.0) * max(rays) * 1.1, 4.0 * glow, 3.0 * core, 4.0)
+    reach = max(length * max(long, 1.0) * max(rays) * 1.1, HALO_REACH * glow, 3.0 * core, 4.0)
     x0, x1 = int(max(0, math.floor(c[0] - reach))), int(min(w, math.ceil(c[0] + reach) + 1))
     y0, y1 = int(max(0, math.floor(c[1] - reach))), int(min(h, math.ceil(c[1] + reach) + 1))
     out = np.zeros((h, w, 3), np.float32)
@@ -62,8 +63,9 @@ def star_light(size, c, length, long, angle, width, core, glow, color, fringe, l
     if core > 0:
         box += (np.float32(CORE_HOT) * np.exp(-d2 / np.float32(core * core)))[..., None] * (np.float32(0.5) + 0.5 * col)
     if glow > 0:
-        g = np.exp(-d2 / np.float32(glow * glow)) + np.float32(HALO) / (np.float32(1.0) + d2 / np.float32(
-            (2.5 * glow) ** 2))
+        fade = np.clip(np.float32(1.0) - d2 / np.float32(reach * reach), 0.0, 1.0) ** 2   # nothing left at the box's edge
+        g = (np.exp(-d2 / np.float32(glow * glow)) + np.float32(HALO) / (np.float32(1.0) + d2 / np.float32(
+            (2.5 * glow) ** 2))) * fade
         box += (np.float32(0.55) * g)[..., None] * col
     out[y0:y1, x0:x1] = box * np.float32(light)
     return out

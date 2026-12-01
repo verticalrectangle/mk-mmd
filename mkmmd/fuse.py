@@ -1,10 +1,16 @@
 """Fuses on the finished pictures (docs/design.md: Frame effects, Fuses and stars): the picture work of the `[[fx]]` kind
 `fuse` that mkmmd.core.fuse checks and times. FuseFx is the part of mkmmd.framefx.FrameFx that draws it: each leg's
 thread as the frame shows it (its points projected through the shot's camera, the part behind the camera cut off where
-it passes the camera), the lit part of it from where the ember set off to where it is, hot `core` behind the ember and
-cooling to `color`, a glow round it, the ember (a white-hot point in a `core` glow, flickering), its sparks and the flare
-where it arrives: light screened over the picture, kept off a figure by a mask. Images are float RGB in display space
-(0..1), (h, w, 3)."""
+it passes the camera; for a fuse in a sheet's live sticker, through the sticker's plate and laid where the sheet lays the
+sticker), the lit part of it from where the ember set off to where it is, as wide as the thread is seen there and never
+under `width`, hot `core` behind the ember and cooling to `color`, a glow round it, the ember (a white-hot point in a
+`core` glow, flickering), its sparks and the flare where it arrives.
+
+The light is painted over the picture: each part covers as much of the picture as it is strong and lays its own colour
+there (the glow under the lit line, the embers and the flares over it), so the lit thread is its colour on cream paper
+and on the night alike, never washed out to a pale tint on a light ground; only the white heat (the hot stretch's middle,
+the embers' middles) is light screened over it, which shows on a dark ground. Kept off a figure by a mask. Images are
+float RGB in display space (0..1), (h, w, 3)."""
 import json
 import math
 from collections import OrderedDict
@@ -20,10 +26,11 @@ from .lasers import burn
 
 SHIFT = 4                    # fixed-point bits of a line's ends (sub-pixel lines)
 NEAR = 0.02                  # m: a thread point nearer the camera's plane than this is behind it
-FAR = 8.0                    # frame sizes: how far a line toward a point behind the camera is drawn (then clipped)
-GLOW_PEAK = 0.8              # the glow's light at the lit line, as a share of the line's own
+GLOW_PEAK = 0.45             # how much of the picture the glow covers beside a lit line `width` wide
 LINES = 96                   # projected threads kept (a leg on a frame)
 GRAVITY = 0.9                # frame heights a second squared that pull a spark down
+WHITE = 0.6                  # the white heat down the middle of the hot stretch
+EMBER_WIDE = 1.0             # the ember's radius at least the lit line's width there (a near thread's ember swells too)
 
 
 def homogeneous(c, p, d):
@@ -77,7 +84,7 @@ def runs(P, D, us, c):
 
 def where(run, c, u):
     """(px, index of the piece) of the share `u` of the way along a run (perspective-correct), or None outside it."""
-    P, D, us = run
+    P, D, us = run[:3]
     if u < us[0] - 1e-9 or u > us[-1] + 1e-9:
         return None
     k = int(np.clip(np.searchsorted(us, u, side="right") - 1, 0, len(us) - 2))
@@ -132,28 +139,56 @@ def blob(size, at, radius, falloff="gauss"):
     return np.float32(1.0) / (np.float32(1.0) + d2 / r2)
 
 
+def over(paint, cover, top, top_cover):
+    """(paint, cover) of the premultiplied layer (`top` (h, w, 3), `top_cover` (h, w)) laid over (`paint`, `cover`)."""
+    keep = np.float32(1.0) - top_cover
+    return top + paint * keep[..., None], top_cover + cover * keep
+
+
+def apply(A, P):
+    """(n, 2): the points `P` (n, 2) through the 2 x 3 affine map `A`."""
+    A = np.asarray(A, float)
+    return np.asarray(P, float) @ A[:, :2].T + A[:, 2]
+
+
 class FuseFx:
-    """The fuses' part of mkmmd.framefx.FrameFx (a mixin: it uses FrameFx's size, px, fps, frame0, paths, _t,
-    _point_of and _masked)."""
+    """The fuses' part of mkmmd.framefx.FrameFx (a mixin: it uses FrameFx's size, px, fps, frame0, paths, fxs, _t,
+    _point_of and _masked, and for a fuse in a sheet's sticker SheetFx's _sheet_state, _figure_map and desk)."""
 
     def _fuse_init(self):
         self._fuse_lines = OrderedDict()
 
     def _fuse_point(self, key, frame):
-        """(px, depth m) of a projected thread point: its point layer read whole where the frames are on disk (mk post),
-        else (mk look) as the effects read their points, in front of the camera."""
+        """(px, depth m, frame heights a metre there) of a projected thread point: its point layer read whole where the
+        frames are on disk (mk post), else (mk look) as the effects read their points, in front of the camera."""
         if getattr(self, "paths", None) is not None:
             path = self.paths.src / TR.point_rel(key, frame)
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
-                return np.asarray(M.frac_to_px(data["p"], self.size), float), float(data["depth"])
+                return np.asarray(M.frac_to_px(data["p"], self.size), float), float(data["depth"]), float(data["m"])
             except (OSError, ValueError, KeyError):
                 raise FileNotFoundError(f"{path}: layer missing or unreadable (mk render makes it)") from None
-        p, _ = self._point_of(key, frame)
-        return np.asarray(p, float), 1.0
+        p, m = self._point_of(key, frame)
+        return np.asarray(p, float), 1.0, float(m or 0.0)
+
+    def fuse_place(self, fx, frame):
+        """The 2 x 3 map that lays the threads a fuse sees on the frame on `frame`, or None (the shot in the cut: as they
+        are). A fuse in a sheet's live sticker (`sheet`) sees them through the sticker's plate, and they go where the sheet
+        lays its figure then (its placement, keys and slap) after the desk's drift, as a thread tied to it is carried."""
+        name = fx.get("sheet")
+        if name is None:
+            return None
+        sheet = next((s for s in self.fxs if s["kind"] == "sheet" and s.get("name") == name), None)
+        if sheet is None:
+            raise FX.FxError(f"fx {fx['index']} (fuse): sheet = {name!r}: this output has no sheet of that name")
+        M_, _ = self._figure_map(sheet, frame, self._sheet_state(sheet))
+        return FX.compose(self.desk(sheet, self._t(frame)), M_)
 
     def fuse_runs(self, fx, j, frame):
-        """The visible runs (mkmmd.fuse.runs) of leg `j`'s thread on `frame`, in the order the ember runs along it."""
+        """(runs, the lens's middle px, scale) of leg `j`'s thread on `frame` as the frame shows it: its visible runs
+        (mkmmd.fuse.runs, in the order the ember runs along it), each with the thread's own width px at its points
+        (`girth` seen at their depth: (points, depths, shares, widths)); the lens's middle and the scale the sheet lays a
+        sticker's thread at (1 for the shot in the cut)."""
         key = (fx["index"], j, int(frame))
         if key in self._fuse_lines:
             self._fuse_lines.move_to_end(key)
@@ -163,15 +198,26 @@ class FuseFx:
         got = [self._fuse_point(FU.point_key(fx, j, k), frame) for k in range(n)]
         P = np.array([g[0] for g in got])
         D = np.array([g[1] for g in got])
+        near = [g[2] * g[1] for g in got if g[1] > NEAR and g[2] > 0]
+        unit = float(np.median(near)) if near else 0.0               # frame heights a metre at 1 m: m d is the lens's
         us = np.linspace(0.0, 1.0, n)
         if leg["back"]:
             P, D = P[::-1], D[::-1]
         c = np.array([0.5 * self.size[0] - 0.5, 0.5 * self.size[1] - 0.5])
         out = runs(P, D, us, c)
-        self._fuse_lines[key] = out
+        A = self.fuse_place(fx, frame)
+        scale = 1.0
+        if A is not None:
+            out = [(apply(A, Q), d, u) for Q, d, u in out]
+            c = apply(A, c[None])[0]
+            scale = math.sqrt(abs(A[0][0] * A[1][1] - A[0][1] * A[1][0]))
+        girth = leg["girth"] * unit * self.size[1] * scale
+        out = [(Q, d, u, girth / np.maximum(d, NEAR)) for Q, d, u in out]
+        res = (out, c, scale)
+        self._fuse_lines[key] = res
         while len(self._fuse_lines) > LINES:
             self._fuse_lines.popitem(last=False)
-        return out
+        return res
 
     def fuse_ember(self, fx, j, frame):
         """The px of leg `j`'s ember on `frame` (where the frame shows it), or None (not burning, or out of sight)."""
@@ -180,16 +226,17 @@ class FuseFx:
         if not FU.burning(leg, t):
             return None
         u = FU.at(leg, t)
-        c = np.array([0.5 * self.size[0] - 0.5, 0.5 * self.size[1] - 0.5])
-        for run in self.fuse_runs(fx, j, frame):
+        out, c, _ = self.fuse_runs(fx, j, frame)
+        for run in out:
             got = where(run, c, u)
             if got is not None:
                 return got[0]
         return None
 
     def fuse_light(self, fx, frame):
-        """(h, w, 3) float32: the fuse's light on `frame` at full strength: the lit threads, their glow, the embers,
-        their sparks and the flares where they arrive."""
+        """(paint (h, w, 3), cover (h, w), heat (h, w, 3)) float32: the fuse on `frame` at full strength. Paint: the lit
+        threads over their glow, the embers, their sparks and the flares where they arrive, premultiplied by how much of
+        the picture each covers; heat: the white of the hot stretch's middle and of the embers, light to screen over it."""
         w, h = self.size
         px = self.px
         t = self._t(frame)
@@ -197,16 +244,17 @@ class FuseFx:
         cool = np.zeros((h, w), np.uint8)
         hotm = np.zeros((h, w), np.uint8)
         whitem = np.zeros((h, w), np.uint8)
-        thick = fx["width"] * px
-        c = np.array([0.5 * w - 0.5, 0.5 * h - 0.5])
         embers, flares = [], []
+        scale = 1.0
         for j, leg in enumerate(fx["legs"]):
             e = FU.at(leg, t)
             if e is None:
                 continue
             lo = leg["span"][0]
-            for run in self.fuse_runs(fx, j, frame):
-                P, D, us = run
+            out, c, scale = self.fuse_runs(fx, j, frame)
+            least = fx["width"] * px * scale
+            for run in out:
+                us, wide = run[2], run[3]
                 for k in range(len(us) - 1):
                     a, b = max(us[k], lo), min(us[k + 1], e)
                     if b <= a + 1e-9:
@@ -216,17 +264,22 @@ class FuseFx:
                     ha, la = FU.heat(fx, leg, a, t)
                     hb, lb = FU.heat(fx, leg, b, t)
                     hot, lit = 0.5 * (ha + hb), 0.5 * (la + lb)
+                    thick = max(least, 0.5 * float(wide[k] + wide[k + 1]))
                     stroke(cool, pa, pb, 255.0 * lit * (1.0 - hot), thick, box)
                     stroke(hotm, pa, pb, 255.0 * lit * hot, thick, box)
                     stroke(whitem, pa, pb, 255.0 * hot * hot, max(1.0, 0.45 * thick), box)
             if FU.burning(leg, t):
-                p = self.fuse_ember(fx, j, frame)
-                if p is not None:
-                    embers.append((j, p, FU.breath(fx, leg, t)))
+                u = FU.at(leg, t)
+                for run in out:
+                    got = where(run, c, u)
+                    if got is not None:                             # where the frame shows it, and the thread's width
+                        k = got[1]
+                        embers.append((j, got[0], FU.breath(fx, leg, t), 0.5 * float(run[3][k] + run[3][k + 1])))
+                        break
             fl = FU.arrival(fx, leg, t)
             if fl > 0.0:
                 end = None
-                for run in self.fuse_runs(fx, j, frame):
+                for run in out:
                     got = where(run, c, leg["span"][1])
                     if got is not None:
                         end = got[0]
@@ -234,30 +287,42 @@ class FuseFx:
                     flares.append((end, fl, (t - leg["t"][1]) / FU.FLASH))
         col, core = np.asarray(fx["color"], np.float32), np.asarray(fx["core"], np.float32)
         f32 = np.float32(1.0 / 255.0)
-        line = (cool.astype(np.float32) * f32)[..., None] * col + (hotm.astype(np.float32) * f32)[..., None] * core
-        out = line + (whitem.astype(np.float32) * f32)[..., None] * np.float32(0.6)
-        if fx["glow"] > 0 and line.any():
-            sg = fx["glow"] * px
-            norm = GLOW_PEAK * math.sqrt(2.0 * math.pi) * sg / max(thick, 1.0)
-            out += cv2.GaussianBlur(line, (0, 0), sg) * np.float32(norm)
-        r = fx["ember"] * px
-        for j, p, br in embers:
+        ca, ha = cool.astype(np.float32) * f32, hotm.astype(np.float32) * f32
+        cover = np.minimum(ca + ha, np.float32(1.0))
+        paint = ca[..., None] * col + ha[..., None] * core
+        heat = np.repeat((whitem.astype(np.float32) * np.float32(f32 * WHITE))[..., None], 3, axis=2)
+        least = max(fx["width"] * px * scale, 1.0)
+        if fx["glow"] > 0 and cover.any():
+            sg = fx["glow"] * px * scale
+            bc = cv2.GaussianBlur(cover, (0, 0), sg)
+            gc = np.float32(1.0) - np.exp(-bc * np.float32(-math.log(1.0 - GLOW_PEAK) * math.sqrt(2.0 * math.pi) * sg
+                                                              / least))   # saturating: a near, wide thread's is no wider
+            gp = cv2.GaussianBlur(paint, (0, 0), sg) * (gc / np.maximum(bc, np.float32(1e-6)))[..., None]
+            paint, cover = over(gp, gc, paint, cover)               # the lit line over its glow
+        r0 = fx["ember"] * px * scale
+        for j, p, br, wide in embers:
+            r = max(r0, EMBER_WIDE * wide)                          # never thinner than the thread it burns along
             n = flicker(fx, j, frame)
             k = (0.82 + 0.36 * n) * br
-            out += blob(self.size, p, 0.45 * r)[..., None] * np.float32(2.2 * k) * (np.float32(0.5) * core + 0.5)
-            out += blob(self.size, p, r)[..., None] * np.float32(1.1 * k) * core
-            out += blob(self.size, p, 2.6 * r, "soft")[..., None] * np.float32(0.28 * k) * core
+            b1 = blob(self.size, p, r) * np.float32(min(1.0, 1.1 * k))
+            paint, cover = over(paint, cover, b1[..., None] * core, b1)
+            heat += blob(self.size, p, 0.45 * r)[..., None] * np.float32(2.2 * k) * (np.float32(0.5) * core + 0.5)
+            heat += blob(self.size, p, 2.6 * r, "soft")[..., None] * np.float32(0.28 * k) * core
             if fx["sparks"] > 0:
-                out += self._fuse_sparks(fx, j, frame, core)
+                sp = self._fuse_sparks(fx, j, frame)
+                if sp is not None:
+                    paint, cover = over(paint, cover, sp[..., None] * core, sp)
+                    heat += sp[..., None] * np.float32(0.4)
         for p, fl, age in flares:
-            rr = r * (2.5 + 5.0 * age)
-            out += blob(self.size, p, rr)[..., None] * np.float32(1.4 * fl) * core
-            out += blob(self.size, p, 3.0 * rr, "soft")[..., None] * np.float32(0.25 * fl) * core
-        return out
+            rr = r0 * (2.5 + 5.0 * age)
+            b1 = blob(self.size, p, rr) * np.float32(min(1.0, 1.4 * fl))
+            paint, cover = over(paint, cover, b1[..., None] * core, b1)
+            heat += blob(self.size, p, 3.0 * rr, "soft")[..., None] * np.float32(0.25 * fl) * core
+        return paint, cover, heat
 
-    def _fuse_sparks(self, fx, j, frame, core):
-        """(h, w, 3): the sparks of leg `j` on `frame`, each a short streak from where it was a frame before to where
-        it is, thrown from where the ember was on its spawn frame, falling, fading."""
+    def _fuse_sparks(self, fx, j, frame):
+        """(h, w) float32 or None: the sparks of leg `j` on `frame`, each a short streak from where it was a frame before
+        to where it is, thrown from where the ember was on its spawn frame, falling, fading."""
         w, h = self.size
         m = np.zeros((h, w), np.uint8)
         box = (-10.0, -10.0, w + 10.0, h + 10.0)
@@ -279,21 +344,24 @@ class FuseFx:
             fade = (1.0 - age / life) ** 2
             stroke(m, pos(a0), pos(age), 255.0 * bright * fade, max(1.0, 1.6 * self.px), box)
         if not m.any():
-            return np.zeros((h, w, 3), np.float32)
-        s = (m.astype(np.float32) * np.float32(1.0 / 255.0))[..., None]
-        return s * (np.float32(0.6) * core + np.float32(0.6))
+            return None
+        return m.astype(np.float32) * np.float32(1.0 / 255.0)
 
     def _fuse(self, fx, frame, img):
         t = self._t(frame)
         s = float(np.clip(FX.strength(fx, t), 0.0, 1.0))
         if s <= 0.0 or all(FU.at(leg, t) is None for leg in fx["legs"]):
             return img
-        lit = self.fuse_light(fx, frame) * np.float32(s)
+        paint, cover, heat = self.fuse_light(fx, frame)
+        k = np.float32(s)
         region = self._masked(fx, frame)
         if region is not None:
-            lit *= region[..., None]
-        lit = burn(lit)
-        return np.clip(1.0 - (1.0 - img) * (1.0 - np.clip(lit, 0.0, 1.0)), 0.0, 1.0).astype(np.float32)
+            k = region.astype(np.float32) * k
+        k = np.broadcast_to(np.asarray(k, np.float32), cover.shape)
+        cover = cover * k
+        out = img * (np.float32(1.0) - cover)[..., None] + paint * k[..., None]
+        heat = np.clip(burn(heat * k[..., None]), 0.0, 1.0)
+        return np.clip(1.0 - (1.0 - np.clip(out, 0.0, 1.0)) * (1.0 - heat), 0.0, 1.0).astype(np.float32)
 
 
 def flicker(fx, j, frame):

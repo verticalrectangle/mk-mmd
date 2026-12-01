@@ -160,7 +160,8 @@ def build_one(ctx, P, coll):
     tie = np.empty((n, 3, 3))
     turn = np.array(Euler(tuple(math.radians(a) for a in (P["bow"] or {}).get("turn", (0, 0, 0))), "XYZ").to_matrix())
     knot = np.asarray((P["bow"] or {}).get("at", (0.0, 0.0, 0.0)), float)   # the thread starts at the bow's knot
-    refs = [P["from"], *P["ball"]["at"]]
+    rides = YN.ball_rides(P, ts)
+    refs = [P["from"], *P["ball"]["at"], *[r for k in P["ball"]["keys"] for r in k["at"]]]
     watch = [o for r in refs for o in targets.objects(ctx, r)]
     sc = bpy.context.scene
     keep = sc.frame_current
@@ -172,7 +173,8 @@ def build_one(ctx, P, coll):
             R = _frame(ctx, P["from"]) @ turn
             tie[i] = R
             A[i] = tied[i] + R @ knot
-            C[i] = np.mean([_point(ctx, r, f"{where} ball.at") for r in P["ball"]["at"]], axis=0) + P["ball"]["offset"]
+            ats, off = rides[i]
+            C[i] = np.mean([_point(ctx, r, f"{where} ball.at") for r in ats], axis=0) + np.asarray(off, float)
     sc.frame_set(keep)
     res = YN.plan(P, ts, A, C, P["step"])
 

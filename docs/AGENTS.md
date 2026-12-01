@@ -288,10 +288,12 @@ fingertip bone's `.tail` and the prop.
   "kick" }`. Each is pushed clear of the cast's bodies; read `clear.least_gap_mm` in the report and add a `ribbon_clear` check (it
   measures the scene after the sim). `library:toothbrush` is the giant brush (`use.grip` `hold`, `use.anchor` `brush`).
 - **Yarn** ([Yarn](design.md#yarn)): `[[yarn]]` ties a thread of yarn from a bow at a target (`from = "guitar:strap_top"`, the
-  worn guitar's horn) to a ball another figure holds (`ball = {at}`: a target or several, their middle), drawn and keyed on the
-  set's `step` grid after everything that moves them: it sags as `sag` says, snaps straight ON `taut` times (a whip, the ball
-  jerked toward the tie) and the ball pays out as the ends part (turning, a little smaller). Give its materials `<name>_yarn`
-  and `<name>_wind` tones; step through each snap frame by frame in the shot's camera and look at the bow at the closest framing.
+  worn guitar's horn) to a ball another figure holds (`ball = {at}`: a target or several, their middle: her two wrists and an
+  `offset` out to where her palms close; `ball.keys` hand it to another member on a cut), drawn and keyed on the set's `step`
+  grid after everything that moves them: it sags as `sag` says, snaps straight ON `taut` times (a whip, the ball jerked toward
+  the tie: 0 when her paws are keyed with the jerk) and the ball pays out as the ends part (turning, a little smaller). Give
+  its materials `<name>_yarn` and `<name>_wind` tones; step through each snap frame by frame in the shot's camera and look
+  at the bow (8 cm) at the closest framing.
 
 ## 6. Shots, effects and type
 
@@ -454,7 +456,9 @@ fingertip bone's `.tail` and the prop.
   swinging over, thrown open and lit on a `lane` (three times a second at most), glowing in haze, `mask = "ground"` behind her.
   `fuse` ([Fuses and stars](design.md#fuses-and-stars)) runs an ember along a yarn's thread and on up a marionette's threads,
   leg after leg ON their times, the thread lit behind it (gold cooling to love, `lit` keys hold or dim it), sparks, a flare
-  where it arrives, a still ember breathing; one entry per shot where what the thread runs behind differs (`mask = "ground"`).
+  where it arrives, a still ember breathing; its light is painted (the lit thread is love on cream paper and on the night
+  alike), as wide as the thread is seen; one entry per shot where what the thread runs behind differs (`mask = "ground"`);
+  in a plate, `sheet = "<the sheet's name>"` after that sheet: the light rides the sticker.
   `star` draws a star with four rays (the lower long, the edges split into colours) at a frame or scene point, twinkling,
   pulsing ON `times`, its `size` keyed (grown past the frame it takes the picture white): put a `lens` with its `center` before it.
   A photo `booth` with `look = "purikura"` ([Picture effects](design.md#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)) is a

@@ -900,10 +900,13 @@ def points(fx):
 def own_points(fx):
     """[(key, expression, shot)]: the world points an effect needs seen through a shot of its own (not the shot in the
     cut) on the frames it reads its figure from that shot: a table's `track` through the figure's plate
-    (mkmmd.core.table.own_points); and a thread's tie at a world point, through the camera its sheet's figure is read
-    through, on the frames of its `at.reads` (mkmmd.core.thread.own_points: shot None, the shot in the cut there)."""
+    (mkmmd.core.table.own_points); a thread's tie at a world point, through the camera its sheet's figure is read
+    through, on the frames of its `at.reads` (mkmmd.core.thread.own_points: shot None, the shot in the cut there); and
+    the threads of a fuse in a sheet's sticker, through that camera on the frames of its span (mkmmd.core.fuse)."""
     if fx["kind"] in ST.TH.KINDS:
         return ST.TH.own_points(fx)
+    if fx["kind"] in FU.KINDS:
+        return FU.own_points(fx)
     return ST.TB.own_points(fx) if fx["kind"] == "sheet" else []
 
 

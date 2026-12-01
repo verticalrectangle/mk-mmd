@@ -2615,14 +2615,18 @@ out the yarn the thread needs as the ends part and takes it back as they close: 
 (its surface going off with the yarn; at most 70 degrees a pose, which reads as turning on twos where more would read
 backwards) and loses the volume of what it gave (`holds` metres on a full ball: paying out 6 m leaves a ball holding 30
 about 7 % smaller across). A figure holds the ball where `ball.at` is: a target or a list of them (their middle: two
-paws), so the ball goes where her hands do (a jerk pulls it out of them a little; key her hands with it for more).
+paws), so the ball goes where her hands do: `at = ["cast:<name>.wrist.L", "cast:<name>.wrist.R"]` with an `offset` from
+the wrists' middle out to where the palms close round it (the hands' own `at` is the wrist joint), and her hands keyed
+round it carry it (a jerk keyed in her hands moves the ball with them; the snap's own `jerk` pulls it out of them, so 0
+there). `ball.keys` hand it over: from the pose held on each key's `t` it rides that key's `at` and `offset` (the
+member that holds it changes on a cut: seated, then standing on her chair).
 
 | Key | Meaning |
 |---|---|
 | `name` | its objects' prefix (required): `<name>` (an empty at the origin, their parent), `<name>_thread` (a bevelled poly curve of 40 points in world coordinates: the knot first, the ball's side last; a fuse runs along it), `<name>_ball` (a sphere of radius 1 with strands wound on it, scaled to its radius), `<name>_bow`; materials `<name>_yarn` (all of it) and `<name>_wind` (the strands on the ball): give them tones with `[[vector.materials]]` |
 | `from` | the tie: a [target](#targets) (required): a prop's use point (`"guitar:strap_top"`: a worn guitar's strap button on its long horn), `{cast, bone, point}`, `"cast:<name>.<bone>"`, `{prop, point}`; the bow is turned with what it rides (a use point's object or prop, a bone, a member) |
-| `bow` | `{size = 0.05, at = [0, -0.03, 0], wrap = [0.016, 0.016], wrap_at = [0, 0, 0.004], turn = [0, 0, 0]}` in the tie's frame: two loops, two tails and a knot `size` across at `at` (the thread starts at the knot: in front of a guitar's body at its horn), a ring tied round what it is on (`wrap`: across and through, its middle at `wrap_at`: a strap button's post; `false`: none) with the yarn from the ring to the knot, all turned `turn` degrees (XYZ); `false`: no bow |
-| `ball` | `{at, size = 0.09, holds = 30, offset = [0, 0, 0]}` (required): where its middle is (a target or a list of targets, their middle, plus `offset` world metres), its diameter, the metres of yarn on it full |
+| `bow` | `{size = 0.08, at = [0, -0.03, 0], wrap = [0.016, 0.016], wrap_at = [0, 0, 0.004], turn = [0, 0, 0]}` in the tie's frame: two loops, two tails and a knot `size` across at `at` (the thread starts at the knot: in front of a guitar's body at its horn), a ring tied round what it is on (`wrap`: across and through, its middle at `wrap_at`: a strap button's post; `false`: none) with the yarn from the ring to the knot, all turned `turn` degrees (XYZ); `false`: no bow. The knot grows with the bow (7 % of `size` round), so the loops' middle reads at any size |
+| `ball` | `{at, size = 0.09, holds = 30, offset = [0, 0, 0], keys = []}` (required): where its middle is (a target or a list of up to four targets, their middle, plus `offset` world metres), its diameter, the metres of yarn on it full; `keys = [{t, at, offset}]`: from the pose held on `t` on, those targets (and that offset, default the ball's) |
 | `color`, `wind`, `radius`, `width` | the yarn's palette slot (`love`), the strands' (`<color>:text:0.3`), the thread's radius (0.002 m) or `[[t, m], ...]` keys of it |
 | `sag` | metres the thread sags at its middle: a number or `[[t, m], ...]` eased keys (0.12) |
 | `taut` | `[t, ...]` or `[{t, until, ease = 0.5, jerk = 0.03, twang = 1}]`: ON `t` it snaps straight, the ball jerked `jerk` m toward the tie, the whip `twang` times the default (a third of the sag it took up, at most a tenth of the span); straight until `until` (default to the end; a later snap ends one before it), the keyed sag eased back over `ease` s after |
@@ -2633,16 +2637,19 @@ paws), so the ball goes where her hands do (a jerk pulls it out of them a little
 The report has per yarn its `objects`, `poses`, `frames`, `span_m` and `length_m` (least and most), `sag_m`, `paid_m`
 (the most it paid out since its first pose), `ball_mm` (its diameter full and at its smallest) and `snaps` (each `t`, the
 `pose` that shows it, `took_m` the sag it took up). Look at the snap and the jerk frame by frame in the shot's camera, and
-at the bow at the size the closest shot frames it: a bow 5 cm across is 4 % of a 50 mm lens's frame from 1.75 m.
+at the bow at the size the closest shot frames it: a bow 8 cm across is 11 % of the width of a 9:16 frame through a 50 mm
+lens from 1.8 m (120 px at 1080), its loops a stroke of yarn 6 px wide.
 
 ```toml
 [[yarn]]                      # from her guitar's horn to the ball in the other one's paws: slack, the fuse's snap ON
 name = "red"                  # the bar, slack again, her weight on it ON (3, w3), taut while the thread takes them off
 from = "guitar:strap_top"
-ball = { at = { cast = "friend", bone = "upper_body2", point = [0.0, -0.22, 0.98] }, size = 0.09 }
-#        before her chest as she stands at rest, carried by her chest: seated, it comes down into her paws with it
+ball = { at = ["cast:friend.wrist.L", "cast:friend.wrist.R"], offset = [0.0, 0.048, 0.02], size = 0.09,
+         keys = [{ t = 15.80, at = ["cast:friend_up.wrist.L", "cast:friend_up.wrist.R"] },
+                 { t = 22.85, at = ["cast:friend.wrist.L", "cast:friend.wrist.R"] }] }
+#        between her paws (she faces +Y: the offset is out before her wrists); on her feet from the cut at 15.80
 sag = [[0.0, 0.3], [6.0, 0.3], [9.0, 0.22]]
-taut = [{ t = 0.23, until = 2.0 }, { t = 14.30, jerk = 0.05, until = 20.0 }, { t = 21.34, until = 22.85 }]
+taut = [{ t = 0.23, until = 2.0 }, { t = 14.30, jerk = 0.0, until = 20.0 }, { t = 21.34, until = 22.85 }]
 step = 12
 step_from = 0.0
 
@@ -6075,24 +6082,40 @@ the camera of the shot in the cut on every frame of the span, so the line is the
 its poses as the thread is; the ember moves on every frame. It sets off from one end ON `t[0]` and is at the other ON
 `t[1]` (perspective-correct along each straight piece of the thread: it slows as it runs away from the lens), and
 behind it the thread is lit: `core` (gold) just behind the ember, cooling over `hot` seconds to `color` (love), glowing
-(`glow`), as bright as the `lit` keys say once it has cooled (1 holds it lit, keyed down it dims, 0 is dark). The ember
-is a white-hot point in a `core` glow that flickers, throwing `sparks` (streaks that fall and fade, each from where the
-ember was on the frame it flew off); where a moving leg's ember arrives it flares (`flash`, 0.3 s); an ember that sits
-still (`span = [u, u]`) breathes from its `t[0]` to its `t[1]`. A thread that passes the camera (a thread toward the
-lens) is cut where it reaches the camera's plane and drawn on to the frame's edge the way it goes: what the frame shows
-of it, never its mirror image. The light is screened over the picture; a thread that runs behind someone in that
-shot keeps it off them with `mask = "ground"` and her `objects` (the figure layer): an entry for each shot it is seen
-in, the legs and times the same. `mk post` reads the points' depth from their layers (`mk look` takes them all to be in
-front of the camera).
+(`glow`), as bright as the `lit` keys say once it has cooled (1 holds it lit, keyed down it dims, 0 is dark). The lit
+line is as wide as the thread is seen there (its thickness at each point's depth, from the point layers' scale: a
+yarn's 4 mm, a marionette's thread's 3 mm, or `girth` metres for every leg; a thread running toward the lens swells as
+the yarn does) and never under `width`. The ember is a white-hot point in a `core` glow, never thinner than the lit
+line under it, that flickers, throwing `sparks` (streaks that fall and fade, each from where the ember was on the frame
+it flew off); where a moving
+leg's ember arrives it flares (`flash`, 0.3 s); an ember that sits still (`span = [u, u]`) breathes from its `t[0]` to
+its `t[1]`. A thread that passes the camera (a thread toward the lens) is cut where it reaches the camera's plane and
+drawn on to the frame's edge the way it goes: what the frame shows of it, never its mirror image.
+
+The light is painted over the picture, not screened: each part covers as much of the picture as it is strong and lays
+its own colour there (the glow, saturating, under the lit line; the embers, their sparks and the flares over it), so
+the lit thread is `love` with a `gold` core on cream paper and on the night alike (a screened red on a light ground is a
+pale pink); only the white heat (the middle of the hot stretch, the embers' middles) is light screened over it, which
+shows where the ground is dark. A thread that runs behind someone in that shot keeps the light off them with `mask =
+"ground"` and her `objects` (the figure layer): an entry for each shot it is seen in, the legs and times the same. `mk
+post` reads the points' depth and scale from their layers (`mk look` takes them all to be in front of the camera).
+
+A fuse in a plate (`sheet = "<name>"`): the threads of a sheet's live sticker ([Sticker sheets](#sticker-sheets-paper-live-stickers-hollows-doodles):
+a plate's figure laid over footage) are seen through the camera that sticker's figure is read through (the sheet's
+plate `shot`; its points are point layers through that shot, read on the fuse's frames), and the light goes where the
+sheet lays the sticker on each frame (its placement, keys and slap, the desk's drift), its widths, glow and ember
+scaled with it; put the fuse after its sheet in the table (light over the sticker). Put the yarn's objects in the
+sheet's `objects` (with `edge.thin` so the thread is not rimmed as a rod). A fuse in a sheet takes no `mask`.
 
 | Key | Meaning |
 |---|---|
 | `legs` | `[{yarn \| thread \| object, t = [set off, arrive], back = false, span = [0, 1], ease = "linear"}]` (required, in time order, each setting off after the one before arrives): `yarn = "<name>"` a [[yarn]]'s thread (40 points, from the tie to the ball), `thread = "<prop>:<part>"` a marionette's (24 points, from the control's eye to her), or `object = "<curve>"` with its `points`; `back` runs it from its far end, `span` the shares of the way it runs over (one share: it sits there and breathes), `ease` `linear`, `in`, `out` or `inout` |
 | `lit` | a number or `[[t, v], ...]` (linear, held outside): the cooled thread's light behind the ember (1) |
 | `color`, `core` | the lit thread's colour (`love`) and the ember's and the hot stretch's (`gold`) |
-| `width`, `glow`, `hot` | the lit line's width (px at 1080, 3), its glow's sigma (px at 1080, 9) and the seconds it stays `core` behind the ember (0.3) |
-| `ember`, `sparks`, `flash`, `breath`, `seed` | the ember's radius (px at 1080, 7), sparks a second (60; 0 none), the flare where a leg arrives (1), how much a still ember breathes (0.35), the sparks' and flicker's seed |
+| `width`, `girth`, `glow`, `hot` | the lit line's least width (px at 1080, 3), the threads' own thickness it swells to where they are near (metres; default each leg's: 0.004 a yarn's, 0.003 a marionette's, 0 an object's), its glow's sigma (px at 1080, 7; the glow covers 0.45 of the picture beside a line `width` wide, saturating beside a wider one) and the seconds it stays `core` behind the ember (0.3) |
+| `ember`, `sparks`, `flash`, `breath`, `seed` | the ember's radius (px at 1080, 10, and at least the lit line's width there: a gold point with a white middle, judged at full size), sparks a second (60; 0 none), the flare where a leg arrives (1), how much a still ember breathes (0.35), the sparks' and flicker's seed |
 | `mask`, `objects` | as a mosh's: `ground` keeps the light off the figure (a thread behind her), `figure` on it |
+| `sheet` | the `name` of the sheet whose live sticker the threads are in (a plate laid over footage): seen through its plate, laid where it lays the sticker |
 
 `kind = "star"` draws a star as a lens draws a bright point, at `center` (a frame point, or a scene point projected on
 every frame: it stays where it is in the world as the camera moves). `mkmmd/core/star.py` times it (tested),

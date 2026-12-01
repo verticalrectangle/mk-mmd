@@ -94,3 +94,18 @@ def test_shows_windows_and_the_meshes():
     assert np.abs(np.linalg.norm(ball.V, axis=1) - 1.0).max() < 0.1            # strands lie on the unit sphere
     bow = YN.bow_mesh(P["bow"], 0.002)
     assert bow.nfaces > 0 and np.abs(bow.V).max() < 0.1
+
+
+def test_the_ball_changes_hands_on_the_pose_held_on_its_key():
+    seated, standing = ["cast:a.wrist.L", "cast:a.wrist.R"], ["cast:b.wrist.L", "cast:b.wrist.R"]
+    P = YN.normalize(entry(ball={"at": seated, "offset": [0.0, 0.05, 0.02],
+                                 "keys": [{"t": 15.8, "at": standing}, {"t": 22.85, "at": seated, "offset": [0, 0, 0]}]}))
+    assert P["ball"]["at"] == seated and P["ball"]["keys"][0]["offset"] == [0.0, 0.05, 0.02]   # a key keeps the offset
+    ts = np.arange(15.5, 23.0, 1.0 / 12.0)
+    rides = YN.ball_rides(P, ts)
+    held = YN.held_index(ts, 15.8)                       # the pose at 15.75 holds the cut's first frame
+    assert ts[held] == pytest.approx(15.75)
+    assert rides[held - 1][0] == seated and rides[held][0] == standing
+    assert rides[-1] == (seated, [0.0, 0.0, 0.0])
+    with pytest.raises(YN.YarnError, match=re.escape("needs `t`")):
+        YN.normalize(entry(ball={"at": seated, "keys": [{"at": standing}]}))

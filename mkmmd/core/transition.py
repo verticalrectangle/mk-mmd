@@ -624,6 +624,7 @@ def plan(data, fps, frame0, palette):
         TH.link(out["fx"], fps, frame0)                           # threads tied to a world point: their sheet's camera
         FX.ZP.link(out["fx"], fps, frame0)                        # zaps: the sheets she leaves and arrives in
         EC.link(out["fx"])                                        # trails that follow a sheet's live sticker
+        FX.FU.link(out["fx"])                                     # fuses in a sheet's sticker: its figure's camera
         FX.RW.check_windows(out["fx"], windows)                   # a rewind shows rendered frames, no cut effect's
     except FX.FxError as e:
         raise TransitionError(str(e)) from None
@@ -770,9 +771,12 @@ def demands(pl, frames=None):
                 item = figure_item(pl, mf, f)
                 if item is not None:
                     add(f, item)
-        if fx["kind"] in TH.KINDS:                   # a thread tied to a world point: on its frames and its lag's before
+        if fx["kind"] in TH.KINDS or fx["kind"] in FX.FU.KINDS:
+            # a thread tied to a world point, on its frames and those its lag looks back over; a fuse in a sheet's
+            # sticker, its threads' points on its frames
+            first = fx["at"]["first"] if fx["kind"] in TH.KINDS else fx["f0"]
             for key, expr, shot in FX.own_points(fx):
-                for f in range(fx["at"]["first"], fx["f1"]):
+                for f in range(first, fx["f1"]):
                     s = shot or cut_shot(pl["cuts"], f)
                     if s is not None:
                         add(f, {"kind": "point", "key": key, "expr": expr, "shot": s})

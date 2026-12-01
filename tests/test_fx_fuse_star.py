@@ -97,8 +97,41 @@ def test_the_fuse_lights_the_projected_thread_and_nothing_away_from_it():
     lit = half.mean(-1) - 0.1
     assert lit[45, 30] > 0.2 and lit[45, 78] > 0.3
     assert lit[45, 130] < 0.02 and lit[5, 30] < 0.02         # not yet past the ember, nothing far off the thread
-    assert (half >= img - 1e-6).all()                       # light only
+    assert (half >= img - 1e-6).all()                       # on a dark ground it only lightens
     np.testing.assert_array_equal(ff.frame(F0 + 15, img), half)
+
+
+def test_the_lit_thread_is_its_colour_on_cream_paper_and_glows_on_the_night():
+    pl = plan(fuse(legs=[{"object": "wire", "points": 5, "t": [0.0, 1.0]}], sparks=0.0, width=40.0, glow=40.0))
+    love = np.asarray(pl["fx"][0]["color"], np.float32)
+    ff = FF.FrameFx(pl["fx"], (W, H), fps=FPS, frame0=F0, frame_of=lambda g: None,
+                    point_of=lambda key, g: ((20.0 + 30.0 * int(key.rsplit("p", 1)[1]), 45.0), 0.01))
+    cream = np.full((H, W, 3), [0.98, 0.96, 0.93], np.float32)
+    out = ff.frame(F0 + 15, cream)                      # the stretch at x 30 has cooled to the thread's colour
+    assert np.abs(out[45, 30] - love).max() < 0.03      # its colour, never a pale tint of it
+    beside = out[45 + 6, 30]
+    assert (beside < cream[0, 0] - 0.02).any() and (beside > love).all()   # the glow tints the paper round it
+    np.testing.assert_allclose(out[2, 30], cream[2, 30], atol=1e-3)
+    night = np.full((H, W, 3), 0.08, np.float32)
+    dark = ff.frame(F0 + 15, night)
+    assert np.abs(dark[45, 30] - love).max() < 0.03 and (dark[45 + 6, 30] > night[0, 0] + 0.02).all()
+
+
+def test_a_fuse_in_a_sheets_sticker_sees_its_threads_through_the_plate():
+    sheet = {"kind": "sheet", "name": "pair", "from": 0.0, "to": 3.0, "objects": ["Her*"], "shot": "pair_plate",
+             "paper": False, "drift": False}
+    data = {"project": {"duration": 4.0}, "output": [{"name": "t", "size": [W, H]}],
+            "shot": [{"name": "a", "from": 0.0, "to": 4.0}, {"name": "pair_plate", "plate": True}],
+            "fx": [sheet, fuse(sheet="pair")]}
+    fx = TR.plan(data, FPS, F0, DAWN)["fx"][1]
+    assert FX.points(fx) == []
+    own = FX.own_points(fx)
+    assert len(own) == YN.POINTS and own[0][0] == "x1f0p0" and {s for _, _, s in own} == {"pair_plate"}
+    data["fx"] = [fuse(sheet="nobody")]
+    with pytest.raises(TR.TransitionError, match="no sheet of that `name`"):
+        TR.plan(data, FPS, F0, DAWN)
+    with pytest.raises(FX.FxError, match="takes no `mask`"):
+        FX.normalize(fuse(sheet="pair", mask="ground", objects="Her*"), DAWN)
 
 
 def test_the_stars_pulse_peaks_on_its_times_its_size_is_keyed_and_its_lower_ray_is_long():

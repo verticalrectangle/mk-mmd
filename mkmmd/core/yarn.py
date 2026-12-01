@@ -24,7 +24,8 @@ from . import shell as S
 
 KEYS = ("name", "from", "ball", "bow", "color", "wind", "radius", "width", "sag", "taut", "step", "step_from", "shows",
         "seed")
-BALL_KEYS = ("at", "offset", "size", "holds")
+BALL_KEYS = ("at", "offset", "size", "holds", "keys")
+BALL_KEY_KEYS = ("t", "at", "offset")
 BOW_KEYS = ("size", "turn", "at", "wrap", "wrap_at")
 TAUT_KEYS = ("t", "until", "ease", "jerk", "twang")
 POINTS = 40                  # the thread's points, the tie first and the ball's last (a fuse reads them: mkmmd.core.fuse)
@@ -38,7 +39,7 @@ JERK_DECAY, JERK_PERIOD = 0.10, 0.40   # s: the ball's spring back after a jerk 
 TWANG = 0.35                 # the whip across a snapped thread, as a share of the sag it took up (at most a tenth of its span)
 TWANG_DECAY = 0.11           # s
 EASE = 0.5                   # s a slackening after `until` eases in over
-BOW = 0.05                   # m: the bow across its loops
+BOW = 0.08                   # m: the bow across its loops (a bow at a guitar's horn in a close frame: 11 % of its width)
 BOW_AT = (0.0, -0.03, 0.0)   # m: the knot from the tie point, in the tie's frame: in front of a guitar's body at its horn
 WRAP = (0.016, 0.016)        # m: the ring tied round what the tie is on (across, through): a strap button's post
 WRAP_AT = (0.0, 0.0, 0.004)  # m: its middle from the tie point, in the tie's frame (round the post, out of the horn)
@@ -95,10 +96,16 @@ def _target(v, what):
                     f"{{cast, bone, point}}, {{prop, point}} or [x, y, z]")
 
 
+def _ats(at, what):
+    """A target or a list of up to four (their middle) -> [targets]."""
+    many = isinstance(at, list) and 1 <= len(at) <= 4 and all(not isinstance(x, (int, float)) for x in at)
+    return [_target(x, what) for x in at] if many else [_target(at, what)]
+
+
 def normalize(spec, index=0):
-    """A [[yarn]] entry checked and filled: {name, from, ball {at: [targets], offset, size, holds}, bow (or None),
-    color, wind, radius, width (keys or None), sag (keys), taut [{t, until, ease, jerk, twang}], step, step_from,
-    shows ([[from, to]] or None), seed}."""
+    """A [[yarn]] entry checked and filled: {name, from, ball {at: [targets], offset, size, holds, keys [{t, at,
+    offset}]}, bow (or None), color, wind, radius, width (keys or None), sag (keys), taut [{t, until, ease, jerk,
+    twang}], step, step_from, shows ([[from, to]] or None), seed}."""
     where = f"yarn {index}"
     _table(spec, where, KEYS)
     name = spec.get("name")
@@ -112,12 +119,21 @@ def normalize(spec, index=0):
     b = _table(spec["ball"], f"{where} ball", BALL_KEYS)
     if "at" not in b:
         raise YarnError(f"{where} ball: needs `at` (a target, or a list of targets: their middle)")
-    at = b["at"]
-    many = isinstance(at, list) and 1 <= len(at) <= 4 and all(not isinstance(x, (int, float)) for x in at)
-    P["ball"] = {"at": [_target(x, f"{where} ball.at") for x in at] if many else [_target(at, f"{where} ball.at")],
-                 "offset": _vec(b.get("offset", [0.0, 0.0, 0.0]), f"{where} ball.offset"),
+    offset = _vec(b.get("offset", [0.0, 0.0, 0.0]), f"{where} ball.offset")
+    P["ball"] = {"at": _ats(b["at"], f"{where} ball.at"), "offset": offset,
                  "size": _num(b.get("size", BALL), f"{where} ball.size", 0.01, 1.0),
-                 "holds": _num(b.get("holds", HOLDS), f"{where} ball.holds", 0.5, 1e4)}
+                 "holds": _num(b.get("holds", HOLDS), f"{where} ball.holds", 0.5, 1e4), "keys": []}
+    keys = b.get("keys", [])
+    if not isinstance(keys, list):
+        raise YarnError(f"{where} ball.keys: [{{t, at, offset}}, ...]: from each `t` on, the ball rides that `at`")
+    for i, k in enumerate(keys):
+        k = _table(k, f"{where} ball.keys[{i}]", BALL_KEY_KEYS)
+        if "t" not in k or "at" not in k:
+            raise YarnError(f"{where} ball.keys[{i}]: needs `t` (the clip second it changes hands on) and `at`")
+        P["ball"]["keys"].append({"t": _num(k["t"], f"{where} ball.keys[{i}].t"),
+                                  "at": _ats(k["at"], f"{where} ball.keys[{i}].at"),
+                                  "offset": _vec(k.get("offset", offset), f"{where} ball.keys[{i}].offset")})
+    P["ball"]["keys"].sort(key=lambda k: k["t"])
     bow = spec.get("bow", {})
     if bow is False:
         P["bow"] = None
@@ -372,6 +388,19 @@ def shown(P, ts):
     return out
 
 
+def ball_rides(P, ts):
+    """[([targets], offset)] the ball rides at each of the poses' times `ts` (sorted): its own `at` and `offset`, and
+    from the pose held on each of its `keys`' `t` on, the key's (the member that holds it changes on a cut)."""
+    ts = np.asarray(ts, float)
+    out = [(P["ball"]["at"], P["ball"]["offset"])] * len(ts)
+    for k in P["ball"]["keys"]:
+        if k["t"] > ts[-1] + 1e-9:
+            continue
+        for i in range(held_index(ts, k["t"]), len(ts)):
+            out[i] = (k["at"], k["offset"])
+    return out
+
+
 # ================================================================================================= the meshes
 def _sphere(seg=28, rings=14, mat=0):
     """A sphere of radius 1 (a lathe of a half circle about z)."""
@@ -436,7 +465,7 @@ def bow_mesh(bow, radius):
     for side in (1.0, -1.0):
         parts.append(S.tube(_loop(size, side) + at, radius, sides=6, caps=(False, False), closed=True))
         parts.append(S.tube(_tail(size, side) + at, radius, sides=6, caps=(True, True)))
-    k = 1.8 * radius
+    k = max(1.8 * radius, 0.07 * size)            # the knot: the loops' middle reads at any size
     knot = _sphere(seg=10, rings=6)
     knot.V = knot.V * np.array([k * 1.3, k, k]) + at
     parts.append(knot)
