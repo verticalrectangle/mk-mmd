@@ -44,6 +44,7 @@ FOOT = 0.2                     # the pedestal's half spread on the floor
 COLUMN = 0.026                 # its column's half width
 CUP_AT = (-0.07, -0.07)        # the cup on its saucer (on the top, away from her and toward the front)
 SCISSORS_AT = (0.1, 0.04)      # where the scissors lie: on her side of the top
+CLEAR_AT = (0.09, -0.1)        # a clear place on the top, off the cup and the scissors (a ball of yarn rests there)
 CUP = (0.032, 0.046, 0.066, 0.0025)   # the cup's foot and rim radii, its height, its card
 SAUCER = (0.078, 0.013)        # the saucer's radius and height
 COFFEE = 0.052                 # the coffee's height in the cup
@@ -277,13 +278,16 @@ def rattle(opts, t):
 
 
 def table_card(name, opts, roles, cup_object, colliders):
-    """The table's card: use.anchor `scissors` (where the scissors' pivot lies: their blades away from her), use.look
+    """The table's card: use.anchor `scissors` (where the scissors' pivot lies: their blades away from her) and `clear`
+    (a clear place on the top, off the cup and the scissors: the point on the top a small thing rests on), use.look
     `cup` (riding the cup), use.rest `top`."""
     sx, sy = SCISSORS_AT
     d = np.array([-1.0, -0.35, 0.0])
     d /= np.linalg.norm(d)
     use = {"anchor": [{"name": "scissors", "point": [sx, sy, round(TOP_Z + 0.0024, 4)],   # the pin: the cards on the top
-                       "dir": [round(float(v), 4) for v in d], "normal": [0.0, 0.0, 1.0]}],
+                       "dir": [round(float(v), 4) for v in d], "normal": [0.0, 0.0, 1.0]},
+                      {"name": "clear", "point": [CLEAR_AT[0], CLEAR_AT[1], TOP_Z], "dir": [1.0, 0.0, 0.0],
+                       "normal": [0.0, 0.0, 1.0]}],
            "look": [{"name": "cup", "point": [CUP_AT[0], CUP_AT[1], round(TOP_Z + SAUCER[1] + COFFEE, 4)],
                      "object": cup_object}],
            "rest": [{"name": "top", "type": "plane", "center": [0.0, 0.0, TOP_Z], "radius": TOP_R}]}

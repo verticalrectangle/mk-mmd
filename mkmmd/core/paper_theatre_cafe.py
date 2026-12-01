@@ -90,12 +90,14 @@ SKY_RIP = (0.23, 1.48, 0.075, 0.26, 14.0)   # the old taped rip on the window's 
 #                                             (x, z at her depth: upper right of her head, over her left ear), how far
 #                                             it stands in front of the backdrop, its length and turn on it (degrees)
 SKY_RIP_W = (0.009, 0.007, 0.055)  # its crack's width, the white fibres' (more or less) each side, its tape's width
-CAFE = {"hole": None, "slap": None}
+CAFE = {"hole": None, "slap": None, "stage": None}
 
 Flap = namedtuple("Flap", "plate hinge angle")      # a torn flap: its Plate on the border's face (u, v), its hinge
 #                                                     ((u, v), (u, v)), the degrees it folds down
-Cafe = namedtuple("Cafe", "frame hole flaps rim patch slap slap_rest slap_R slap_start")   # rim: the white torn rim's
-#                                                     Plate on the border's face; slap_R: the strip's turn
+Cafe = namedtuple("Cafe", "frame hole flaps rim patch slap slap_rest slap_R slap_start stage patch_tape at",
+                  defaults=(None, None, HOLE[:2]))   # rim: the white torn rim's Plate on the border's face; slap_R: the
+#                                                     strip's turn; stage: paper_theatre_stage's Stage (with `stage`),
+#                                                     patch_tape the rip's tape apart then; at: the hole's middle (x, y)
 
 
 def _err(msg):
@@ -103,8 +105,8 @@ def _err(msg):
 
 
 def check(v):
-    """`cafe`: true or a table {hole, slap} (clip seconds; absent: the rip stays taped shut, no tape is slapped);
-    None or false: no café."""
+    """`cafe`: true or a table {hole, slap, stage} (hole, slap: clip seconds; absent: the rip stays taped shut, no tape
+    is slapped; stage: paper_theatre_stage.check's); None or false: no café."""
     if v is None or v is False:
         return None
     if v is True:
@@ -115,11 +117,13 @@ def check(v):
     if bad:
         raise _err(f"cafe: unknown keys {bad} (known: {sorted(CAFE)})")
     o = dict(CAFE, **v)
-    for k in CAFE:
+    for k in ("hole", "slap"):
         o[k] = None if o[k] is None else PT._number(o[k], f"cafe.{k}")
     if o["hole"] is not None and o["slap"] is not None and o["slap"] <= o["hole"]:
         raise _err(f"cafe: the tape is slapped across the hole after it bursts open (slap {o['slap']:g} <= hole "
                    f"{o['hole']:g})")
+    from . import paper_theatre_stage as PS
+    o["stage"] = PS.check(o["stage"])
     return o
 
 
@@ -216,13 +220,14 @@ def window_frame_outline():
 
 
 @functools.lru_cache(maxsize=4)
-def hole_drawing(seed):
+def hole_drawing(seed, at=HOLE[:2]):
     """The hole's torn outline on the border (u, v) and its flaps [(outline, (hinge a, hinge b), degrees)], drawn about
-    the hole's middle so that every ray from there meets the outline once (it cannot cross itself): an uneven ring of
-    long jagged stretches with a few deeper bites where a tear ran on into the paper. Along some stretches a flap of the
-    paper is left hanging on a straight fold (its hinge): long tongues and short flaps of different sizes, each inside
-    its own wedge of the hole (no two overlap), none where the tape slapped across the hole meets its edge."""
-    u0, v0 = border_uv(*HOLE[:2])
+    the hole's middle `at` (x, y) so that every ray from there meets the outline once (it cannot cross itself): an
+    uneven ring of long jagged stretches with a few deeper bites where a tear ran on into the paper. Along some
+    stretches a flap of the paper is left hanging on a straight fold (its hinge): long tongues and short flaps of
+    different sizes, each inside its own wedge of the hole (no two overlap), none where the tape slapped across the
+    hole meets its edge."""
+    u0, v0 = border_uv(*at)
     c = np.array([u0, v0])
     rng = PT._rng(seed, "hole")
     n = 1440
@@ -366,10 +371,10 @@ def _dilate(P, c, d, rays=1440):
 
 
 @functools.lru_cache(maxsize=4)
-def rim_drawing(seed):
+def rim_drawing(seed, at=HOLE[:2]):
     """The outer edge of the white torn rim round the hole: its outline grown by a fibrous width, a slow wander between
     RIM's least and most and tufts of fibres standing out of it."""
-    outline, _f = hole_drawing(seed)
+    outline, _f = hole_drawing(seed, at)
     rng = PT._rng(seed, "rim")
     n = len(outline)
     x = rng.normal(0.0, 1.0, n)
@@ -378,7 +383,7 @@ def rim_drawing(seed):
     k = np.arange(-3, 4)
     for i in rng.integers(0, n, 16):
         w[(i + k) % n] += (RIM[1] - RIM[0]) * rng.uniform(0.35, 0.6) * np.cos(0.5 * math.pi * k / 3.5)
-    return PT.resample(_dilate(outline, np.array(border_uv(*HOLE[:2])), np.clip(w, RIM[0], RIM[1])), 0.004)
+    return PT.resample(_dilate(outline, np.array(border_uv(*at)), np.clip(w, RIM[0], RIM[1])), 0.004)
 
 
 def strip_outline(length, width, rng, teeth=5):
@@ -541,39 +546,47 @@ def leaf_outline(length, width, turn, at):
 def scene(opts):
     """(Layout, Cafe) of a theatre with `cafe`: paper_theatre's layout with the café's statics in place of the hills,
     the grass, the sun and the battens, the lamps for its hanging pieces (no sun: `sun` None), and the Cafe (what moves:
-    the hole's patch, flaps and rim, the tape strip)."""
-    return _scene(opts["width"], opts["height"], opts["depth"], opts["seed"])
+    the hole's patch, flaps and rim, the tape strip); with `cafe.stage` paper_theatre_stage's statics and hangs (the
+    stage and the house), the hole at its place over the stage and the Stage (the crowd)."""
+    from . import paper_theatre_stage as PS
+    return _scene(opts["width"], opts["height"], opts["depth"], opts["seed"], PS.layout_key(opts["cafe"]["stage"]))
 
 
 @functools.lru_cache(maxsize=4)
-def _scene(width, height, depth, seed):
+def _scene(width, height, depth, seed, stage=None):
     base = PT.layout(width, height, depth, seed)
-    statics = []
-    for p in base.statics:
-        if p.name == "sky":                                # the backdrop: no compass circle round a sun now
-            pen = dict(p.special["pencil_sky"], circles=[])
-            p = p._replace(special=dict(p.special, pencil_sky=pen))
-        if p.name in ("floor", "base", "sky"):
-            statics.append(p)
-    statics += [_wall(seed), _skyline(seed), _border(seed), _clear(seed), _bunting(seed), _plant(seed), _flies(height),
-                _sky_rip(seed, depth)]
-    hangs = _lamps(seed)
+    at, st = HOLE[:2], None
+    if stage is None:
+        statics = []
+        for p in base.statics:
+            if p.name == "sky":                            # the backdrop: no compass circle round a sun now
+                pen = dict(p.special["pencil_sky"], circles=[])
+                p = p._replace(special=dict(p.special, pencil_sky=pen))
+            if p.name in ("floor", "base", "sky"):
+                statics.append(p)
+        statics += [_wall(seed), _skyline(seed), _border(seed), _clear(seed), _bunting(seed), _plant(seed),
+                    _flies(height), _sky_rip(seed, depth)]
+        hangs = _lamps(seed)
+    else:
+        from . import paper_theatre_stage as PS
+        at = PS.STAGE_HOLE
+        statics, hangs, st = PS.scene_of(base, seed, stage)
     lay = base._replace(statics=statics, hangs=hangs, sun=None)
     frame = border_frame()
-    outline, flaps = hole_drawing(seed)
+    outline, flaps = hole_drawing(seed, at)
     flap_list = [Flap(PT._plate("flap", P, 0.0005, 0.6 * BORDER_T, None), hinge, deg)   # torn, not cut
                  for P, hinge, deg in flaps]
-    rim = PT._plate("torn", rim_drawing(seed), -0.002, 0.0012, None, holes=(outline,))  # a hair under the face
-    patch = _patch(outline, seed)
+    rim = PT._plate("torn", rim_drawing(seed, at), -0.002, 0.0012, None, holes=(outline,))  # a hair under the face
+    patch, patch_tape = _patch(outline, seed, at, apart=st is not None)
     tape = strip_outline(SLAP[0], SLAP[1], PT._rng(seed, "slap"))
     slap = PT.Part("slap", [PT._plate("tape", tape, -SLAP[3], SLAP[3], None)], [], [], {})
-    u0, v0 = border_uv(*HOLE[:2])
+    u0, v0 = border_uv(*at)
     um, vm = u0 + SLAP_AT[0], v0 + SLAP_AT[1]
     rest = border_point(um, vm, SLAP_AT[2])                # under the border, under the torn rim too
     start = rest + SLAP_FROM * border_normal() + np.array([0.0, -0.12, 0.0])
     R, _t = on_border(um, vm, SLAP[2])
     return lay, Cafe(frame, outline, flap_list, rim, patch, slap, tuple(float(v) for v in rest), R,
-                     tuple(float(v) for v in start))
+                     tuple(float(v) for v in start), st, patch_tape, tuple(at))
 
 
 def _strip(role, path_uv, width, below, frame=None):
@@ -616,34 +629,36 @@ def _outside(path, region):
     return [r for r in runs + [np.array(cur)] if len(r) > 1]
 
 
-def _border(seed):
-    """The sky border over the room: its sheet with the hole cut in it (a little wider than the hole's outline, under
-    its torn rim), its cloud-scalloped front edge, pencil lines (stopping short of the hole), two old rips taped shut,
-    tape tabs where the lamps' threads meet it."""
+def _border(seed, at=HOLE[:2], tabs=None, plain=False):
+    """The sky border over the room: its sheet with the hole at `at` cut in it (a little wider than the hole's outline,
+    under its torn rim), its cloud-scalloped front edge, pencil lines (stopping short of the hole) and two old rips
+    taped shut (none of them `plain`: one paper a key takes whole), tape tabs where the threads meet it (`tabs`: (x,
+    y) each; the lamps' by default)."""
     L = border_length()
     rng = PT._rng(seed, "border")
     us = np.linspace(BORDER_X, -BORDER_X, 240)
     bumps = 0.06 * np.abs(np.sin(math.pi * (us + BORDER_X) / 0.27)) ** 0.6
     front = np.stack([us, L - 0.06 + bumps], 1)
     P = np.vstack([[[-BORDER_X, -0.04], [BORDER_X, -0.04]], front])
-    outline, _flaps = hole_drawing(seed)
-    c = np.array(border_uv(*HOLE[:2]))
+    outline, _flaps = hole_drawing(seed, at)
+    c = np.array(border_uv(*at))
     R, t = border_frame()
     sheet = PT._plate("sky", PT.densify(P, 0.2), 0.0, BORDER_T, PT.SNIP_BIG,
                       holes=(PT.resample(_dilate(outline, c, RIM[2]), 0.004),), frame=(R, t))
     sheet = sheet._replace(spacing=0.06)
     plates, strips = [sheet], []
     keep = _dilate(outline, c, RIM[3] + 0.02)
-    for path in ([(-1.5, 0.3), (1.5, 0.3)], [(-1.5, L - 0.25), (1.5, L - 0.25)]):
+    for path in () if plain else ([(-1.5, 0.3), (1.5, 0.3)], [(-1.5, L - 0.25), (1.5, L - 0.25)]):
         p = np.array(path, float)
         line = p[0] + np.linspace(0.0, 1.0, 240)[:, None] * (p[1] - p[0])
         line[:, 1] += 0.004 * np.sin(np.linspace(0.0, float(rng.uniform(2, 4)) * math.pi, 240))
         strips += [_strip("pencil", run, 0.005, 0.0004) for run in _outside(line, keep)]
-    for key, (u, v, length, turn) in (("rip2", (-0.98, 0.62, 0.5, 18.0)), ("rip3", (1.0, 1.02, 0.46, -24.0))):
+    for key, (u, v, length, turn) in () if plain else (("rip2", (-0.98, 0.62, 0.5, 18.0)),
+                                                       ("rip3", (1.0, 1.02, 0.46, -24.0))):
         st, pl = _rip_parts(crack(u, v, length, turn, seed, key), seed, key)
         strips += st
         plates += pl
-    for x, y, _length, _role in LAMPS:                      # a tab of tape over each lamp's thread
+    for x, y in [(x, y) for x, y, _length, _role in LAMPS] if tabs is None else tabs:   # tape over each thread
         u, v = border_uv(x, y)
         R2, t2 = on_border(u, v, float(rng.uniform(-10.0, 10.0)))
         tab = PT.tape_outline(PT.TAPE[0], PT.TAPE[1], rng)
@@ -651,22 +666,26 @@ def _border(seed):
     return PT.Part("border", plates, [], [], {"strips": strips})
 
 
-def _patch(outline, seed):
+def _patch(outline, seed, at=HOLE[:2], apart=False):
     """The paper over the hole until it bursts: the hole's outline grown over its torn rim, a hair under the border's
-    face, with the rip it was and its tape."""
+    face, with the rip it was and its tape; (patch Part, None), or `apart` (patch Part, tape Part `patch_tape`: the
+    rip's tape an object and a material, `rip_tape`, of its own)."""
     R, t = border_frame()
-    u0, v0 = border_uv(*HOLE[:2])
+    u0, v0 = border_uv(*at)
     P = PT.resample(_dilate(outline, np.array([u0, v0]), RIM[3]), 0.01)
     plate = PT._plate("sky", P, -0.001 - PT.PAPER, PT.PAPER, PT.SNIP, frame=(R, t))
     strips, tapes = _rip_parts(crack(u0, v0, 0.62, 8.0, seed, "rip1"), seed, "rip1", 3)
     tapes = [p._replace(y=p.y - PT.PAPER - 0.001) for p in tapes]     # on the patch's face, which is a hair down
-    return PT.Part("patch", [plate] + tapes, [], [], {"strips": [(r, p, n, w, b + PT.PAPER + 0.001)
-                                                                 for r, p, n, w, b in strips]})
+    special = {"strips": [(r, p, n, w, b + PT.PAPER + 0.001) for r, p, n, w, b in strips]}
+    if not apart:
+        return PT.Part("patch", [plate] + tapes, [], [], special), None
+    return PT.Part("patch", [plate], [], [], special), \
+        PT.Part("patch_tape", [p._replace(role="rip_tape") for p in tapes], [], [], {})
 
 
-def _clear(seed):
+def _clear(seed, at=HOLE[:2]):
     """The card of pale clear sky over the hole, facing down through it, and the light on it."""
-    outline, _f = hole_drawing(seed)
+    outline, _f = hole_drawing(seed, at)
     lo, hi = outline.min(0) - 0.3, outline.max(0) + 0.3
     R, t = border_frame()
     card = PT.densify(np.array([[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]), 0.15)
@@ -966,18 +985,24 @@ def slap_place(opts, cafe, t):
 def motion(opts, lay, cafe, t):
     """Every keyed value at the clip seconds t of a theatre with `cafe`: ([Channel], {object: hidden}, {object: (states,
     index)}): the frame, the curtains and the lamps as paper_theatre.motion keys them (there is no sun), the hole's
-    patch and flaps (a flipbook of how open it is) and the tape strip."""
+    patch and flaps (a flipbook of how open it is) and the tape strip; with `cafe.stage` the paper stars' jerks and
+    the crowd (paper_theatre_stage.motion)."""
     t = np.asarray(t, float)
     ch, hidden = PT.motion(opts, lay, t)
     ch = [c for c in ch if c.object != "sun_rays"]
     o = hole_open(opts, t)
     hidden["patch"] = o > 0.0
+    if cafe.patch_tape is not None:
+        hidden["patch_tape"] = o > 0.0
     hidden["flaps"] = o <= 0.0
     flips = {"flaps": PP._flip(o, 3)}
     p, gone = slap_place(opts, cafe, t)
     for i in range(3):
         ch.append(PT.Channel("slap", "location", i, p[:, i]))
     hidden["slap"] = gone
+    if cafe.stage is not None:
+        from . import paper_theatre_stage as PS
+        ch, hidden = PS.motion(opts, lay, cafe.stage, t, ch, hidden)
     return ch, hidden, flips
 
 
@@ -985,25 +1010,40 @@ def motion(opts, lay, cafe, t):
 # the card
 # ===================================================================================================================
 def objects(name, lay, cafe):
-    return PT.objects(name, lay) + [f"{name}_patch", f"{name}_flaps", f"{name}_slap"]
+    out = PT.objects(name, lay) + [f"{name}_patch", f"{name}_flaps", f"{name}_slap"]
+    if cafe.stage is not None:
+        from . import paper_theatre_stage as PS
+        out += PS.objects(name, cafe.stage)
+    return out
 
 
 def card_extra(name, opts, lay, cafe):
-    """What the café adds to the card: use.look `window` (the window's middle), `hole` (the hole's middle on the
-    border's face) and `slap` (the tape strip's middle, riding `<name>_slap`: a hand's point), and the `theatre`
-    entry `cafe` (its times and where its pieces stand)."""
+    """What the café adds to the card: use.look `window` (the window's middle: with `stage` the rose window's), `hole`
+    (the hole's middle on the border's face) and `slap` (the tape strip's middle, riding `<name>_slap`: a hand's point),
+    and the `theatre` entry `cafe` (its times and where its pieces stand); with `stage` what paper_theatre_stage adds
+    (`cafe.stage` in the entry)."""
     hw, sill, spring, rise = WINDOW
-    u0, v0 = border_uv(*HOLE[:2])
+    u0, v0 = border_uv(*cafe.at)
     hole = border_point(u0, v0)
-    look = [{"name": "window", "point": [0.0, WALL_Y, round(0.5 * (sill + spring + rise), 4)]},
+    if cafe.stage is None:
+        window = [0.0, WALL_Y, round(0.5 * (sill + spring + rise), 4)]
+    else:
+        from . import paper_theatre_stage as PS
+        window = [0.0, WALL_Y, PS.ROSE[0]]
+    look = [{"name": "window", "point": window},
             {"name": "hole", "point": [round(float(v), 4) for v in hole]},
             {"name": "slap", "point": [round(v, 4) for v in cafe.slap_rest], "object": f"{name}_slap"}]
     c = opts["cafe"]
     info = {"cafe": {"hole": c["hole"], "slap": c["slap"], "wall": WALL_Y,
-                     "window": {"half_width": hw, "sill": sill, "top": spring + rise},
+                     "window": {"half_width": hw, "sill": sill, "top": spring + rise} if cafe.stage is None else
+                     {"rose": window, "radius": PS.ROSE[1]},
                      "border": {"back": [WALL_Y, WALL_TOP], "front": list(BORDER_FRONT),
                                 "over_her": round(WALL_TOP + WALL_Y * math.tan(border_angle()), 3)},
                      "hole_at": [round(float(v), 4) for v in hole], "hole_size": [2 * HOLE[2], 2 * HOLE[3]],
                      "lamps": [{"name": h.name, "anchor": [round(v, 4) for v in h.anchor], "length": h.length}
-                               for h in lay.hangs]}}
+                               for h in lay.hangs if h.kind == "lamp"]}}
+    if cafe.stage is not None:
+        more, extra = PS.card_extra(name, opts, cafe.stage)
+        look += more
+        info["cafe"]["stage"] = extra
     return look, info

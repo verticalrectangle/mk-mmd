@@ -244,7 +244,27 @@ def part_mesh(part, seed):
         meshes.append(S.tube(np.asarray(path, float), r, sides=8, mat=MAT[role]))
     if "lamp" in part.special:
         meshes += lamp_meshes(part.special["lamp"])
+    meshes += list(part.special.get("meshes", ()))                                # shell Meshes made in the core
     return S.merge(meshes)
+
+
+def card_mesh(plate, seed, uv_front, uv_back):
+    """A card that shows a picture front and back (paper_theatre_stage's crowd): the Plate cut and rolled as any, its
+    faces toward -y material 0 (the front's picture), toward +y material 1 (the back's), its cut edge 2; uv per vertex
+    from `uv_front(V)` on the front's points and `uv_back(V)` on the back's."""
+    m = plate_mesh(plate, seed)
+    V = m.V
+    front = (V[:, 1] < plate.y + 0.5 * plate.thick)[:, None]
+    UV = np.where(front, uv_front(V), uv_back(V))
+
+    def side(F):
+        if not len(F):
+            return np.zeros(0, np.int32)
+        P = V[F[:, :3]]
+        n = np.cross(P[:, 1] - P[:, 0], P[:, 2] - P[:, 0])
+        ny = n[:, 1] / np.maximum(np.linalg.norm(n, axis=1), 1e-12)
+        return np.where(ny < -0.7, 0, np.where(ny > 0.7, 1, 2)).astype(np.int32)
+    return S.Mesh(V, m.Q, m.T, side(m.Q), side(m.T), UV=UV)
 
 
 def lamp_meshes(role):

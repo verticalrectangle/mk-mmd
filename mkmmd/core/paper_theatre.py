@@ -172,7 +172,37 @@ FARM_TONES = {"night": ("text", "the night backdrop's plum paper"),
               "moon": ("gold:surface:0.15", "the crescent moon (the rabbit is cut out of it)"),
               "ink": ("love:text:0.35", "the sun's eyes and smile"),
               "tab": ("gold:love:0.7", "the sun's tab")}
-MATS = tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES)     # material index -> role
+# the café stage's and house's roles (paper_theatre_stage), used only by a café with `stage`: each family of pieces its
+# own papers (the stage's wall, the sky, the house, the crowd, the street wall), a family's papers within a key's reach of
+# each other and apart from the others'; STAGE_TONES give six of the theatre's and the café's roles the stage's own
+# defaults (a night sky of plum paper, a honey wall, kraft card, white bulbs)
+STAGE_ROLES = {
+    "tracery": ("text", "the rose window's tracery: black card in the look's ink, a cross its mullion"),
+    "pane": ("foam:text:0.4", "the rose window's tissue panes, dark at night: the oculus and every other petal"),
+    "pane2": ("gold:text:0.5", "its other panes: the other petals and the roundels"),
+    "rip_tape": ("overlay:gold:0.3", "the tape across the old rip over the stage (an object and a material of its own)"),
+    "house_floor": ("muted:gold:0.4", "the house's floor: tan card"),
+    "house": ("muted:gold:0.55", "the house's tables and the cane of their chairs"),
+    "house2": ("muted:gold:0.47", "the tables' pedestals, the chairs' bent card"),
+    "stick": ("muted:gold:0.65", "the lolly sticks the crowd is held up on"),
+    "crowd": ("foam:gold:0.5", "the plain patrons' sage paper: bodies, some hair"),
+    "crowd2": ("foam:gold:0.3", "their other paper: hair, some bodies"),
+    "crowd_face": ("foam:gold:0.68", "their faces and hands"),
+    "crowd_ink": ("pine:gold:0.25", "their eyes and mouths"),
+    "crowd_pop": ("iris", "their cheeks, bows and hats"),
+    "card_edge": ("surface", "the cut edge of the cards that show a picture"),
+    "street": ("iris:surface:0.3", "the room's street wall and side walls: lavender paper"),
+    "street_low": ("iris:surface:0.15", "their dado"),
+    "street_trim": ("iris:text:0.2", "the window's frame and mullions, the door, the rail"),
+    "street_night": ("text:love:0.5", "the night outside the street window and the door's porthole"),
+}
+STAGE_TONES = {"sky": ("text:love:0.5", "the paper sky over the stage: plum night paper"),
+               "flap": ("text:love:0.5", "the flaps of the burst hole: the sky's paper"),
+               "wall": ("gold:surface:0.35", "the stage's back wall: honey paper"),
+               "wall_low": ("gold:surface:0.5", "the dado under the rose window"),
+               "cardboard": ("gold:text:0.3", "kraft card: the floor's edges, the stands, the battens, the shelf"),
+               "bulb": ("surface", "the lamps' bulbs")}
+MATS = tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES) + tuple(STAGE_ROLES)   # index -> role
 
 # --- the frame (fixed parts of the layout; the opening's size, the depth and the seed are options)
 YP = -0.95                              # the proscenium's face
@@ -254,7 +284,7 @@ def options(spec):
             v = {} if v is None else v
             if not isinstance(v, dict):
                 raise TheatreError(f"paper_theatre: colors = {v!r}: a table of role = colour")
-            bad = sorted(set(v) - set(ROLES) - set(POND_ROLES) - set(CAFE_ROLES) - set(FARM_ROLES))
+            bad = sorted(set(v) - set(ROLES) - set(POND_ROLES) - set(CAFE_ROLES) - set(FARM_ROLES) - set(STAGE_ROLES))
             if bad:
                 raise TheatreError(f"paper_theatre: colors: unknown roles {bad} (roles: {', '.join(MATS)})")
             o[k] = dict(v)
@@ -279,10 +309,14 @@ def options(spec):
 
 def roles(opts):
     """The colour roles a theatre uses: ROLES, and POND_ROLES with any of the pond's keys, CAFE_ROLES with `cafe`
-    (where the sky's default is CAFE_SKY), or FARM_ROLES with `farm` (FARM_TONES its defaults of five of them)."""
+    (where the sky's default is CAFE_SKY) and STAGE_ROLES with its `stage` (STAGE_TONES its defaults of six of
+    them), or FARM_ROLES with `farm` (FARM_TONES its defaults of five of them)."""
     from . import paper_theatre_pond as PP
     if opts.get("cafe") is not None:
-        return dict(ROLES, sky=(CAFE_SKY, "the paper sky: the backdrop and the border over the café"), **CAFE_ROLES)
+        sky = (CAFE_SKY, "the paper sky: the backdrop and the border over the café")
+        if opts["cafe"].get("stage") is not None:
+            return {**ROLES, "sky": sky, **CAFE_ROLES, **STAGE_TONES, **STAGE_ROLES}
+        return dict(ROLES, sky=sky, **CAFE_ROLES)
     if opts.get("farm") is not None:
         return dict(ROLES, **FARM_TONES, **FARM_ROLES)
     return dict(ROLES, **POND_ROLES) if PP.on(opts) else ROLES

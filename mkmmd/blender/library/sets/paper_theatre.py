@@ -30,6 +30,13 @@ The café (mkmmd.core.paper_theatre_cafe: `cafe`) has no hills, grass, sun or ha
 rip), the lamps `lamp1` / `lamp2` (hung as the pieces are: `<lamp>_hang`, `<lamp>`, `<lamp>_thread`), `patch` (the
 taped rip over the hole), `flaps` (the hole's flaps and rim, a flipbook of how open it is) and `slap` (the strip of
 tape, its origin its middle).
+With its stage (mkmmd.core.paper_theatre_stage: `cafe.stage`) the café has, besides the border, `clear`, `bunting`,
+`plant`, `flies` and the hole's pieces: the riser `base`, `wall`, the rose window `rose` and its `panes`, `mic_mark`,
+`house_floor`, `table1`..`table4` (with their chairs), `street` and `street_city` and the side and front walls (turned
+by their part's `yaw`), `house_flies`, `patch_tape` (the rip's tape apart), the lamps `lamp1`..`lamp3` and the stars
+`star1`..`star6` hung as the pieces are, and the crowd: `crowd<i>` (body and stick, turned to face the stage) with
+`crowd<i>_head` on its neck's hinge, and `card<i>`, a card cut round the figure of its front picture, its two pictures
+printed on its faces (packed images on the base colour, so the bake carries them and a cel tone draws them).
 
 The farm (mkmmd.core.paper_theatre_farm: `farm`) has no grass, hills, clouds or plain sun: `lawn_bits`, the rows
 `grass1`..`grass4` (a shape key `flex` each: they sway), `hills1`..`hills3`, `barn` with the window's slip `window`,
@@ -165,7 +172,8 @@ def paper_theatre(name, coll, root, spec, palette):
     seed = opts["seed"]
     obs = {}
     for part in lay.statics:
-        o = SH.mesh_object(f"{name}_{part.name}", P.part_mesh(part, seed), coll, root, mat_of, loc=part.at)
+        o = SH.mesh_object(f"{name}_{part.name}", P.part_mesh(part, seed), coll, root, mat_of, loc=part.at,
+                           rot=(0.0, 0.0, part.special.get("yaw", 0.0)))
         o.rotation_mode = "XYZ"
         obs[part.name] = SH.exempt(o, FLAT)
     pro, at = lay.frame
@@ -192,7 +200,7 @@ def paper_theatre(name, coll, root, spec, palette):
 
     if cafe is not None:
         channels, hidden, flips = PC.motion(opts, lay, cafe, times)
-        shapes = _cafe(name, coll, root, cafe, seed, mat_of, obs, flips)
+        shapes = _cafe(name, coll, root, cafe, seed, mat_of, obs, flips, colours)
     elif farm is not None:
         channels, hidden, flips = PF.motion(opts, lay, farm, times)
         shapes = _farm(opts, farm, obs, sc, f0, fps)
@@ -242,12 +250,16 @@ def _house(opts, pond, obs, frames, hidden, flips, f0, fps, start):
         _key_hidden(o, keys, ~g if nm == "cover" else (own[i] | g), viewport=nm not in flips)
 
 
-def _cafe(name, coll, root, cafe, seed, mat_of, obs, flips):
-    """The café's moving objects (mkmmd.core.paper_theatre_cafe) into `obs`: the patch over the hole, the hole's flaps
-    and rim (a flipbook made in the shape its first key shows) and the strip of tape (its origin its middle, lying on
-    the border); returns {flipbook object: shape(state) -> its positions}."""
+def _cafe(name, coll, root, cafe, seed, mat_of, obs, flips, colours):
+    """The café's moving objects (mkmmd.core.paper_theatre_cafe) into `obs`: the patch over the hole (and with a stage
+    its tape apart), the hole's flaps and rim (a flipbook made in the shape its first key shows), the strip of tape
+    (its origin its middle, lying on the border) and with a stage its crowd (`_stage`); returns {flipbook object:
+    shape(state) -> its positions}."""
     from mathutils import Matrix
     obs["patch"] = SH.exempt(SH.mesh_object(f"{name}_patch", P.part_mesh(cafe.patch, seed), coll, root, mat_of), FLAT)
+    if cafe.patch_tape is not None:
+        obs["patch_tape"] = SH.exempt(SH.mesh_object(f"{name}_patch_tape", P.part_mesh(cafe.patch_tape, seed), coll,
+                                                     root, mat_of), "masking tape: flat by nature")
     mesh, positions = P.flaps_mesh(cafe, seed)
     states, index = flips["flaps"]
     shut = S.Mesh(positions(states[int(index[0])]), mesh.Q, mesh.T, mesh.Qm, mesh.Tm)
@@ -257,7 +269,110 @@ def _cafe(name, coll, root, cafe, seed, mat_of, obs, flips):
     o.rotation_mode = "XYZ"
     o.rotation_euler = Matrix([list(r) for r in cafe.slap_R]).to_euler("XYZ")
     obs["slap"] = o
+    if cafe.stage is not None:
+        _stage(name, coll, root, cafe.stage, seed, mat_of, obs, colours["card_edge"])
     return {"flaps": positions}
+
+
+def _stage(name, coll, root, stage, seed, mat_of, obs, paper):
+    """The café stage's crowd (mkmmd.core.paper_theatre_stage) into `obs`: each figure an object on its seat line
+    turned to face the stage (its bob and lean are keyed on it), a patron's head an object on its neck's hinge under
+    it; a picture card cut round its pictures' figure (`paper`: the card's colour, display RGB)."""
+    from ...runtime import CTX
+    project = (CTX.get("project") or {}).get("root")
+    for f in stage.figures:
+        if f.kind == "patron":
+            o = SH.exempt(SH.mesh_object(f"{name}_{f.name}", P.part_mesh(f.part, seed), coll, root, mat_of, loc=f.at,
+                                         rot=(0.0, 0.0, 180.0)), FLAT)
+            o.rotation_mode = "XYZ"
+            h = SH.exempt(SH.mesh_object(f"{name}_{f.name}_head", P.part_mesh(f.head, seed), coll, o, mat_of,
+                                         loc=f.neck), FLAT)
+            h.rotation_mode = "XYZ"
+            obs[f.name], obs[f.name + "_head"] = o, h
+            continue
+        mesh, mats = _picture_card(name, f, seed, project, mat_of, paper)
+        own = len(PT.MATS)                                 # the card's three materials after the roles'
+        mesh = S.merge([S.Mesh(mesh.V, mesh.Q, mesh.T, mesh.Qm + own, mesh.Tm + own, UV=mesh.UV),
+                        P.part_mesh(f.part, seed)])
+        o = SH.exempt(SH.mesh_object(f"{name}_{f.name}", mesh, coll, root,
+                                     lambda i: mats[i - own] if i >= own else mat_of(i), loc=f.at,
+                                     rot=(0.0, 0.0, 180.0)), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[f.name] = o
+
+
+def _picture_card(name, f, seed, project, mat_of, paper):
+    """A card that shows a picture (a figure of the crowd): `f.picture` (front, back, info, seat, strict; paths
+    project-relative, absolute or ~/...): two pictures of one size, the figure cut out and her seat on the bottom edge;
+    the info json's `metres_per_px` and `axis_column` scale the card and stand her axis on the stick (without it: the
+    card `f.height` m tall, her axis the figure's middle). The card is cut round the front's figure and the back's
+    mirrored, grown by a rim of white card; each picture printed on its face over the card's paper, the back's flipped
+    left to right (seen from behind as drawn); its cut edge the set's `card_edge`. (Mesh with materials 0 front, 1
+    back, 2 edge; [the three materials])."""
+    import json
+    import os
+    from pathlib import Path
+
+    from ....core import paper_theatre_stage as PS
+
+    def where(p):
+        p = Path(p).expanduser()
+        return p if p.is_absolute() else Path(project or os.getcwd()) / p
+    front_p, back_p, info_p, _seat, strict = f.picture
+    pics = []
+    for p in (where(front_p), where(back_p)):
+        if not p.is_file():
+            raise PT.TheatreError(f"paper_theatre {name!r}: cafe.stage.cards: {p} does not exist")
+        img = bpy.data.images.load(str(p), check_existing=False)
+        w, h = img.size
+        if min(w, h) < 2:
+            raise PT.TheatreError(f"paper_theatre {name!r}: cafe.stage.cards: Blender cannot read {p}")
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        bpy.data.images.remove(img)
+        pics.append(px.reshape(h, w, 4)[::-1])            # row 0 its top
+    front, back = pics
+    info = None if info_p is None else where(info_p)
+    if info is not None and info.is_file():
+        d = json.loads(info.read_text(encoding="utf-8"))
+        try:
+            mpp, axis = float(d["metres_per_px"]), float(d["axis_column"])
+        except (KeyError, TypeError, ValueError):
+            raise PT.TheatreError(f"paper_theatre {name!r}: cafe.stage.cards: {info} has no metres_per_px and "
+                                  f"axis_column") from None
+    elif info is not None and strict:
+        raise PT.TheatreError(f"paper_theatre {name!r}: cafe.stage.cards: {info} does not exist")
+    else:
+        mpp, axis = PS.card_scale(front[..., 3], f.height)
+    outline = PS.card_outline(front[..., 3], back[..., 3], mpp, axis)
+    plate = PT._plate("card_edge", outline, -0.0015, 0.003, PT.SNIP_FINE)
+    mesh = P.card_mesh(plate, P.seed_of(seed, f.name), lambda V: PS.card_uv(V, mpp, axis, front.shape[:2]),
+                       lambda V: PS.card_uv(V, mpp, axis, back.shape[:2], back=True))
+    mats = [_print(f"{name}_{f.name}_front", PS.on_card(front, paper)),
+            _print(f"{name}_{f.name}_back", PS.on_card(back, paper)), mat_of(PT.MATS.index("card_edge"))]
+    return mesh, mats
+
+
+def _print(name, rgba):
+    """A picture printed on card: the image (rows from the top, sRGB) packed, on the Principled BSDF's base colour
+    straight from it (so the bake carries it as the glb's base texture and a cel tone draws its own colours)."""
+    old = bpy.data.images.get(name)
+    if old is not None:
+        bpy.data.images.remove(old)
+    h, w = rgba.shape[:2]
+    img = bpy.data.images.new(name, w, h, alpha=True)
+    img.colorspace_settings.name = "sRGB"
+    img.pixels.foreach_set(np.ascontiguousarray(rgba[::-1], np.float32).ravel())
+    img.pack()
+    m, nb = NK.new_material(name)
+    uv = nb.node("ShaderNodeUVMap", uv_map="UVMap")
+    tex = nb.node("ShaderNodeTexImage", {"Vector": uv.outputs[0]}, image=img, interpolation="Linear",
+                  extension="EXTEND")
+    nb.output(nb.principled(tex.outputs["Color"], rough=0.8, spec=0.25))
+    m.node_tree.nodes.active = tex
+    c = np.asarray(rgba)[..., :3].reshape(-1, 3).mean(0)
+    m.diffuse_color = (*(float(SS.srgb_to_linear(float(v))) for v in c), 1.0)
+    return m
 
 
 def _farm(opts, farm, obs, sc, f0, fps):
