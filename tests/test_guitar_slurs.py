@@ -200,3 +200,72 @@ def test_a_note_pinned_to_a_string_and_finger_is_played_there(guitar):
         FR.line({"tuning": TUNING, "position": 3, "times": [[1.0, 60, 3, "little"]]}, neck)   # G5 by the little: from 2
     with pytest.raises(FR.FrettingError, match="third element"):
         FR.notes_of({"times": [[1.0, 60, 3, 2]]})                                       # two strings for one note
+
+
+OCTAVES = [[1.0, 71, 1], [1.5, 66, 2], [2.0, 66, 3, "index"], [2.0, 78], [3.0, 60, 3, "index"], [3.0, 72], [4.0, 69, 2]]
+
+
+def test_notes_sounded_together_are_one_shape_and_one_stroke(guitar):
+    neck, strum = guitar
+    placed, keys = FR.line({"tuning": TUNING, "times": OCTAVES}, neck)
+    assert [(n["string"], n["fret"], n["position"], n["finger"], n.get("group")) for n in placed] == [
+        (1, 7, 7, "index", None), (2, 7, 7, "index", None), (3, 11, 11, "index", 2), (1, 14, 11, "little", 2),
+        (3, 5, 5, "index", 3), (1, 8, 5, "little", 3), (2, 10, 7, "little", None)]      # octave shapes: G and e
+    assert [(k["t"], k["fret"], k["chord"]) for k in keys][2:4] == [
+        (2.0, 11, {"index": [3, 0], "little": [1, 3]}), (3.0, 5, {"index": [3, 0], "little": [1, 3]})]
+    states, _ = FR.hand_states({"notes": {"tuning": TUNING, "times": OCTAVES, "keep": True}}, neck)
+    for t, fret in ((2.0, 11), (3.0, 5)):                             # kept: both down ON it, as one shape, and held
+        land = in_force(states, t)
+        assert (land[0], land[1], land[2]) == (pytest.approx(t), fret, {"index": [3, 0], "little": [1, 3]})
+        assert set(FR.hovering(held_before(states, t)[2])) >= set(held_before(states, t)[2])     # from off the strings
+        assert in_force(states, t + 0.5)[2] == land[2]
+    picked = SM.pick_notes(placed, neck, strum)
+    assert [p[0] for p in picked] == [1.0, 1.5, 2.0, 3.0, 4.0] and picked[2][3:] == (3, (3, 1))
+    sp = SM.resolved({"rhythm": "notes"})
+    strokes = SM.plan(sp, TL, notes=picked)
+    assert [(s.dir, s.strings) for s in strokes] == [(1, None), (-1, None), (1, (3, 1)), (1, (3, 1)), (1, None)]
+    a, c = (np.asarray(strum[k], float) / np.linalg.norm(strum[k]) for k in ("along", "across"))
+    centre = np.asarray(strum["center"], float)
+    cs = {s: float((FR.string_point(neck, s, float(centre @ a)) - centre) @ c) for s in range(1, 7)}
+    hits = CS.hits(strokes, cs, 0.02, SM.params(sp))
+    for t in (2.0, 3.0):                                              # the pick through G, the muted B, then e
+        mine = [h for h in hits if t <= h[0] < t + 0.1]
+        assert [h[1] for h in mine] == [3, 1] and 0.0 < mine[1][0] - mine[0][0] <= SM.PICK["attack"]
+    rings = CS.rings(CS.presses(states, 6), hits, mono=True, chords=CS.chord_spans(strokes, SM.params(sp)))
+    for t, end in ((2.0, 2.5), (3.0, 3.5)):                           # both ring on together, no other string
+        mine = [r for r in rings if t <= r[0] < t + 0.1]
+        assert sorted((r[2], r[3]) for r in mine) == sorted((n["string"], n["fret"]) for n in placed if n["t"] == t)
+        assert all(r[1] > end for r in mine)
+    alone = CS.rings(CS.presses(states, 6), hits, mono=True)          # without the spans the e would stop the G
+    assert next(r for r in alone if r[2] == 3 and 2.0 <= r[0] < 2.1)[1] < 2.02
+    with pytest.raises(FR.FrettingError, match="sounded together"):
+        FR.line({"tuning": TUNING, "times": [[1.0, 60, 3], [1.0, 64, 3]]}, neck)       # one string for both
+    with pytest.raises(FR.FrettingError, match="sounded together are picked"):
+        FR.line({"tuning": TUNING, "keep": True, "times": [[1.0, 60], [2.0, 62, "hammer"], [2.0, 74]]}, neck)
+
+
+def test_a_lead_between_keyed_chords(guitar):
+    neck, strum = guitar
+    notes = {"tuning": TUNING, "times": [[2.0, 66, 3, "index"], [2.0, 78], [2.5, 71, 1], [4.0, 71, 1]]}
+    h = {"keys": [{"t": 0.0, "fret": 1, "chord": "G"}, {"t": 3.5, "fret": 1, "chord": "C"}], "notes": notes}
+    states, placed = FR.hand_states(h, neck)
+    assert [s[:3] for s in states] == [(None, 1, "G"), (2.0, 11, {"index": [3, 0], "little": [1, 3]}),
+                                       (2.5, 7, {"index": [1, 0]}), (3.5, 1, "C"), (4.0, 7, {"index": [1, 0]})]
+    assert len(placed) == 4 and all(s[3] == FR.MOVE for s in states[1:])
+    with pytest.raises(FR.FrettingError, match="leave out keep"):
+        FR.hand_states(dict(h, notes=dict(notes, keep=True)), neck)
+    assert FR.hand_states({"keys": h["keys"]}, neck) == ([(None, 1, "G", 0.0), (3.5, 1, "C", FR.MOVE)], None)
+    rhythm = SM.resolved({"rhythm": "beats:8", "from": 0.0, "to": 1.6})       # the chords strummed, the lead picked
+    lead = SM.resolved({"rhythm": "notes", "from": 1.9, "to": 3.0})
+    picked = SM.pick_notes(placed, neck, strum)
+    strums = SM.plan(rhythm, TL, notes=picked, hand=rhythm)
+    picks = SM.plan(lead, TL, notes=picked, hand=rhythm)
+    assert all(s.own is None for s in strums) and all(s.own == SM.params(lead) for s in picks)
+    assert [(s.t, s.strings) for s in picks] == [(2.0, (3, 1)), (2.5, None)]
+    strokes = sorted(strums + picks, key=lambda s: s.t)
+    u = SM.path(strokes, np.arange(0.0, 3.2, 0.002), 0.025, **SM.params(rhythm))["u"]
+    for s in picks:                                                   # a pick's small stroke, not the strum's sweep
+        assert s.attack == SM.PICK["attack"]
+        near = u[np.abs(np.arange(0.0, 3.2, 0.002) - s.t) <= 0.04]
+        assert near.max() - near.min() < SM.DEFAULTS["span"]
+    assert SM.plan(lead, TL, notes=picked)[0].own is None             # a hand that only picks: as before

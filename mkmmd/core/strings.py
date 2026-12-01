@@ -162,14 +162,24 @@ def hits(strokes, centres, sigma, p, ring=None):
     (m from the strum centre along `across`)}, `sigma` half the width of the strings, `p` the path numbers
     (mkmmd.core.strum.params), `ring` f(string, t) -> whether a strum sounds that string (`sounding`; default all). A picked
     note sounds when the pick tip crosses its string's axis (the stroke's `t` + half its `attack`), a plucked one (a
-    fingerstyle stroke, `finger` set) at its `t`; a strum crosses every string within its sweep one after another, at the
-    contact speed of `path`, from its `t` (the first string) to `t + attack` (the last). Gain: the stroke's amplitude."""
+    fingerstyle stroke, `finger` set) at its `t`; picked notes sounded together (the stroke's `strings`: a double stop, an
+    octave shape) each as the pick crosses its string, a string the stroke crosses between them not at all (the fretting
+    hand mutes it); a strum crosses every string within its sweep one after another, at the contact speed of `path`, from
+    its `t` (the first string) to `t + attack` (the last). Gain: the stroke's amplitude."""
     if not strokes:
         return []
     SM._timing(strokes, {**SM.DEFAULTS, **p})
     out = []
     for s in strokes:
         if s.ghost:                                            # made over the strings: nothing rings
+            continue
+        if s.strings is not None:                              # through its strings at the contact speed of `path`
+            c, w = SM.geometry(s, sigma)
+            for string in s.strings:
+                if string not in centres:
+                    raise StringsError(f"string {string} has no place on the strum axis (have {sorted(centres)})")
+                share = (float(centres[string]) - (c - s.dir * w)) * s.dir / (2.0 * w)
+                out.append((s.t + min(max(share, 0.0), 1.0) * float(s.attack), int(string), float(s.amp)))
             continue
         if s.string is not None:
             t = s.t if getattr(s, "finger", None) else s.t + 0.5 * float(s.attack)
@@ -194,18 +204,28 @@ def slur_hits(placed):
     return [(float(n["t"]), int(n["string"]), SLUR_GAIN) for n in placed or () if n.get("slur")]
 
 
-def rings(press_list, hit_list, mono=False):
+def chord_spans(strokes, p):
+    """[(t0, t1)] the spans of the strokes that sound several strings at once (a strum, or picked notes sounded together: a
+    double stop, an octave shape), from the first string to the last as `hits` times them (`p` the path numbers): one
+    note each, for `rings`."""
+    SM._timing(strokes, {**SM.DEFAULTS, **p})
+    return [(s.t, s.t + float(s.attack)) for s in strokes if not s.ghost and (s.string is None or s.strings is not None)]
+
+
+def rings(press_list, hit_list, mono=False, chords=()):
     """[(t0, t1, string, fret, gain)] of the hits (`hits`) on strings held down as `press_list` says (`presses`): each
     rings from its hit at the fret it is held at then (`fretted`) until the next hit on that string, the moment the finger
     that holds it there lets go (when it was fretted) or, `mono` (a line played one note at a time), the next note on any
-    string; t1 is inf for a string left to ring out."""
+    string; the hits inside one span of `chords` ([(t0, t1)]: a stroke through several strings, `chord_spans`) are one note
+    and do not stop each other. t1 is inf for a string left to ring out."""
     hs = sorted(hit_list)
     out = []
     for i, (t, string, gain) in enumerate(hs):
         fret = fretted(press_list, string, t)
         t1 = math.inf
+        end = next((b for a, b in chords if a - 1e-6 <= t <= b + 1e-6), None)    # the end of its stroke through them
         for t2, s2, _g in hs[i + 1:]:
-            if s2 == string or (mono and t2 > t + 1e-6):
+            if s2 == string or (mono and t2 > t + 1e-6 and (end is None or t2 > end + 1e-6)):
                 t1 = t2
                 break
         if fret:

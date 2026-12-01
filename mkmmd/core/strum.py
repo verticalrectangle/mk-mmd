@@ -104,9 +104,11 @@ class StrumError(ValueError):
 
 
 class Stroke:
-    __slots__ = ("t", "dir", "amp", "accent", "depth", "attack", "lead", "follow", "c", "w", "string", "finger", "ghost")
+    __slots__ = ("t", "dir", "amp", "accent", "depth", "attack", "lead", "follow", "c", "w", "string", "finger", "ghost",
+                 "strings", "own")
 
-    def __init__(self, t, dir, amp=1.0, accent=False, depth=None, c=None, w=None, string=None, finger=None, ghost=False):
+    def __init__(self, t, dir, amp=1.0, accent=False, depth=None, c=None, w=None, string=None, finger=None, ghost=False,
+                 strings=None, own=None):
         self.t, self.dir, self.amp, self.accent = float(t), int(dir), float(amp), bool(accent)
         self.depth = None if depth is None else float(depth)    # m: this stroke's own depth (a spec's), else the path's
         self.attack = self.lead = self.follow = None            # filled in by `path`
@@ -115,9 +117,14 @@ class Stroke:
         self.string = string                                    # the picked string's number (1 = the highest), for reports
         self.finger = finger                                    # fingerstyle: "index" or "middle" plucks it (None: a pick)
         self.ghost = bool(ghost)                                # the hand makes it over the strings: nothing is played
+        self.strings = None if strings is None else tuple(int(s) for s in strings)   # picked notes sounded together: the
+                                                                # strings they ring (`string` the lowest; None: one note)
+        self.own = own                                          # its spec's path numbers (`params`) where they are not the
+                                                                # hand's: picking in a hand that strums (`plan`'s hand)
 
     def __repr__(self):
         what = "" if self.string is None else f", string {self.string}"
+        what += "" if self.strings is None else f", strings {list(self.strings)}"
         what += "" if self.finger is None else f", {self.finger}"
         what += ", ghost" if self.ghost else ""
         return f"Stroke(t={self.t:.3f}, {'down' if self.dir > 0 else 'up'}, amp={self.amp:.2f}{', accent' if self.accent else ''}{what})"
@@ -227,11 +234,12 @@ def parse_rhythm(rhythm):
                      f"\"notes\" (the fretting hand's bass line) or a list of times")
 
 
-def plan(spec, timeline, duration=None, notes=None):
+def plan(spec, timeline, duration=None, notes=None, hand=None):
     """The strokes of one (resolved: `resolved`) strum spec over a timeline (clip seconds):
 
         rhythm   "onsets:other" (timeline["onsets"]["other"]), "beats:8" (strokes per bar of four beats from the beat list),
-                 "notes" (picking: the `notes` given, [(t, c, w, string)] from `pick_notes`) or a list of strike times
+                 "notes" (picking: the `notes` given, [(t, c, w, string)] or, notes sounded together, [(t, c, w, string,
+                 strings)] from `pick_notes`) or a list of strike times
         from, to the window (clip seconds, default the whole clip): only strikes inside it are played
         accent   "downbeats" | "beats" | a list of times: strikes within `accent_window` of those are accented
         hits     "downbeats" | "beats" | a list of times: only the strikes within `accent_window` of those are PLAYED; the
@@ -247,8 +255,11 @@ def plan(spec, timeline, duration=None, notes=None):
     and 0.1 s). Notes played with the fingers all go toward the lower strings (dir -1) and alternate the index and middle
     fingers strictly, the index first and again after a gap longer than `pause` (FINGERS). Strikes closer than
     min_gap are one stroke (the earlier). Returns a sorted list of Stroke (a picked one with its string's `c`, `w` and
-    `string`, one played with the fingers also with its `finger`)."""
+    `string`, notes sounded together with their `strings`, one played with the fingers also with its `finger`). `hand` is
+    the first spec of the hand (whose path numbers the hand's path takes): when one picks and the other strums, every
+    stroke of this spec carries its own (`Stroke.own`, `params`): a lead's fills picked between a rhythm part's strums."""
     p = params(spec)
+    own = p if hand is not None and picking(hand) != picking(spec) else None
     fingers = fingerstyle(spec)
     beats = list(timeline.get("beats") or (timeline.get("tempo") or {}).get("beats") or [])
     downbeats = list(timeline.get("downbeats") or (timeline.get("tempo") or {}).get("downbeats") or [])
@@ -270,6 +281,9 @@ def plan(spec, timeline, duration=None, notes=None):
         if notes is None:
             raise StrumError("rhythm \"notes\" picks the bass line the fretting hand plays (its `notes`): none was given")
         geo = sorted((tuple(n) for n in notes), key=lambda n: float(n[0]))
+        if fingers and any(len(g) > 4 for g in geo):
+            raise StrumError("technique \"fingers\" plucks a bass line one note at a time: notes sounded together are "
+                             "picked (technique = \"pick\")")
         times = np.array([float(n[0]) for n in geo])
     else:
         times = np.array(sorted(arg))
@@ -319,8 +333,11 @@ def plan(spec, timeline, duration=None, notes=None):
         if geo is None:
             out.append(Stroke(t, d, amp, acc, spec.get("depth"), ghost=ghost))
         else:
-            _t, c, w, string = geo[i]
-            out.append(Stroke(t, d, amp, acc, spec.get("depth"), c=c, w=w, string=string, finger=who[i], ghost=ghost))
+            _t, c, w, string, *group = geo[i]
+            out.append(Stroke(t, d, amp, acc, spec.get("depth"), c=c, w=w, string=string, finger=who[i], ghost=ghost,
+                              strings=group[0] if group else None))
+    for s in out:
+        s.own = own
     return out
 
 
@@ -355,13 +372,24 @@ def pick_notes(placed, neck, entry):
     the strum axis of the card's strum entry `entry` (metres from its centre along `across`, at the centre's along-coordinate
     on the neck entry's strings) and the half-width `w` of the pick's contact with it (the string's radius + CONTACT). A
     slurred note (its `slur`: a pull-off or a hammer-on) is the fretting hand's alone: no stroke, so the strokes alternate
-    over the picked notes."""
+    over the picked notes. Notes sounded together (their `group`: a double stop, an octave shape) are one stroke through
+    their strings, (t, c, w, string, strings): `c` midway between the outer two, `w` half the width from the near side of
+    one to the far side of the other (a string between them is crossed too: the fretting hand mutes it), `string` the
+    lowest and `strings` all of them, the lowest first."""
     a, c = (np.asarray(entry[k], float) for k in ("along", "across"))
     a, c = a / np.linalg.norm(a), c / np.linalg.norm(c)
     centre = np.asarray(entry["center"], float)
     s_c = float(centre @ a)
     out = []
-    for n in placed:
+    for group in FR.sounded(placed):
+        if len(group) > 1:
+            at = {n["string"]: float((FR.string_point(neck, n["string"], s_c) - centre) @ c) for n in group}
+            lo, hi = min(at.values()), max(at.values())
+            r = max(float(FR.string_entry(neck, s).get("radius", 0.0006)) for s in at)
+            strings = tuple(sorted(at, reverse=True))
+            out.append((float(group[0]["t"]), 0.5 * (lo + hi), 0.5 * (hi - lo) + r + CONTACT, strings[0], strings))
+            continue
+        n = group[0]
         if n.get("slur"):
             continue
         st = FR.string_entry(neck, n["string"])
@@ -463,14 +491,16 @@ def hand_turn(strokes, ts, sigma, lever_arm, lever_hand, **kw):
 
 
 def _timing(strokes, p):
-    """Each stroke's attack, lead and follow-through: neighbours share the time between their strikes."""
+    """Each stroke's attack, lead and follow-through: neighbours share the time between their strikes (a stroke's `own`
+    numbers, else `p`)."""
     for s in strokes:
-        s.attack, s.lead, s.follow = float(p["attack"]), float(p["lead"]), float(p["follow"])
+        q = s.own or p
+        s.attack, s.lead, s.follow = float(q["attack"]), float(q["lead"]), float(q["follow"])
     for a, b in zip(strokes, strokes[1:]):
         a.attack = min(a.attack, max(b.t - a.t - 0.03, 0.02))
         free = (b.t - a.t) - a.attack
         if a.dir != b.dir:                                     # turn-round: one continuous oscillation
-            a.follow = b.lead = min(float(p["follow"]), 0.5 * free)
+            a.follow = b.lead = min(float((a.own or p)["follow"]), 0.5 * free)
         else:                                                  # same direction: the return in between is a move of its own
             a.follow = b.lead = min(0.06, 0.2 * free)
 
@@ -479,7 +509,7 @@ def extremes(strokes, span, sigma):
     """[(u at the start of the run-up, u at the end of the follow-through)] per stroke: an alternating pair turns round at
     the farther of the two strokes' far ends (the one that clears both)."""
     geo = [geometry(s, sigma) for s in strokes]
-    half = [half_travel(s, span, w) for s, (_c, w) in zip(strokes, geo)]
+    half = [half_travel(s, float(s.own["span"]) if s.own else span, w) for s, (_c, w) in zip(strokes, geo)]
     ends = [[c - s.dir * h, c + s.dir * h] for s, (c, _w), h in zip(strokes, geo, half)]
     for i in range(len(strokes) - 1):
         if strokes[i].dir != strokes[i + 1].dir:
@@ -504,10 +534,12 @@ def path(strokes, ts, sigma, **kw):
     span, lift, rlift, sg = float(p["span"]), float(p["lift"]), float(p["return_lift"]), float(sigma)
     _timing(strokes, p)
     ext = extremes(strokes, span, sg)
-    info = []                                    # per stroke: t_start, t_end, u_start, u_end, half, depth, c, w, picked
+    info = []                          # per stroke: t_start, t_end, u_start, u_end, half, depth, c, w, picked, lift, return lift
     for i, s in enumerate(strokes):
         c, w = geometry(s, sg)
-        half, dep = half_travel(s, span, w), depth_of(s, p)
+        q = s.own or p                 # a picked stroke of a hand that strums too has its own numbers (and the other way)
+        lift_s = float(q["lift"])
+        half, dep = half_travel(s, float(q["span"]), w), depth_of(s, q)
         u_s, u_e = ext[i]
         u_1, u_2 = c - s.dir * w, c + s.dir * w
         t_s, t_1, t_2, t_e = s.t - s.lead, s.t, s.t + s.attack, s.t + s.attack + s.follow
@@ -528,9 +560,9 @@ def path(strokes, ts, sigma, **kw):
                 m0 = math.copysign(min(abs(v) * s.follow, 3.0 * abs(dist)), dist)
                 uu = hermite(u_2, m0, u_e, 0.0, (ts[m] - lo) / max(hi - lo, 1e-9))
             u[m] = uu
-            h[m] = height(uu, half, w, dep, lift, c)
+            h[m] = height(uu, half, w, dep, lift_s, c)
             owner[m] = i
-        info.append((t_s, t_e, u_s, u_e, half, dep, c, w, s.c is not None))
+        info.append((t_s, t_e, u_s, u_e, half, dep, c, w, s.c is not None, lift_s, float(q["return_lift"])))
     n = len(strokes)
     for i in range(n + 1):                                     # before the first stroke, between strokes, after the last
         if i == 0:
@@ -542,13 +574,13 @@ def path(strokes, ts, sigma, **kw):
         else:
             a, b = info[i - 1], info[i]
         ua = 0.0 if a is None else a[3]
-        ha = 0.0 if a is None else float(height(a[3], a[4], a[7], a[5], lift, a[6]))
+        ha = 0.0 if a is None else float(height(a[3], a[4], a[7], a[5], a[9], a[6]))
         ub = 0.0 if b is None else b[2]
-        hb = 0.0 if b is None else float(height(b[2], b[4], b[7], b[5], lift, b[6]))
+        hb = 0.0 if b is None else float(height(b[2], b[4], b[7], b[5], b[9], b[6]))
         t_a = None if a is None else a[1]
         t_b = None if b is None else b[0]
-        bump_out = rlift if a is not None and a[8] else 0.0  # a picked stroke's hand rises over the strings to and from rest
-        bump_in = rlift if b is not None and b[8] else 0.0
+        bump_out = a[10] if a is not None and a[8] else 0.0  # a picked stroke's hand rises over the strings to and from rest
+        bump_in = b[10] if b is not None and b[8] else 0.0
         if a is None:                                          # in from rest
             legs = [(t_b - float(p["approach"]), t_b, 0.0, 0.0, ub, hb, bump_in)]
         elif b is None:                                        # back to rest

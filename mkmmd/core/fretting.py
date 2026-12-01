@@ -17,6 +17,12 @@ each note gets a string and fret (`place`: the least hand travel over the whole 
 allowed; a note written `[t, midi, string]` keeps to the string given and `[t, midi, "index"]` to that finger, the
 player's choice where the record shows it), and each change of note becomes a shape keyed at the note's time (`hand_keys`).
 
+NOTES AT ONE TIME (`times` items that share a time, see `together`): a double stop, an octave shape, sounded by one pick
+stroke through their strings (mkmmd.core.strum.pick_notes; a string the stroke crosses between them is muted and does
+not ring) and held as one shape: `place` puts them at one position, each on a string of its own under a finger of its
+own, and the hand moves with them as one shape from note to note (`hand_keys`, `keep_keys`). A hand table may give
+`keys` beside `notes` (`hand_states`): the keyed chords, and the line's notes between them.
+
 SLURS AND KEPT FINGERS (`notes.keep`, see `keep_keys`): a note marked `[t, midi, "pull"]` or `[t, midi, "hammer"]` is
 sounded by the fretting hand alone from the note before on its string (no pick stroke: mkmmd.core.strum.pick_notes leaves
 it out; mkmmd.core.strings.slur_hits rings it). With `keep = true` every finger has a course of its own, as a player keeps
@@ -32,6 +38,7 @@ centre under each fret wire, 0 = the nut), `strings` (the lowest first: `nut` an
 string, the lowest first). The NECK FRAME N of a position fret is a right-handed frame on the board: origin on the centre line
 under that fret's wire, x along the strings toward the nut, z out of the board, y = z cross x (toward the lowest string's
 side when z is the card's normal and x is toward the nut)."""
+import itertools
 import math
 
 import numpy as np
@@ -384,6 +391,31 @@ def fingers_of(spec, notes):
     return _extra(spec, notes, lambda e: isinstance(e, str) and e in FINGERS)
 
 
+def together(notes):
+    """[[i, ...]] the indices of `notes` ([(t, midi)] in time order, `notes_of`) grouped by time: the notes of a group share
+    their time (to the microsecond) and are sounded together, one pick stroke through their strings (a double stop, an
+    octave shape); every other note is a group of its own."""
+    out = []
+    for i, (t, _m) in enumerate(notes):
+        if out and abs(notes[out[-1][0]][0] - t) <= 1e-6:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
+def sounded(placed):
+    """The notes of a placed line (`place`) as they are sounded, in time order: [[note], ...], a note alone or the notes
+    sounded together (those that carry the same `group`)."""
+    out = []
+    for n in placed:
+        if out and n.get("group") is not None and out[-1][0].get("group") == n["group"]:
+            out[-1].append(n)
+        else:
+            out.append([n])
+    return out
+
+
 def tuning_of(spec, entry):
     """The MIDI pitch of every open string, the lowest first: the notes table's `tuning`, else the card's neck `tuning`."""
     tun = spec.get("tuning") if hasattr(spec, "get") else None
@@ -402,7 +434,7 @@ def tuning_of(spec, entry):
     return tun
 
 
-def place(notes, tuning, frets, position=1, slurs=None, strings=None, fingers=None):
+def place(notes, tuning, frets, position=1, slurs=None, strings=None, fingers=None, groups=None):
     """Where a fretting hand plays each note of a line: [{t, midi, string (1 = the highest), fret (0 = open), position (the
     fret under the index finger), finger (None on an open string)}]. `tuning` is the open strings' MIDI pitches (the lowest
     first), `frets` the along-coordinate of every wire (`fret_z`, index 0 = the nut). One finger per fret: a note on fret f at
@@ -413,9 +445,11 @@ def place(notes, tuning, frets, position=1, slurs=None, strings=None, fingers=No
     string, CROSS per string crossed and LOW per fret. `slurs` (per note, SLURS or None) puts a slurred note on the string
     of the note before at the same position, a pull-off below it and a hammer-on above, and gives it `slur`; `strings` (per
     note, a string number or None: `strings_of`) keeps a note to its string, `fingers` (per note, FINGERS or None:
-    `fingers_of`) to its finger (the position that finger's reach puts on its fret). Raises FrettingError naming the notes
-    that are not on the neck, not playable from that position up (or on their string, by their finger), or slurred where
-    no string has both."""
+    `fingers_of`) to its finger (the position that finger's reach puts on its fret). `groups` ([[i, ...]], `together`; None:
+    every note alone) are the notes sounded together: one position for them, a string and a finger of its own for each, the
+    travel measured from the group's first note; each of them gets `group` (the group's place in the line). Raises
+    FrettingError naming the notes that are not on the neck, not playable from that position up (or on their string, by
+    their finger, or together), or slurred where no string has both or beside another note."""
     fz = np.asarray(frets, float)
     n_frets, ns = len(fz) - 1, len(tuning)
     if n_frets < 4:
@@ -484,30 +518,55 @@ def place(notes, tuning, frets, position=1, slurs=None, strings=None, fingers=No
     def slurred(a, b):                                    # one string, one hand: both notes under the fingers
         return a[0] == b[0] and a[2] == b[2]
 
-    cost = [np.array([own(c) for c in cands[0]])]
+    units = [[k] for k in range(len(notes))] if groups is None else [list(g) for g in groups]
+    for i, g in enumerate(units):                         # a slur follows one note on its string, picked notes beside it
+        k = next((k for k in g if slurs[k] is not None), None) if len(g) > 1 else (
+            g[0] if i and len(units[i - 1]) > 1 and slurs[g[0]] is not None else None)
+        if k is not None:
+            raise FrettingError(f"note at t {notes[k][0]:.3f} (MIDI {notes[k][1]}) is marked {slurs[k]!r}: notes sounded "
+                                f"together are picked, and a slurred note follows one note alone on its string")
+
+    def chords(g):                                        # the places of a group: one position, a string and a finger each
+        if len(g) == 1:
+            return [(c,) for c in cands[g[0]]]
+        out = [cc for cc in itertools.product(*(cands[k] for k in g))
+               if len({c[2] for c in cc}) == 1 and len({c[0] for c in cc}) == len(cc)
+               and len({c[1] - c[2] for c in cc if c[1]}) == sum(1 for c in cc if c[1])]
+        if not out:
+            listed = ", ".join(f"MIDI {notes[k][1]}" for k in g)
+            raise FrettingError(f"notes at t {notes[g[0]][0]:.3f} ({listed}) are sounded together: no position from {pos} up "
+                                f"plays them on strings of their own, a finger each")
+        return out
+
+    ucands = [chords(g) for g in units]
+    cost = [np.array([sum(own(c) for c in cc) for cc in ucands[0]])]
     back = []
-    for k in range(1, len(notes)):
-        prev, cur = cands[k - 1], cands[k]
-        T = np.array([[step(a, b) if slurs[k] is None or slurred(a, b) else np.inf for b in cur] for a in prev])
+    for i in range(1, len(units)):
+        k = units[i][0]
+        prev, cur = ucands[i - 1], ucands[i]
+        T = np.array([[step(a[0], b[0]) if slurs[k] is None or slurred(a[0], b[0]) else np.inf for b in cur] for a in prev])
         T = T + cost[-1][:, None]
         if not np.isfinite(T).any():
             raise FrettingError(f"note at t {notes[k][0]:.3f} (MIDI {notes[k][1]}) is marked {slurs[k]!r}: no string plays it "
                                 f"and the note before under one hand (from position {pos} up)")
         back.append(np.argmin(T, axis=0))
-        cost.append(T.min(axis=0) + np.array([own(c) for c in cur]))
+        cost.append(T.min(axis=0) + np.array([sum(own(c) for c in cc) for cc in cur]))
     j = int(np.argmin(cost[-1]))
     path = [j]
     for b in reversed(back):
         j = int(b[j])
         path.append(j)
     path.reverse()
-    out = []
-    for (t, m), c, j, sl in zip(notes, cands, path, slurs):
-        s, f, p = c[j]
-        out.append({"t": float(t), "midi": int(m), "string": s, "fret": f, "position": p,
-                    "finger": FINGERS[f - p] if f else None})
-        if sl is not None:
-            out[-1]["slur"] = sl
+    out = [None] * len(notes)
+    for gi, (g, cc, j) in enumerate(zip(units, ucands, path)):
+        for k, (s, f, p) in zip(g, cc[j]):
+            t, m = notes[k]
+            out[k] = {"t": float(t), "midi": int(m), "string": s, "fret": f, "position": p,
+                      "finger": FINGERS[f - p] if f else None}
+            if slurs[k] is not None:
+                out[k]["slur"] = slurs[k]
+            if len(g) > 1:
+                out[k]["group"] = gi
     return out
 
 
@@ -515,14 +574,17 @@ def hand_keys(placed, move=MOVE):
     """The fretting hand's shapes along a placed line (`place`): [{t, fret (the position), chord, move}], the first the shape
     the hand starts in. A fretted note is `{finger: [string, fret - position]}`; on an open string the finger of the note
     before lets go and hovers where it was (`[string, frets, "hover"]`; the index over the open string when that finger is
-    not under the hand any more). A note that needs no change makes no key; `move` (the seconds the hand takes to the next
-    shape) is cut to MOVE_SHARE of the time since the note before, so the hand leaves a note after it sounded."""
+    not under the hand any more). Notes sounded together (`group`) are one shape, a finger on each. A note that needs no
+    change makes no key; `move` (the seconds the hand takes to the next shape) is cut to MOVE_SHARE of the time since the
+    note before, so the hand leaves a note after it sounded."""
     keys, last, t_prev = [], None, None
-    for n in placed:
+    for u in sounded(placed):
+        n = u[0]
         p = n["position"]
-        if n["fret"] > 0:
-            chord = {n["finger"]: [n["string"], n["fret"] - p]}
-            last = (n["string"], n["fret"])
+        fretted = [x for x in u if x["fret"] > 0]
+        if fretted:
+            chord = {x["finger"]: [x["string"], x["fret"] - p] for x in fretted}
+            last = (fretted[0]["string"], fretted[0]["fret"])
         elif last is not None and 0 <= last[1] - p <= 3:
             chord = {FINGERS[last[1] - p]: [last[0], last[1] - p, HOVER_MARK]}
         else:
@@ -548,7 +610,9 @@ def keep_keys(placed):
       it, "flick" ON the note (FLICK_LEAD s from pressing), "lift" FLICK_AFTER s later; any other lifts RELEASE s before;
     - a finger on another string lifts LET_GO s after the note;
     - a free finger stays "lift" over its last place (over its first note's before it plays); a finger the line never
-      uses has no place (the grip solver's own hover).
+      uses has no place (the grip solver's own hover);
+    - notes sounded together (`group`) are one shape: their fingers go down together ON them, and none of them lets go
+      of its string for another of them.
 
     Each time is cut to the middle of the gap to the note before or after. On a change of position the fingers that do
     not play the note let go at it. A key's move is its change's: DOWN for a landing, FALL for a hammer-on, FLICK_LEAD for
@@ -569,10 +633,15 @@ def keep_keys(placed):
         if n["finger"] is not None and n["finger"] not in cur:
             cur[n["finger"]] = ("lift", n["string"], n["fret"])
     start = dict(cur)
-    for i, n in enumerate(placed):
-        t, s, fr, phi, slur = n["t"], n["string"], n["fret"], n["finger"], n.get("slur")
-        prev = placed[i - 1] if i else None
-        nxt = placed[i + 1] if i + 1 < len(placed) else None
+    units = sounded(placed)                          # notes sounded together go down and up as one shape
+    for i, u in enumerate(units):
+        n = u[0]
+        t, s, fr = n["t"], n["string"], n["fret"]
+        prev = units[i - 1][0] if i else None
+        nxt = units[i + 1][0] if i + 1 < len(units) else None
+        alone = len(u) == 1 and (nxt is None or len(units[i + 1]) == 1)
+        mine = {x["finger"] for x in u if x["finger"] is not None}
+        strs = {x["string"] for x in u}
         after = math.inf if nxt is None else 0.5 * (nxt["t"] - t)
 
         def ahead(lead):
@@ -580,25 +649,30 @@ def keep_keys(placed):
 
         if prev is not None and n["position"] != prev["position"]:          # a shift: the others let go at the note
             for g in list(cur):
-                if g != phi and cur[g] is not None:
+                if g not in mine and cur[g] is not None:
                     put(g, t, None, DOWN)
-        for g, st in list(cur.items()):                                       # above the note on its string
-            if st is not None and st[0] == "press" and st[1] == s and st[2] > fr:
-                if slur == "pull" and g == prev["finger"] and st[2] == prev["fret"]:
-                    put(g, t, ("flick", s, st[2]), FLICK_LEAD)
-                    put(g, t + min(FLICK_AFTER, 1.2 * after), ("lift", s, st[2]), GLIDE)
-                else:
-                    put(g, t, ("lift", s, st[2]), RELEASE)
-        if phi is not None and cur.get(phi) != ("press", s, fr):
-            lead = FALL if slur == "hammer" else DOWN
-            put(phi, ahead(lead), ("lift", s, fr), GLIDE)
-            put(phi, t, ("press", s, fr), lead)
-        if (nxt is not None and nxt["string"] == s and 0 < nxt["fret"] < fr and nxt["position"] == n["position"]
+        for x in u:                                                           # above the note on its string
+            s_x, fr_x, slur = x["string"], x["fret"], x.get("slur")
+            for g, st in list(cur.items()):
+                if st is not None and st[0] == "press" and st[1] == s_x and st[2] > fr_x:
+                    if slur == "pull" and g == prev["finger"] and st[2] == prev["fret"]:
+                        put(g, t, ("flick", s_x, st[2]), FLICK_LEAD)
+                        put(g, t + min(FLICK_AFTER, 1.2 * after), ("lift", s_x, st[2]), GLIDE)
+                    else:
+                        put(g, t, ("lift", s_x, st[2]), RELEASE)
+        for x in u:
+            s_x, fr_x, phi, slur = x["string"], x["fret"], x["finger"], x.get("slur")
+            if phi is not None and cur.get(phi) != ("press", s_x, fr_x):
+                lead = FALL if slur == "hammer" else DOWN
+                put(phi, ahead(lead), ("lift", s_x, fr_x), GLIDE)
+                put(phi, t, ("press", s_x, fr_x), lead)
+        if (alone and nxt is not None and nxt["string"] == s and 0 < nxt["fret"] < fr
+                and nxt["position"] == n["position"]
                 and cur.get(nxt["finger"]) != ("press", s, nxt["fret"])):    # the next note below on this string: down now
             put(nxt["finger"], ahead(DOWN), ("lift", s, nxt["fret"]), GLIDE)
             put(nxt["finger"], t, ("press", s, nxt["fret"]), DOWN)
         for g, st in list(cur.items()):                                       # on other strings: lifted after the note
-            if st is not None and st[0] == "press" and st[1] != s and g != phi:
+            if st is not None and st[0] == "press" and st[1] not in strs and g not in mine:
                 put(g, t + min(LET_GO, after), ("lift", st[1], st[2]), GLIDE)
 
     def chord_of(states, p):
@@ -631,8 +705,8 @@ def keep_keys(placed):
         return p, chord_of(states, p)
 
     def held(tau, chord):                           # nothing on the strings (open notes only): the index over the string
-        n = next((n for n in reversed(placed) if n["t"] <= tau + 1e-6), placed[0])
-        return chord or {"index": [n["string"], 0, LIFT_MARK]}
+        u = next((u for u in reversed(units) if u[0]["t"] <= tau + 1e-6), units[0])    # (a group's first note's)
+        return chord or {"index": [u[0]["string"], 0, LIFT_MARK]}
 
     p0 = placed[0]["position"]
     keys, last = [{"t": placed[0]["t"], "fret": p0, "chord": held(-math.inf, chord_of(start, p0)), "move": 0.0}], None
@@ -652,7 +726,8 @@ def keep_keys(placed):
 def line(spec, entry, hits=None, move=MOVE):
     """A bass line on a card's neck entry: (placed notes, hand keys) of a notes table (`notes_of`, `tuning_of`, `place`,
     `hand_keys`, or `keep_keys` with `keep = true`); `hits` is the [audio] hits file's lanes when the table names a `lane`.
-    A slurred note (`slurs_of`) needs `keep`: the fretting fingers play it; a note's string pin (`strings_of`) keeps it there."""
+    A slurred note (`slurs_of`) needs `keep`: the fretting fingers play it; a note's string pin (`strings_of`) keeps it there;
+    `times` items that share a time are sounded together (`together`: one shape, one pick stroke)."""
     notes = notes_of(spec, hits)
     position = spec.get("position", 1)
     if isinstance(position, bool) or not isinstance(position, int):
@@ -665,9 +740,11 @@ def line(spec, entry, hits=None, move=MOVE):
         raise FrettingError("notes: a slurred note ([t, midi, \"pull\"] or \"hammer\") is played by the fretting fingers "
                             "alone, kept as a player keeps them: give keep = true")
     pins, fingers = strings_of(spec, notes), fingers_of(spec, notes)
+    groups = together(notes) if spec.get("times") is not None else None
     placed = place(notes, tuning_of(spec, entry), fret_z(entry), position, slurs if any(slurs) else None,
                    pins if any(p is not None for p in pins) else None,
-                   fingers if any(f is not None for f in fingers) else None)
+                   fingers if any(f is not None for f in fingers) else None,
+                   groups if groups is not None and any(len(g) > 1 for g in groups) else None)
     return placed, (keep_keys(placed) if keep else hand_keys(placed, move))
 
 
@@ -676,11 +753,14 @@ def hand_states(h, entry, hits=None):
     shape `chord` at position `fret` in place at clip time t (None: from the start), reached over `move` seconds before it.
     `h` is the hand's table: `notes` (a bass line, `line`: one finger per note, the first note's shape from the start;
     `placed` its notes), else `fret` and `chord` at the start and `keys` = [{t, fret, chord, move}] (a key without fret or
-    chord keeps the one before; without both in the table the first key is the start; placed None). A move defaults to
-    the hand's `move` (MOVE). `hits` are the hits file's lanes for a `lane`. Raises FrettingError naming what is wrong."""
+    chord keeps the one before; without both in the table the first key is the start; placed None). `notes` beside `keys`
+    plays the line between the keyed chords (a rhythm part's chords and a lead's fills on one hand): each run of notes
+    between two keys is keyed as a line of its own (`hand_keys`; not `keep`), the hand coming from the chord to its first
+    note over `move` and going back to the next chord on that key. A move defaults to the hand's `move` (MOVE). `hits` are
+    the hits file's lanes for a `lane`. Raises FrettingError naming what is wrong."""
     move = float(h.get("move", MOVE))
-    if h.get("notes") is not None:
-        if any(h.get(k) is not None for k in ("fret", "chord", "keys")):
+    if h.get("notes") is not None and h.get("keys") is None:
+        if any(h.get(k) is not None for k in ("fret", "chord")):
             raise FrettingError("`notes` chooses the string and fret of every note: leave out fret, chord and keys")
         placed, keys = line(h["notes"], entry, hits, move)
         return ([(None, keys[0]["fret"], keys[0]["chord"], 0.0)] + [(k["t"], k["fret"], k["chord"], k["move"]) for k in keys[1:]],
@@ -695,4 +775,16 @@ def hand_states(h, entry, hits=None):
     for k in later:
         _t, fret, chord, _mv = states[-1]
         states.append((float(k["t"]), k.get("fret", fret), k.get("chord", chord), float(k.get("move", move))))
-    return states, None
+    if h.get("notes") is None:
+        return states, None
+    if h["notes"].get("keep"):
+        raise FrettingError("`notes` beside `keys` plays a line between keyed chords, one shape a note: leave out keep")
+    placed, _keys = line(h["notes"], entry, hits, move)
+    marks, runs = [s[0] for s in states[1:]], []
+    for n in placed:                                 # the runs of notes no key comes between
+        if runs and not any(runs[-1][-1]["t"] < m <= n["t"] for m in marks):
+            runs[-1].append(n)
+        else:
+            runs.append([n])
+    notes = [(k["t"], k["fret"], k["chord"], k["move"]) for r in runs for k in hand_keys(r, move)]
+    return states[:1] + sorted(states[1:] + notes, key=lambda s: s[0]), placed

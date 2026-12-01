@@ -210,9 +210,10 @@ def play(ctx, name, m, side, prop, strokes, keep, sigma, entry, neck):
     try:
         pressed = CS.presses(states, n) if states else []
         picking = any(s.string is not None for s in strokes)
-        hit = sorted(CS.hits(strokes, _centres(neck, entry), sigma, keep, None if picking else CS.sounding(states, n))
+        strummed = any(s.string is None for s in strokes)
+        hit = sorted(CS.hits(strokes, _centres(neck, entry), sigma, keep, CS.sounding(states, n) if strummed else None)
                      + CS.slur_hits(_slurred(m, prop)))
-        rung = CS.rings(pressed, hit, mono=picking)
+        rung = CS.rings(pressed, hit, mono=picking, chords=CS.chord_spans(strokes, keep) if picking else ())
     except (CS.StringsError, FR.FrettingError) as e:
         raise BuildError(f"{where}: {e}") from None
     frames = np.asarray(ctx.frames)

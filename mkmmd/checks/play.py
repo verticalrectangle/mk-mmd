@@ -157,7 +157,8 @@ class StringPlay(Metric):
         tl = _timeline(ctx, specs)
         picking = any(SM.picking(sp) for sp in specs)
         picked = _picked(ctx, st["cast"], st["side"], st["prop"], neck, entry) if picking else None
-        strokes = sorted((s for sp in specs for s in SM.plan(sp, tl, ctx.project.duration, picked)), key=lambda s: s.t)
+        strokes = sorted((s for sp in specs for s in SM.plan(sp, tl, ctx.project.duration, picked, specs[0])),
+                         key=lambda s: s.t)
         p = SM.params(specs[0])
         try:                                                    # a ringing string flickers frame to frame by this much
             flicker = 2.0 * float((CS.ring_params(st["specs"][0], neck.get("scale", 0.65)) or {}).get("shimmer", 0.0))
@@ -165,13 +166,15 @@ class StringPlay(Metric):
             raise CheckError(f"string_play: {e}") from None
         pressed = CS.presses(states, n) if states else []
         slurs = {(round(x["t"], 6), x["string"]): x["slur"] for x in placed or () if x.get("slur")}
-        hits = CS.hits(strokes, cs, sigma, p, None if picking else CS.sounding(states, n))
+        strummed = any(not SM.picking(sp) for sp in specs)
+        hits = CS.hits(strokes, cs, sigma, p, CS.sounding(states, n) if strummed else None)
         if slurs:                                               # sounded by the fretting hand: no stroke
             hits = sorted(hits + CS.slur_hits(placed))
-        owner = {}
+        owner, last = {}, {}
         for s in strokes:                                       # which stroke lets go of each string (for its direction)
             for t, string, _g in CS.hits([s], cs, sigma, p, None):
                 owner[(round(t, 6), string)] = s
+                last[id(s)] = max(last.get(id(s), t), t)       # notes sounded together: when the last one sounds
         # the scene in the prop's frame
         Mroot = data.obj(st["prop"], frames)
         inv = np.linalg.inv(Mroot)
@@ -203,8 +206,12 @@ class StringPlay(Metric):
             elif abs(u0[k, col] - CS.fret_u(neck, string, fret)) > 2e-3:
                 row["miss"].append("wrong_fret")
             # no other string starts: a still one, or one that jumps more than a ringing string flickers (a string kept
-            # ringing under a finger left down dies away through the next note, flickering, and is not struck again)
-            if picking and k > 0 and any(amp[k, j] > amp[k - 1, j] * (1.0 + flicker) + 1e-6 for j in range(n) if j != col):
+            # ringing under a finger left down dies away through the next note, flickering, and is not struck again); the
+            # strings of notes sounded together start with it, and a strum's beside a picked line are its own
+            own = owner.get((round(t, 6), string))
+            mine = set(own.strings) if own is not None and own.strings is not None else {string}
+            if (picking and k > 0 and (own is None or own.string is not None)
+                    and any(amp[k, j] > amp[k - 1, j] * (1.0 + flicker) + 1e-6 for j in range(n) if n - j not in mine)):
                 row["miss"].append("other_string")
             nut, bridge = CS.axis(neck, string)
             d_ax = (bridge - nut) / np.linalg.norm(bridge - nut)
@@ -217,7 +224,7 @@ class StringPlay(Metric):
                 if tg is None or f"fret.{held[0]}" not in part:
                     row["miss"].append("no_finger")
                 else:
-                    j = int(np.argmin(np.abs(ts - t)))
+                    j = int(np.argmin(np.abs(ts - (last[id(own)] if own is not None and own.strings else t))))
                     P = skin[j, part[f"fret.{held[0]}"]]
                     axis_at = CS.pressed_axis(neck, string, fret, CS.u_of(neck, string, P),
                                               float(st["hand"].get("press", FR.PRESS)))

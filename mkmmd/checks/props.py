@@ -196,7 +196,8 @@ class Strum(Metric):
         picking = any(SM.picking(sp) for sp in specs)
         picked = _picked(ctx, st["cast"], st["side"], st["prop"], neck, entry) if picking else None
         try:
-            strokes = sorted((s for sp in specs for s in SM.plan(sp, tl, ctx.project.duration, picked)), key=lambda s: s.t)
+            strokes = sorted((s for sp in specs for s in SM.plan(sp, tl, ctx.project.duration, picked, specs[0])),
+                             key=lambda s: s.t)
         except SM.StrumError as e:
             raise CheckError(f"strum: {e}") from None
         fingers = tech == "fingers"
@@ -219,8 +220,9 @@ class Strum(Metric):
             p = np.array([np.interp(t_ref, ts, tip[:, i]) for i in range(3)])
             if s.string is None:
                 d = float(_seg_dist(p, SA, SB).min()) * 1000.0
-            else:                                              # the string the note is played on
-                k = n_str - int(s.string)
+            else:                                              # the string the note is played on (of notes sounded
+                first = s.string if s.strings is None else s.strings[0 if s.dir > 0 else -1]   # together: the one it meets)
+                k = n_str - int(first)
                 d = float(_seg_dist(p, SA[k:k + 1], SB[k:k + 1])[0]) * 1000.0
             row = {"t": round(s.t, 3), "dir": s.dir, "accent": s.accent, "dist_mm": round(d, 2),
                    "error_ms": None if cross is None else round((cross - s.t) * 1000.0, 1)}

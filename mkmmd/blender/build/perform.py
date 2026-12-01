@@ -199,7 +199,7 @@ def _strum(ctx, name, m, specs):
         tl = ctx.timeline(first, where)
         picked = picked_notes(ctx, name, side, prop, neck, entry, where) if any(SM.picking(e) for e in entries) else None
         try:
-            strokes = sorted((s for e in entries for s in SM.plan(e, tl, ctx.duration, picked)), key=lambda s: s.t)
+            strokes = sorted((s for e in entries for s in SM.plan(e, tl, ctx.duration, picked, first)), key=lambda s: s.t)
         except SM.StrumError as e:
             raise BuildError(f"{where}: {e}") from None
         keep = SM.params(first)
