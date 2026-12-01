@@ -533,7 +533,7 @@ def _hand_bar(ctx, m, mp, ts, frames, gname):
     Rw = g.root.matrix_world.to_3x3()
     dz = np.array([(Rw @ Vector(v)).z for v in loc - loc[0]])
     dz = dz - PF.lowpass(dz, 30)                                 # the strokes, not where the hand rests
-    held = MR.held(ts, mp["P"], f"wrist_{side}")
+    held = MR.held(ts, mp["P"], f"wrist_{side}") * (1.0 - MR.slack_curve(ts, mp["P"], f"wrist_{side}"))
     ang = np.arcsin(np.clip(dz * held / abs(lever), -0.3, 0.3)) * (-1.0 if lever < 0 else 1.0)
     at = Vector(mp["card"]["hand_bar"]["at"])
     qs = [Quaternion((0, 1, 0), -float(a)) for a in ang]
@@ -544,9 +544,9 @@ def _hand_bar(ctx, m, mp, ts, frames, gname):
 
 
 def hands(ctx, name, m, mp, ts, frames):
-    """After the strum: the guitar turned with the hand bar, the hands whose threads are cut swung on their arms, the
-    hand bar following the picking hand; in the world (`world_hands`) her hands where the plan has them. Returns
-    report numbers."""
+    """After the strum: the guitar turned with the hand bar, the hands whose threads are cut or let go (`slack`) swung
+    on their arms, the hand bar following the picking hand; in the world (`world_hands`) her hands where the plan has
+    them. Returns report numbers."""
     if mp.get("world") is not None:
         return _world_hands(ctx, name, m, mp, frames)
     spec = ctx.section("perform", name)
@@ -564,6 +564,13 @@ def hands(ctx, name, m, mp, ts, frames):
                 grip = _grip(m, side)
                 if side in m.ik and not grip.endswith(":neck"):      # a hand on a neck holds on to it
                     out[f"hang_{side}"] = _hang(ctx, m, mp, ts, frames, side, c)
+    for e in mp["P"]["slack"]:                                    # let go, both hands drop off what they play (the
+        for th in e["up"]:                                        # fretting hand too) until drawn up again
+            side = th[-1]
+            if th.startswith("wrist_") and side in m.ik and th in mp["P"].get("parts", MR.PARTS):
+                up = e["up"][th]
+                out[f"slack_{side}"] = _hang(ctx, m, mp, ts, frames, side,
+                                             {"t": e["t"], "hang": e["hang"][side], "back": (up, up + MR.SLACK_BACK)})
     return out
 
 
@@ -876,6 +883,9 @@ def run(ctx):
             show_main, show_low = np.zeros(n, bool), np.zeros(n, bool)
             snip = np.empty((n, 3))
             L = float(lengths[j])
+            sl = MR.slack_curve(ts, P, part)                      # let go from above: paid out past her, in a curve
+            give = max((e["give"] for e in P["slack"] if part in e["up"]), default=0.0)
+            ups = [e["up"][part] for e in P["slack"] if part in e["up"]]
             C = B_slide = None
             ta = P["from"] - P["drop"]
             for i, t in enumerate(ts):
@@ -892,8 +902,11 @@ def run(ctx):
                     main[i] = (1.0 - s) * MR.dangle(a, L, t - ta, npts, side) + s * MR.sag_points(a, e, L * 1.03, npts, side)
                     show_main[i] = True
                 elif t < tc:
-                    main[i] = MR.sag_points(a, b, L, npts, side)
+                    Ls = L + sl[i] * (give + max(float(np.linalg.norm(a - b)) - L, 0.0)) if sl[i] > 0.0 else L
+                    main[i] = MR.sag_points(a, b, Ls, npts, side)
                     main[i] += np.outer(MR.twang(npts, t - P["from"]), side)
+                    for u in ups:                                 # drawn tight again: it twangs
+                        main[i] += np.outer(MR.twang(npts, t - u), side)
                     show_main[i] = True
                 else:
                     if C is None:

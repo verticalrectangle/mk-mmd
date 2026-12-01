@@ -228,9 +228,11 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
 - **Marionettes** ([Marionette](design.md#marionette)): a `library:marionette` prop and `[perform.<cast>] marionette = {prop,
   from, ...}` hang her on threads from a wooden cross over her head: key the cross (`tilt`, `sway`, `rock` on the beats, `knees`
   in turn, `hops`) and she follows late and loose, then `cuts` let her go a thread at a time and she takes over with a
-  `groove` of her own. Step through each arrival and each cut at full size in the shot's camera, and through a beat of
-  the dance from the front: a thread through the guitar or her face, a hand through the guitar after its cut. She can
-  lie and fly too (design.md: Marionette, the world's keys): `lie = [[t, -90]]` hangs her flat on her back and `raise`
+  `groove` of her own; `slack` lets her threads go from above (she hangs as a puppet at rest, her hands off the
+  guitar) and draws them tight again one after another, up onto her feet. Step through each arrival and each cut at
+  full size in the shot's camera, and through a beat of the dance from the front: a thread through the guitar or her
+  face, a hand through the guitar after its cut. She can lie and fly too (design.md: Marionette, the world's keys):
+  `lie = [[t, -90]]` hangs her flat on her back and `raise`
   lowers her onto her surface (she touches it when the control's last drop meets it, a few hundredths before), `float`
   bobs the water under her, `kicks` are her own, a jerk of `lie` and `raise` pulls her up onto her feet, `hops = {land
   = [...]}` land ON their times, `swim` while flown flat, `cuts` in the air let a limb drop and swing, `release` lets the

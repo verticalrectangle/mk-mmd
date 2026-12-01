@@ -37,6 +37,7 @@ SWING_KEYS = ("deg", "m", "from", "to", "every", "lead", "beats", "first")
 KNEE_KEYS = ("t", "side", "height", "from", "to", "every", "first", "beats", "lead")
 CUT_KEYS = ("t", "threads", "at", "own", "back", "hang", "give", "catch")
 HOP_KEYS = ("t", "height", "land")
+SLACK_KEYS = ("t", "up", "threads", "give", "hang")
 # the keys that move her in the world (mkmmd.core.marionette_world): she lies, floats, is flown, falls, lands
 FLOAT_KEYS = ("from", "to", "bob", "period", "dips", "dip", "ease")
 KICKS_KEYS = ("from", "to", "period", "height", "first", "wander", "seed")
@@ -60,7 +61,8 @@ FREE_KEYS = ("seat", "gather", "scissors", "snip", "ascend", "haul", "crossed")
 TAILS_KEYS = ("length", "wind", "gravity", "drag", "settle", "seed")
 KEYS = {"prop": None, "from": None, "drop": None, "height": None, "lift": None, "hang": None, "lag": None,
         "timeline": None, "rock": SWING_KEYS, "tilt": SWING_KEYS, "turn": SWING_KEYS, "sway": SWING_KEYS, "raise": None,
-        "hops": HOP_KEYS, "knees": KNEE_KEYS, "cuts": CUT_KEYS, "throw": ("t", "v", "spin"), "guitar": None,
+        "hops": HOP_KEYS, "knees": KNEE_KEYS, "cuts": CUT_KEYS, "slack": SLACK_KEYS, "throw": ("t", "v", "spin"),
+        "guitar": None,
         "over": None, "width": None, "lie": None, "float": FLOAT_KEYS, "kicks": KICKS_KEYS, "arms": None, "reach": REACH_KEYS,
         "swim": SWIM_KEYS, "release": RELEASE_KEYS, "land": LAND_KEYS, "yank": YANK_KEYS, "knot": KNOT_KEYS,
         "loop": None, "seat": SEAT_KEYS, "gather": GATHER_KEYS, "scissors": SCISSORS_KEYS, "snip": SNIP_KEYS,
@@ -101,6 +103,17 @@ SLIDE = 0.40                # s after the cut it slides off her and drops
 DRAPE = {"head": (0.0, 0.5, -1.0), "back": (0.0, 0.6, -1.0), "wrist_L": (0.3, -0.2, -1.0),
          "wrist_R": (-0.3, -0.2, -1.0), "knee_L": (0.1, -0.5, -1.0), "knee_R": (-0.1, -0.5, -1.0)}
 HANG = (-0.03, -0.08, -0.2)      # a cut hand's hang from where it was, her frame: lower and in front of what it played
+# a slack (`slack`): her threads let go from above, so she hangs as a puppet at rest, and drawn tight again
+LET = 0.12                  # s: a thread let go pays out over this (her parts fall with it)
+TAKE = 0.06                 # s: a thread is drawn tight in this
+SAG = (0.55, 0.35)          # her weight coming onto her feet: she sinks late, a little bounce
+SAG_DIP = 0.11              # m: her knees bend so far under it
+SAG_LEAN = math.radians(13.0)    # her chest slumps forward
+SAG_TILT = math.radians(4.0)     # and a little to her left
+SLACK_GIVE = 0.25           # m: a thread let go is paid out this much more than she needs (it hangs in a curve)
+SLACK_HANG = {"L": (-0.12, 0.1, -0.3), "R": (-0.03, -0.04, -0.2)}   # a hand let go: its hang from where it played,
+#                                                                     her frame (the fretting hand in to her side)
+SLACK_BACK = 0.3            # s: a hand drawn up goes back onto what it plays over this
 
 
 class MarionetteError(ValueError):
@@ -336,6 +349,7 @@ def normalize(spec, beats):
     else:
         P["throw"] = None
     P["world"] = _world(spec, P)
+    P["slack"] = _slack(spec.get("slack"), P)
     if P["throw"] and P["world"]["release"]:
         raise MarionetteError("marionette: `throw` throws the cross aside and `release` lets it fall after her on her "
                               "head thread: give one of them")
@@ -394,6 +408,64 @@ def _hops(v):
         e = (_num(h["t"], f"hops[{i}].t"), _num(h.get("height", 0.07), f"hops[{i}].height", 0.0, 0.5))
         (land if h.get("land") else top).append(e)
     return top, sorted(land)
+
+
+def _slack(v, P):
+    """`slack`, checked, defaults filled: [{t, up {thread: t}, give, hang {side: (x, y, z)}}] in time order (one table
+    or a list of them). ON `t` the threads are let go from above; `up` is when they are drawn tight again: a clip
+    second (all of them), or a table {thread = second} (one after another: without `threads`, its threads are the
+    ones it names). A standing puppet's: refused with the keys that move her in the world or set her free."""
+    if not v:
+        return []
+    if isinstance(v, dict):
+        v = [v]
+    if not isinstance(v, list):
+        raise MarionetteError("marionette.slack: a table {t, up, threads, give, hang} or a list of them")
+    if P["world"]["on"] or P["world"].get("free"):
+        raise MarionetteError("marionette.slack lets a standing puppet's threads go and draws them tight again: not "
+                              f"with the keys that move her in the world ({', '.join(WORLD_KEYS)}) or set her free")
+    out = []
+    for i, e in enumerate(v):
+        where = f"slack[{i}]"
+        e = _table(e, where, SLACK_KEYS, need=("t", "up"))
+        t = _num(e["t"], f"{where}.t")
+        if t <= P["from"]:
+            raise MarionetteError(f"marionette.{where}.t = {t}: a thread goes slack after it is on her "
+                                  f"(from = {P['from']})")
+        up = e["up"]
+        names = e.get("threads", list(up) if isinstance(up, dict) else list(PARTS))
+        names = [names] if isinstance(names, str) else list(names)
+        for th in names:
+            if th not in PARTS:
+                raise MarionetteError(f"marionette.{where}.threads: {th!r} is no thread (threads: {list(PARTS)})")
+        if isinstance(up, dict):
+            if set(up) != set(names):
+                raise MarionetteError(f"marionette.{where}.up: a clip second, or a table with a second for each of "
+                                      f"its threads ({', '.join(names)})")
+            ups = {th: _num(up[th], f"{where}.up.{th}") for th in names}
+        else:
+            ups = dict.fromkeys(names, _num(up, f"{where}.up"))
+        for th, u in ups.items():
+            if u < t + LET + TAKE:
+                raise MarionetteError(f"marionette.{where}.up: the {th} thread is drawn tight at {u}, at least "
+                                      f"{LET + TAKE:g} s after it is let go ({t})")
+            if cut_time(P, th) < u:
+                raise MarionetteError(f"marionette.{where}: the {th} thread is cut at {cut_time(P, th)}, before it "
+                                      f"is drawn tight ({u})")
+        hang = e.get("hang") or {}
+        if not isinstance(hang, dict) or set(hang) - set(SIDES) or any(
+                not isinstance(x, (list, tuple)) or len(x) != 3 for x in hang.values()):
+            raise MarionetteError(f"marionette.{where}.hang: a table {{L = [x, y, z], R = [x, y, z]}} (m, her frame: "
+                                  "where a hand let go hangs from where it played)")
+        out.append({"t": t, "up": ups, "give": _num(e.get("give", SLACK_GIVE), f"{where}.give", 0.0, 2.0),
+                    "hang": {s: [float(x) for x in hang.get(s, SLACK_HANG[s])] for s in SIDES}})
+    out.sort(key=lambda e: e["t"])
+    for a, b in zip(out, out[1:]):
+        for th in sorted(set(a["up"]) & set(b["up"])):
+            if b["t"] < a["up"][th]:
+                raise MarionetteError(f"marionette.slack: the {th} thread is let go again at {b['t']} before it is "
+                                      f"drawn tight ({a['up'][th]})")
+    return out
 
 
 def _table(v, what, keys, need=()):
@@ -634,6 +706,28 @@ def held(ts, P, part):
     return (((ts >= P["from"]) & (ts < cut_time(P, part))) | (ts >= knot_time(P))).astype(float)
 
 
+def slack_curve(ts, P, part):
+    """(n,) 0..1: how far the part's thread is let go by `slack` (1: paid out, it holds nothing; 0: taut): it pays out
+    over LET from the slack's `t` and is drawn tight over the TAKE s up to its `up`."""
+    ts = np.asarray(ts, float)
+    s = np.zeros(len(ts))
+    for e in P.get("slack") or ():
+        if part in e["up"]:
+            u = e["up"][part]
+            s = np.maximum(s, PF.smooth((ts - e["t"]) / LET) * (1.0 - PF.smooth((ts - u + TAKE) / TAKE)))
+    return s
+
+
+def slack_snaps(ts, P, part):
+    """(n,) the jerk of the part's thread drawn tight after a slack: a pulse (SNAP) to 1 on each of its `up`s."""
+    ts = np.asarray(ts, float)
+    out = np.zeros(len(ts))
+    for e in P.get("slack") or ():
+        if part in e["up"]:
+            out = out + pulse(ts, e["up"][part] - SNAP[0], *SNAP)
+    return out
+
+
 # ---- the cross
 
 
@@ -705,35 +799,46 @@ def body_plan(ts, P, cross, legs, stand=None):
     stand = np.ones(n) if stand is None else np.asarray(stand, float)
     hd, bk = held(ts, P, "head"), held(ts, P, "back")
     body = np.maximum(hd, bk)
+    # a slack (`slack`): a thread let go from above holds nothing. Her weight is on the back thread (the head's on a
+    # control without one): let go, it comes onto her feet and she sinks into her knees as a puppet at rest, her chest
+    # slumped; drawn tight again, it jerks her up onto her feet
+    sl = {p: slack_curve(ts, P, p) for p in PARTS}
+    wpart = "back" if "back" in P.get("parts", PARTS) else "head"
+    taut = body * (1.0 - sl[wpart])
     knees_on = np.minimum(held(ts, P, "knee_L") + (ts < t0), held(ts, P, "knee_R") + (ts < t0))
-    hang = P["hang"] * body * np.minimum(knees_on, 1.0)           # toes barely on the floor while she hangs
+    hang = P["hang"] * taut * np.minimum(knees_on, 1.0)           # toes barely on the floor while she hangs
     # the weight: lifted by the cross (a thread pulls, it cannot push), late, with a little bounce
-    zt = body * (hang + np.maximum(cross["lift"], 0.0))
+    zt = taut * (hang + np.maximum(cross["lift"], 0.0)) + body * P["lift"] * 1.2 * slack_snaps(ts, P, wpart)
     z = follow(ts, zt, BODY, lag)
     hop, hop_dip, _ = landing_hops(ts, P.get("landings"))
     rise = np.maximum(z, 0.0) + hop
-    dip = 0.8 * np.maximum(-z, 0.0) + hop_dip                     # a landing goes into the knees
+    sag = follow(ts, body * sl[wpart], SAG, lag)
+    dip = 0.8 * np.maximum(-z, 0.0) + hop_dip + SAG_DIP * sag    # a landing goes into the knees, and so does a slack
     # the shoulders under the cross, the hips under the shoulders
-    sh = follow(ts, np.stack([cross["sway"] * body, np.zeros(n)], 1), SHOULDER, lag)
+    sh = follow(ts, np.stack([cross["sway"] * taut, np.zeros(n)], 1), SHOULDER, lag)
     hp = follow(ts, sh, HIPS, lag)
-    held_tilt = follow(ts, cross["tilt"] * body, CHEST, lag)
-    held_rock = follow(ts, cross["rock"] * body, CHEST, lag)
-    tilt = 0.55 * held_tilt + np.arctan2(sh[:, 0] - hp[:, 0], TORSO)
-    lean = 0.6 * held_rock - np.arctan2(sh[:, 1] - hp[:, 1], TORSO)
-    turn = 0.6 * follow(ts, cross["turn"] * body, CHEST, lag)
-    # the head: its world roll and pitch follow the chest's a beat late and swing past (it lolls), drooping when held
-    head_in_t = delayed(ts, tilt + 0.5 * hd * cross["tilt"], HEAD_DELAY * lag)
-    head_in_n = delayed(ts, lean + 0.4 * hd * cross["rock"], HEAD_DELAY * lag)
-    snap_nod = SNAP_NOD * pulse(ts, t0 - SNAP[0], *SNAP) * hd.max()
-    head_tilt = follow(ts, head_in_t, HEAD, lag) - tilt
-    head_nod = follow(ts, head_in_n + snap_nod, HEAD, lag) - lean + HEAD_HELD * follow(ts, hd, BODY, lag)
+    held_tilt = follow(ts, cross["tilt"] * taut, CHEST, lag)
+    held_rock = follow(ts, cross["rock"] * taut, CHEST, lag)
+    tilt = 0.55 * held_tilt + np.arctan2(sh[:, 0] - hp[:, 0], TORSO) + SAG_TILT * sag
+    lean = 0.6 * held_rock - np.arctan2(sh[:, 1] - hp[:, 1], TORSO) + SAG_LEAN * sag
+    turn = 0.6 * follow(ts, cross["turn"] * taut, CHEST, lag)
+    # the head: its world roll and pitch follow the chest's a beat late and swing past (it lolls), drooping when held;
+    # its thread let go, it drops chin to chest, and drawn tight it jerks up
+    hl = hd * (1.0 - sl["head"])
+    head_in_t = delayed(ts, tilt + 0.5 * hl * cross["tilt"], HEAD_DELAY * lag)
+    head_in_n = delayed(ts, lean + 0.4 * hl * cross["rock"], HEAD_DELAY * lag)
+    snap_nod = SNAP_NOD * (pulse(ts, t0 - SNAP[0], *SNAP) * hd.max() + hd * slack_snaps(ts, P, "head"))
+    drop = follow(ts, hd * sl["head"], DROP, lag)
+    head_tilt = follow(ts, head_in_t, HEAD, lag) - tilt + math.radians(7.0) * drop
+    head_nod = (follow(ts, head_in_n + snap_nod, HEAD, lag) - lean + HEAD_HELD * follow(ts, hl, BODY, lag)
+                + HEAD_DROP * drop)
     head_turn = 0.4 * follow(ts, delayed(ts, turn, HEAD_DELAY * lag), HEAD, lag) - 0.4 * turn
     # the knees: each under its end of the leg bar, the shin swinging under it (a control without knee threads, its
     # `parts` the build reads from the prop's `threads` slot, has no leg bar: nothing lifts or twitches the knees)
     feet, point, knee = {}, {}, {}
     knee_peak = {}
     for s in SIDES:
-        k = held(ts, P, f"knee_{s}") * float(f"knee_{s}" in P.get("parts", PARTS))
+        k = held(ts, P, f"knee_{s}") * (1.0 - sl[f"knee_{s}"]) * float(f"knee_{s}" in P.get("parts", PARTS))
         target = k * (cross["knee"][s] + SNAP_KNEE * pulse(ts, t0 - SNAP[0], *SNAP))
         h = np.maximum(follow(ts, target, KNEE, lag), 0.0)
         thigh = float(legs[s]["thigh"])
@@ -749,10 +854,14 @@ def body_plan(ts, P, cross, legs, stand=None):
         knee_peak[s] = round(float(h.max()) * 1000, 1)
     side = hp[:, 0] - 0.1 * (feet["L"][:, 2] - feet["R"][:, 2])   # the weight over the foot that stays down
     behind = hp[:, 1].copy()
-    guitar = -0.5 * follow(ts, cross["tilt"] * np.maximum(held(ts, P, "wrist_L"), held(ts, P, "wrist_R")), GUITAR, lag)
+    wl, wr = (held(ts, P, f"wrist_{s}") * (1.0 - sl[f"wrist_{s}"]) for s in SIDES)
+    guitar = -0.5 * follow(ts, cross["tilt"] * np.maximum(wl, wr), GUITAR, lag)
     guitar = guitar + SNAP_NECK * follow(ts, pulse(ts, t0 - SNAP[0], *SNAP), GUITAR, lag) * held(ts, P, "wrist_L").max()
     report = {"rise_mm": round(float(rise.max()) * 1000, 1), "sway_mm": round(float(np.abs(hp[:, 0]).max()) * 1000, 1),
               "knee_mm": knee_peak}
+    if P.get("slack"):
+        report["slack"] = [[e["t"], e["up"]] for e in P["slack"]]
+        report["sag_mm"] = round(float(SAG_DIP * sag.max()) * 1000, 1)
     # the cuts
     cut_dip = np.zeros(n)
     for c in P["cuts"]:

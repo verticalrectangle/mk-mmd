@@ -103,6 +103,26 @@ def test_a_control_without_knee_threads_lifts_and_twitches_no_knee():
     assert max(float(b["knee"][s].max()) for s in "LR") == 0.0             # no leg bar: no lift, no snap twitch
 
 
+def test_a_slack_lets_her_sink_as_a_puppet_at_rest_and_draws_her_up_thread_after_thread():
+    ts = np.arange(12.0, 20.0, 1 / 60)
+    at = lambda t: int(np.searchsorted(ts, t))                            # noqa: E731
+    P = _plan(slack={"t": 14.3, "up": {"wrist_R": 17.5, "wrist_L": 17.58, "head": 17.66, "back": 17.76}})
+    P["parts"] = ("head", "back", "wrist_L", "wrist_R")
+    b = MR.body_plan(ts, P, MR.cross_plan(ts, P, 0.2), LEGS)
+    assert b["dip"][at(14.25)] < 1e-6 and b["dip"][at(15.5)] > 0.09     # her weight onto her knees
+    assert np.degrees(b["head_nod"][at(15.5)]) > 30.0 and np.degrees(b["lean"][at(15.5)]) > 8.0   # chin down, slumped
+    assert b["dip"][at(18.6)] < 0.02 and abs(np.degrees(b["head_nod"][at(18.6)])) < 8.0          # up on her feet
+    s = {p: MR.slack_curve(ts, P, p) for p in ("wrist_R", "head", "back")}
+    assert s["head"][at(14.25)] == 0.0 and s["head"][at(15.0)] == 1.0
+    assert s["wrist_R"][at(17.52)] == 0.0 and s["head"][at(17.52)] == 1.0 and s["back"][at(17.66)] == 1.0  # in turn
+    with pytest.raises(MR.MarionetteError, match="a second for each"):
+        _plan(slack={"t": 14.3, "up": {"head": 17.0}, "threads": ["head", "back"]})
+    with pytest.raises(MR.MarionetteError, match="at least"):
+        _plan(slack={"t": 14.3, "up": 14.35})
+    with pytest.raises(MR.MarionetteError, match="standing puppet"):
+        _plan(slack={"t": 14.3, "up": 16.0}, lie=[[14.0, -90.0]])
+
+
 def test_a_cut_piece_on_the_cross_leaves_upward_and_the_one_on_her_lands_on_the_floor():
     A, C, B = np.array([0.0, 0.0, 2.3]), np.array([0.0, -0.05, 1.7]), np.array([0.0, -0.1, 1.0])
     up = MR.cut_upper(A, C, 0.0)
