@@ -15,6 +15,7 @@ from . import colorkey as CKF
 from . import eralook as ERF
 from . import fields as FL
 from . import footage as FT
+from . import fuse as FUF
 from . import haze as HZF
 from . import inset as INF
 from . import labels as LBF
@@ -30,6 +31,7 @@ from . import shapes as SHF
 from . import sheet as STF
 from . import sky as SYF
 from . import stack as SKF
+from . import star as SRF
 from . import table as TBF
 from . import videosticker as VSF
 from . import zap as ZPF
@@ -936,7 +938,8 @@ def check_footage(fxs, footage_of):
 # ================================================================================================= over a cut
 class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.ActivityFx, LBF.LabelFx, ERF.EraFx,
               SKF.StackFx, PAF.PaintAppFx, LZF.LaserFx, VSF.StickerFx, PRF.PrintsFx, CKF.KeyFx, SHF.ShapesFx,
-              HZF.HazeFx, MTF.MitosisFx, INF.InsetFx, STF.SheetFx, TBF.TableFx, RWF.RewindFx, ZPF.ZapFx, SYF.SkyFx):
+              HZF.HazeFx, MTF.MitosisFx, INF.InsetFx, STF.SheetFx, TBF.TableFx, RWF.RewindFx, ZPF.ZapFx, SYF.SkyFx,
+              FUF.FuseFx, SRF.StarFx):
     """The frame effects of a plan's `fx` over one output's frames.
 
     size        (width, height) of the pictures
@@ -1011,6 +1014,7 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
         self._rewind_init()
         self._zap_init()
         self._sky_init()
+        self._fuse_init()
 
     def active(self, frame):
         return bool(FX.at(self.fxs, frame))

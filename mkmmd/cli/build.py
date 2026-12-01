@@ -12,7 +12,8 @@ from .. import memory as MEM
 from .common import add_project_arg, emit, get_project, UsageError
 
 STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "flight", "perform", "ribbons", "shots", "lights",
-          "text", "keys", "breathe", "sim", "folds", "cloth", "stepped", "marionette", "wire", "clip", "save", "bake"]
+          "text", "keys", "breathe", "sim", "folds", "cloth", "stepped", "marionette", "wire", "yarn", "clip", "save",
+          "bake"]
 BUILDING = STAGES[:-3]                     # what --until names; clip, save and bake follow
 PEAK_FILE = "build_memory.json"            # in the project's cache: the last build's peak (one Blender's resident memory)
 MARGIN = 2e9                               # bytes to spare beyond two Blenders at that peak
@@ -46,6 +47,8 @@ Stages, in order: """ + " ".join(STAGES) + """. Each reads its own sections of m
   stepped   [[stepped]]               the cast on twos: poses held 1 / fps s at a time, the cameras on every frame
   wire      [[flight]]                the flown props baked where their targets ended up (lag, heading, bank, perches)
                                       and their wires drawn from the hand, kept out of the target
+  yarn      [[yarn]]                  a thread of yarn between two figures: tied in a bow, wound on a ball it pays out
+                                      from, sagging, snapping taut and jerking on its times, on the set's steps
   clip                                every shot camera starts at half the depth of the nearest geometry it sees, on
                                       every frame (fine depth: what a model hides behind the skin stays hidden)
   save                                the .blend

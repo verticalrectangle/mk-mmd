@@ -1,0 +1,96 @@
+"""Yarn ([[yarn]], mkmmd.core.yarn): what an entry refuses, the sag and the snaps landing on the pose held on their
+time, the ball jerked and springing back, the twang trading sides pose by pose, the thread hanging from the knot to
+the ball's side, and the ball paying out (turning, a little smaller) as the ends part."""
+import math
+import re
+
+import numpy as np
+import pytest
+
+from mkmmd.core import yarn as YN
+
+TIE = "guitar:strap_top"
+BALL = {"at": {"cast": "friend", "point": [0.0, -0.25, 0.66]}, "size": 0.09}
+
+
+def entry(**kw):
+    return {"name": "yarn", "from": TIE, "ball": BALL, **kw}
+
+
+@pytest.mark.parametrize("spec, frag", [
+    ({"from": TIE, "ball": BALL}, "needs `name`"),
+    (entry(ball={"size": 0.09}), "needs `at`"),
+    (entry(knot=1), "unknown keys ['knot']"),
+    (entry(sag="slack"), "keys [[t, value], ...]"),
+    (entry(taut=[{"t": 2.0, "until": 1.0}]), "until = 1 is not after t = 2"),
+    (entry(taut=[{"until": 3.0}]), "needs `t`"),
+    (entry(bow={"loops": 2}), "unknown keys ['loops']"),
+    (entry(**{"from": 3}), "a target"),
+])
+def test_bad_entries_say_what_is_wrong(spec, frag):
+    with pytest.raises(YN.YarnError, match=re.escape(frag)):
+        YN.normalize(spec)
+
+
+def test_a_snap_lands_on_the_pose_held_on_its_time_and_the_sag_eases_back_after_until():
+    P = YN.normalize(entry(sag=0.3, taut=[{"t": 1.03, "until": 2.0, "ease": 0.5}]))
+    ts = np.arange(0.0, 3.0, 1.0 / 12.0)
+    h = YN.sag(P, ts)
+    held = YN.held_index(ts, 1.03)                       # the pose shown at 1.0 holds the frame of 1.03
+    assert ts[held] == pytest.approx(1.0)
+    assert h[held - 1] == pytest.approx(0.3) and h[held] == 0.0
+    assert np.all(h[(ts >= 1.0) & (ts < 2.0)] == 0.0)
+    after = h[ts >= 2.0]
+    assert np.all(np.diff(after) >= -1e-12) and after[-1] == pytest.approx(0.3)
+
+
+def test_the_snap_jerks_the_ball_toward_the_tie_and_the_thread_whips_the_other_way_each_pose():
+    P = YN.normalize(entry(sag=0.3, taut=[{"t": 1.0, "jerk": 0.05}]))
+    ts = np.arange(0.0, 2.0, 1.0 / 12.0)
+    A = np.tile([0.0, 0.0, 1.1], (len(ts), 1))
+    C = np.tile([0.35, -2.25, 0.3], (len(ts), 1))
+    res = YN.plan(P, ts, A, C, 12)
+    i = YN.held_index(ts, 1.0)
+    toward = (A[i] - C[i]) / np.linalg.norm(A[i] - C[i])
+    assert (res["ball"][i] - C[i]) @ toward == pytest.approx(0.05, abs=1e-9)    # ON the snap, the full jerk
+    assert abs(res["jerk"][i + 3]) < 0.01                                      # and back within a quarter second
+    tw = res["twang"][i + 1:i + 5]
+    assert np.all(np.sign(tw[:-1]) == -np.sign(tw[1:])) and abs(tw[0]) > abs(tw[-1]) > 0
+    assert res["snaps"] == [{"t": 1.0, "pose": 1.0, "took_m": 0.3}]
+
+
+def test_the_thread_hangs_from_the_knot_to_the_balls_side_as_deep_as_its_sag():
+    P = YN.normalize(entry(sag=0.25))
+    ts = np.array([0.0])
+    A, C = np.array([[0.0, 0.0, 1.1]]), np.array([[0.0, -2.0, 0.3]])
+    res = YN.plan(P, ts, A, C)
+    pts = res["points"][0]
+    assert len(pts) == YN.POINTS and np.allclose(pts[0], A[0])
+    assert np.linalg.norm(pts[-1] - C[0]) == pytest.approx(0.045, abs=1e-9)    # on the ball's surface
+    mid = 0.5 * (pts[0] + pts[-1])
+    assert mid[2] - pts[YN.POINTS // 2][2] == pytest.approx(0.25, abs=0.02)
+
+
+def test_the_ball_pays_out_as_the_ends_part_turning_and_a_little_smaller():
+    P = YN.normalize(entry(sag=0.0, ball={**BALL, "holds": 30.0}))
+    ts = np.arange(0.0, 2.0, 1.0 / 12.0)
+    A = np.tile([0.0, 0.0, 1.1], (len(ts), 1))
+    C = np.tile([0.0, -1.0, 0.3], (len(ts), 1))
+    C[:, 1] -= np.linspace(0.0, 6.0, len(ts))                                   # 6 m further apart
+    res = YN.plan(P, ts, A, C)
+    assert res["paid"][-1] == pytest.approx(res["span"][-1] - res["span"][0], abs=1e-6) and res["paid"][-1] > 5.5
+    assert 0.9 < res["radius"][-1] / res["radius"][0] < 0.95
+    Rs = res["rot"]                       # each pose turns it on by what it paid, at most SPIN (more strobes on twos)
+    steps = [math.acos(np.clip((np.trace(b @ a.T) - 1.0) / 2.0, -1.0, 1.0)) for a, b in zip(Rs, Rs[1:])]
+    want = np.minimum(np.abs(np.diff(res["paid"])) / res["radius"][:-1], YN.SPIN)
+    assert np.allclose(steps, want, atol=1e-6) and max(steps) == pytest.approx(YN.SPIN)
+
+
+def test_shows_windows_and_the_meshes():
+    P = YN.normalize(entry(shows=[[1.0, 2.0]]))
+    assert YN.shown(P, [0.5, 1.0, 1.99, 2.0]).tolist() == [False, True, True, False]
+    ball = YN.ball_mesh(0.04)
+    assert set(np.unique(np.concatenate([ball.Qm, ball.Tm]))) == {0, 1}
+    assert np.abs(np.linalg.norm(ball.V, axis=1) - 1.0).max() < 0.1            # strands lie on the unit sphere
+    bow = YN.bow_mesh(P["bow"], 0.002)
+    assert bow.nfaces > 0 and np.abs(bow.V).max() < 0.1

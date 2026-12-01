@@ -285,6 +285,11 @@ fingertip bone's `.tail` and the prop.
   wrapped round her, a `neon` `swoop` hoop for the lens to fly through; `draw = [t0, t1]`, `retract` or `chase`, `pulse = { lane =
   "kick" }`. Each is pushed clear of the cast's bodies; read `clear.least_gap_mm` in the report and add a `ribbon_clear` check (it
   measures the scene after the sim). `library:toothbrush` is the giant brush (`use.grip` `hold`, `use.anchor` `brush`).
+- **Yarn** ([Yarn](design.md#yarn)): `[[yarn]]` ties a thread of yarn from a bow at a target (`from = "guitar:strap_top"`, the
+  worn guitar's horn) to a ball another figure holds (`ball = {at}`: a target or several, their middle), drawn and keyed on the
+  set's `step` grid after everything that moves them: it sags as `sag` says, snaps straight ON `taut` times (a whip, the ball
+  jerked toward the tie) and the ball pays out as the ends part (turning, a little smaller). Give its materials `<name>_yarn`
+  and `<name>_wind` tones; step through each snap frame by frame in the shot's camera and look at the bow at the closest framing.
 
 ## 6. Shots, effects and type
 
@@ -445,6 +450,11 @@ fingertip bone's `.tail` and the prop.
   to its cream, so a bright set reads as its light colour. `lasers` ([Lasers](design.md#lasers)) lays a festival's laser fans over
   the picture, from frame points or scene points (`origin = {point = "obj('car_headlamp_L').loc"}`: they ride the headlamps),
   swinging over, thrown open and lit on a `lane` (three times a second at most), glowing in haze, `mask = "ground"` behind her.
+  `fuse` ([Fuses and stars](design.md#fuses-and-stars)) runs an ember along a yarn's thread and on up a marionette's threads,
+  leg after leg ON their times, the thread lit behind it (gold cooling to love, `lit` keys hold or dim it), sparks, a flare
+  where it arrives, a still ember breathing; one entry per shot where what the thread runs behind differs (`mask = "ground"`).
+  `star` draws a star with four rays (the lower long, the edges split into colours) at a frame or scene point, twinkling,
+  pulsing ON `times`, its `size` keyed (grown past the frame it takes the picture white): put a `lens` with its `center` before it.
   A photo `booth` with `look = "purikura"` ([Picture effects](design.md#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)) is a
   purikura strip: captures on a `lane` through a beauty filter, pastel frames on dotted paper, sticker stamps (the doodle shapes, now with
   `bow`, `flower`, `twinkle`, `bubble`, `note`, `bunny_ears`, `whiskers`, `blush`), `purikura.marks` (ears on her head) and a date or a word

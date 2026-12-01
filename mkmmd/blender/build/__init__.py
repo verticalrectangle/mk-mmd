@@ -37,7 +37,8 @@ from ..runtime import CTX, op
 
 TIMELINE = "audio/timeline.json"            # where a table's `timeline` defaults to (`mk timeline analyze` writes it)
 STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "flight", "perform", "ribbons", "shots", "lights",
-          "text", "keys", "breathe", "sim", "folds", "cloth", "stepped", "marionette", "wire", "clip", "save", "bake"]
+          "text", "keys", "breathe", "sim", "folds", "cloth", "stepped", "marionette", "wire", "yarn", "clip", "save",
+          "bake"]
 
 
 class BuildError(RuntimeError):

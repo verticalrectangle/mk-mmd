@@ -756,6 +756,7 @@ member or the camera cannot be used by a stage that runs before them):
 | stepped | `[[stepped]]` | the cast on twos: each member's whole motion held 1 / fps s at a time over a window, the cameras on every frame | [Stepped motion](#stepped-motion) |
 | marionette | `[perform.<cast>] marionette` | a marionette's threads drawn from where the cross's anchors and her bones are on every frame, after everything that moves her (so they step with her); the bars held on her steps | [Marionette](#marionette) |
 | wire | `[[flight]]` | the flown props baked where their targets ended up (the lag, heading, bank and perches keyed on the root, every frame or on the prop's step grid) and a dragonfly's wire drawn from the hand to its belly, kept out of the target | [Flights](#flights) |
+| yarn | `[[yarn]]` | a thread of yarn between two figures, tied in a bow at one end and wound on a ball at the other: its sag, its snaps and the ball's jerk, the ball paying out as the ends part, keyed on its `step` grid from where the figures are after everything that moves them | [Yarn](#yarn) |
 | clip | | every shot camera starts at half the depth of the nearest geometry it sees, keyed on every frame (follows `--until` as `save` and `bake` do) | [Clip ranges](#clip-ranges) |
 | save | | the `.blend` | |
 | bake | | `<blend>.bake/`: the clip for the site's scene viewer and mk's own renderers, every frame's bones, morphs, objects, visibility and shot cameras (with their clip ranges), the meshes, what the glb cannot carry as Blender evaluates it on each frame, what the vector look needs (each object's record, the materials' viewport alpha and textures, the rings' centres, the studio light), the [[medium]] windows, and the lit scene mkr draws from: the view transform, world, lights, material node graphs, images and every mesh as Blender renders it, checked against Blender's ([The bake](#the-bake); `mk build --bake` bakes a saved scene again) | [The bake](#the-bake), [The site](#the-site-mk-site-mkmmdsite), [Rendering](#rendering) |
@@ -2594,6 +2595,59 @@ color = "foam"
 swoop = { cast = "reisen", points = [[-1.6, -2.2, 0.6], [0.0, -1.5, 0.65], [0.5, -1.45, 1.05], [0.25, -1.5, 1.55], [-0.5, -1.5, 1.05], [0.8, -2.0, 0.9]] }
 draw = [0.0, 1.2]
 chase = [3.2, 3.9]
+```
+
+### Yarn
+
+`[[yarn]]` ties a thread of yarn between two figures: a bow at one end (its tie, `from`) and a ball the other holds, the
+thread wound on it (`mkmmd/core/yarn.py`, numpy, tested; the stage `mkmmd/blender/build/yarn.py`). The stage runs after
+everything that moves a figure (stepped, the marionette's threads, the flights' wires), reads the tie and the ball's
+place where the figures are on each pose of its `step` grid (`step`, `step_from`: the set's, so the yarn changes pose
+with the theatre and the cast; or every frame) and keys its objects there, CONSTANT from half a frame before each pose:
+so it survives its ends travelling or flying metres apart, since it is worked out again on every pose from where they
+are. The thread hangs from the bow's knot to the ball's upper side in a parabola as deep as `sag` says (metres at its
+middle, eased keys), bowing aside when it is near the vertical (the marionette's `sag_points`); ON each `taut` time (the
+pose held on its frame) it snaps straight, whips across the way it sagged (the other way on each pose after, dying in
+about 0.3 s: on twos a vibration is two poses that trade places) and jerks the ball toward the tie by `jerk` (springing
+back a little past), and it stays straight until `until`, where the keyed sag eases back in over `ease`. The ball pays
+out the yarn the thread needs as the ends part and takes it back as they close: it turns by the length over its radius
+(its surface going off with the yarn; at most 70 degrees a pose, which reads as turning on twos where more would read
+backwards) and loses the volume of what it gave (`holds` metres on a full ball: paying out 6 m leaves a ball holding 30
+about 7 % smaller across). A figure holds the ball where `ball.at` is: a target or a list of them (their middle: two
+paws), so the ball goes where her hands do (a jerk pulls it out of them a little; key her hands with it for more).
+
+| Key | Meaning |
+|---|---|
+| `name` | its objects' prefix (required): `<name>` (an empty at the origin, their parent), `<name>_thread` (a bevelled poly curve of 40 points in world coordinates: the knot first, the ball's side last; a fuse runs along it), `<name>_ball` (a sphere of radius 1 with strands wound on it, scaled to its radius), `<name>_bow`; materials `<name>_yarn` (all of it) and `<name>_wind` (the strands on the ball): give them tones with `[[vector.materials]]` |
+| `from` | the tie: a [target](#targets) (required): a prop's use point (`"guitar:strap_top"`: a worn guitar's strap button on its long horn), `{cast, bone, point}`, `"cast:<name>.<bone>"`, `{prop, point}`; the bow is turned with what it rides (a use point's object or prop, a bone, a member) |
+| `bow` | `{size = 0.05, at = [0, -0.03, 0], wrap = [0.016, 0.016], wrap_at = [0, 0, 0.004], turn = [0, 0, 0]}` in the tie's frame: two loops, two tails and a knot `size` across at `at` (the thread starts at the knot: in front of a guitar's body at its horn), a ring tied round what it is on (`wrap`: across and through, its middle at `wrap_at`: a strap button's post; `false`: none) with the yarn from the ring to the knot, all turned `turn` degrees (XYZ); `false`: no bow |
+| `ball` | `{at, size = 0.09, holds = 30, offset = [0, 0, 0]}` (required): where its middle is (a target or a list of targets, their middle, plus `offset` world metres), its diameter, the metres of yarn on it full |
+| `color`, `wind`, `radius`, `width` | the yarn's palette slot (`love`), the strands' (`<color>:text:0.3`), the thread's radius (0.002 m) or `[[t, m], ...]` keys of it |
+| `sag` | metres the thread sags at its middle: a number or `[[t, m], ...]` eased keys (0.12) |
+| `taut` | `[t, ...]` or `[{t, until, ease = 0.5, jerk = 0.03, twang = 1}]`: ON `t` it snaps straight, the ball jerked `jerk` m toward the tie, the whip `twang` times the default (a third of the sag it took up, at most a tenth of the span); straight until `until` (default to the end; a later snap ends one before it), the keyed sag eased back over `ease` s after |
+| `step`, `step_from` | poses a second and the clip second its grid starts on (the set's: 12 and the stepped window's `from`); 0: every frame |
+| `shows` | `[[from, to], ...]`: drawn only inside these windows (hidden on the frames between) |
+| `seed` | the strands' tilts on the ball |
+
+The report has per yarn its `objects`, `poses`, `frames`, `span_m` and `length_m` (least and most), `sag_m`, `paid_m`
+(the most it paid out since its first pose), `ball_mm` (its diameter full and at its smallest) and `snaps` (each `t`, the
+`pose` that shows it, `took_m` the sag it took up). Look at the snap and the jerk frame by frame in the shot's camera, and
+at the bow at the size the closest shot frames it: a bow 5 cm across is 4 % of a 50 mm lens's frame from 1.75 m.
+
+```toml
+[[yarn]]                      # from her guitar's horn to the ball in the other one's paws: slack, the fuse's snap ON
+name = "red"                  # the bar, slack again, her weight on it ON (3, w3), taut while the thread takes them off
+from = "guitar:strap_top"
+ball = { at = { cast = "friend", bone = "upper_body2", point = [0.0, -0.22, 0.98] }, size = 0.09 }
+#        before her chest as she stands at rest, carried by her chest: seated, it comes down into her paws with it
+sag = [[0.0, 0.3], [6.0, 0.3], [9.0, 0.22]]
+taut = [{ t = 0.23, until = 2.0 }, { t = 14.30, jerk = 0.05, until = 20.0 }, { t = 21.34, until = 22.85 }]
+step = 12
+step_from = 0.0
+
+[[vector.materials]]
+match = "red_yarn"
+tone = "yarn"                 # [vector.tones] yarn = { lit = "love", shade = "love:text:0.3" }
 ```
 
 ### Lights and the look
@@ -4730,7 +4784,7 @@ incoming plate with an incoming one). With `--gpu` a frame with an `under` entry
 
 | Key | Meaning |
 |---|---|
-| `kind` | `lens`, `echo`, `slitscan`, `push`, `scope`, `zoom`, `shock`, `slab`, `tint`, `halftone`, `split` or `mosh`, or a collage: `grid`, `orbit`, `mirror`, `panels`, `stack` or `footage` ([Footage, stickers and figure moves](#footage-stickers-and-figure-moves)), or a video sticker `clip` ([Video stickers](#video-stickers-clip)) or `cutout` ([Cutouts](#cutouts-real-hands)), or `rewind` ([Rewinds](#rewinds-a-finger-scrubbing-the-video-back)), or `inset` ([Insets](#insets-the-picture-on-a-screen-in-a-recording)), or a picture effect: `pixelsort`, `film`, `camcorder`, `doodle` or `booth` ([Picture effects](#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)), or `mandala` or `trails` ([Mandalas and trails](#mandalas-and-trails)), or a colour field: `liquid`, `spiral` or `flood` ([Colour fields](#colour-fields-liquid-light-op-art-floods)), or a remap: `kaleido`, `tunnel` or `melt` ([Remaps](#remaps-kaleidoscope-tunnel-melt)), or the paper world's `activity` or `label` ([Activity book and labels](#activity-book-and-labels)), or the toy paint app `paintapp` ([Toy paint app](#toy-paint-app)), or an era look: `digicam`, `chrome`, `gradmap`, `invert`, `testcard` or `cards` ([Era looks](#era-looks-digicam-chrome-gradmap-invert-test-card-cards)), or `lasers` ([Lasers](#lasers)), or `prints` ([Prints](#prints-photographs-laid-over-the-picture)), or `key` ([Keys pushed too far](#keys-pushed-too-far)), or `shapes` ([Shapes](#shapes)), or the haze: `mist`, `fog` or `bokeh` ([Haze](#haze-mist-fog-bokeh)), or `mitosis` ([Cell division](#cell-division-mitosis)), or a sticker sheet: `sheet`, `fling` or `thread` ([Sticker sheets](#sticker-sheets-paper-live-stickers-hollows-doodles)) (required) |
+| `kind` | `lens`, `echo`, `slitscan`, `push`, `scope`, `zoom`, `shock`, `slab`, `tint`, `halftone`, `split` or `mosh`, or a collage: `grid`, `orbit`, `mirror`, `panels`, `stack` or `footage` ([Footage, stickers and figure moves](#footage-stickers-and-figure-moves)), or a video sticker `clip` ([Video stickers](#video-stickers-clip)) or `cutout` ([Cutouts](#cutouts-real-hands)), or `rewind` ([Rewinds](#rewinds-a-finger-scrubbing-the-video-back)), or `inset` ([Insets](#insets-the-picture-on-a-screen-in-a-recording)), or a picture effect: `pixelsort`, `film`, `camcorder`, `doodle` or `booth` ([Picture effects](#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)), or `mandala` or `trails` ([Mandalas and trails](#mandalas-and-trails)), or a colour field: `liquid`, `spiral` or `flood` ([Colour fields](#colour-fields-liquid-light-op-art-floods)), or a remap: `kaleido`, `tunnel` or `melt` ([Remaps](#remaps-kaleidoscope-tunnel-melt)), or the paper world's `activity` or `label` ([Activity book and labels](#activity-book-and-labels)), or the toy paint app `paintapp` ([Toy paint app](#toy-paint-app)), or an era look: `digicam`, `chrome`, `gradmap`, `invert`, `testcard` or `cards` ([Era looks](#era-looks-digicam-chrome-gradmap-invert-test-card-cards)), or `lasers` ([Lasers](#lasers)), or `fuse` or `star` ([Fuses and stars](#fuses-and-stars)), or `prints` ([Prints](#prints-photographs-laid-over-the-picture)), or `key` ([Keys pushed too far](#keys-pushed-too-far)), or `shapes` ([Shapes](#shapes)), or the haze: `mist`, `fog` or `bokeh` ([Haze](#haze-mist-fog-bokeh)), or `mitosis` ([Cell division](#cell-division-mitosis)), or a sticker sheet: `sheet`, `fling` or `thread` ([Sticker sheets](#sticker-sheets-paper-live-stickers-hollows-doodles)) (required) |
 | `from`, `to` | clip seconds (required, `to` after `from`): the span, `from` .. `to` - 1 in frames, inside the clip |
 | `aspect` | any entry: `[fx.aspect.<output>]`, its own keys for one output ([Each output its own: aspect](#each-output-its-own-aspect)) |
 | `name` | any entry: a name of its own, unique, for a craft text's `under = "<name>"` ([Craft type](#craft-type)) |
@@ -6006,6 +6060,91 @@ colors = ["love", "gold", "foam", "iris"]
 rate = 0.2
 mask = "ground"
 objects = "Rin_*"
+```
+
+#### Fuses and stars
+
+`kind = "fuse"` runs an ember along threads of the scene, one leg after another, and leaves them lit: the red thread's
+fuse (a [[yarn]]'s thread, [Yarn](#yarn)), and on up a marionette's threads after it. `mkmmd/core/fuse.py` checks and
+times it (tested), `mkmmd/fuse.py` draws it. A leg is a thread: its every point is a scene point (point layers
+`x<i>f<j>p<k>`, an expression reading the poly curve's point as the scene evaluates it on the frame) projected through
+the camera of the shot in the cut on every frame of the span, so the line is the thread as the frame shows it, held on
+its poses as the thread is; the ember moves on every frame. It sets off from one end ON `t[0]` and is at the other ON
+`t[1]` (perspective-correct along each straight piece of the thread: it slows as it runs away from the lens), and
+behind it the thread is lit: `core` (gold) just behind the ember, cooling over `hot` seconds to `color` (love), glowing
+(`glow`), as bright as the `lit` keys say once it has cooled (1 holds it lit, keyed down it dims, 0 is dark). The ember
+is a white-hot point in a `core` glow that flickers, throwing `sparks` (streaks that fall and fade, each from where the
+ember was on the frame it flew off); where a moving leg's ember arrives it flares (`flash`, 0.3 s); an ember that sits
+still (`span = [u, u]`) breathes from its `t[0]` to its `t[1]`. A thread that passes the camera (a thread toward the
+lens) is cut where it reaches the camera's plane and drawn on to the frame's edge the way it goes: what the frame shows
+of it, never its mirror image. The light is screened over the picture; a thread that runs behind someone in that
+shot keeps it off them with `mask = "ground"` and her `objects` (the figure layer): an entry for each shot it is seen
+in, the legs and times the same. `mk post` reads the points' depth from their layers (`mk look` takes them all to be in
+front of the camera).
+
+| Key | Meaning |
+|---|---|
+| `legs` | `[{yarn \| thread \| object, t = [set off, arrive], back = false, span = [0, 1], ease = "linear"}]` (required, in time order, each setting off after the one before arrives): `yarn = "<name>"` a [[yarn]]'s thread (40 points, from the tie to the ball), `thread = "<prop>:<part>"` a marionette's (24 points, from the control's eye to her), or `object = "<curve>"` with its `points`; `back` runs it from its far end, `span` the shares of the way it runs over (one share: it sits there and breathes), `ease` `linear`, `in`, `out` or `inout` |
+| `lit` | a number or `[[t, v], ...]` (linear, held outside): the cooled thread's light behind the ember (1) |
+| `color`, `core` | the lit thread's colour (`love`) and the ember's and the hot stretch's (`gold`) |
+| `width`, `glow`, `hot` | the lit line's width (px at 1080, 3), its glow's sigma (px at 1080, 9) and the seconds it stays `core` behind the ember (0.3) |
+| `ember`, `sparks`, `flash`, `breath`, `seed` | the ember's radius (px at 1080, 7), sparks a second (60; 0 none), the flare where a leg arrives (1), how much a still ember breathes (0.35), the sparks' and flicker's seed |
+| `mask`, `objects` | as a mosh's: `ground` keeps the light off the figure (a thread behind her), `figure` on it |
+
+`kind = "star"` draws a star as a lens draws a bright point, at `center` (a frame point, or a scene point projected on
+every frame: it stays where it is in the world as the camera moves). `mkmmd/core/star.py` times it (tested),
+`mkmmd/star.py` draws it: a white-hot core (`core`, a share of its size) in a glow (`glow`, a long soft tail on it) and
+four rays (diffraction spikes) tapering from the core, the lower one `long` times the others, turned `angle` degrees;
+each ray's red plane a little wider and longer and its blue narrower and shorter (`fringe`), so its edges split into
+colours. Its `size` is keyed (the side rays' length in frame heights; the rays' width, core and glow go with it, so a
+star keyed from 0.08 to 2.5 grows to fill the frame and its white takes the picture); it twinkles slowly (`twinkle`:
+its light and each ray's length wander on their own, `rate` times a second) and pulses ON `times` (or a `lane`'s hits,
+`min_db`, `every`): its light up `gain` and its size `gain` x 0.35 at the peak ON each, rising over `attack`, dying over
+`decay`. Light added to the picture, burning white where it passes white; `mask` and `objects` as a fuse's. The
+picture bending round it is the `lens` effect: an entry with the same `center` before the star's, its `strength` keyed
+up as the star grows.
+
+| Key | Meaning |
+|---|---|
+| `center` | `[x, y]` frame fractions or `{point = "<expression>"}` (default `[0.5, 0.3]`) |
+| `size`, `long`, `angle` | the side rays' length in frame heights, a number or `[[t, v], ...]` (0.12); the lower ray's share more (2); the cross's turn (0) |
+| `width`, `core`, `glow` | the rays' width at the core (0.035), the core's radius (0.06) and the glow's (0.3), all shares of `size` |
+| `color`, `fringe` | the light's colour (`#ffffff`: a star in real footage is true white) and how far its planes part (0.8) |
+| `twinkle`, `rate`, `seed` | the twinkle's depth (0.12), its pace (0.7 a second) and seed |
+| `times`, `lane`, `min_db`, `every`, `gain`, `attack`, `decay` | the pulses: on these (none: it never pulses), up `gain` (0.6) over `attack` (0.06 s) to its peak ON each, dying over `decay` (0.45 s) |
+| `mask`, `objects` | as a fuse's |
+
+```toml
+[[fx]]                        # the fuse: from the bow at her chest ON the bar to the ball in the paws ON the word
+kind = "fuse"
+from = 0.0
+to = 1.99
+legs = [{ yarn = "red", t = [0.23, 1.55] }]
+
+[[fx]]                        # the haul: back up the yarn from the paws, then on up her wrists' threads in turn
+kind = "fuse"
+from = 15.8
+to = 19.57
+legs = [{ yarn = "red", t = [16.92, 17.82], back = true },
+        { thread = "strings:wrist_L", t = [17.82, 18.1], back = true },
+        { thread = "strings:wrist_R", t = [18.1, 18.38], back = true }]
+lit = [[18.4, 1.0], [19.5, 0.3]]
+
+[[fx]]                        # the star's pull on the night round it, growing with it
+kind = "lens"
+from = 37.14
+to = 38.89
+center = { point = "obj('star').loc" }
+radius = 0.04
+strength = [[37.14, 0.5], [37.9, 0.8], [38.43, 6.0]]
+
+[[fx]]                        # the star: pulsing on the words, growing to fill the frame ON (6, w4)
+kind = "star"
+from = 37.14
+to = 38.89
+center = { point = "obj('star').loc" }
+size = [[37.14, 0.09], [37.9, 0.16], [38.43, 2.6]]
+times = [37.73, 37.93]
 ```
 
 #### Prints: photographs laid over the picture

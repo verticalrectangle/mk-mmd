@@ -66,8 +66,10 @@ refining on the hits) is mkmmd.core.shapes'. The haze (`mist`: a bloom and a dif
 across the picture, `bokeh`: out-of-focus lights drifting through it) is mkmmd.core.haze's, `mitosis` (a figure
 dividing as a cell does, on the hits) mkmmd.core.mitosis's, `rewind` (a finger scrubbing the video back along a paper
 scrub bar, the picture the cut's own at other seconds) mkmmd.core.rewind's, `zap` (a sheet's live sticker torn and
-somewhere else on a time, a ghost left where it was) mkmmd.core.zap's, and `sky` (real footage clip after clip through
-cameras of its own and a grade by warmth, each smeared into the next on its time, melting) mkmmd.core.sky's.
+somewhere else on a time, a ghost left where it was) mkmmd.core.zap's, `sky` (real footage clip after clip through
+cameras of its own and a grade by warmth, each smeared into the next on its time, melting) mkmmd.core.sky's, `fuse`
+(an ember running along threads of the scene ON its times, the thread lit behind it) mkmmd.core.fuse's and `star` (a
+star with four rays, the lower one long, their edges split into colours, twinkling and pulsing) mkmmd.core.star's.
 
 Any entry may give `aspect.<output>` tables: its own keys for one output (the span, the figure and the frames it reads
 stay the entry's).
@@ -81,6 +83,7 @@ from . import activity as AC
 from . import colorkey as CK
 from . import eralook as ER
 from . import fields as FL
+from . import fuse as FU
 from . import haze as HZ
 from . import inset as IN
 from . import labels as LB
@@ -98,6 +101,7 @@ from . import sheet as ST
 from . import sky as SY
 from . import shotstyle as SS
 from . import stack as SK
+from . import star as SR
 from . import tween as TW
 from . import videosticker as VS
 from . import zap as ZP
@@ -106,7 +110,7 @@ FIGURES = ("grid", "orbit", "mirror", "panels", "stack", "footage")    # the col
 KINDS = ("lens", "echo", "slitscan", "push", "scope", "zoom", "shock", "slab", "tint", "halftone", "split",
          "mosh") + FIGURES + PF.KINDS + FL.KINDS + MD.KINDS + RM.KINDS + AC.KINDS + LB.KINDS + ER.KINDS + PA.KINDS + \
     LZ.KINDS + VS.KINDS + PR.KINDS + CK.KINDS + SH.KINDS + HZ.KINDS + MT.KINDS + IN.KINDS + ST.KINDS + RW.KINDS + \
-    ZP.KINDS + SY.KINDS
+    ZP.KINDS + SY.KINDS + FU.KINDS + SR.KINDS
 CLIPS = ("footage",) + VS.KINDS + CK.KINDS + IN.KINDS + ("sheet",)   # the kinds that show a video `clip` (mkmmd.footage
 #                                                                       reads it; a sheet's when it is a table)
 PICTURE = "picture"                                     # a collage's fill: the figure as the frame shows it
@@ -225,6 +229,8 @@ KEYS.update({k: _COMMON | own for k, own in ZP.KEYS.items()})
 DEFAULTS.update(ZP.DEFAULTS)
 KEYS.update({k: _COMMON | own for k, own in SY.KEYS.items()})
 DEFAULTS.update(SY.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in {**FU.KEYS, **SR.KEYS}.items()})
+DEFAULTS.update({**FU.DEFAULTS, **SR.DEFAULTS})
 SLAB_DIRS = ("right", "left", "up", "down")            # the way a slab travels: in from the other side, out this way
 AXES = ("x", "y", "xy")                                 # a mirror's fold: about a vertical line, a horizontal one, both
 FITS = ("cover", "contain")                             # how footage meets the frame: filled and cropped, or whole
@@ -483,6 +489,10 @@ def normalize(spec, palette, what="fx"):
         ZP.normalize(spec, out, palette, what)
     elif kind in SY.KINDS:
         SY.normalize(spec, out, palette, what)
+    elif kind in FU.KINDS:
+        FU.normalize(spec, out, palette, what)
+    elif kind in SR.KINDS:
+        SR.normalize(spec, out, palette, what)
     out["aspect"] = _aspects(spec, palette, label, what)
     return out
 
@@ -876,6 +886,8 @@ def points(fx):
         out += PA.points(fx, point_key(fx))
     if fx["kind"] in LZ.KINDS:
         out += LZ.points(fx)
+    if fx["kind"] in FU.KINDS:
+        out += FU.points(fx)
     if fx["kind"] in VS.KINDS:
         out += VS.points(fx)
     if fx["kind"] in CK.KINDS:
