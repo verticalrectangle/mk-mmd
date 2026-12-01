@@ -323,6 +323,7 @@ def anchors():
     return {"kick": (kick, np.array([0.0, -1.0, 0.0]), np.array([0.0, 1.0, 0.0]), "kick_head"),
             "snare": (snare, down, np.array([0.0, 0.0, 1.0]), "snare_head"),
             "hat": (hat, down, np.array([0.0, 0.0, 1.0]), "hat_top"),
+            "hat_open": (hat + np.array([0.0, 0.0, HAT[4]]), down, np.array([0.0, 0.0, 1.0]), "hat_top"),
             "cymbal": (cym, -n, n, "cymbal"),
             "kick_pedal": (ball_point(hinge, 0.0, PEDAL[2]), down, np.array([0.0, 0.0, 1.0]), "footboard"),
             "hat_pedal": (ball_point(hb, hyaw, HAT_BOARD[3]), down, np.array([0.0, 0.0, 1.0]), "hat_board")}
@@ -645,8 +646,9 @@ def _r(v):
 
 
 def card(name, roles, opts, colliders, size):
-    """The kit's card: use.sit `seat`, use.feet `pedals`, use.anchor (kick, snare, hat, cymbal, kick_pedal,
-    hat_pedal), use.grip `stick_L` / `stick_R` (type "hold"), use.look (snare, hat, cymbal, kick)."""
+    """The kit's card: use.sit `seat`, use.feet `pedals`, use.anchor (kick, snare, hat, hat_open: the hat's point with
+    its top lifted open, cymbal, kick_pedal, hat_pedal), use.grip `stick_L` / `stick_R` (type "hold"), use.look (snare,
+    hat, cymbal, kick)."""
     A = anchors()
     anchor = [{"name": k, "point": _r(p), "dir": _r(d), "normal": _r(n), "object": f"{name}_{o}"}
               for k, (p, d, n, o) in A.items()]

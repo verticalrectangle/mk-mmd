@@ -14,10 +14,11 @@ TARGETS = {"hat": [0.34, -0.03, 0.60], "snare": [0.12, 0.0, 0.55], "cymbal": [-0
 
 def test_hats_and_cymbal_go_right_snare_left_and_a_fill_goes_hand_to_hand():
     hits = [(0.0, "hat"), (0.0, "kick"), (0.22, "hat"), (0.44, "hat"), (0.44, "snare"), (1.0, "snare"),
-            (1.11, "snare"), (1.22, "snare"), (1.22, "hat"), (1.33, "snare"), (1.5, "cymbal"), (1.5, "hat")]
+            (1.11, "snare"), (1.22, "snare"), (1.22, "hat"), (1.33, "snare"), (1.5, "cymbal"), (1.5, "hat"),
+            (1.8, "hat_open")]
     plan = ST.assign(hits, [(-1.0, 2.0)], fill=0.2)
-    assert [t for t, _tg in plan["R"]] == [0.0, 0.22, 0.44, 1.0, 1.22, 1.5]
-    assert [tg for _t, tg in plan["R"]][-1] == "cymbal"
+    assert [t for t, _tg in plan["R"]] == [0.0, 0.22, 0.44, 1.0, 1.22, 1.5, 1.8]
+    assert [tg for _t, tg in plan["R"]][-2:] == ["cymbal", "hat_open"]     # an open hat: struck on its lifted top
     assert [t for t, _tg in plan["L"]] == [0.44, 1.11, 1.33]
     assert plan["kick"] == [0.0]
     assert sorted(plan["dropped"]) == [(1.22, "hat"), (1.5, "hat")]       # the hat let go for the fill and the crash
@@ -60,6 +61,15 @@ def test_the_kick_foot_is_down_on_each_kick_and_up_between():
     h = ST.foot_lift(t, kicks, [], height=0.045)
     assert abs(h[0]) < 1e-9 and abs(h[2]) < 1e-9 and abs(h[4]) < 1e-9
     assert h[1] > 0.03 and h[3] > 0.03
+
+
+def test_the_hat_foot_comes_up_before_the_hat_opens_and_down_on_its_close():
+    t = np.array([0.80, 0.95, 1.0, 1.2, 1.36, 1.40, 1.5])
+    h = ST.hat_lift(t, [(1.0, 1.4)], height=0.025)
+    assert abs(h[0]) < 1e-9 and abs(h[-1]) < 1e-9                       # shut outside
+    assert abs(h[2] - 0.025) < 1e-9 and abs(h[3] - 0.025) < 1e-9        # up ON the opening and through it
+    assert 0.0 < h[1] < 0.025 and 0.0 < h[4] < 0.025                    # on its way up before it, down into its end
+    assert abs(h[5]) < 1e-9                                             # down ON the close
 
 
 def test_phased_steps_draw_a_pose_on_each_moment_and_keep_the_grid_elsewhere():

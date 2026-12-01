@@ -2,8 +2,9 @@
 drum kit prop hit for hit. Each hit of the list is given to a hand (the hats and the cymbal to the right, the snare to
 the left, a run of fast snare hits to both in turn), and each hand's stick is turned about the fist and carried from
 drum to drum so that its tip is ON the struck point at the hit's time, lifted before it and coming off after it; the
-kick's hits lift and drop the right foot. The build (mkmmd/blender/build/sticks.py) keys the hands' IK goals from
-`goal_path` and the foot from `foot_lift`.
+kick's hits lift and drop the right foot, and the other foot lets the hat's pedal up while the kit's hat is open.
+The build (mkmmd/blender/build/sticks.py) keys the hands' IK goals from `goal_path` and the feet from `foot_lift` and
+`hat_lift`.
 
 Hits are `(t, lane)`: lanes `snare`, `tom` (played on the snare), `hat`, `hat_open`, `cymbal` for the sticks and `kick`
 for the foot; anything else (a hi-hat pedal's chick) is not played by a stick. All maths in the kit's frame (Z up)."""
@@ -13,11 +14,13 @@ import math
 import numpy as np
 
 KEYS = ("prop", "hits", "from", "to", "loop", "hold", "lift", "rise", "ready", "up", "drop", "fill", "long", "prep",
-        "foot", "kick", "grips", "targets")
-TARGET = {"snare": "snare", "tom": "snare", "hat": "hat", "hat_open": "hat", "cymbal": "cymbal"}
+        "foot", "kick", "hat", "inset", "grips", "targets")
+TARGET = {"snare": "snare", "tom": "snare", "hat": "hat", "hat_open": "hat_open", "cymbal": "cymbal"}   # an open hat
+#                                                is struck on its top cymbal, lifted off the bottom one
 RIGHT = ("hat", "hat_open", "cymbal")           # the right hand keeps the hats and the cymbal, the left the snare
 DEFAULTS = {"lift": 34.0, "rise": 0.035, "ready": 16.0, "up": 58.0, "drop": 6.0, "fill": 0.2, "long": 0.9,
-            "prep": 0.3, "foot": "R", "kick": 0.045}
+            "prep": 0.3, "foot": "R", "kick": 0.045, "hat": 0.025, "inset": 0.012}
+HAT_EASE = 0.08                                 # s: the hat foot's way up before an open window and down onto its end
 GRIPS = {"L": "stick_L", "R": "stick_R"}
 BEAT = 0.44                                     # s: the gap a full stroke's lift is measured against
 MERGE = 0.06                                    # s: one hand's hits closer than this are one stroke (a flam, a double)
@@ -230,6 +233,21 @@ def foot_lift(times, kicks, holds, height=0.045, long_=0.9):
         else:
             u = (x - (b - 0.25)) / 0.25
             out[j] = (1.0 - u) * rest + height * math.sin(math.pi * u ** 1.5)
+    return out
+
+
+def hat_lift(times, opens, height=0.025, ease=HAT_EASE):
+    """The hat foot's lift (metres) per time: `opens` [(from, to)] the windows the hat is open (the kit's `open`). The
+    foot comes up `height` over the `ease` s before each window opens (the pedal let up as the open hit lands) and stays
+    up through it, and comes down over the `ease` s before its end, ON it (the foot closing the hat on the chick)."""
+    t = np.asarray(times, float)
+    out = np.zeros(len(t))
+    for a, b in opens:
+        a, b = float(a), float(b)
+        e = max(min(float(ease), 0.5 * (b - a)), 1e-6)
+        up = _smooth((t - (a - e)) / e)
+        down = 1.0 - _smooth((t - (b - e)) / e)
+        out = np.maximum(out, height * np.where(t < b, np.minimum(up, down), 0.0))
     return out
 
 

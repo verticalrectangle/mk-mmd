@@ -5,7 +5,8 @@ sharing the first's prop, hits and numbers, each with its own window): both hand
 pose's grip holds it, and the hands' IK goals are keyed every frame (LINEAR; a `[[stepped]]` window with `on` = the hit
 times then draws each hit ON its frame) so the tip of each stick is ON its drum's struck point (the card's `use.anchor`
 `snare`, `hat`, `cymbal`) at each hit, lifted before it and coming off after it; the kick's hits lift and drop the
-foot on its pedal (the leg IK bone, on top of the pose's offset)."""
+foot on its pedal (the leg IK bone, on top of the pose's offset), and the other foot comes up with the hat's pedal
+while the card's `open` windows hold the hat open."""
 import math
 
 import bpy
@@ -28,11 +29,13 @@ def _goal_rest(tgt, f1):
     return loc, np.array(q.to_matrix())
 
 
-def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1):
+def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset):
     """Put a stick through the fist that holds it on the settled frame and bone-parent it to the hand: its grip (the
-    object's origin) between the fingers' base and middle knuckles, its axis across the curled fingers from the little
-    finger's side to the index's (out between thumb and index, toward the tip). Returns (grip, tip) in the kit's frame
-    then: the stick's rest that the hand's goal path turns."""
+    object's origin) inside the curl of the fingers, `inset` m from the middle of the line between the fingers' base
+    and middle knuckles toward their curled ends (a finger's half-thickness and the stick's radius: the fingers close
+    round it instead of through it), its axis across the curled fingers from the little finger's side to the index's
+    (out between thumb and index, toward the tip). Returns (grip, tip) in the kit's frame then: the stick's rest that
+    the hand's goal path turns."""
     sc = bpy.context.scene
     keep = sc.frame_current
     sc.frame_set(int(f1))
@@ -51,6 +54,14 @@ def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1):
     grip = 0.5 * (c1 + c2)
     across = head(f"index2.{side}") - head(f"{fingers[-1]}2.{side}")
     across = across / max(float(np.linalg.norm(across)), 1e-9)
+    ends = [f for f in fingers if f"{f}3.{side}" in smap]
+    if inset and ends:                  # toward the curled ends, square to the stick and to the first phalanges
+        along = (c2 - c1) / max(float(np.linalg.norm(c2 - c1)), 1e-9)
+        v = np.mean([head(f"{f}3.{side}") for f in ends], axis=0) - grip
+        v = v - float(v @ across) * across
+        v = v - float(v @ along) * along
+        if float(np.linalg.norm(v)) > 1e-6:
+            grip = grip + float(inset) * v / float(np.linalg.norm(v))
     a_l = np.asarray(axis_local, float) / max(float(np.linalg.norm(axis_local)), 1e-9)
     turn = Vector(tuple(a_l)).rotation_difference(Vector(tuple(across))).to_matrix()
     M = Matrix.Translation(Vector(tuple(grip))) @ turn.to_4x4()
@@ -81,8 +92,52 @@ def _held(ctx, name, fr):
     return out
 
 
+TRUE_PASSES = 10        # at most this many passes of `_true_tips` (a hand short of its roll follows a move about halfway)
+TRUE_OK = 0.0005        # m: a strike whose tip is this close is left as it is
+
+
+def _true_tips(prop, hands, fr, times, fps, targets, passes=TRUE_PASSES):
+    """Move each strike's step so the stick's tip is ON its head as the arm really holds it: the hand stops short of its
+    goal's roll where the forearm's twist limit holds it (pose.py: the arm rig), and the stick is bound to the hand as
+    it stood on the settled frame, so the goal path's tip can miss by centimetres. Each pass evaluates the strike
+    frames still missing by more than TRUE_OK, moves that step's goal by the miss (in the kit's frame) and keys the
+    goals' locations again (moving the goal also changes how far the hand falls short of its roll, so a miss shrinks by
+    about half a pass); a last pass measures. Returns {side: (the worst miss left (m), the largest move (m))}."""
+    sc = bpy.context.scene
+    keep = sc.frame_current
+    kit = prop.root.matrix_world.copy()
+    kit_r = kit.to_3x3().inverted()
+    first = {h["side"]: h["locs"].copy() for h in hands}
+    miss = {(h["side"], t): 1.0 for h in hands for t, _tg in h["strikes"]}
+    for k in range(passes + 1):
+        moved = False
+        for h in hands:
+            for t, tg in h["strikes"]:
+                j = int(np.argmin(np.abs(times - t)))
+                if abs(times[j] - t) > 0.5 / fps:
+                    miss.pop((h["side"], t), None)
+                    continue
+                if miss[(h["side"], t)] <= TRUE_OK and k < passes:
+                    continue
+                sc.frame_set(int(fr[j]))
+                dg = bpy.context.evaluated_depsgraph_get()
+                err = kit @ Vector(tuple(targets[tg])) - h["obj"].evaluated_get(dg).matrix_world @ h["tip"]
+                miss[(h["side"], t)] = float(err.length)
+                if k < passes and err.length > TRUE_OK:
+                    h["locs"][h["step"][j]] += np.array(kit_r @ err)
+                    moved = True
+        if not moved:
+            break
+        for h in hands:
+            K.key_vec(h["tgt"], "location", fr, h["locs"][h["step"]], interp="CONSTANT", replace=False)
+    sc.frame_set(keep)
+    return {h["side"]: (max([v for (s, _t), v in miss.items() if s == h["side"]], default=0.0),
+                        float(np.max(np.linalg.norm(h["locs"] - first[h["side"]], axis=1)))) for h in hands}
+
+
 def play(ctx, name, m, specs):
-    """Key both hands' goals and the kick foot from the hits; returns the report's numbers."""
+    """Key both hands' goals, the kick foot and the hat's foot from the hits and the kit's card; returns the report's
+    numbers."""
     specs = [specs] if isinstance(specs, dict) else list(specs)
     where = f"perform.{name}.sticks"
     if not specs or not all(isinstance(s, dict) for s in specs):
@@ -104,7 +159,7 @@ def play(ctx, name, m, specs):
     holds = [(float(a), float(b)) for a, b in first.get("hold", [])]
     plan = ST.assign(hits, wins, float(p["fill"]))
     names = dict(ST.GRIPS, **(first.get("grips") or {}))
-    tnames = dict({k: k for k in ("snare", "hat", "cymbal")}, **(first.get("targets") or {}))
+    tnames = dict({k: k for k in ("snare", "hat", "hat_open", "cymbal")}, **(first.get("targets") or {}))
     targets = {}
     for tg, anchor in tnames.items():
         try:
@@ -119,6 +174,7 @@ def play(ctx, name, m, specs):
     times = np.array([ctx.time(f) for f in fr])
     smap = S.semantic_map(m.arm)
     out = {"hits": len(hits), "dropped": len(plan["dropped"]), "frames": [int(fr[0]), int(fr[-1])] if len(fr) else []}
+    hands = []
     for side in ("L", "R"):
         if side not in m.ik:
             raise BuildError(f"{where}: the {side} hand needs `[pose.{name}.hands.{side}]` (`at` before her, a "
@@ -140,12 +196,12 @@ def play(ctx, name, m, specs):
         length = float(axis_w.length)
         axis_local = obj.matrix_world.to_3x3().normalized().inverted() @ axis_w.normalized()
         try:
-            grip, tip = _bind(ctx, m, smap, side, obj, tuple(axis_local), length, prop, f1)
+            grip, tip = _bind(ctx, m, smap, side, obj, tuple(axis_local), length, prop, f1, float(p["inset"]))
         except BuildError as e:
             raise BuildError(f"{where}: {e}") from None
         loc0, R0 = _goal_rest(tgt, f1)
         strikes = plan[side]
-        locs, rots, tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p)
+        locs, rots, _tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p)
         quats = K.continuous([tuple(Matrix(r.tolist()).to_quaternion()) for r in rots])
         q0 = np.array(Matrix(R0.tolist()).to_quaternion())
         if len(quats) and float(np.dot(quats[0], q0)) < 0:
@@ -154,18 +210,27 @@ def play(ctx, name, m, specs):
             step = _held(ctx, name, fr)  # so they are keyed on her steps here (CONSTANT: each frame its step's pose)
             K.key_vec(tgt, "location", fr, locs[step], interp="CONSTANT", replace=False)
             K.key_vec(tgt, "rotation_quaternion", fr, quats[step], interp="CONSTANT", replace=False)
+            hands.append({"side": side, "tgt": tgt, "obj": obj, "tip": Vector(tuple(np.asarray(axis_local) * length)),
+                          "locs": locs, "step": step, "strikes": strikes})
         on = [j for j, x in enumerate(times) if any(abs(x - s[0]) < 0.5 / ctx.fps for s in strikes)]
-        miss = [float(np.linalg.norm(tips[j] - np.asarray(targets[s[1]], float))) for s in strikes
-                for j in [int(np.argmin(np.abs(times - s[0])))] if len(times)]
-        out[side] = {"strikes": len(strikes), "targets": sorted({s[1] for s in strikes}),
-                     "tip_miss_mm": round(max(miss) * 1000, 1) if miss else 0.0, "on_frames": len(on)}
+        out[side] = {"strikes": len(strikes), "targets": sorted({s[1] for s in strikes}), "on_frames": len(on)}
+    for side, (miss, moved) in _true_tips(prop, hands, fr, times, ctx.fps, targets).items():
+        out[side].update({"tip_miss_mm": round(miss * 1000, 1), "tip_moved_mm": round(moved * 1000, 1)})
     foot = p["foot"]
+    W = m.arm.matrix_world.to_3x3().normalized()
+    up = np.array(W @ Vector((0.0, 0.0, 1.0)))
     ik = smap.get(f"leg_ik.{foot}")
     if plan["kick"] and ik and len(fr):
-        W = m.arm.matrix_world.to_3x3().normalized()
-        up = np.array(W @ Vector((0.0, 0.0, 1.0)))
         base = np.array((m.base or {}).get("feet", {}).get(foot, (0.0, 0.0, 0.0)), float)
         lift = ST.foot_lift(times, plan["kick"], holds, float(p["kick"]), float(p["long"]))
         K.key_bone_locs(m.arm, ik, fr, [tuple(base + up * h) for h in lift], interp="LINEAR", replace=False)
         out["kick"] = {"foot": foot, "kicks": len(plan["kick"]), "lift_mm": round(float(lift.max()) * 1000, 1)}
+    other = "L" if foot == "R" else "R"                 # the hat's foot: up with its pedal while the hat is open
+    opens = [(float(a), float(b)) for a, b in (prop.card.get("open") or [])]
+    ik = smap.get(f"leg_ik.{other}")
+    if opens and ik and len(fr) and float(p["hat"]) > 0.0:
+        base = np.array((m.base or {}).get("feet", {}).get(other, (0.0, 0.0, 0.0)), float)
+        lift = ST.hat_lift(times, opens, float(p["hat"]))
+        K.key_bone_locs(m.arm, ik, fr, [tuple(base + up * h) for h in lift], interp="LINEAR", replace=False)
+        out["hat"] = {"foot": other, "opens": len(opens), "lift_mm": round(float(lift.max()) * 1000, 1)}
     return out
