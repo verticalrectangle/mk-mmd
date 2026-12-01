@@ -164,3 +164,26 @@ def test_every_stage_piece_is_a_closed_outward_solid():
     pl = PT._plate("card_edge", PS.card_outline(fig, fig, 0.01, 25.0), -0.0015, 0.003, PT.SNIP_FINE)
     m = P.card_mesh(pl, 1, lambda V: np.zeros((len(V), 2)), lambda V: np.ones((len(V), 2)))
     assert m.is_closed() and m.volume() > 0 and set(np.unique(np.concatenate([m.Qm, m.Tm]))) == {0, 1, 2}
+
+
+def test_a_still_window_holds_every_channel_of_the_set_on_its_first_pose():
+    """`still`: every channel the set keys (the crowd's bob and heads, the stars, the lamps, the curtains...) shows the
+    window's first step (241 / 12, written 20.0833) on every step inside it and its own curve again ON `to` (248 / 12);
+    outside the window nothing changes."""
+    with pytest.raises(PT.TheatreError):
+        PT.options(dict(SPEC, still=[[5.0, 4.0]]))
+    o = PT.options(dict(SPEC, cafe={"stage": STAGE}, still=[[20.0833, 20.6667]]))
+    lay, cafe = PT.scene(o)
+    _k, times, _i = PT.key_times(1, 3101, 361, 60.0, o["step"], o["step_from"])
+    shown = PT.held(o, times)
+    k = np.round(times * 12.0).astype(int)
+    inside = (k >= 241) & (k < 248)
+    assert inside.sum() == 7 and np.allclose(shown[inside], 241 / 12) and np.allclose(shown[~inside], times[~inside])
+    held, _h, _f = PC.motion(o, lay, cafe, shown)
+    free, _h2, _f2 = PC.motion(o, lay, cafe, times)
+    moving = 0
+    for c, f in zip(held, free):
+        first = f.values[np.flatnonzero(k == 241)[0]]
+        assert np.allclose(c.values[inside], first) and np.allclose(c.values[~inside], f.values[~inside])
+        moving += np.ptp(f.values[inside]) > 1e-6
+    assert moving > 10                                    # the crowd and the stars were moving there

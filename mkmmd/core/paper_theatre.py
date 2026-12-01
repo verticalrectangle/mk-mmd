@@ -40,7 +40,8 @@ DEFAULTS = {"arrive": None, "stagger": 0.08, "step": 0.0, "step_from": 0.0, "sun
             "pond": None, "panorama": None, "rise": None, "night": None, "moon": None, "loose": None, "sun": None,
             "day": None, "house": None,   # the pond and its machinery: mkmmd/core/paper_theatre_pond.py
             "cafe": None,                 # the café: mkmmd/core/paper_theatre_cafe.py
-            "farm": None}                 # the farm: mkmmd/core/paper_theatre_farm.py
+            "farm": None,                 # the farm: mkmmd/core/paper_theatre_farm.py
+            "still": None}                # windows the whole set holds still: `held`
 RANGES = {"stagger": (0.0, 1.0), "step": (0.0, 240.0), "sun_rpm": (-30.0, 30.0), "swing": (0.0, 12.0),
           "twist": (0.0, 40.0), "width": (1.8, 3.2), "height": (2.8, 3.8), "depth": (2.0, 4.0)}
 
@@ -290,6 +291,8 @@ def options(spec):
             o[k] = dict(v)
         elif k == "step_from":
             o[k] = _number(v, k)
+        elif k == "still":
+            o[k] = _still(v)
         elif k in PP.KEYS:
             o[k] = PP.check(k, v)
         elif k == "cafe":
@@ -1267,6 +1270,35 @@ def key_times(frame_start, frame_end, frame0, fps, step=0.0, step_from=0.0):
     keys = g - 0.5
     keys[0] = frame_start - 0.5
     return keys, (g - frame0) / fps, "CONSTANT"
+
+
+def _still(v):
+    """`still`: None, or [[from, to], ...] clip seconds, each window's `to` after its `from`, the windows rising."""
+    if v is None:
+        return None
+    if not isinstance(v, (list, tuple)) or not v or not all(isinstance(w, (list, tuple)) and len(w) == 2 for w in v):
+        raise TheatreError(f"paper_theatre: still = {v!r}: a list of [from, to] clip seconds")
+    ws = [(_number(a, "still"), _number(b, "still")) for a, b in v]
+    if any(b <= a for a, b in ws) or any(c[0] < p[1] for p, c in zip(ws, ws[1:])):
+        raise TheatreError(f"paper_theatre: still = {v!r}: each window's `to` after its `from`, the windows rising")
+    return tuple(ws)
+
+
+def held(opts, t):
+    """The clip seconds the set's motion shows on keys that show the clip seconds t: inside a `still` window the set's
+    pose at `from`, so every channel of the set holds still there and takes up its own curve again ON `to`; elsewhere
+    t. With `step` both ends are the steps of the set's grid held on them (a time written to a few decimals counts as
+    the step it rounds to: 20.0833 is the step 241 / 12)."""
+    t = np.asarray(t, float)
+    out = t.copy()
+    step, s0 = opts["step"], opts["step_from"]
+
+    def snap(x):
+        return x if step <= 0.0 else s0 + math.floor((x - s0) * step + 1e-3) / step
+    for a, b in opts.get("still") or ():
+        s, e = snap(a), snap(b)
+        out = np.where((t >= s - 1e-6) & (t < e - 1e-6), s, out)
+    return out
 
 
 # ===================================================================================================================

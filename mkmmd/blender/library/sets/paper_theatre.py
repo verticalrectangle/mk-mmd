@@ -160,6 +160,7 @@ def paper_theatre(name, coll, root, spec, palette):
     f0 = float(sc.get("mk_frame0", sc.frame_start))
     fps = sc.render.fps / sc.render.fps_base
     frames, times, interp = PT.key_times(sc.frame_start, sc.frame_end, f0, fps, opts["step"], opts["step_from"])
+    times = PT.held(opts, times)                         # a `still` window holds every channel on its first pose
     if cafe is not None:
         made = PC.objects(name, lay, cafe)
     elif farm is not None:

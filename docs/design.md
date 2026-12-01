@@ -995,7 +995,11 @@ third of it front to back, and twist `twist` (8) degrees on their threads; a pie
 pin (clockwise seen from the front, negative the other way). `step` (0: every frame keyed LINEAR): poses a second the set's
 motion is held at, CONSTANT keys half a frame before each step as [Stepped motion](#stepped-motion) holds them, on a grid
 from clip second `step_from` (0; give it a `[[stepped]]` window's `from` and the set and the cast change pose on the same
-frames). `width`, `height` (2.2 and 3.2 m: the opening), `depth` (2.35: the backdrop's middle behind her), `seed` (1: the
+frames). `still` (`[[from, to], ...]` clip seconds): the whole set holds still in each window, every channel it keys (the
+frame, the curtains, the hanging pieces and lamps, the pond's, the café's and the farm's motion but the slider a hand drags, the crowd) showing its
+pose at `from` until `to`, where it takes up its own curve again; with `step` both ends are the grid's steps held on them
+(20.0833 counts as the step 241 / 12); the cast and the props are not held (a `[[freeze]]` holds everything). `width`,
+`height` (2.2 and 3.2 m: the opening), `depth` (2.35: the backdrop's middle behind her), `seed` (1: the
 scissor cuts, the drop order, the phases), `colors` (role to palette slot, `#hex` or `"a:b:t"` mix). Roles, each a material
 `<name>_<role>` whose viewport colour is the role's (so a `[vector]` look tones them one by one, or a cel tone draws each in
 its own colour, and the cut-out look makes each a piece of paper): `sky` (surface), `pencil` (text:surface:0.55, the guide
