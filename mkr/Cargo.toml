@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["mkr", "mkr-shade", "mkr-post", "mkr-gpulock"]
+members = ["mkr", "mkr-shade", "mkr-post", "mkr-gpulock", "mkr-solve"]
 
 [workspace.package]
 version = "0.1.0"

@@ -690,6 +690,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkr-solve"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "mkr-gpulock",
+ "naga",
+ "pollster",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
