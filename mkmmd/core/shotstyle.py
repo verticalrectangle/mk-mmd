@@ -313,17 +313,24 @@ def _tone(name, t, palette):
 
 
 def _material_rule(what, rule, tones):
-    """One rule of a vector look's `materials` (`what` names it in messages and in the normalised rule's `where`)."""
-    if not isinstance(rule, dict) or set(rule) - {"match", "tone", "group"} or not {"match", "tone"} <= set(rule):
-        raise StyleError(f"{what} = {rule!r}: expected {{match = [material name patterns], tone, group}}")
+    """One rule of a vector look's `materials` (`what` names it in messages and in the normalised rule's `where`). A rule
+    for one model's materials alone has an `asset` (and `only`, the materials it may take: `scope_materials` fills it)."""
+    known = {"match", "tone", "group", "asset"}
+    if not isinstance(rule, dict) or set(rule) - known or not {"match", "tone"} <= set(rule):
+        raise StyleError(f"{what} = {rule!r}: expected {{match = [material name patterns], tone, group, asset}}")
     match = [rule["match"]] if isinstance(rule["match"], str) else rule["match"]
     if not isinstance(match, list) or not match or not all(isinstance(p, str) for p in match):
         raise StyleError(f"{what}: match = {rule['match']!r}: expected material name patterns")
     if rule["tone"] not in tones:
         raise StyleError(f"{what}: tone {rule['tone']!r} is not one of the tones ({', '.join(tones)})")
     group = rule.get("group")
-    return {"match": list(match), "tone": str(rule["tone"]), "group": None if group is None else str(group),
-            "where": what}
+    out = {"match": list(match), "tone": str(rule["tone"]), "group": None if group is None else str(group),
+           "where": what}
+    if "asset" in rule:
+        if not isinstance(rule["asset"], str) or not rule["asset"]:
+            raise StyleError(f"{what}: asset = {rule['asset']!r}: the slug of the model whose materials the rule is for")
+        out.update(asset=rule["asset"], only=[])
+    return out
 
 
 def _lines(given, where, lines):
@@ -649,17 +656,31 @@ def vector_materials(lists):
     return out
 
 
+def scope_materials(spec, owned):
+    """Give a vector look's rules that are for one model (`asset`) the materials they may take: `owned` maps an asset's
+    slug to the names of the Blender materials on the meshes of the cast members of that asset (two models built on one
+    body share their material names; a model that is not in the scene owns none, so its rules take nothing). In place;
+    returns `spec`."""
+    for r in spec.get("materials") or []:
+        if "asset" in r:
+            r["only"] = sorted(owned.get(r["asset"], ()))
+    return spec
+
+
 def vector_table(materials, spec):
     """(tones, groups) per material id for `compose_vector`: id i + 1 is `materials[i]` (Blender material names, matched
     by `vector_name`), id 0 is the background (tone None, group 0). A material takes the first rule whose patterns match
-    it, else the look's default tone; its line group is the rule's `group`, else its own name: lines are drawn where two
-    groups meet."""
+    it (a rule with an `asset` only when the material is that model's: `scope_materials`), else the look's default tone;
+    its line group is the rule's `group`, else its own name, a model's own apart from another's of the same name: lines
+    are drawn where two groups meet."""
     tones, groups, ids = [None], [0], {}
     for name in materials:
         base = vector_name(name)
-        rule = next((r for r in spec["materials"] if any(fnmatch.fnmatchcase(base, p) for p in r["match"])), None)
+        rule = next((r for r in spec["materials"] if any(fnmatch.fnmatchcase(base, p) for p in r["match"])
+                     and ("asset" not in r or name in r["only"])), None)
         tones.append(rule["tone"] if rule else spec["default"])
-        group = rule["group"] if rule and rule["group"] else "material:" + base
+        own = f"{rule['asset']}:" if rule and "asset" in rule else ""
+        group = own + rule["group"] if rule and rule["group"] else "material:" + own + base
         groups.append(ids.setdefault(group, len(ids) + 1))
     return tones, groups
 

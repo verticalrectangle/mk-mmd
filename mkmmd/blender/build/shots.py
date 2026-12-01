@@ -56,6 +56,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
+from ...core import cast as CN
 from ...core import fisheye as FE
 from ...core import freeze as FZ
 from ...core import medium as MD
@@ -65,6 +66,7 @@ from ...core import shotspec as SP
 from ...core import shotstyle as SS
 from ...core import transition as TR
 from .. import keys as K
+from .. import scene as S
 from .. import scope as SCOPE
 from .. import styles as ST
 from . import BuildError, collection, targets
@@ -111,6 +113,25 @@ def _styles(ctx, spec, outs, name, later):
         if norm:
             styles[asp] = norm
     return styles
+
+
+def _scope(ctx, looks):
+    """Give the vector looks' rules that are for one model (`asset`) that model's materials (shotstyle.scope_materials),
+    in place: `looks` holds {aspect: {kind: spec}} tables. Two models built on one body share their material names; a
+    cast member's materials are the ones on the meshes its armature deforms."""
+    specs = [norm["vector"] for styles in looks for norm in styles.values() if norm and "vector" in norm]
+    if not any("asset" in r for s in specs for r in s["materials"]):
+        return
+    owned = {}
+    for member in ctx.data.get("cast") or []:
+        arm = bpy.data.objects.get(CN.armature_name(member))
+        if not member.get("asset") or arm is None:
+            continue
+        names = owned.setdefault(member["asset"], set())
+        for ob in S.model_meshes(arm):
+            names.update(s.material.name for s in ob.material_slots if s.material is not None)
+    for s in specs:
+        SS.scope_materials(s, owned)
 
 
 def _later(later, who, norm):
@@ -400,6 +421,7 @@ def _run(ctx, shots):
         if lenses:
             report[name]["fisheye"] = lenses                         # per output: fov, projection, fill, lens_mm
         ctx.log("shot", name, f_from, f_to, "(plate)" if plate else "")
+    _scope(ctx, [e["styles"] for e in table if e.get("styles")])
     sc["mk_shots"] = json.dumps(table)
     first = min((e for e in table if not e.get("plate")) or table, key=lambda s: s["from"])
     sc.camera = bpy.data.objects[first["cameras"][outs[0]["name"]]]
@@ -414,6 +436,7 @@ def _run(ctx, shots):
         for norm in w["styles"].values():
             _later(later, f"medium {w['index']}", norm)
     _fisheye_media(table, media, fisheyes)
+    _scope(ctx, [w["styles"] for w in media])
     sc["mk_medium"] = json.dumps(media)                          # mk render / mk look draw these frames in their look
     if media:
         report["_medium"] = MD.summary(media)

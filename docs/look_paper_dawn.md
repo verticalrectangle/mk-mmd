@@ -47,7 +47,9 @@ A character's file holds what is the character's: its own tones (hair, eyes, cos
 `[[vector.materials]]` rules that give every material of the model its tone, the look's shared tones included (`skin`,
 `whites`, `ink`, `mouth`, `tongue`, `dark`). It lives with the model's other data, outside this repository, and is
 included after the look. A project's own rules are read before an included file's, so a video can give one material
-another tone without touching the file.
+another tone without touching the file. A second character in the same scene whose model is built on the first one's
+body has the first one's material names: her file names its tones for her (`<her>_hair`, not `hair`) and puts
+`asset = "<her slug>"` on every rule, and is included last, so her rules are read first and take only her own materials.
 
 ## The rules
 

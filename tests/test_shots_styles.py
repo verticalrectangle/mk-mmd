@@ -454,6 +454,22 @@ def test_the_material_table_takes_the_first_rule_and_ignores_blenders_suffix():
     assert groups[4] not in (groups[1], groups[3]) and groups[0] == 0
 
 
+def test_a_rule_for_one_model_takes_only_that_models_materials():
+    """Two models built on one body share their material names; each one's rules name its asset and the build gives
+    them that model's materials, so one model's hair is not drawn in the other's tone."""
+    rules = [{"match": "hair", "tone": "eyes", "asset": "second"}, {"match": "hair", "tone": "dark", "asset": "first"},
+             {"match": "face", "tone": "white", "group": "skin", "asset": "second"}]
+    spec = _vec(project=dict(VEC, materials=rules + VEC["materials"]))
+    mats = ["hair", "face", "hair.001", "face.001"]
+    assert SS.vector_table(mats, spec)[0] == [None, "white", "white", "white", "white"]   # not in the scene: nothing taken
+    SS.scope_materials(spec, {"first": {"hair", "face"}, "second": {"hair.001", "face.001"}})
+    tones, groups = SS.vector_table(mats, spec)
+    assert tones == [None, "dark", "white", "eyes", "white"]
+    assert groups[1] != groups[3] and groups[2] != groups[4]                 # a line where one model meets the other
+    with pytest.raises(SS.StyleError, match="slug of the model"):
+        _vec(project=dict(VEC, materials=[{"match": "hair", "tone": "dark", "asset": ""}]))
+
+
 def _passes(ids, depth=3.0, shade=0.4, tex=None):
     ids = np.asarray(ids, np.int32)
     p = {"id": ids, "depth": np.broadcast_to(np.asarray(depth, np.float64), ids.shape).copy(),
