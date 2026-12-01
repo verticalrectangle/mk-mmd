@@ -7,6 +7,10 @@
   settings are `mkmmd/looks/paper-dawn.toml`, a character's own colours are not the library's).
 - `mkmmd/core` and `mkmmd/blender` run inside Blender 4.2 (Python 3.11, numpy 1.24): no 3.12-only syntax, no
   numpy-2-only API, no scipy there. scipy and numba belong in `mkmmd/solvers`.
+- Hardware-facing work is native, never Python: everything that touches the GPU, pixels, image or video files, decoding,
+  encoding or a per-frame loop lives in the Rust crates under `mkr/`. Python reads the config, plans, writes one plan and
+  starts one native process that does the whole job and reports. Heavy computing (a solver's inner loop, per-frame or
+  per-vertex work over a whole clip) does not live in Python either. Nobody writes a rendering engine in Python.
 - No model, prop or project names in library code; use semantic bone names and prop cards. Characters live as spec files in
   `mkmmd/model/bases/` (the girl base and the rin example) and in projects.
 - Lyric text lives in a project's local files (lyrics, timelines, mk.toml): the tools may read, align and render it, and it
