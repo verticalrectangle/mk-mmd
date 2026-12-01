@@ -29,13 +29,13 @@ def _goal_rest(tgt, f1):
     return loc, np.array(q.to_matrix())
 
 
-def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset):
+def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset, aim):
     """Put a stick through the fist that holds it on the settled frame and bone-parent it to the hand: its grip (the
     object's origin) inside the curl of the fingers, `inset` m from the middle of the line between the fingers' base
     and middle knuckles toward their curled ends (a finger's half-thickness and the stick's radius: the fingers close
-    round it instead of through it), its axis across the curled fingers from the little finger's side to the index's
-    (out between thumb and index, toward the tip). Returns (grip, tip) in the kit's frame then: the stick's rest that
-    the hand's goal path turns."""
+    round it instead of through it), its axis out between thumb and index (from straight across the curled fingers,
+    the little finger's side to the index's, turned `aim` degrees toward the fingers' way along the hand: a drummer's
+    grip). Returns (grip, tip) in the kit's frame then: the stick's rest that the hand's goal path turns."""
     sc = bpy.context.scene
     keep = sc.frame_current
     sc.frame_set(int(f1))
@@ -54,21 +54,25 @@ def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset):
     grip = 0.5 * (c1 + c2)
     across = head(f"index2.{side}") - head(f"{fingers[-1]}2.{side}")
     across = across / max(float(np.linalg.norm(across)), 1e-9)
+    way = c1 - head(f"wrist.{side}")                     # along the hand, square to `across`
+    way = way - float(way @ across) * across
+    way = way / max(float(np.linalg.norm(way)), 1e-9)
+    axis = math.cos(math.radians(aim)) * across + math.sin(math.radians(aim)) * way
     ends = [f for f in fingers if f"{f}3.{side}" in smap]
     if inset and ends:                  # toward the curled ends, square to the stick and to the first phalanges
         along = (c2 - c1) / max(float(np.linalg.norm(c2 - c1)), 1e-9)
         v = np.mean([head(f"{f}3.{side}") for f in ends], axis=0) - grip
-        v = v - float(v @ across) * across
+        v = v - float(v @ axis) * axis
         v = v - float(v @ along) * along
         if float(np.linalg.norm(v)) > 1e-6:
             grip = grip + float(inset) * v / float(np.linalg.norm(v))
     a_l = np.asarray(axis_local, float) / max(float(np.linalg.norm(axis_local)), 1e-9)
-    turn = Vector(tuple(a_l)).rotation_difference(Vector(tuple(across))).to_matrix()
+    turn = Vector(tuple(a_l)).rotation_difference(Vector(tuple(axis))).to_matrix()
     M = Matrix.Translation(Vector(tuple(grip))) @ turn.to_4x4()
     hand = ae.matrix_world @ ae.pose.bones[smap[f"wrist.{side}"]].matrix
     kit_inv = prop.root.evaluated_get(dg).matrix_world.inverted()
     g_k = np.array(kit_inv @ Vector(tuple(grip)))
-    t_k = np.array(kit_inv @ Vector(tuple(grip + length * across)))
+    t_k = np.array(kit_inv @ Vector(tuple(grip + length * axis)))
     sc.frame_set(keep)
     attach_to_bone(obj, m.arm, smap[f"wrist.{side}"], hand.inverted() @ M)
     return g_k, t_k
@@ -196,12 +200,13 @@ def play(ctx, name, m, specs):
         length = float(axis_w.length)
         axis_local = obj.matrix_world.to_3x3().normalized().inverted() @ axis_w.normalized()
         try:
-            grip, tip = _bind(ctx, m, smap, side, obj, tuple(axis_local), length, prop, f1, float(p["inset"]))
+            grip, tip = _bind(ctx, m, smap, side, obj, tuple(axis_local), length, prop, f1, float(p["inset"]),
+                              float(p["aim"]))
         except BuildError as e:
             raise BuildError(f"{where}: {e}") from None
         loc0, R0 = _goal_rest(tgt, f1)
         strikes = plan[side]
-        locs, rots, _tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p)
+        locs, rots, _tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p, plan["fills"])
         quats = K.continuous([tuple(Matrix(r.tolist()).to_quaternion()) for r in rots])
         q0 = np.array(Matrix(R0.tolist()).to_quaternion())
         if len(quats) and float(np.dot(quats[0], q0)) < 0:

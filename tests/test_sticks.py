@@ -45,6 +45,30 @@ def test_each_tip_is_on_its_target_on_the_hit_and_lifted_between():
         assert np.allclose(R @ R.T, np.eye(3), atol=1e-9)
 
 
+def test_a_fill_lifts_each_hand_a_hands_length_while_the_other_strikes_bending_the_wrist():
+    hits = [(0.0, "snare"), (0.11, "snare"), (0.22, "snare"), (0.33, "snare"), (0.66, "hat")]
+    plan = ST.assign(hits, [(-1.0, 2.0)], fill=0.2)
+    assert plan["fills"] == [(0.0, 0.33)] and [t for t, _tg in plan["R"]] == [0.0, 0.22, 0.66]
+    p = ST.params({"drop": 16})
+    a = math.radians(p["aim"])                                    # the stick out of the fist toward the fingers' way
+    across, way = np.array([1.0, 0.0, 0.0]), np.array([0.0, -1.0, 0.0])
+    grip = np.array([0.02, 0.10, 0.70])
+    tip = grip + 0.225 * (math.cos(a) * across + math.sin(a) * way)
+    wrist = grip - 0.07 * way + np.array([0.0, 0.0, 0.04])
+    R0 = np.stack([across, way, np.cross(across, way)], axis=1)   # the hand's goal: its Y along the hand
+    times = np.unique(np.append(np.round(np.arange(-0.3, 0.9, 1 / 60), 6), [0.0, 0.11, 0.22, 0.44, 0.66]))
+    locs, rots, tips = ST.goal_path(times, plan["R"], [], [(-1.0, 2.0)], grip, tip, wrist, R0, TARGETS, p,
+                                    plan["fills"])
+    at = {t: int(np.argmin(np.abs(times - t))) for t in (0.0, 0.11, 0.22, 0.44, 0.66)}
+    for t, tg in ((0.0, "snare"), (0.22, "snare"), (0.66, "hat")):
+        assert np.linalg.norm(tips[at[t]] - np.asarray(TARGETS[tg])) < 1e-6
+    assert tips[at[0.11]][2] > TARGETS["snare"][2] + 0.12          # up a hand's length while the left strikes
+    assert tips[at[0.44]][2] > TARGETS["hat"][2] + 0.12            # and up out of the fill until thrown onto the hat
+    assert locs[at[0.11]][2] >= locs[at[0.0]][2]                   # the wrist bends: the forearm does not drop
+    k = ST.bend_axis(grip, tip, wrist, R0)
+    assert abs(abs(float(k @ across)) - 1.0) < 1e-9                # about the hand's own crosswise axis
+
+
 def test_a_stop_holds_the_sticks_up_and_still_until_they_come_down_on_the_next_hit():
     strikes = [(19.9, "snare"), (20.0, "snare"), (21.34, "snare")]
     p = ST.params({})

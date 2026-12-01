@@ -1,8 +1,11 @@
 """A drummer's sticks from a list of hits, bpy-free (docs/design.md: Perform, Sticks): `[perform.<cast>] sticks` plays a
 drum kit prop hit for hit. Each hit of the list is given to a hand (the hats and the cymbal to the right, the snare to
-the left, a run of fast snare hits to both in turn), and each hand's stick is turned about the fist and carried from
-drum to drum so that its tip is ON the struck point at the hit's time, lifted before it and coming off after it; the
-kick's hits lift and drop the right foot, and the other foot lets the hat's pedal up while the kit's hat is open.
+the left, a run of fast snare hits to both in turn), and each hand's stick is carried from drum to drum so that its tip
+is ON the struck point at the hit's time, lifted before it and coming off after it; the kick's hits lift and drop the
+right foot, and the other foot lets the hat's pedal up while the kit's hat is open. A stick is held as a drummer holds
+one (a matched grip): out of the fist between thumb and index, turned `aim` degrees from straight across the fingers
+toward the fingers' way, so a stroke is the wrist bending the hand up and down about its own crosswise axis (which the
+arm rig follows freely; a stick straight across the fist would need the forearm to roll, which its twist limit stops).
 The build (mkmmd/blender/build/sticks.py) keys the hands' IK goals from `goal_path` and the feet from `foot_lift` and
 `hat_lift`.
 
@@ -14,12 +17,14 @@ import math
 import numpy as np
 
 KEYS = ("prop", "hits", "from", "to", "loop", "hold", "lift", "rise", "ready", "up", "drop", "fill", "long", "prep",
-        "foot", "kick", "hat", "inset", "grips", "targets")
+        "foot", "kick", "hat", "inset", "aim", "fill_lift", "grips", "targets")
 TARGET = {"snare": "snare", "tom": "snare", "hat": "hat", "hat_open": "hat_open", "cymbal": "cymbal"}   # an open hat
 #                                                is struck on its top cymbal, lifted off the bottom one
 RIGHT = ("hat", "hat_open", "cymbal")           # the right hand keeps the hats and the cymbal, the left the snare
 DEFAULTS = {"lift": 34.0, "rise": 0.035, "ready": 16.0, "up": 58.0, "drop": 6.0, "fill": 0.2, "long": 0.9,
-            "prep": 0.3, "foot": "R", "kick": 0.045, "hat": 0.025, "inset": 0.012}
+            "prep": 0.3, "foot": "R", "kick": 0.045, "hat": 0.025, "inset": 0.012, "aim": 50.0, "fill_lift": 45.0}
+FALL = 0.12                                     # s: a fill's stroke thrown down onto its hit over at most this, and up
+#                                                 off the hit before it as fast
 HAT_EASE = 0.08                                 # s: the hat foot's way up before an open window and down onto its end
 GRIPS = {"L": "stick_L", "R": "stick_R"}
 BEAT = 0.44                                     # s: the gap a full stroke's lift is measured against
@@ -81,10 +86,11 @@ def looped(hits, loop):
 
 
 def assign(hits, wins, fill=0.2):
-    """{"L": [(t, target)], "R": [(t, target)], "kick": [t], "dropped": [(t, lane)]}: the hits inside the windows given
-    to the hands. The hats and the cymbal are the right hand's and the snare the left's; a run of snare hits each within
-    `fill` s of the one before is a fill, played hand to hand from the right, and a hat struck while the right hand is
-    in the fill (or with the cymbal at the same moment) is dropped, as a drummer lets the hat go for a fill or a crash."""
+    """{"L": [(t, target)], "R": [(t, target)], "kick": [t], "dropped": [(t, lane)], "fills": [(first, last)]}: the hits
+    inside the windows given to the hands. The hats and the cymbal are the right hand's and the snare the left's; a run of
+    snare hits each within `fill` s of the one before is a fill (its first and last hit in `fills`), played hand to hand
+    from the right, and a hat struck while the right hand is in the fill (or with the cymbal at the same moment) is
+    dropped, as a drummer lets the hat go for a fill or a crash."""
     inside = [(t, lane) for t, lane in hits if any(a <= t <= b for a, b in wins)]
     snares = [t for t, lane in inside if TARGET.get(lane) == "snare"]
     fills, run = [], [snares[0]] if snares else []
@@ -102,7 +108,7 @@ def assign(hits, wins, fill=0.2):
         for k, t in enumerate(run_):
             who[round(t, 4)] = "R" if k % 2 == 0 else "L"
         busy.append((run_[0] - 0.12, run_[-1] + 0.05))
-    out = {"L": [], "R": [], "kick": [], "dropped": []}
+    out = {"L": [], "R": [], "kick": [], "dropped": [], "fills": [(run_[0], run_[-1]) for run_ in fills]}
     cym = [t for t, lane in inside if lane == "cymbal"]
     for t, lane in inside:
         if lane == "kick":
@@ -137,11 +143,14 @@ def _stroke(v, peak):
     return peak * np.sin(math.pi * np.clip(v, 0.0, 1.0) ** 1.6)
 
 
-def lift_curve(times, strikes, holds, wins, p):
+def lift_curve(times, strikes, holds, wins, p, fills=()):
     """(theta radians, station index from, station index to, blend) per time for one hand: `strikes` [(t, target)] of
     the hand in time order, `holds` [(t0, t1)] the stops (the stick up and still from t0, ON it, until it comes down
-    onto the next hit), `wins` the playing windows. Station indices index `strikes`; outside the windows the hand waits
-    at its first or last strike's station at the ready height."""
+    onto the next hit), `wins` the playing windows, `fills` [(first, last)] the fills' runs (`assign`): a stroke onto a
+    hit of a fill goes up `fill_lift` degrees at once off the hit before (or `prep` s before it after a long gap), stays
+    up and is thrown down onto it over its last FALL s, so the hand is up while the other one strikes; so does a stroke
+    off a fill's hit onto one within `long` s (both sticks up out of the fill). Station indices index `strikes`; outside
+    the windows the hand waits at its first or last strike's station at the ready height."""
     t = np.asarray(times, float)
     n = len(t)
     th = np.full(n, math.radians(p["ready"]))
@@ -152,7 +161,7 @@ def lift_curve(times, strikes, holds, wins, p):
         return th, i0, i1, w
     ts = np.array([s[0] for s in strikes])
     lift, ready, up = math.radians(p["lift"]), math.radians(p["ready"]), math.radians(p["up"])
-    long_, prep = float(p["long"]), float(p["prep"])
+    long_, prep, flift = float(p["long"]), float(p["prep"]), math.radians(p["fill_lift"])
     for j in range(n):
         x = t[j]
         k = int(np.searchsorted(ts, x, side="right")) - 1       # the last strike at or before x
@@ -184,6 +193,22 @@ def lift_curve(times, strikes, holds, wins, p):
             continue
         g = b - a
         v = (x - a) / g
+        into = any(f0 - 1e-6 <= b <= f1 + 1e-6 for f0, f1 in fills)
+        if into or (g <= long_ and any(f0 - 1e-6 <= a <= f1 + 1e-6 for f0, f1 in fills)):   # onto or off a fill's hit
+            f = min(0.5 * g, FALL)
+            go = a if g <= long_ else b - prep
+            rise_ = math.sin(0.5 * math.pi * min(max((x - go) / f, 0.0), 1.0))
+            fall = math.sin(0.5 * math.pi * min(max((b - x) / f, 0.0), 1.0))
+            if g <= long_:
+                th[j] = flift * rise_ * fall
+                w[j] = float(_smooth((v - 0.12) / 0.62))
+            elif x < go:
+                th[j] = ready * float(_smooth((x - a) / 0.25))
+                w[j] = float(_smooth((x - a - 0.25) / max(go - a - 0.25, 1e-6)))
+            else:
+                th[j] = (ready + (flift - ready) * rise_) * fall
+                w[j] = 1.0
+            continue
         if g <= long_:                                            # one stroke from hit to hit
             peak = lift * float(np.clip(g / BEAT, 0.42, 1.25))
             th[j] = _stroke(v, peak)
@@ -264,39 +289,55 @@ def _flat(v):
     return h / max(float(np.linalg.norm(h)), 1e-9)
 
 
-def stations(grip, tip, targets, drop):
+def bend_axis(grip, tip, goal_loc, goal_rot):
+    """The unit axis the hand bends about at the wrist, in the frame of the points: its own crosswise axis, the stick's
+    direction less its share along the hand (`goal_rot`'s Y, a bone's length), signed so that a turn by + about it
+    lifts the tip. A stick lying along the hand bends about the horizontal square to it."""
+    g0, t0 = np.asarray(grip, float), np.asarray(tip, float)
+    a0 = (t0 - g0) / float(np.linalg.norm(t0 - g0))
+    y = np.asarray(goal_rot, float)[:, 1]
+    y = y / max(float(np.linalg.norm(y)), 1e-12)
+    k = a0 - float(a0 @ y) * y
+    if float(np.linalg.norm(k)) < 0.2:
+        k = np.cross(_flat(a0), [0.0, 0.0, 1.0])
+    k = k / float(np.linalg.norm(k))
+    return k if float(np.cross(k, t0 - np.asarray(goal_loc, float))[2]) >= 0.0 else -k
+
+
+def stations(grip, tip, targets, drop, axis=None):
     """{target: (grip point, yaw)}: where a hand holds its stick to strike each target. The stick turns about the
     vertical from its rest heading to the heading from a point a stick's length behind the fist at rest (where the
-    forearm swings it from) to the target, and pitches `drop` radians further down than at rest; the fist stands where
-    that stick's tip is ON the target's point. A target at the rest tip keeps the rest heading."""
+    forearm swings it from) to the target, and pitches `drop` radians further down than at rest about `axis` (the
+    hand's bend, `bend_axis`; default the horizontal square to the stick); the fist stands where that stick's tip is ON
+    the target's point. A target at the rest tip keeps the rest heading."""
     g0, t0 = np.asarray(grip, float), np.asarray(tip, float)
     L = float(np.linalg.norm(t0 - g0))
     a0 = (t0 - g0) / L
     h0 = _flat(a0)
-    p0 = np.cross(h0, [0.0, 0.0, 1.0])
+    k = np.cross(h0, [0.0, 0.0, 1.0]) if axis is None else np.asarray(axis, float)
     pivot = g0 - L * h0
     out = {}
     for name, pt in targets.items():
         P = np.asarray(pt, float)
         d = _flat(P - pivot)
         yaw = math.atan2(h0[0] * d[1] - h0[1] * d[0], float(h0 @ d))
-        a_hit = _rot([0.0, 0.0, 1.0], yaw) @ _rot(p0, -drop) @ a0
+        a_hit = _rot([0.0, 0.0, 1.0], yaw) @ _rot(k, -drop) @ a0
         out[name] = (P - L * a_hit, yaw)
     return out
 
 
-def goal_path(times, strikes, holds, wins, grip, tip, goal_loc, goal_rot, targets, p):
+def goal_path(times, strikes, holds, wins, grip, tip, goal_loc, goal_rot, targets, p, fills=()):
     """The hand's IK goal per time in the kit's frame: (locations (n, 3), rotations (n, 3, 3), stick tips (n, 3)).
     `grip`, `tip`: the stick's grip and tip at rest (the pose's grip holds it there); `goal_loc`, `goal_rot`: the goal
-    at rest; `targets` {name: point}. The fist moves from station to station (`stations`) and the stick turns about it
-    by the lift (`lift_curve`), the fist rising `rise` m with a full lift: the hand turns as a wrist and forearm do."""
+    at rest (the wrist); `targets` {name: point}; `fills` the fills' runs (`assign`). The fist moves from station to
+    station (`stations`) and the hand bends at the wrist by the lift (`lift_curve`) about its own crosswise axis
+    (`bend_axis`), the wrist rising `rise` m with a full lift: the forearm stays where it is while the stick goes up."""
     g0, t0 = np.asarray(grip, float), np.asarray(tip, float)
     loc0, R0 = np.asarray(goal_loc, float), np.asarray(goal_rot, float)
-    a0 = (t0 - g0) / float(np.linalg.norm(t0 - g0))
-    p0 = np.cross(_flat(a0), [0.0, 0.0, 1.0])
-    drop = math.radians(p["drop"])
-    st = stations(g0, t0, {k: targets[k] for k in {s[1] for s in strikes}} if strikes else {}, drop)
-    th, i0, i1, w = lift_curve(times, strikes, holds, wins, p)
+    k = bend_axis(g0, t0, loc0, R0)
+    drop = math.radians(p["drop"]) if strikes else 0.0
+    st = stations(g0, t0, {n: targets[n] for n in {s[1] for s in strikes}} if strikes else {}, drop, k)
+    th, i0, i1, w = lift_curve(times, strikes, holds, wins, p, fills)
     lift = math.radians(p["lift"])
     n = len(th)
     locs, rots, tips = np.zeros((n, 3)), np.zeros((n, 3, 3)), np.zeros((n, 3))
@@ -307,12 +348,10 @@ def goal_path(times, strikes, holds, wins, grip, tip, goal_loc, goal_rot, target
         else:
             ga, ya, gb, yb = g0, 0.0, g0, 0.0
         G = (1.0 - w[j]) * ga + w[j] * gb
-        yaw = (1.0 - w[j]) * ya + w[j] * yb
-        Ry = _rot([0.0, 0.0, 1.0], yaw) @ (_rot(p0, -drop) if strikes else np.eye(3))
-        h = _flat(Ry @ a0)
-        Rot = _rot(np.cross(h, [0.0, 0.0, 1.0]), float(th[j])) @ Ry
-        G = G + np.array([0.0, 0.0, float(p["rise"]) * float(th[j]) / lift])
-        locs[j] = G + Rot @ (loc0 - g0)
+        Rz = _rot([0.0, 0.0, 1.0], (1.0 - w[j]) * ya + w[j] * yb)
+        W = G + Rz @ _rot(k, -drop) @ (loc0 - g0) + np.array([0.0, 0.0, float(p["rise"]) * float(th[j]) / lift])
+        Rot = Rz @ _rot(k, float(th[j]) - drop)
+        locs[j] = W
         rots[j] = Rot @ R0
-        tips[j] = G + Rot @ (t0 - g0)
+        tips[j] = W + Rot @ (t0 - loc0)
     return locs, rots, tips
