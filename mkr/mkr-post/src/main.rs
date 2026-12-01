@@ -12,12 +12,13 @@ use std::sync::mpsc;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
-use mkr_post::engine::{self, Engine, Inputs, Picture};
+use mkr_post::engine::{self, Engine, Inputs, Layers, Picture};
 use mkr_post::gpu::Gpu;
 use mkr_post::job::{Job, Setup};
 
-/// Jobs read ahead of the one on the GPU (their PNGs decoded meanwhile).
-const AHEAD: usize = 6;
+/// Jobs read ahead of the one on the GPU (their files decoded and uploaded meanwhile): enough for the reader threads
+/// (mk post's eight) to stay busy while one job waits on a clip's decoder.
+const AHEAD: usize = 12;
 
 #[derive(Parser)]
 #[command(name = "mkr-post", about = "mk post's frames on the GPU")]
@@ -106,6 +107,7 @@ fn serve(setup: &str, threads: usize, stats: Option<i32>, yuv: bool) -> Result<(
     let (w, h) = engine.size();
     let (tx, rx) = mpsc::sync_channel::<mpsc::Receiver<Result<(Job, Inputs)>>>(AHEAD);
     let device = engine.gpu.device.clone();
+    let layers: std::sync::Arc<dyn Layers> = std::sync::Arc::new(engine::Files);
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -116,11 +118,11 @@ fn serve(setup: &str, threads: usize, stats: Option<i32>, yuv: bool) -> Result<(
             if tx.send(orx).is_err() {
                 break;
             }
-            let device = device.clone();
+            let (device, layers) = (device.clone(), layers.clone());
             rayon::spawn(move || {
                 let got = serde_json::from_str::<Job>(&line)
                     .with_context(|| format!("not a job: {line}"))
-                    .and_then(|job| engine::inputs(&job, w, h, &device).map(|i| (job, i)));
+                    .and_then(|job| layers.inputs(&job, w, h, &device).map(|i| (job, i)));
                 otx.send(got).ok();
             });
         }

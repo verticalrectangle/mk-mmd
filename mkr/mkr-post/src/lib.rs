@@ -6,6 +6,11 @@
 //! own pipe) and the index and luma on FD.
 //! mkmmd/postgpu.py drives it; every kernel follows the numpy / OpenCV code of mkmmd.post, mkmmd.framefx and
 //! mkmmd.core.screentype.
+//!
+//! As a library, on a device a renderer made and keeps (gpu::Gpu::from_device, with gpu::Gpu::limits and
+//! gpu::Gpu::features; the renderer holds the GPU lock): engine::Engine::new(gpu, setup), then per frame
+//! engine::Engine::submit(job, layers.inputs(..)) and engine::Engine::finish(pending) (or finish_with) in the order
+//! submitted. A frame's input layers come through engine::Layers: engine::Files reads the files a job names.
 
 pub mod engine;
 pub mod fx;

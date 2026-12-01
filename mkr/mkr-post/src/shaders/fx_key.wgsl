@@ -28,6 +28,12 @@
 //                each cell's alpha and colour, and its light for the glow
 //   ember_lay    the picture laid (lay without the mask) with the ember over it and its light screened over that, then
 //                kept to the mask's region and mixed in by the strength
+// Blocks round a figure a `ground` mask keeps (KeyFx.key_round, own_distance; R, the `round_*` kernels): where the
+// cut-out look may draw the figure or cast its shadow (`drawn`: its coverage past R.cut swept out to its shadow and
+// dilated), its body (past R.half, eroded) and each pixel's nearest body pixel within the guard (an exact Euclidean
+// nearest-seed transform, the column's nearest then the row's least dx^2 + dy^2: OpenCV's labelled chamfer distance
+// is not reproduced), the paper the key takes as it is dilated by the shadow's reach; then matte_grown_round reads
+// each pixel of a block the drawn region touches alone (own_distance), the rest as matte_grown does.
 // The exact sums: `exact` keeps a float32 product or sum from fusing into what follows (numpy rounds each), `sqrt_rn`
 // and `div_rn` round as numpy does, and a block's mean sums its rows as numpy does (`block_sum`, `block_sum3`).
 
@@ -117,6 +123,26 @@ struct Grown {
     colors: array<vec4<f32>, 4>,
 }
 
+// Round a kept figure (fx/key.rs Round; mkmmd.gpufx.key, from KeyFx.key_round and own_distance's constants).
+struct Round {
+    w: u32,
+    h: u32,
+    body: u32,          // px: the body's erosion either side (cv2.erode's square)
+    drawn: u32,         // px: the drawn region's dilation either side
+    paper: u32,         // px: the paper's dilation either side (the shadow's reach)
+    reach: u32,         // px: how far a nearest body pixel is looked for (the guard, floored)
+    nsweep: u32,        // the shadow sweep's shifts in `rtab`
+    pad0: u32,
+    guard2: f32,        // the guard squared: a nearest body pixel counts within it
+    lo: f32,            // float32 of 1 - the shadow's alpha
+    cc: f32,            // float32 of 1 / (c . c)
+    cut: f32,           // the coverage past which the figure is drawn (0.02)
+    half: f32,          // ... and from which it is its body (0.5)
+    pad1: f32,
+    pad2: f32,
+    pad3: f32,
+}
+
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> src: array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> dst: array<vec4<f32>>;
@@ -134,6 +160,14 @@ struct Grown {
 @group(0) @binding(14) var<storage, read_write> light: array<vec4<f32>>;  // the ember: colour and alpha; its light
 @group(0) @binding(15) var<storage, read_write> flag: array<atomic<u32>>; // the ember: any cell of the hole
 @group(0) @binding(16) var<storage, read> plane: array<vec4<f32>>;     // a sky's picture or a clip layer behind
+@group(0) @binding(17) var<uniform> R: Round;
+@group(0) @binding(18) var<storage, read_write> rb1: array<u32>;   // round: per-pixel bits (passes in turn)
+@group(0) @binding(19) var<storage, read_write> rb2: array<u32>;
+@group(0) @binding(20) var<storage, read_write> rb3: array<u32>;   // round: the drawn region (`zone`)
+@group(0) @binding(21) var<storage, read_write> rnear: array<i32>; // round: the nearest body pixel up or down the column
+@group(0) @binding(22) var<storage, read_write> rfin: array<u32>;  // round: the nearest body pixel within the guard
+@group(0) @binding(23) var<storage, read> rtab: array<vec2<i32>>;  // round: the shadow sweep's shifts
+@group(0) @binding(24) var<storage, read_write> rcell: array<u32>; // round: a block the drawn region touches
 
 fn unpacked(p: u32) -> vec3<f32> {
     return vec3<f32>(lut[p & 255u], lut[(p >> 8u) & 255u], lut[(p >> 16u) & 255u]);
@@ -801,4 +835,235 @@ fn ember_lay(@builtin(global_invocation_id) id: vec3<u32>) {
         out = img.xyz * P.s1 + out * P.s;
     }
     dst[i] = vec4<f32>(out, img.w);
+}
+
+// ================================================================================================= round a kept figure
+const NONE: i32 = 0x40000000;
+const FAR: f32 = 1000.0;
+
+fn fig_at(x: u32, y: u32) -> f32 {
+    return lut[fig[y * R.w + x] & 255u];
+}
+
+// rb1: bit 0 the figure's body (coverage R.half or more) all along the row within R.body (the erosion's rows; the
+// frame's edge erodes nothing, as cv2.erode's border), bit 1 the figure drawn here (coverage past R.cut).
+@compute @workgroup_size(16, 16)
+fn round_rows(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= R.w || id.y >= R.h) {
+        return;
+    }
+    let x0 = u32(max(i32(id.x) - i32(R.body), 0));
+    let x1 = min(id.x + R.body, R.w - 1u);
+    var full = 1u;
+    for (var x = x0; x <= x1; x = x + 1u) {
+        if (fig_at(x, id.y) < R.half) {
+            full = 0u;
+            break;
+        }
+    }
+    rb1[id.y * R.w + id.x] = full | select(0u, 2u, fig_at(id.x, id.y) > R.cut);
+}
+
+// rb2: bit 0 the body (the erosion's columns), bit 1 the drawn figure swept out to its shadow (drawn here or a shift
+// back from here, the shifts' sources inside the frame: mkmmd.colorkey.drawn's loop).
+@compute @workgroup_size(16, 16)
+fn round_cols(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= R.w || id.y >= R.h) {
+        return;
+    }
+    let y0 = u32(max(i32(id.y) - i32(R.body), 0));
+    let y1 = min(id.y + R.body, R.h - 1u);
+    var full = 1u;
+    for (var y = y0; y <= y1; y = y + 1u) {
+        if ((rb1[y * R.w + id.x] & 1u) == 0u) {
+            full = 0u;
+            break;
+        }
+    }
+    var swept = (rb1[id.y * R.w + id.x] >> 1u) & 1u;
+    for (var j = 0u; j < R.nsweep && swept == 0u; j = j + 1u) {
+        let s = rtab[j];
+        let x = i32(id.x) - s.x;
+        let y = i32(id.y) - s.y;
+        if (x >= 0 && y >= 0 && x < i32(R.w) && y < i32(R.h)) {
+            swept = (rb1[u32(y) * R.w + u32(x)] >> 1u) & 1u;
+        }
+    }
+    rb2[id.y * R.w + id.x] = full | (swept << 1u);
+}
+
+// rb1: the swept figure dilated along the row by R.drawn; rnear: the nearest body pixel up or down the column within
+// R.reach (its dy; the one above first at the same distance), NONE without one.
+@compute @workgroup_size(16, 16)
+fn round_near_cols(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= R.w || id.y >= R.h) {
+        return;
+    }
+    let i = id.y * R.w + id.x;
+    let x0 = u32(max(i32(id.x) - i32(R.drawn), 0));
+    let x1 = min(id.x + R.drawn, R.w - 1u);
+    var hit = 0u;
+    for (var x = x0; x <= x1 && hit == 0u; x = x + 1u) {
+        hit = (rb2[id.y * R.w + x] >> 1u) & 1u;
+    }
+    rb1[i] = hit;
+    var dy = NONE;
+    for (var d = 0u; d <= R.reach; d = d + 1u) {
+        if (id.y >= d && (rb2[(id.y - d) * R.w + id.x] & 1u) == 1u) {
+            dy = -i32(d);
+            break;
+        }
+        if (id.y + d < R.h && (rb2[(id.y + d) * R.w + id.x] & 1u) == 1u) {
+            dy = i32(d);
+            break;
+        }
+    }
+    rnear[i] = dy;
+}
+
+// rb3: the drawn region (rb1 dilated down the column by R.drawn); rfin: the nearest body pixel (its index) where it
+// lies within the guard, the least dx^2 + dy^2 over the columns' nearest (the leftmost at the same distance), else
+// 0xffffffff.
+@compute @workgroup_size(16, 16)
+fn round_zone(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= R.w || id.y >= R.h) {
+        return;
+    }
+    let i = id.y * R.w + id.x;
+    let y0 = u32(max(i32(id.y) - i32(R.drawn), 0));
+    let y1 = min(id.y + R.drawn, R.h - 1u);
+    var hit = 0u;
+    for (var y = y0; y <= y1 && hit == 0u; y = y + 1u) {
+        hit = rb1[y * R.w + id.x];
+    }
+    rb3[i] = hit;
+    let x0 = u32(max(i32(id.x) - i32(R.reach), 0));
+    let x1 = min(id.x + R.reach, R.w - 1u);
+    var best = 0x7fffffff;
+    var at = 0xffffffffu;
+    for (var x = x0; x <= x1; x = x + 1u) {
+        let dy = rnear[id.y * R.w + x];
+        if (dy != NONE) {
+            let dx = i32(x) - i32(id.x);
+            let d2 = dx * dx + dy * dy;
+            if (d2 < best) {
+                best = d2;
+                at = u32(i32(id.y) + dy) * R.w + x;
+            }
+        }
+    }
+    rfin[i] = select(0xffffffffu, at, at != 0xffffffffu && f32(best) <= R.guard2);
+}
+
+// rcell: whether a block holds any of the drawn region (block_mean(zone) > 0: a block cut short by the edge, its own
+// pixels).
+@compute @workgroup_size(16, 16)
+fn round_cells(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= G.gw || id.y >= G.gh) {
+        return;
+    }
+    var hit = 0u;
+    for (var dy = 0u; dy < G.b && hit == 0u; dy = dy + 1u) {
+        let y = id.y * G.b + dy;
+        for (var dx = 0u; dx < G.b && y < R.h; dx = dx + 1u) {
+            let x = id.x * G.b + dx;
+            if (x < R.w) {
+                hit = hit | rb3[y * R.w + x];
+            }
+        }
+    }
+    rcell[id.y * G.gw + id.x] = hit;
+}
+
+// rb1: the paper the key takes as it is (each pixel's own distance within its reach: its cell's tolerance + soft).
+@compute @workgroup_size(16, 16)
+fn round_lit(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let i = id.y * P.w + id.x;
+    let reach = exact(grid[cell_of(id.x, id.y)].x + G.soft);
+    rb1[i] = select(0u, 1u, distance_np(src[i].xyz) <= reach);
+}
+
+// rb2: rb1 dilated along the row by R.paper.
+@compute @workgroup_size(16, 16)
+fn round_paper_rows(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= R.w || id.y >= R.h) {
+        return;
+    }
+    let x0 = u32(max(i32(id.x) - i32(R.paper), 0));
+    let x1 = min(id.x + R.paper, R.w - 1u);
+    var hit = 0u;
+    for (var x = x0; x <= x1 && hit == 0u; x = x + 1u) {
+        hit = rb1[id.y * R.w + x];
+    }
+    rb2[id.y * R.w + id.x] = hit;
+}
+
+// rb1: rb2 dilated down the column by R.paper: the paper within the shadow's reach.
+@compute @workgroup_size(16, 16)
+fn round_paper_cols(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= R.w || id.y >= R.h) {
+        return;
+    }
+    let y0 = u32(max(i32(id.y) - i32(R.paper), 0));
+    let y1 = min(id.y + R.paper, R.h - 1u);
+    var hit = 0u;
+    for (var y = y0; y <= y1 && hit == 0u; y = y + 1u) {
+        hit = rb2[y * R.w + id.x];
+    }
+    rb1[id.y * R.w + id.x] = hit;
+}
+
+// mkmmd.colorkey.distance(d, (0, 0, 0), "rgb") in numpy's order.
+fn rgb_np(d: vec3<f32>) -> f32 {
+    return sqrt_rn(exact(exact(exact(exact(d.x * d.x) + exact(d.y * d.y)) + exact(d.z * d.z)) * G.third));
+}
+
+// mkmmd.colorkey.own_distance at pixel i (colour p, its cell's tolerance t): the key colour in the look's shadow
+// (the pixel brightened back by its share of light), the figure's own colour (its nearest body pixel's, past the
+// key's reach there) never keying.
+fn own_distance(p: vec3<f32>, i: u32, t: f32) -> f32 {
+    let col = P.color.xyz;
+    let reach = exact(t + G.soft);
+    let pc = exact(exact(exact(p.x * col.x) + exact(p.y * col.y)) + exact(p.z * col.z));
+    let s = clamp(exact(pc * R.cc), R.lo, 1.0);
+    let lit = distance_np(p);
+    let dark = distance_np(vec3<f32>(div_rn(p.x, s), div_rn(p.y, s), div_rn(p.z, s)));
+    var hers = FAR;
+    let at = rfin[i];
+    if (at != 0xffffffffu) {
+        let q = src[at].xyz;
+        if (distance_np(q) > reach) {
+            hers = rgb_np(exact3(p - q));
+        }
+    }
+    if (rb3[i] != 0u && rb1[i] != 0u && dark < lit && rgb_np(exact3(p - exact3(s * col))) < hers) {
+        return dark;
+    }
+    if (rgb_np(exact3(p - col)) < hers) {
+        return lit;
+    }
+    return FAR;
+}
+
+// matte_grown with the blocks round a kept figure read pixel by pixel (key_mattes: own_distance where a block holds
+// any of the drawn region).
+@compute @workgroup_size(16, 16)
+fn matte_grown_round(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let i = id.y * P.w + id.x;
+    let c = cell_of(id.x, id.y);
+    let p = src[i].xyz;
+    let t = grid[c].x;
+    var d: f32;
+    if (rcell[c] == 0u) {
+        d = distance420(p, id.x, id.y);
+    } else {
+        d = own_distance(p, i, t);
+    }
+    acc[i] = vec4<f32>(matte(d, t), d);
 }

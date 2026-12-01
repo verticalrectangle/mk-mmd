@@ -13,10 +13,12 @@ work it out: the block it reads the key in, the numbers of its tolerance on the 
 its front, a ring round its centre, a line in from an edge or a wedge toward a target, as front_past places it; its
 noise's lattice, drawn here from the noise's seed as noise_field draws it, which mkr-post resizes as cv2.resize does
 through IPP), and its ember's constants; mkr-post works out every block's tolerance, the distance as a keyer reads
-4:2:0 video (distance420), the mattes and the ember. One mkr-post does not draw (mkmmd.core.colorkey.unported: a mend,
-a view without its grade or a grade without a view, a colour that moves or is picked, blocks round a figure its ground
-mask keeps; a sky mkmmd.gpufx.sky leaves to the CPU), or with blocks or an ember wider than it reads (CELLS, REACH), is
-left to the CPU, whole."""
+4:2:0 video (distance420), the mattes and the ember. Blocks round a figure its ground mask keeps go with the constants
+of KeyFx.key_round and own_distance (`_round`): mkr-post reads each pixel there alone, its figure's nearest body pixel
+found by an exact nearest-seed transform where the CPU takes OpenCV's labelled chamfer distance. One mkr-post does not
+draw (mkmmd.core.colorkey.unported: a mend, a view without its grade or a grade without a view, a colour that moves or
+is picked, blocks round a figure its ground mask keeps on a burn's trail frames; a sky mkmmd.gpufx.sky leaves to the
+CPU), or with blocks or an ember wider than it reads (CELLS, REACH), is left to the CPU, whole."""
 import hashlib
 import math
 import os
@@ -27,6 +29,7 @@ import numpy as np
 from .. import colorkey as CKF
 from .. import framefx as FF
 from ..core import colorkey as CK
+from ..core import cutout as CO
 from ..core import framefx as FX
 from ..core import sky as SY
 from . import sky as GS
@@ -125,6 +128,27 @@ def _ember(ffx, fx, frame, b):
             "whole": f32(1.0 / (CKF.EMBER_WHOLE - CKF.EMBER_SPECK)), "lead": lead}
 
 
+def _round(ffx, fx, colour):
+    """The constants of the blocks round the figure a key's ground mask keeps (KeyFx.key_round, mkmmd.colorkey.drawn
+    and own_distance on a frame of the output's size): the body's erosion and the guard (px), the shadow sweep's shifts
+    as drawn makes them, the drawn region's and the paper's dilations (px), float32 of 1 - the shadow's alpha and of
+    1 / (c . c), and the coverages past which the figure is drawn and from which it is its body."""
+    w, h = ffx.size
+    px = ffx.px
+    r = max(int(round((2.0 * CO.CUTOUT["lift"] + CO.CUTOUT["rough"]) * px)), 1) + 1
+    dx, dy = (o * h for o in CO.SHADOW["offset"])
+    n = int(math.ceil(max(abs(dx), abs(dy))))
+    sweep = [[sx, sy] for sx, sy in ((int(round(dx * j / n)), int(round(dy * j / n))) for j in range(1, n + 1))
+             if abs(sx) < w and abs(sy) < h]
+    col = np.asarray(colour, np.float32)
+    paper = int(math.ceil((abs(CO.SHADOW["offset"][0]) + abs(CO.SHADOW["offset"][1])) * h
+                          + 3.0 * CO.SHADOW["blur"] * (min(w, h) / 1080.0)))
+    return {"body": r, "guard": f32(2.0 * r + CKF.MEND * px), "sweep": sweep,
+            "drawn": max(int(round((2.0 * CO.CUTOUT["lift"] + CO.CUTOUT["rough"] + CKF.MEND) * px)), 1),
+            "paper": paper, "lo": f32(1.0 - CO.SHADOW["alpha"]), "cc": f32(1.0 / max(float(col @ col), 1e-6)),
+            "cut": f32(0.02), "half": f32(0.5)}
+
+
 def ops(ffx, fx, frame):
     paths = ffx.paths
     if paths is None or paths.scratch is None or CK.unported(fx):
@@ -202,5 +226,7 @@ def ops(ffx, fx, frame):
             if ember is None:
                 return None
         op["grown"] = {"cell": b, "grid": _grid(ffx, fx, frame, b), "spread": f32(fx["spread"]), "ember": ember,
-                       "third": f32(1.0 / 3.0), "luma": f32s(CKF.LUMA), "green": f32(1.0 / CKF.LUMA[1])}
+                       "third": f32(1.0 / 3.0), "luma": f32s(CKF.LUMA), "green": f32(1.0 / CKF.LUMA[1]),
+                       "round": (_round(ffx, fx, fx["color"]) if b > 1 and fx["mask"] == "ground"
+                                 and fx["space"] != "luma" else None)}
     return [op]

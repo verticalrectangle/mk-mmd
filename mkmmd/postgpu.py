@@ -36,7 +36,9 @@ from PIL import Image
 from . import gpufx as GFX
 from . import post as P
 
-THREADS = 4                 # threads of mkr-post decoding the frames' PNGs
+THREADS = 8                 # threads of mkr-post reading the frames' files (PNGs decoded, clip frames waited for) and
+#                             uploading them: the workers only plan now, so the CPU is mkr-post's (stars_calling: 4
+#                             threads kept the GPU waiting 11.6 ms a frame for its files)
 
 
 def binary():

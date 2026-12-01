@@ -33,32 +33,50 @@ impl Gpu {
             ..Default::default()
         }))
         .context("no GPU adapter")?;
-        let have = adapter.limits();
-        let limits = wgpu::Limits {
-            max_storage_buffer_binding_size: have.max_storage_buffer_binding_size,
-            max_buffer_size: have.max_buffer_size,
-            max_storage_buffers_per_shader_stage: have.max_storage_buffers_per_shader_stage.min(16),
-            // a pixel sort sorts a whole line of a frame in a workgroup's memory (fx/pixelsort.rs)
-            max_compute_workgroup_storage_size: have.max_compute_workgroup_storage_size,
-            ..wgpu::Limits::default()
-        };
-        let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let timestamps = adapter.features().contains(stamps);
-        let f64 = adapter.features().contains(wgpu::Features::SHADER_F64);
-        let mut features = if timestamps { stamps } else { wgpu::Features::empty() };
-        if f64 {
-            features |= wgpu::Features::SHADER_F64;
-        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("mkr-post"),
-            required_features: features,
-            required_limits: limits,
+            required_features: Gpu::features(&adapter),
+            required_limits: Gpu::limits(&adapter),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         }))
         .context("no GPU device")?;
-        Ok(Gpu { device, queue, adapter: adapter.get_info(), timestamps, f64 })
+        Ok(Gpu::from_device(device, queue, adapter.get_info()))
+    }
+
+    /// What mkr-post's kernels need of a device on `adapter` past WebGPU's defaults: the adapter's own buffer sizes,
+    /// 16 storage buffers a kernel, a whole line of a frame in a workgroup's memory (a pixel sort, fx/pixelsort.rs).
+    /// A caller that makes the device itself (Gpu::from_device) asks for these.
+    pub fn limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+        let have = adapter.limits();
+        wgpu::Limits {
+            max_storage_buffer_binding_size: have.max_storage_buffer_binding_size,
+            max_buffer_size: have.max_buffer_size,
+            max_storage_buffers_per_shader_stage: have.max_storage_buffers_per_shader_stage.min(16),
+            max_compute_workgroup_storage_size: have.max_compute_workgroup_storage_size,
+            ..wgpu::Limits::default()
+        }
+    }
+
+    /// The features mkr-post uses where `adapter` has them: GPU timestamps between passes (MKR_POST_PROFILE) and
+    /// 64-bit floats in kernels (a film's grain spread).
+    pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
+        let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let mut features = wgpu::Features::empty();
+        if adapter.features().contains(stamps) {
+            features |= stamps;
+        }
+        features | (adapter.features() & wgpu::Features::SHADER_F64)
+    }
+
+    /// mkr-post on a device and queue its caller made (with Gpu::limits and Gpu::features) and keeps: a renderer that
+    /// hands its frames over on the device it drew them with. The caller holds the GPU lock; what the kernels may use
+    /// is read from the device's features.
+    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter: wgpu::AdapterInfo) -> Gpu {
+        let f = device.features();
+        let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        Gpu { device, queue, adapter, timestamps: f.contains(stamps), f64: f.contains(wgpu::Features::SHADER_F64) }
     }
 
     /// A compute pipeline for entry point `entry` of the kernel source `src` (the prelude prepended), its bind group

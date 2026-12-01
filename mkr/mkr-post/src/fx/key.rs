@@ -9,7 +9,9 @@
 //! and its noise (the noise's lattice resized as cv2.resize resizes a float picture through IPP: `noise_tab`), the
 //! distance as a keyer reads 4:2:0 video, the mattes at the cells' tolerances (the trail's frames at theirs), and the
 //! ember burning round the hole on the cells (their block means, the chamfer distance to the hole, the hole's share
-//! round each, the glow blurred and spread back over the pixels).
+//! round each, the glow blurred and spread back over the pixels). Blocks round a figure a `ground` mask keeps are read
+//! pixel by pixel there (`Round`: KeyFx.key_round, own_distance), each pixel's nearest body pixel found by an exact
+//! Euclidean nearest-seed transform (not OpenCV's labelled chamfer distance).
 
 use std::sync::Arc;
 
@@ -118,8 +120,27 @@ pub struct Ember {
     pub lead: Option<Front>,
 }
 
+/// Blocks round a figure a `ground` mask keeps (KeyFx.key_round, mkmmd.colorkey.own_distance): the body's erosion
+/// (`body` px either side), the `guard` (px) a nearest body pixel counts within, the shadow sweep's shifts (px, each a
+/// way from where the figure is drawn to where its shadow may fall), the drawn region's and the paper's dilations (px
+/// either side), float32 of 1 - the shadow's alpha (`lo`) and of 1 / (c . c), and the coverages past which the figure
+/// is drawn (`cut`) and from which it is its body (`half`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Round {
+    pub body: u32,
+    pub guard: f32,
+    pub sweep: Vec<[i32; 2]>,
+    pub drawn: u32,
+    pub paper: u32,
+    pub lo: f32,
+    pub cc: f32,
+    pub cut: f32,
+    pub half: f32,
+}
+
 /// What a grown key reads in blocks: the block (`cell` px), its tolerance on the frame (`grid`), its `spread`, its
-/// ember, and float32 of 1 / 3, BT.709's luma weights and 1 / the green one.
+/// ember, float32 of 1 / 3, BT.709's luma weights and 1 / the green one, and the blocks round a figure its ground
+/// mask keeps (`round`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Grown {
     pub cell: u32,
@@ -130,6 +151,8 @@ pub struct Grown {
     pub third: f32,
     pub luma: [f32; 3],
     pub green: f32,
+    #[serde(default)]
+    pub round: Option<Round>,
 }
 
 /// The distance in `space` (0 rgb, 1 chroma, 2 luma) from `color`; `ref` its luma, Cb and Cr (the scales applied) and
@@ -250,6 +273,26 @@ struct GParams {
     box_n: f32,
     pad: [f32; 3],
     colors: [[f32; 4]; 4],
+}
+
+/// fx_key.wgsl's Round.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+struct RParams {
+    w: u32,
+    h: u32,
+    body: u32,
+    drawn: u32,
+    paper: u32,
+    reach: u32,
+    nsweep: u32,
+    pad0: u32,
+    guard2: f32,
+    lo: f32,
+    cc: f32,
+    cut: f32,
+    half: f32,
+    pad: [f32; 3],
 }
 
 fn v4(c: [f32; 3]) -> [f32; 4] {
@@ -390,7 +433,7 @@ impl Effect for Key {
                 }
                 None
             }
-            Some(g) => Some(self.mattes_grown(cx, g, &p, &acc, &all, inputs, &mut at)?),
+            Some(g) => Some(self.mattes_grown(cx, g, &p, &acc, &all, inputs, &mut at, &fig)?),
         };
         let mut stain = [0.0; 4];
         let none_plane = cx.table("plane", &[0f32; 4]);
@@ -502,10 +545,11 @@ impl Key {
     }
 
     /// A grown key's mattes into `acc` (the frame's, then its trail's at their own grids), its frame's grid returned
-    /// (and its parameters) for the lay and the ember.
+    /// (and its parameters) for the lay and the ember; `fig` the mask's figure (blocks round it read pixel by pixel:
+    /// `round`).
     #[allow(clippy::too_many_arguments)]
     fn mattes_grown(&self, cx: &mut Ctx, gr: &Grown, p: &Params, acc: &wgpu::Buffer, all: &[Input],
-                    inputs: &[Arc<Decoded>], at: &mut usize) -> Result<(wgpu::Buffer, GParams)> {
+                    inputs: &[Arc<Decoded>], at: &mut usize, fig: &wgpu::Buffer) -> Result<(wgpu::Buffer, GParams)> {
         let b = gr.cell.max(1);
         let (gw, gh) = (cx.w.div_ceil(b), cx.h.div_ceil(b));
         let cells = gw as u64 * gh as u64 * 16;
@@ -528,8 +572,18 @@ impl Key {
         let (src, lut) = (cx.src.clone(), cx.lut.clone());
         let u = cx.uniform(p);
         let gu = cx.uniform(&q);
-        let k = cx.kernel("fx_key", SRC, "matte_grown");
-        cx.pass(&k, &[(0, &u), (1, &src), (3, acc), (7, &gu), (8, &grid), (11, &means)], cx.tiles());
+        match &gr.round {
+            None => {
+                let k = cx.kernel("fx_key", SRC, "matte_grown");
+                cx.pass(&k, &[(0, &u), (1, &src), (3, acc), (7, &gu), (8, &grid), (11, &means)], cx.tiles());
+            }
+            Some(r) => {
+                if self.mask.as_ref().is_none_or(|m| m.inside) || b <= 1 || !self.trail.is_empty() {
+                    bail!("key: blocks round a kept figure need its ground mask, blocks and no trail");
+                }
+                self.round(cx, r, &q, [&u, &gu], &grid, &means, acc, fig);
+            }
+        }
         if !self.trail.is_empty() {
             let tgrid = cx.scratch("key.tgrid", cells);
             let k = cx.kernel("fx_key", SRC, "matte_grown_trail");
@@ -547,6 +601,49 @@ impl Key {
             }
         }
         Ok((grid, q))
+    }
+
+    /// The frame's mattes into `acc` with the blocks round the figure its ground mask keeps read pixel by pixel
+    /// (key_mattes, key_round, own_distance): the figure's body (eroded) and its drawn region (swept out to its shadow,
+    /// dilated), each pixel's nearest body pixel within the guard (exact: its column's nearest, then the row's least
+    /// squared distance), the blocks the drawn region touches, the paper within the shadow's reach, then
+    /// matte_grown_round. `us` the frame's Params and Grown uniforms.
+    #[allow(clippy::too_many_arguments)]
+    fn round(&self, cx: &mut Ctx, r: &Round, q: &GParams, us: [&wgpu::Buffer; 2], grid: &wgpu::Buffer,
+             means: &wgpu::Buffer, acc: &wgpu::Buffer, fig: &wgpu::Buffer) {
+        let (w, h) = (cx.w, cx.h);
+        let [pu, gu] = us;
+        let rp = RParams {
+            w, h, body: r.body, drawn: r.drawn, paper: r.paper, reach: r.guard.max(0.0).floor() as u32,
+            nsweep: r.sweep.len() as u32, guard2: r.guard * r.guard, lo: r.lo, cc: r.cc, cut: r.cut, half: r.half,
+            ..Default::default()
+        };
+        let ru = cx.uniform(&rp);
+        let px = w as u64 * h as u64 * 4;
+        let (rb1, rb2, rb3) = (cx.scratch("key.rb1", px), cx.scratch("key.rb2", px), cx.scratch("key.rb3", px));
+        let (rnear, rfin) = (cx.scratch("key.rnear", px), cx.scratch("key.rfin", px));
+        let rcell = cx.scratch("key.rcell", q.gw as u64 * q.gh as u64 * 4);
+        let tab = if r.sweep.is_empty() { cx.table("key.sweep", &[[0i32; 2]]) } else { cx.table("key.sweep", &r.sweep) };
+        let (src, lut, t) = (cx.src.clone(), cx.lut.clone(), cx.tiles());
+        let k = cx.kernel("fx_key", SRC, "round_rows");
+        cx.pass(&k, &[(5, fig), (6, &lut), (17, &ru), (18, &rb1)], t);
+        let k = cx.kernel("fx_key", SRC, "round_cols");
+        cx.pass(&k, &[(17, &ru), (18, &rb1), (19, &rb2), (23, &tab)], t);
+        let k = cx.kernel("fx_key", SRC, "round_near_cols");
+        cx.pass(&k, &[(17, &ru), (18, &rb1), (19, &rb2), (21, &rnear)], t);
+        let k = cx.kernel("fx_key", SRC, "round_zone");
+        cx.pass(&k, &[(17, &ru), (18, &rb1), (20, &rb3), (21, &rnear), (22, &rfin)], t);
+        let k = cx.kernel("fx_key", SRC, "round_cells");
+        cx.pass(&k, &[(7, gu), (17, &ru), (20, &rb3), (24, &rcell)], tiles(q.gw, q.gh));
+        let k = cx.kernel("fx_key", SRC, "round_lit");
+        cx.pass(&k, &[(0, pu), (1, &src), (7, gu), (8, grid), (18, &rb1)], t);
+        let k = cx.kernel("fx_key", SRC, "round_paper_rows");
+        cx.pass(&k, &[(17, &ru), (18, &rb1), (19, &rb2)], t);
+        let k = cx.kernel("fx_key", SRC, "round_paper_cols");
+        cx.pass(&k, &[(17, &ru), (18, &rb1), (19, &rb2)], t);
+        let k = cx.kernel("fx_key", SRC, "matte_grown_round");
+        cx.pass(&k, &[(0, pu), (1, &src), (3, acc), (7, gu), (8, grid), (11, means), (17, &ru), (18, &rb1),
+                      (20, &rb3), (22, &rfin), (24, &rcell)], t);
     }
 
     /// The ember over the laid picture in `dst` (key_ember): the cells' block means and how short of keying they are,

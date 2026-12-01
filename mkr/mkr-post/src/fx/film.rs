@@ -290,7 +290,7 @@ impl Effect for Film {
                 run(cx, "film_crop", at, &[(1, &src), (2, &part)], crate::gpu::tiles(bw, bh));
                 let stamps = cx.stamps.as_mut().map(|(set, marks)| (*set, &mut **marks));
                 let mut boxed = Ctx { gpu: cx.gpu, enc: &mut *cx.enc, w: bw, h: bh, src: &part, dst: &print, lut: cx.lut,
-                                      levels: cx.levels, res: cx.res, stamps };
+                                      levels: cx.levels, res: cx.res, stamps, staged: cx.staged };
                 p.make(&mut boxed, &part, &print, &files[..made])?;
                 cx.hold(&key, self.step);
             }

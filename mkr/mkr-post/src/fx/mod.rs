@@ -448,6 +448,8 @@ pub struct Ctx<'a> {
     pub res: &'a Resources,
     /// MKR_POST_PROFILE: the frame's timestamp queries and what each one written so far closes (`mark`).
     pub stamps: Option<(&'a wgpu::QuerySet, &'a mut Vec<String>)>,
+    /// The frame's inputs already on the GPU, uploaded by the thread that read them (engine::Inputs::staged).
+    pub staged: &'a HashMap<Input, wgpu::Buffer>,
 }
 
 /// Timestamps a frame may write under MKR_POST_PROFILE (the rest of a frame with more steps goes untimed).
@@ -504,14 +506,21 @@ impl Ctx<'_> {
     }
 
     /// `input` on the GPU (as `decoded` holds it): uploaded once while it stays in the cache (a PNG), or for this frame
-    /// (floats Python wrote for it). A figure layer goes over as its luma bytes and is widened here, in the frame's
-    /// work, to the packed words the kernels read (the byte in r, g and b, alpha 255: pngio::Kind::Luma's).
+    /// (floats Python wrote for it); by the thread that read it where it did (`staged`). A figure layer goes over as
+    /// its luma bytes and is widened here, in the frame's work, to the packed words the kernels read (the byte in r, g
+    /// and b, alpha 255: pngio::Kind::Luma's).
     pub fn upload(&mut self, input: &Input, decoded: &Decoded) -> wgpu::Buffer {
         let cached = matches!(input, Input::Png(..) | Input::Kept { .. });
         if cached {
             if let Some(b) = self.res.uploaded.lock().unwrap().get(input) {
                 return b;
             }
+        }
+        if let Some(b) = self.staged.get(input) {
+            if cached {
+                self.res.uploaded.lock().unwrap().put(input.clone(), b.clone(), b.size() as usize);
+            }
+            return b.clone();
         }
         let b = match decoded {
             Decoded::Figure(luma, _) => {
@@ -616,4 +625,25 @@ impl Ctx<'_> {
         let bytes = self.w as u64 * self.h as u64 * 16;
         self.enc.copy_buffer_to_buffer(self.src, 0, self.dst, 0, bytes);
     }
+}
+
+/// What the reader of a frame's files uploads for its ops on `device` (engine::Files), so the thread that submits the
+/// frame only binds it: every input but a figure layer (widened on the GPU by Ctx::upload) and a file kept for many
+/// frames (a sticker tile, a lattice: on the GPU from frame to frame), each once.
+pub fn stage(device: &wgpu::Device, inputs: Vec<(Input, Arc<Decoded>)>) -> HashMap<Input, wgpu::Buffer> {
+    use rayon::prelude::*;
+    use wgpu::util::DeviceExt;
+    let wanted: HashMap<Input, Arc<Decoded>> = inputs.into_iter()
+        .filter(|(i, d)| !matches!(i, Input::Kept { .. }) && d.cover().is_none())
+        .collect();
+    wanted.into_par_iter()
+        .map(|(i, d)| {
+            let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("input"),
+                contents: d.bytes(),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
+            (i, b)
+        })
+        .collect()
 }

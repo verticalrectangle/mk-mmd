@@ -329,12 +329,12 @@ def grown(fx):
 def unported(fx):
     """Whether a key uses what mkr-post does not draw (UNPORTED: a mend; a clip's view without its true-colour grade or
     a grade without a view, which read the clip as OpenCV decodes it or fit it to cover; a colour that moves or is
-    picked; blocks round a figure its `ground` mask keeps, read pixel by pixel there by mkmmd.colorkey.own_distance):
-    such an entry is drawn on the CPU (mkmmd.gpufx.key leaves it there, as it leaves a sky mkmmd.gpufx.sky does not
-    draw), never differently on the GPU."""
+    picked; blocks round a figure its `ground` mask keeps, read pixel by pixel there by mkmmd.colorkey.own_distance, on
+    the frames of a `burn` trail): such an entry is drawn on the CPU (mkmmd.gpufx.key leaves it there, as it leaves a
+    sky mkmmd.gpufx.sky does not draw), never differently on the GPU."""
     return (any(fx.get(k) is not None for k in UNPORTED) or fx["colors"] is not None
             or (fx.get("view") is None) != (fx.get("grade") is None)
-            or (fx["block"] > 0.0 and fx["mask"] == "ground" and fx["space"] != "luma"))
+            or (fx["block"] > 0.0 and fx["mask"] == "ground" and fx["space"] != "luma" and fx["burn"] > 0))
 
 
 def points(fx):

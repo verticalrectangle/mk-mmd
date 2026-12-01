@@ -172,17 +172,61 @@ def test_grown_burn_keys_each_frame_before_at_its_own_front(gpu, tmp_path, reque
 
 def test_grown_keys_left_to_the_cpu():
     """What mkr-post does not draw of a grown key stays on the CPU, whole: a mend, a moving colour, and blocks round a
-    figure a ground mask keeps (own_distance)."""
+    figure a ground mask keeps on a burn's trail frames (own_distance on each of them)."""
     base = plan(ring(block=120.0))["fx"][0]
     assert CK.grown(base) and not CK.unported(base)
     for kw in ({"mend": True, "back": None, "mask": "figure", "objects": "a*"},
                {"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}]},
-               {"mask": "ground", "objects": "a*", "space": "rgb", "block": 120.0}):
+               {"mask": "ground", "objects": "a*", "space": "rgb", "block": 120.0, "burn": 2}):
         spec = ring(**kw)
         if spec.get("back") is None:
             spec.pop("back")
         fx = plan(spec)["fx"][0]
         assert CK.grown(fx) and CK.unported(fx)
+
+
+PLUM, KEYED = np.float32([0.24, 0.16, 0.36]), np.float32([0x86, 0x6b, 0xb0]) / np.float32(255.0)
+
+
+def cutout(g):
+    """Frame g as the cut-out look draws a figure over a band of the key colour: picture(1000 + g), the band, the
+    figure (disc(g), its own plum) and its shadow cast the look's offset off it, darkening what lies under it."""
+    w, h = SIZE
+    img = picture(1000 + g)
+    img[int(h * 0.42):int(h * 0.7)] = KEYED
+    m = disc(g)[..., None]
+    dx, dy = int(round(0.005 * h)), int(round(0.008 * h))
+    shade = np.zeros_like(m)
+    shade[dy:, dx:] = m[:h - dy, :w - dx]
+    img = img * (1.0 - 0.35 * shade * (1.0 - m))
+    return np.ascontiguousarray(img * (1.0 - m) + PLUM * m, np.float32)
+
+
+def test_grown_blocks_round_a_kept_figure(gpu, tmp_path):
+    """k_border2's key (rgb, blocks, noise, an ember, a ground mask): in the blocks round the figure each pixel is read
+    alone (own_distance), the key colour in her shadow keyed, her own colours kept. mkr-post's nearest body pixel is
+    an exact Euclidean one where the CPU takes OpenCV's labelled chamfer distance, so a few pixels by her outline may
+    differ; everywhere else the frames agree within a level, and the round changes the picture against blocks read
+    whole."""
+    spec = key(color="#866bb0", tolerance=0.07, soft=0.03, spread=2.5, center=[0.4, 0.55], block=120.0,
+               reach=[[0.0, 1.6], [1.0, 1.6]], noise={"amount": 0.03, "rate": 8.0}, ember={"glow": 0.8},
+               mask="ground", objects="a*")
+    pl = plan(spec)
+    fx = pl["fx"][0]
+    assert CK.grown(fx) and not CK.unported(fx)
+    figures = {(FX.figure_key(fx), g): disc(g) for g in range(F0, F0 + 100)}
+    ffx = GF.frame_fx(pl["fx"], SIZE, tmp_path, frames={g: cutout(g) for g in range(F0, F0 + 100)}, figures=figures,
+                      fps=FPS, frame0=F0, hits={})
+    fx = ffx.fxs[0]
+    n = SIZE[0] * SIZE[1] * 3
+    for f in frames_of(spec)[1::6]:
+        img = cutout(f)
+        worst, over = gpu.check(ffx, fx, f, img)
+        assert over <= n // 500, f"key frame {f}: {over} samples off by more than a level ({worst} the most)"
+        ops = GFX.key.ops(ffx, fx, f)
+        assert ops[0]["grown"]["round"] is not None
+        flat = [{**ops[0], "grown": {**ops[0]["grown"], "round": None}}]
+        assert gpu.draw(img, GFX.key.ops(ffx, fx, f)) != gpu.draw(img, flat), f"key frame {f}: the round changed nothing"
 
 
 @pytest.mark.parametrize("n, big", [(48, 83), (83, 143), (45, 90), (31, 75), (12, 21), (5, 7)])

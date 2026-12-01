@@ -2,6 +2,7 @@
 //! screen type, the keep mask, the grade, the bytes the encoder takes and the darkest luma (mkmmd.postframes,
 //! mkmmd.post, mkmmd.core.screentype as the Python side runs them).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,7 +33,8 @@ pub enum Picture {
 }
 
 /// A job's files, read (on any thread) before the GPU works on it: the frame, its screen layer, its negative layer and
-/// its keep mask staged for the GPU there (the frame's submit only copies them), what its ops read decoded.
+/// its keep mask staged for the GPU there (the frame's submit only copies them), what its ops read decoded, and those
+/// of the ops' inputs already uploaded there (fx::stage; the submit only binds them).
 pub struct Inputs {
     pub picture: Picture,
     pub layer: Option<wgpu::Buffer>,
@@ -40,6 +42,7 @@ pub struct Inputs {
     pub keep: Option<wgpu::Buffer>,
     /// Each op's inputs (fx::Effect::inputs), in the ops' order.
     pub files: Vec<Vec<Arc<Decoded>>>,
+    pub staged: HashMap<fx::Input, wgpu::Buffer>,
 }
 
 /// `words` in a buffer the GPU copies from, written by the calling thread (a reader's: not the thread that submits).
@@ -103,40 +106,57 @@ impl Stamps {
     }
 }
 
-/// Read a job's files: the frame (or the worker's picture, then removed), its screen layer and keep mask (staged for the
-/// GPU on `device`), and what its ops read (in parallel, through fx::read's cache); or the bytes of a frame Python
-/// finished (then removed).
-pub fn inputs(job: &Job, w: u32, h: u32, device: &wgpu::Device) -> Result<Inputs> {
-    if let Some(f) = &job.finished {
-        let bytes = std::fs::read(&f.path).with_context(|| format!("{}: cannot read", f.path))?;
-        std::fs::remove_file(&f.path).ok();
-        if bytes.len() != (w * h * 3) as usize {
-            bail!("{}: {} bytes, not a {w}x{h} rgb24 frame", f.path, bytes.len());
-        }
-        return Ok(Inputs { picture: Picture::Finished(bytes), layer: None, negative: None, keep: None, files: Vec::new() });
-    }
-    let picture = match (&job.png, &job.raw) {
-        (Some(p), None) => Picture::Packed(staged(device, &pngio::read(Path::new(p), w, h, Kind::Picture)?)?),
-        (None, Some(r)) => {
-            let bytes = std::fs::read(r).with_context(|| format!("{r}: cannot read"))?;
-            std::fs::remove_file(r).ok();
-            if bytes.len() != (w * h * 12) as usize {
-                bail!("{r}: {} bytes, not a {w}x{h} float RGB picture", bytes.len());
+/// Where a frame's input layers come from: the picture its ops start from, its screen layer, its negative layer and its
+/// keep mask (staged for the GPU), and what its ops read (fx::Effect::inputs: figure layers, plates, the cut's frames
+/// before, clip frames). `Files` reads the files a job names (today's mk post: PNGs); the next implementation takes
+/// what a renderer drew on the same device (Gpu::from_device), with no file between.
+pub trait Layers: Send + Sync {
+    /// The inputs of `job` for a `w` x `h` output, staged on `device` (called on a reader thread, ahead of the GPU).
+    fn inputs(&self, job: &Job, w: u32, h: u32, device: &wgpu::Device) -> Result<Inputs>;
+}
+
+/// The files a job names, read on the calling thread: the frame (or the worker's picture, then removed), its screen
+/// layer and keep mask (staged for the GPU on `device`), and what its ops read (in parallel, through fx::read's cache);
+/// or the bytes of a frame Python finished (then removed).
+pub struct Files;
+
+impl Layers for Files {
+    fn inputs(&self, job: &Job, w: u32, h: u32, device: &wgpu::Device) -> Result<Inputs> {
+        if let Some(f) = &job.finished {
+            let bytes = std::fs::read(&f.path).with_context(|| format!("{}: cannot read", f.path))?;
+            std::fs::remove_file(&f.path).ok();
+            if bytes.len() != (w * h * 3) as usize {
+                bail!("{}: {} bytes, not a {w}x{h} rgb24 frame", f.path, bytes.len());
             }
-            Picture::Raw(bytes)
+            return Ok(Inputs { picture: Picture::Finished(bytes), layer: None, negative: None, keep: None,
+                               files: Vec::new(), staged: HashMap::new() });
         }
-        _ => bail!("frame {}: one of png and raw", job.k),
-    };
-    let layer = job.layer.as_ref()
-        .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Layer)?)).transpose()?;
-    let negative = job.negative.as_ref()
-        .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Layer)?)).transpose()?;
-    let keep = job.keep.as_ref()
-        .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Mask)?)).transpose()?;
-    let files = job.ops.par_iter()
-        .map(|op| op.effect().inputs().par_iter().map(|i| fx::read(i, w, h)).collect::<Result<Vec<_>>>())
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Inputs { picture, layer, negative, keep, files })
+        let picture = match (&job.png, &job.raw) {
+            (Some(p), None) => Picture::Packed(staged(device, &pngio::read(Path::new(p), w, h, Kind::Picture)?)?),
+            (None, Some(r)) => {
+                let bytes = std::fs::read(r).with_context(|| format!("{r}: cannot read"))?;
+                std::fs::remove_file(r).ok();
+                if bytes.len() != (w * h * 12) as usize {
+                    bail!("{r}: {} bytes, not a {w}x{h} float RGB picture", bytes.len());
+                }
+                Picture::Raw(bytes)
+            }
+            _ => bail!("frame {}: one of png and raw", job.k),
+        };
+        let layer = job.layer.as_ref()
+            .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Layer)?)).transpose()?;
+        let negative = job.negative.as_ref()
+            .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Layer)?)).transpose()?;
+        let keep = job.keep.as_ref()
+            .map(|p| staged(device, &pngio::read(Path::new(p), w, h, Kind::Mask)?)).transpose()?;
+        let files = job.ops.par_iter()
+            .map(|op| op.effect().inputs().par_iter().map(|i| fx::read(i, w, h)).collect::<Result<Vec<_>>>())
+            .collect::<Result<Vec<_>>>()?;
+        let staged = fx::stage(device, job.ops.iter().zip(&files)
+            .flat_map(|(op, got)| op.effect().inputs().into_iter().zip(got.iter().cloned()))
+            .collect());
+        Ok(Inputs { picture, layer, negative, keep, files, staged })
+    }
 }
 
 #[repr(C)]
@@ -379,6 +399,7 @@ impl Engine {
             let mut cx = Ctx {
                 gpu, enc: &mut enc, w, h, src: &self.img[cur], dst: &self.img[1 - cur], lut: &self.lut,
                 levels: &self.setup.lut, res: &self.res, stamps: self.stamps.as_ref().map(|s| (&s.sets[slot], &mut marks)),
+                staged: &inputs.staged,
             };
             if op.effect().draw(&mut cx, files).with_context(|| format!("frame {}: {op:?}", job.k))? == Drawn::Dst {
                 cur = 1 - cur;

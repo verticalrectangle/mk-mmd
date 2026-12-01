@@ -6801,12 +6801,17 @@ drawn whole by KeyFx._key_grown (mkmmd.core.colorkey.grown): about 0.4 s a 1080 
 a clip, 0.6 s without blocks, on the CPU; the rest 0.1 s, 0.25 s with a spill, a mask and a trail. `--gpu` draws both
 on mkr-post ([Post](#post)), a pass a frame of the trail more, a grown key but for what it does not draw
 (mkmmd.core.colorkey.unported: a mend, colour keys or a pick, a `view` without its `grade` or a grade without a view,
-blocks round a figure a `ground` mask keeps in a space other than luma, read pixel by pixel there; and a sky
-mkmmd.gpufx.sky leaves to the CPU): its tolerance worked out block by block from its front and its noise (the
+blocks round a figure a `ground` mask keeps on the frames of a `burn` trail; and a sky mkmmd.gpufx.sky leaves to the
+CPU): its tolerance worked out block by block from its front and its noise (the
 noise's lattice drawn by the workers from its seed, resized on the GPU as cv2.resize resizes it through IPP, number for
 number), the distance read as 4:2:0 video, the mattes, and the ember on the blocks (their means summed as numpy sums
 them, the chamfer distance to the hole, its share round each block, the glow), what shows through a sky's picture or a
-clip seen through its view as the sky draws them ([Skies](#skies-clip-after-clip-smeared-melting)).
+clip seen through its view as the sky draws them ([Skies](#skies-clip-after-clip-smeared-melting)). Blocks round a
+figure a `ground` mask keeps (in a space other than luma) are read pixel by pixel there on the GPU too (key_round,
+own_distance: the figure's drawn region and body, the paper within its shadow's reach), each pixel's nearest body
+pixel found by an exact Euclidean nearest-seed transform (its column's nearest, then the row's least squared
+distance), where the CPU takes OpenCV's labelled chamfer distance: by her outline a pixel may take another body
+pixel's colour, or fall inside or outside the guard, than on the CPU.
 
 | Key | Meaning |
 |---|---|
@@ -8506,10 +8511,15 @@ workers and mkr-post's answers. A clip frame decoded for one output is fitted on
 after it whose entry shows the same clip on the same frames (once their first frame says their size), into rgb24 files
 under `.mk/cache/post/` (on disk, a quarter of its free space at most) that mkr-post reads and leaves until the run
 ends, so a run decodes each clip frame once, not once an output (`gpufx.footage.Kept`). A scope's stems are read once a
-process, not once an output. mkr-post decodes the PNGs a frame reads on four threads, each row packed into the words
-the GPU takes as it comes out of the decoder (a figure layer's luma as one byte a pixel, widened on the GPU), and those
-threads write the frame, its screen layer and its keep mask into buffers the GPU copies from, so the thread that hands
-the frames' work to the GPU copies none of them (`engine::inputs`). The outputs go one after another (one mkr-post on
+process, not once an output. mkr-post reads the files a frame needs on eight threads, twelve jobs ahead of the one on
+the GPU (`postgpu.THREADS`; with four, stars_calling's frames waited 11.6 ms each for theirs), each PNG row packed into
+the words the GPU takes as it comes out of the decoder (a figure layer's luma as one byte a pixel, widened on the GPU),
+and those threads write the frame, its screen layer and its keep mask into buffers the GPU copies from and upload what
+the ops read (a plate, a clip frame, a cut frame before; not a figure layer, nor a file kept for many frames), so the
+thread that hands the frames' work to the GPU copies none of them (`engine::Layers`, its `engine::Files`; `fx::stage`).
+A frame's input layers come through `engine::Layers`, the PNG reader its first implementation, and the engine runs on a
+device and queue its caller made (`gpu::Gpu::from_device`): the renderer's frames are to come in on the device that drew
+them, with no file between. The outputs go one after another (one mkr-post on
 the card at a time: `mkmmd/gpulock.py`); each output's setup (its pipeline built, its files
 checked) is worked out on a thread while the output before it is finished (the first one's while the GPU is waited
 for), and each encoder writes its last frames while the next output starts. The kinds, and what else of them stays on
@@ -8523,7 +8533,7 @@ the CPU:
 | `pixelsort` | lines over 4096 px; and it is always the first op of its frame (below) |
 | `footage` (the clip decoded and fitted by OpenCV as the CPU path reads it, in the planning process, and handed over as rgb24: an enlarging fit's bicubic is IPP's, which no kernel would match) | a pattern round a contained clip |
 | `liquid`, `flood`, `spiral`, `tint`, `invert`, `halftone` | |
-| `shapes` (the cells, their deal and each pixel's cell worked out by the workers, the box blur at each cell's middle and the shapes drawn by mkr-post; the layout before too while a new one pops in), `key` (a `burn`'s frames read from the cut's PNGs and keyed again at their own tolerance, a `clip` back decoded and fitted as `footage`'s is, a `delay` frame read as an echo's; a grown key's front, blocks, noise and ember, a sky's picture or a clip seen through a view and graded behind it, as [Keys pushed too far](#keys-pushed-too-far) says) | a figure layer, or a cut frame a `burn` or `delay` reads, that is not an 8-bit PNG of the output's size; a mend, colour keys or a pick, a `view` without its `grade` or a grade without a view, blocks round a figure a `ground` mask keeps (not in luma), blocks over 128 px or an ember reaching over 256 of them, a sky that stays on the CPU (the key stays there, whole) |
+| `shapes` (the cells, their deal and each pixel's cell worked out by the workers, the box blur at each cell's middle and the shapes drawn by mkr-post; the layout before too while a new one pops in), `key` (a `burn`'s frames read from the cut's PNGs and keyed again at their own tolerance, a `clip` back decoded and fitted as `footage`'s is, a `delay` frame read as an echo's; a grown key's front, blocks, noise and ember, blocks round a figure a `ground` mask keeps read pixel by pixel (its nearest body pixel an exact Euclidean one, not OpenCV's chamfer), a sky's picture or a clip seen through a view and graded behind it, as [Keys pushed too far](#keys-pushed-too-far) says) | a figure layer, or a cut frame a `burn` or `delay` reads, that is not an 8-bit PNG of the output's size; a mend, colour keys or a pick, a `view` without its `grade` or a grade without a view, blocks round a figure a `ground` mask keeps (not in luma) on a `burn`'s trail frames, blocks over 128 px or an ember reaching over 256 of them, a sky that stays on the CPU (the key stays there, whole) |
 | `mandala` (sprite, shape and figure rings, the centre figure, pattern backs, googly eyes and smiles) | a figure moved by `keys`, `at` or `height`; a silkscreen fill |
 | `paintapp` that is only stamps (`ui = false`, `cursor = false`, no `bucket`, `eraser` or `undo`: each stamp a sticker in the order it landed, popping, turning, drifting and fading, with its die-cut edge, shadow, googly eyes and smile; the pupils' and sparkles' coverages drawn by the workers, as the CPU path draws them; an `aspect` table's own `at` too) | a paint app with the chrome, a cursor, a `bucket`, an `eraser` or an `undo` (the entry stays on the CPU, every frame of it) |
 | `grid` (colour and picture backs, silkscreen fills) | pattern backs |
