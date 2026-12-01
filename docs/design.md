@@ -3596,7 +3596,7 @@ strum = { hand = "R", prop = "bass", rhythm = "notes", from = 24.42, to = 28.84 
 | `notes` key | Meaning |
 |---|---|
 | `lane` | a lane of the `[audio] hits` file whose hits carry a `midi` pitch (`mk timeline hits --notes NAME=STEM:LO-HI`), or |
-| `times` | `[[t, midi], ...]`: clip seconds and MIDI note numbers (one of `lane` and `times`); `[t, midi, "pull"]` or `[t, midi, "hammer"]` slurs the note from the one before on its string (below: needs `keep`) |
+| `times` | `[[t, midi], ...]`: clip seconds and MIDI note numbers (one of `lane` and `times`); `[t, midi, "pull"]` or `[t, midi, "hammer"]` slurs the note from the one before on its string (below: needs `keep`); `[t, midi, string]` (1 = the highest) keeps the note on that string and `[t, midi, "index"]` (or `"middle"`, `"ring"`, `"little"`) under that finger, the placement choosing the rest around them: the player's choice where the record shows it (a note doubled an octave up is the lower note of an octave shape, `[t, midi, 3, "index"]`: the index on the G string, the hand where the shape puts it; a melody's run on one string). A slur, a string and a finger may all follow `[t, midi]`, one of each; a pin no fret of the string plays from `position` up, or that puts no fret under the finger, raises |
 | `from`, `to` | clip seconds: the notes inside are played (inclusive; default all) |
 | `min_db` | a lane's hits under this level are left out (0 is the lane's loudest) |
 | `octave` | whole octaves added to every pitch (default 0): a detector an octave off, or the line an octave lower |

@@ -14,7 +14,8 @@ while an open string rings).
 
 A BASS LINE (`notes`, see `line`) is a list of notes (clip seconds, MIDI pitch) that one fretting hand plays one at a time:
 each note gets a string and fret (`place`: the least hand travel over the whole line, one finger per fret, open strings
-allowed), and each change of note becomes a shape keyed at the note's time (`hand_keys`).
+allowed; a note written `[t, midi, string]` keeps to the string given and `[t, midi, "index"]` to that finger, the
+player's choice where the record shows it), and each change of note becomes a shape keyed at the note's time (`hand_keys`).
 
 SLURS AND KEPT FINGERS (`notes.keep`, see `keep_keys`): a note marked `[t, midi, "pull"]` or `[t, midi, "hammer"]` is
 sounded by the fretting hand alone from the note before on its string (no pick stroke: mkmmd.core.strum.pick_notes leaves
@@ -305,7 +306,8 @@ GLIDE = 0.25                  # s: a free finger travels to its next place over 
 
 
 def notes_of(spec, hits=None):
-    """[(t, midi)] of a notes table, sorted by time: `times` = [[t, midi], ...] (clip seconds, MIDI note numbers), or `lane` =
+    """[(t, midi)] of a notes table, sorted by time: `times` = [[t, midi], ...] (clip seconds, MIDI note numbers; after them
+    an item may carry a slur mark, SLURS, and the string it is played on, 1 = the highest: `strings_of`), or `lane` =
     a note lane of the hits file (`hits`, {lane: [{t, db, midi}]}: `mk timeline hits --notes`), the hits at or above `min_db`;
     both inside `from`..`to` (clip seconds, inclusive), every pitch rounded to a semitone after adding `octave` octaves."""
     if not hasattr(spec, "items"):
@@ -326,9 +328,15 @@ def notes_of(spec, hits=None):
                 raw.append((float(item[0]), float(item[1])))
             except (TypeError, ValueError, IndexError, KeyError):
                 raise FrettingError(f"notes: times[{i}] = {item!r}: expected [t, midi]") from None
-            if len(item) > 2 and (len(item) > 3 or item[2] not in SLURS):
+            extra = list(item[2:])
+            slurs = [e for e in extra if isinstance(e, str) and e in SLURS]
+            fingers = [e for e in extra if isinstance(e, str) and e in FINGERS]
+            pins = [e for e in extra if isinstance(e, int) and not isinstance(e, bool)]
+            if len(slurs) + len(fingers) + len(pins) != len(extra) or max(len(slurs), len(fingers), len(pins)) > 1:
                 raise FrettingError(f"notes: times[{i}] = {item!r}: a third element says how the note is slurred from the "
-                                    f"one before on its string: {' or '.join(repr(s) for s in SLURS)}")
+                                    f"one before on its string ({' or '.join(repr(s) for s in SLURS)}), the string it is "
+                                    f"played on (1 = the highest) or the finger that frets it ({', '.join(FINGERS)}), one "
+                                    f"of each at most")
     else:
         lane = spec["lane"]
         if hits is None:
@@ -349,12 +357,31 @@ def notes_of(spec, hits=None):
     return out
 
 
-def slurs_of(spec, notes):
-    """Per note of `notes` (`notes_of(spec)`) its slur (SLURS) or None: the third element of its `times` item."""
+def _extra(spec, notes, keep):
     octave = spec.get("octave", 0)
-    marked = {(round(float(it[0]), 9), int(round(float(it[1]) + 12 * octave))): it[2]
-              for it in (spec.get("times") or []) if len(it) > 2}
+    marked = {}
+    for it in spec.get("times") or []:
+        got = [e for e in it[2:] if keep(e)]
+        if got:
+            marked[(round(float(it[0]), 9), int(round(float(it[1]) + 12 * octave)))] = got[0]
     return [marked.get((round(t, 9), m)) for t, m in notes]
+
+
+def slurs_of(spec, notes):
+    """Per note of `notes` (`notes_of(spec)`) its slur (SLURS) or None: the mark among its `times` item's extra elements."""
+    return _extra(spec, notes, lambda e: isinstance(e, str) and e in SLURS)
+
+
+def strings_of(spec, notes):
+    """Per note of `notes` (`notes_of(spec)`) the string it is pinned to (1 = the highest) or None: the whole number among its
+    `times` item's extra elements."""
+    return _extra(spec, notes, lambda e: isinstance(e, int) and not isinstance(e, bool))
+
+
+def fingers_of(spec, notes):
+    """Per note of `notes` (`notes_of(spec)`) the finger it is pinned to (FINGERS) or None: the finger's name among its
+    `times` item's extra elements (an octave shape's lower note is the index's, the hand three frets above it)."""
+    return _extra(spec, notes, lambda e: isinstance(e, str) and e in FINGERS)
 
 
 def tuning_of(spec, entry):
@@ -375,7 +402,7 @@ def tuning_of(spec, entry):
     return tun
 
 
-def place(notes, tuning, frets, position=1, slurs=None):
+def place(notes, tuning, frets, position=1, slurs=None, strings=None, fingers=None):
     """Where a fretting hand plays each note of a line: [{t, midi, string (1 = the highest), fret (0 = open), position (the
     fret under the index finger), finger (None on an open string)}]. `tuning` is the open strings' MIDI pitches (the lowest
     first), `frets` the along-coordinate of every wire (`fret_z`, index 0 = the nut). One finger per fret: a note on fret f at
@@ -383,10 +410,12 @@ def place(notes, tuning, frets, position=1, slurs=None):
     `position` is the lowest the hand may go (the index finger never below that fret: a line kept up the neck, near the
     body), so a fretted note there is on that fret or higher. The places minimise, over the whole line (dynamic programming),
     the hand's travel along the neck (metres between the position wires) plus SHIFT for every shift, OPEN for every open
-    string, CROSS per string crossed and LOW per fret. `slurs` (per note, SLURS or None) puts a slurred note on the string of
-    the note before at the same position, a pull-off below it and a hammer-on above, and gives it `slur`. Raises
-    FrettingError naming the notes that are not on the neck, not playable from that position up, or slurred where no
-    string has both."""
+    string, CROSS per string crossed and LOW per fret. `slurs` (per note, SLURS or None) puts a slurred note on the string
+    of the note before at the same position, a pull-off below it and a hammer-on above, and gives it `slur`; `strings` (per
+    note, a string number or None: `strings_of`) keeps a note to its string, `fingers` (per note, FINGERS or None:
+    `fingers_of`) to its finger (the position that finger's reach puts on its fret). Raises FrettingError naming the notes
+    that are not on the neck, not playable from that position up (or on their string, by their finger), or slurred where
+    no string has both."""
     fz = np.asarray(frets, float)
     n_frets, ns = len(fz) - 1, len(tuning)
     if n_frets < 4:
@@ -410,6 +439,26 @@ def place(notes, tuning, frets, position=1, slurs=None):
             elif pos <= f <= n_frets:
                 c += [(s, f, p) for p in range(max(pos, f - 3), f + 1)]
         cands.append(c)
+    pins = list(strings) if strings is not None else [None] * len(notes)
+    for k, (t, m) in enumerate(notes):
+        if pins[k] is None:
+            continue
+        if not 1 <= int(pins[k]) <= ns:
+            raise FrettingError(f"note at t {t:.3f} (MIDI {m}) is pinned to string {pins[k]}: the neck has strings 1..{ns}")
+        cands[k] = [c for c in cands[k] if c[0] == int(pins[k])]
+        if not cands[k]:
+            raise FrettingError(f"note at t {t:.3f} (MIDI {m}) is pinned to string {pins[k]}: it is not on that string from "
+                                f"position {pos} up")
+    for k, (t, m) in enumerate(notes):
+        if fingers is None or fingers[k] is None:
+            continue
+        if fingers[k] not in FINGERS:
+            raise FrettingError(f"note at t {t:.3f} (MIDI {m}) is pinned to finger {fingers[k]!r}: one of {', '.join(FINGERS)}")
+        j = FINGERS.index(fingers[k])
+        cands[k] = [c for c in cands[k] if c[1] > 0 and c[1] - c[2] == j]
+        if not cands[k]:
+            raise FrettingError(f"note at t {t:.3f} (MIDI {m}) is pinned to the {fingers[k]} finger: no fret of its string "
+                                f"puts it under that finger from position {pos} up")
     low = [(t, m) for (t, m), c in zip(notes, cands) if not c]
     if low:
         listed = ", ".join(f"t {t:.3f} (MIDI {m})" for t, m in low[:6]) + (" ..." if len(low) > 6 else "")
@@ -603,7 +652,7 @@ def keep_keys(placed):
 def line(spec, entry, hits=None, move=MOVE):
     """A bass line on a card's neck entry: (placed notes, hand keys) of a notes table (`notes_of`, `tuning_of`, `place`,
     `hand_keys`, or `keep_keys` with `keep = true`); `hits` is the [audio] hits file's lanes when the table names a `lane`.
-    A slurred note (`slurs_of`) needs `keep`: the fretting fingers play it."""
+    A slurred note (`slurs_of`) needs `keep`: the fretting fingers play it; a note's string pin (`strings_of`) keeps it there."""
     notes = notes_of(spec, hits)
     position = spec.get("position", 1)
     if isinstance(position, bool) or not isinstance(position, int):
@@ -615,7 +664,10 @@ def line(spec, entry, hits=None, move=MOVE):
     if any(slurs) and not keep:
         raise FrettingError("notes: a slurred note ([t, midi, \"pull\"] or \"hammer\") is played by the fretting fingers "
                             "alone, kept as a player keeps them: give keep = true")
-    placed = place(notes, tuning_of(spec, entry), fret_z(entry), position, slurs if any(slurs) else None)
+    pins, fingers = strings_of(spec, notes), fingers_of(spec, notes)
+    placed = place(notes, tuning_of(spec, entry), fret_z(entry), position, slurs if any(slurs) else None,
+                   pins if any(p is not None for p in pins) else None,
+                   fingers if any(f is not None for f in fingers) else None)
     return placed, (keep_keys(placed) if keep else hand_keys(placed, move))
 
 

@@ -181,3 +181,22 @@ def test_the_check_sees_the_fingers_action_and_fails_a_missed_one(guitar):
     assert cross is not None and abs(cross - t) <= PL.TIME_MS * 1e-3 and fell >= PL.FALL_MM * 1e-3
     low = [0.0045 * normal if f < t else np.zeros(3) for f in ts]     # it barely lifted: not from above
     assert PL._slur_action("hammer", ts, t, track(low), neck, 3)[1] < PL.FALL_MM * 1e-3
+
+
+def test_a_note_pinned_to_a_string_and_finger_is_played_there(guitar):
+    neck, _strum = guitar
+    times = [[1.0, 71], [2.0, 66], [3.0, 66, 3], [4.0, 60, 3], [5.0, 57, "pull", 3]]
+    placed, _ = FR.line({"tuning": TUNING, "position": 1, "keep": True, "times": [[0.5, 65]] + times}, neck)
+    assert [(n["string"], n["fret"]) for n in placed][3:5] == [(3, 11), (3, 5)]          # an octave shape's lower note
+    assert (placed[5]["string"], placed[5]["fret"], placed[5]["slur"]) == (3, 2, "pull")     # a pin beside a slur mark
+    assert FR.strings_of({"times": times}, FR.notes_of({"times": times})) == [None, None, 3, 3, 3]
+    octaves = [[1.0, 66, 3, "index"], [2.0, 60, "index", 3], [3.0, 67, 3, "index"]]
+    placed, _ = FR.line({"tuning": TUNING, "times": octaves}, neck)
+    assert [(n["string"], n["fret"], n["position"], n["finger"]) for n in placed] == [
+        (3, 11, 11, "index"), (3, 5, 5, "index"), (3, 12, 12, "index")]                 # the hand where an octave shape is
+    with pytest.raises(FR.FrettingError, match="pinned to string 6"):
+        FR.line({"tuning": TUNING, "times": [[1.0, 71, 6]]}, neck)                     # B4 is past the low E's last fret
+    with pytest.raises(FR.FrettingError, match="little finger"):
+        FR.line({"tuning": TUNING, "position": 3, "times": [[1.0, 60, 3, "little"]]}, neck)   # G5 by the little: from 2
+    with pytest.raises(FR.FrettingError, match="third element"):
+        FR.notes_of({"times": [[1.0, 60, 3, 2]]})                                       # two strings for one note
