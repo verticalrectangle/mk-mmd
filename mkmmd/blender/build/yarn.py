@@ -28,6 +28,7 @@ from ..library import mesh as LM
 from ..library import shell as SH
 from ..library.sets import nightkit as NK
 from . import BuildError, collection, targets
+from . import walkmemo as WM
 
 
 def _hex(ctx, c, where):
@@ -166,15 +167,23 @@ def build_one(ctx, P, coll):
     sc = bpy.context.scene
     keep = sc.frame_current
     bpy.context.view_layer.update()
-    with SCOPE.only(watch):
-        for i, f in enumerate(shown_f):
-            sc.frame_set(int(f))
-            tied[i] = _point(ctx, P["from"], f"{where} from")
-            R = _frame(ctx, P["from"]) @ turn
-            tie[i] = R
-            A[i] = tied[i] + R @ knot
-            ats, off = rides[i]
-            C[i] = np.mean([_point(ctx, r, f"{where} ball.at") for r in ats], axis=0) + np.asarray(off, float)
+    memo = WM.of(ctx)
+    key = memo.key("yarn", watch, (repr(P), [int(f) for f in shown_f])) if memo is not None else None
+    got = memo.get(key) if memo is not None else None
+    if got is not None:                               # what the walk read, kept (walkmemo)
+        tied[:], tie[:], A[:], C[:] = got["tied"], got["tie"], got["A"], got["C"]
+    else:
+        with SCOPE.only(watch):
+            for i, f in enumerate(shown_f):
+                sc.frame_set(int(f))
+                tied[i] = _point(ctx, P["from"], f"{where} from")
+                R = _frame(ctx, P["from"]) @ turn
+                tie[i] = R
+                A[i] = tied[i] + R @ knot
+                ats, off = rides[i]
+                C[i] = np.mean([_point(ctx, r, f"{where} ball.at") for r in ats], axis=0) + np.asarray(off, float)
+        if memo is not None:
+            memo.put(key, {"tied": tied, "tie": tie, "A": A, "C": C})
     sc.frame_set(keep)
     res = YN.plan(P, ts, A, C, P["step"])
 

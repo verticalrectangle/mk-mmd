@@ -111,6 +111,7 @@ from .. import keys as K
 from .. import scope as SCOPE
 from .. import scene as S
 from . import BuildError, targets
+from . import walkmemo as WM
 from . import marionette as MAR
 from . import strings as STRINGS
 
@@ -134,6 +135,15 @@ def _sample_pass(ctx, m, look_refs, frames):
     eyes_b = [smap[k] for k in ("eye.L", "eye.R") if k in smap] or [smap["head"]]
     A, E, T = [], [], {i: [] for i in range(len(look_refs))}
     reads = [arm, m.root] + [o for ref in look_refs for o in targets.objects(ctx, ref)]
+    memo = WM.of(ctx)
+    key = memo.key("perform.pass", reads, (eyes_b, repr(look_refs), [int(f) for f in frames])) \
+        if memo is not None else None
+    got = memo.get(key) if memo is not None else None
+    if got is not None:                               # what the walk read, kept (walkmemo); the scene left where it is
+        if len(frames):
+            sc.frame_set(int(frames[-1]))
+        return ([Matrix(a.tolist()) for a in got["A"]], [Vector(e.tolist()) for e in got["E"]],
+                {i: [Vector(v.tolist()) for v in got["T"][i]] for i in range(len(look_refs))})
     with SCOPE.only(reads):
         for f in frames:
             sc.frame_set(int(f))
@@ -146,6 +156,11 @@ def _sample_pass(ctx, m, look_refs, frames):
             E.append(e)
             for i, ref in enumerate(look_refs):
                 T[i].append(inv @ targets.point(ctx, ref))
+    if memo is not None:
+        memo.put(key, {"A": np.array([[list(r) for r in a] for a in A], float).reshape(-1, 4, 4),
+                       "E": np.array([list(e) for e in E], float).reshape(-1, 3),
+                       "T": np.array([[list(v) for v in T[i]] for i in range(len(look_refs))], float)
+                       .reshape(len(look_refs), len(frames), 3)})
     return A, E, T
 
 

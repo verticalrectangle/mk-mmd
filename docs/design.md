@@ -821,6 +821,16 @@ by object names, no record or one of another bake or code, an armature whose joi
 more than four fifths of the scene live. `tests/test_build_member.py`: a key of her pose, then her stepped window, each
 the bytes of a whole build; two members changed, a whole build.
 
+In such a build the stages run as a whole build runs them (every object, key and name made by the same code), but the
+other members' walks over the frames are not walked again (`mkmmd/blender/build/walkmemo.py`): the sim's sampling of
+each armature's bones and of each object it reads, perform's pass over a member's eyes and gaze targets, and each
+yarn's ends are kept in the project's cache (`.mk/cache/walks/`) under a hash of what they read, of the frames, of mk's
+code and of the fingerprints of every object the walk evaluates and what they hang on (as the bake's record takes
+them); a member build takes each walk whose hash it finds, so a member another reads (a collider on her, a yarn tied
+to her) has its readers' walks made again with her. Every build keeps its walks and removes the entries it did not use.
+Replaying her stages on the saved scene was not taken: removing her and appending her model again changes the
+collections' order, the materials' suffixes and data names, which the bake follows.
+
 ### Stages
 
 Stages run in this order and each reads its own sections; a stage sees what the earlier ones made (a target that names a cast

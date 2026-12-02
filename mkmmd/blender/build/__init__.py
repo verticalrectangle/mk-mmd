@@ -444,6 +444,11 @@ def build(args):
                 RC.watch(ctx)
         report[st]["seconds"] = round(time.time() - t0, 2)
         ctx.log(st, "done")
+    memo = getattr(ctx, "walk_memo", None)        # the walks' readings kept (walkmemo.py)
+    if memo is not None:
+        if list(stages) == list(STAGES):
+            memo.prune()
+        report["walks"] = dict(memo.stats, key_seconds=round(memo.stats["key_seconds"], 1))
     if ctx.probe:                                      # a breathe probe: saved for the build that started it
         importlib.import_module(f"{__name__}.breathe").save_probe(ctx)
     reads = RD.collect(sorted({f for files in _FILES.values() for f in files}))

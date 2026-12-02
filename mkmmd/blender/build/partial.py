@@ -214,9 +214,9 @@ def _data(h, d, P):
         h.update(repr(_rna(d)).encode())
 
 
-def fingerprints(sc):
+def fingerprints(sc, names=None):
     """({object name: hex digest of what its evaluation reads}, {object name: the names it hangs on}, [what makes the
-    scene one a partial bake cannot be sure of]) for every object of the scene."""
+    scene one a partial bake cannot be sure of]) for every object of the scene (`names`: those objects only)."""
     P, prints, deps, unsure = _Prints(), {}, {}, []
     owners = {}
     for o in sc.objects:
@@ -226,7 +226,7 @@ def fingerprints(sc):
             if sk is not None:
                 owners.setdefault(("Key", sk.name), []).append(o.name)
     datas = {}
-    for o in sc.objects:
+    for o in (sc.objects if names is None else [bpy.data.objects[k] for k in sorted(names) if k in bpy.data.objects]):
         h = hashlib.sha1()
         dep = set()
         if o.parent is not None:

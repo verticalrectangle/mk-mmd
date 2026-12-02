@@ -53,6 +53,7 @@ from .. import keys as K
 from .. import scope as SCOPE
 from ..ops_sample import resolve_collider
 from . import BuildError
+from . import walkmemo as WM
 
 DEFAULT_FAMILIES = sorted(FAM.HAIR_FAMILIES | {"ears", "tail"})
 
@@ -78,16 +79,17 @@ def _matmul(A, B):
     return (((P[..., 0, :] + P[..., 1, :]) + P[..., 2, :]) + P[..., 3, :]).astype(np.float32)
 
 
-def sample_sources(sources, frames):
+def sample_sources(sources, frames, memo=None):
     """Posed world frames (unscaled) of shape sources on every frame: positions (F, S, 3), rotations (F, S, 3, 3). Only
     the sources and what they depend on are evaluated (scope.only). A bone's world matrix is its armature's world
-    matrix @ its pose matrix, as mathutils makes it (`_matmul`), every bone of an armature read at once."""
+    matrix @ its pose matrix, as mathutils makes it (`_matmul`), every bone of an armature read at once. `memo`
+    (walkmemo.Memo): each armature's bones and each object read are kept by what they depend on, and those it finds
+    are not walked."""
     sc = bpy.context.scene
     F, S = len(frames), len(sources)
     pos, rot = np.zeros((F, S, 3)), np.tile(np.eye(3), (F, S, 1, 1))
     buf = np.tile(np.eye(4), (S, 1, 1))                   # one frame's matrices; the world's stays the identity
     arms = {o.name: o for o in bpy.data.objects if o.type == "ARMATURE"}
-    reads = [arms[owner] if kind == "bone" else bpy.data.objects[name] for kind, owner, name in sources if kind != "world"]
     bones = {}                                            # armature -> (columns, its pose bones' indices, a buffer)
     for j, (kind, owner, name) in enumerate(sources):
         if kind == "bone":
@@ -97,19 +99,56 @@ def sample_sources(sources, frames):
             bones[owner][1].append(j)
             bones[owner][2].append(bones[owner][0][name])
     objects = [(j, name) for j, (kind, owner, name) in enumerate(sources) if kind == "object"]
-    with SCOPE.only(reads):
-        for i, f in enumerate(frames):
-            sc.frame_set(int(f))
-            dg = bpy.context.evaluated_depsgraph_get()
-            for owner, (_, cols, at, pose) in bones.items():
-                ae = arms[owner].evaluated_get(dg)
-                ae.pose.bones.foreach_get("matrix", pose)    # column by column
-                W = np.array(ae.matrix_world, np.float32)
-                buf[cols] = _matmul(W, pose.reshape(-1, 4, 4)[at].transpose(0, 2, 1))
-            for j, name in objects:
-                buf[j] = bpy.data.objects[name].evaluated_get(dg).matrix_world
-            M = geom.unscaled(buf)
-            pos[i], rot[i] = M[:, :3, 3], M[:, :3, :3]
+    flist = [int(f) for f in frames]
+    raw, keys = {}, {}                                    # ("arm", name) -> {W, P}; ("obj", j) -> {M}
+    if memo is not None:
+        for owner, (_, cols, at, _) in bones.items():
+            k = ("arm", owner)
+            keys[k] = memo.key("sim.bones", [arms[owner]], (owner, list(at), flist))
+            got = memo.get(keys[k])
+            if got is not None:
+                raw[k] = got
+        for j, name in objects:
+            k = ("obj", j)
+            keys[k] = memo.key("sim.object", [bpy.data.objects[name]], (name, flist))
+            got = memo.get(keys[k])
+            if got is not None:
+                raw[k] = got
+    walk_bones = {o: v for o, v in bones.items() if ("arm", o) not in raw}
+    walk_objects = [(j, name) for j, name in objects if ("obj", j) not in raw]
+    for owner, (_, _, at, _) in walk_bones.items():
+        raw[("arm", owner)] = {"W": np.empty((F, 4, 4), np.float32), "P": np.empty((F, len(at), 4, 4), np.float32)}
+    for j, _ in walk_objects:
+        raw[("obj", j)] = {"M": np.empty((F, 4, 4))}
+    reads = [arms[o] for o in walk_bones] + [bpy.data.objects[name] for _, name in walk_objects]
+    if reads:
+        with SCOPE.only(reads):
+            for i, f in enumerate(frames):
+                sc.frame_set(int(f))
+                dg = bpy.context.evaluated_depsgraph_get()
+                for owner, (_, cols, at, pose) in walk_bones.items():
+                    ae = arms[owner].evaluated_get(dg)
+                    ae.pose.bones.foreach_get("matrix", pose)    # column by column
+                    r = raw[("arm", owner)]
+                    r["W"][i] = np.array(ae.matrix_world, np.float32)
+                    r["P"][i] = pose.reshape(-1, 4, 4)[at].transpose(0, 2, 1)
+                for j, name in walk_objects:
+                    raw[("obj", j)]["M"][i] = bpy.data.objects[name].evaluated_get(dg).matrix_world
+        if memo is not None:
+            for owner in walk_bones:
+                memo.put(keys[("arm", owner)], raw[("arm", owner)])
+            for j, _ in walk_objects:
+                memo.put(keys[("obj", j)], raw[("obj", j)])
+    elif len(frames):                                     # where a walk leaves the scene
+        sc.frame_set(int(frames[-1]))
+    for i in range(F):
+        for owner, (_, cols, at, _) in bones.items():
+            r = raw[("arm", owner)]
+            buf[cols] = _matmul(r["W"][i], r["P"][i])
+        for j, _ in objects:
+            buf[j] = raw[("obj", j)]["M"][i]
+        M = geom.unscaled(buf)
+        pos[i], rot[i] = M[:, :3, 3], M[:, :3, :3]
     return pos, rot
 
 
@@ -327,7 +366,7 @@ def _sample(ctx, passes, before=None):
         pos[:, cols], rot[:, cols] = old["pos"][:, src], old["rot"][:, src]
     if fresh:
         cols = [where[s] for s in fresh]
-        pos[:, cols], rot[:, cols] = sample_sources(fresh, frames)
+        pos[:, cols], rot[:, cols] = sample_sources(fresh, frames, WM.of(ctx))
     return [p.take(where, pos, rot) for p in passes], {"where": where, "pos": pos, "rot": rot}
 
 
@@ -510,7 +549,7 @@ def simulate_cables(ctx):
         jobs.append((pname, obj, shape, list(shapes.sources), spec))
     if not jobs:
         return out
-    pos, rot = sample_sources([s for job in jobs for s in job[3]], ctx.frames)
+    pos, rot = sample_sources([s for job in jobs for s in job[3]], ctx.frames, WM.of(ctx))
     calls, at = [], 0
     for pname, obj, shape, sources, spec in jobs:            # each cord's columns, as its own pass gave them
         p, r = (np.ascontiguousarray(x[:, at:at + len(sources)]) for x in (pos, rot))

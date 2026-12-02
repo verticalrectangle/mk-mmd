@@ -142,7 +142,7 @@ keying, perform, pose, stepped, yarn, sets. Step 6 below is the way to make a ch
    VMD files, with parity tests against Blender's evaluation as mkr has against its frames. The largest gain and the
    largest job. Status: later.
 
-## One cast member changed: the design (2026-12-02, not built yet)
+## One cast member changed: the design (2026-12-02; the bake for her alone landed, FastBuild7)
 
 A pose, perform or sim key of one member is a whole build today: 595 s wall, 1,453 s CPU on the bench copy of Stars
 Calling with every solve cached (FastBuild4's f3, load 8-9). Its stages: bake 288 (the loop's frame changes 73, the clip
@@ -203,6 +203,42 @@ The aim is under 60 s plus the member's own solve. The parts, in the order they 
 
 Estimated: open 6.5 s + replay 15-20 s + its rows 10-15 s + the clip re-search of the cameras it enters (≤ 31 s,
 typically a few) + save 3 s: 35-75 s, plus its solve.
+
+**Landed: the bake for one member's change** (`mkmmd/blender/build/partial.py`, commit 120e08a; docs/design.md:
+Building). The stamp puts a change of the member tables to one member (`buildstamp.member`); every stage still runs
+whole, and the bake walks the frames with only what she reaches evaluated (her objects, the objects whose fingerprint
+is not the last bake's record, what hangs on them), the other objects' readings from the frames record the last bake
+kept in `.mk/cache/bake_frames/`. On the bench (FastBuild7's `runs/`, the machine shared with the video, load 7-16;
+every bake byte for byte the `--force` build's of the same mk.toml, `same_bake.py` on every file):
+
+| run | change | wall s | CPU s | bake s | bake loop s (frame changes) | live / evaluated objects |
+|---|---|---|---|---|---|---|
+| r1, r3, r5 | `--force` (base, stepped, pole) | 650.6, 571.3, 613.3 | 1408, 1391, 1391 | 312.6, 255.9, 274.9 | 229 (107) | all 624 |
+| r6 | the pole of r_space's left hand removed | 467.4 | 1073 | 131.2 | 47 (25.2) | 59 / 85 |
+| r7 | reisen's first `[[stepped]]` window | 572.2 | 1024 | 142.8 | 46 (15.1) | 84 / 111 |
+
+The export (29-30 s), bake.bin and lit.bin, the capture and the self-check run whole. What r7 still paid by stage:
+sim 150, perform 59, stepped 56, yarn 50, pose 39, sets 26, marionette 17, cast 9, props 5, save 8, bake 143. Every
+bake now spends 5-9 s fingerprinting the scene's 624 objects and 0.5 s writing the record (170 MB).
+
+**Landed: the other members' walks kept** (`mkmmd/blender/build/walkmemo.py`, docs/design.md: Building). In a member
+build the stages run as a whole build runs them, but every frame walk (the sim's sampling per armature and object,
+perform's pass per member, each yarn's ends) whose hash (its frames and reads, mk's code, the fingerprints of all it
+evaluates) the last build kept is taken instead of walked. The video's candidate 8 change (`[sim.reisen]`: props and
+fingers off, her colliders written out) on the bench, beside a `--force` build of the same mk.toml (load 6-15; the bake
+byte for byte the forced one's, `runs/r9_vs_r10.txt`):
+
+| stage s | sets | cast | pose | perform | sim | stepped | marionette | yarn | bake | wall | CPU |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| r10 `--force` | 34.5 | 7.1 | 28.6 | 44.0 | 105.6 | 44.2 | 15.3 | 35.5 | 219.2 | 546.8 | 1419 |
+| r9 member build | 27.1 | 8.6 | 33.9 | 21.8 | 276.4 | 44.0 | 14.1 | 11.9 | 137.0 | 592.2 | 1104 |
+
+71 of 82 walks taken, 11 walked; the keys cost 9 s a build, the kept walks 204 MB. r9's sim is reisen's own new
+solve (her colliders changed: no cache entry; r10 took it from the cache r9 left), which is what her change costs.
+Still run whole on every member build: stepped (44 s: per-curve holds), pose (30), sets (27), marionette (14), and in
+the bake the glTF export (30), the capture and the self-check. Next by that measure: stepped's holds kept per curve by
+a hash of the curve's keys and windows; the export patched per node; then the checkpoint after cast (sets, props,
+cast: 40 s).
 
 ### The replay: a work order (2026-12-02)
 
