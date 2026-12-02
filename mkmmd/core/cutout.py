@@ -15,7 +15,8 @@ from . import crayon as CR
 
 RIM = {"color": "#FFFFFF", "width": 10.0}                                 # px at 1080: the white paper round the figure
 SHADOW = {"color": "#000000", "offset": [0.005, 0.008], "blur": 5.0, "alpha": 0.35}
-CUTOUT = {"rim": RIM, "shadow": SHADOW, "rough": 1.6, "grain": 0.6, "lift": 3.0, "fps": 8.0, "seed": 1}
+CUTOUT = {"rim": RIM, "shadow": SHADOW, "rough": 1.6, "grain": 0.6, "lift": 3.0, "fps": 8.0, "seed": 1, "tuck": False}
+TUCK = 0.01            # `tuck = true`: metres a surface is nearer than a piece there before the piece tucks under it
 PIECE_SHADOW = 0.45     # a piece's shadow on the pieces under it: this share of the figure's offset and blur, alpha 0.8
 ROUGH_CELLS = ((7.0, 0.7), (1.8, 0.3))   # (cell px at 1080, weight) of a scissor cut's wander
 
@@ -35,8 +36,9 @@ def _num(v, what, lo=None, hi=None):
 
 
 def normalize(v, colour):
-    """`cutout = true | {rim, shadow, rough, grain, lift, fps, seed}` with CUTOUT's defaults, its colours turned into
-    [r, g, b] by `colour(value, what)`; None without one. `rim = false` and `shadow = false` leave them out."""
+    """`cutout = true | {rim, shadow, rough, grain, lift, fps, seed, tuck}` with CUTOUT's defaults, its colours turned
+    into [r, g, b] by `colour(value, what)`; None without one. `rim = false` and `shadow = false` leave them out; `tuck`
+    (`true`: TUCK metres, or the metres) is there only when given."""
     if v is None or v is False:
         return None
     v = {} if v is True else v
@@ -53,6 +55,9 @@ def normalize(v, colour):
     if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
         raise CutoutError(f"cutout: seed = {seed!r}: a whole number, 0 or more")
     out["seed"] = seed
+    tuck = v.get("tuck", False)
+    if tuck is not False:
+        out["tuck"] = TUCK if tuck is True else _num(tuck, "tuck", 0.0, 1.0)
     rim = v.get("rim", True)
     if rim is False:
         out["rim"] = None
@@ -140,7 +145,11 @@ def compose(flat, pieces, depth, background, spec, t, dilate, nearer=None):
     fill's colour, no lines), its pieces (H, W int: the line group of every pixel, 0 the background), the depth (H, W
     metres) and the background colour, at the clip second `t` (the scissors' boil). `dilate(mask, r)` grows a mask by
     a disc (shotstyle.dilate_round). The pieces are laid far to near by the median depth of each one's pixels, less its
-    `nearer` (per piece number, metres: shotstyle.vector_table's), so two pieces whose depths cross keep one order."""
+    `nearer` (per piece number, metres: shotstyle.vector_table's), so two pieces whose depths cross keep one order.
+    With `tuck` (metres) each piece carries its depth (less its `nearer`) out over its growth with its colours; its
+    growth and shadow tuck under any other piece's surface nearer than that (less that piece's `nearer`) by more than
+    `tuck`, and once all are laid each piece's growth and shadow are laid again where a piece laid after it covered them
+    and lies farther there: a thigh does not grow over the hem in front of it, and the hem shades the thigh."""
     H, W = pieces.shape
     px = min(H, W) / 1080.0
     step = boil_step(spec, t)
@@ -161,16 +170,30 @@ def compose(flat, pieces, depth, background, spec, t, dilate, nearer=None):
     dy = sum(np.float32(k) * CR.noise(rng, (h, w), c * px) for c, k in ROUGH_CELLS) * rough
     dx = sum(np.float32(k) * CR.noise(rng, (h, w), c * px) for c, k in ROUGH_CELLS) * rough
     P, F = _warped(P0, dy, dx), _warped(F0, dy, dx)
+    tuck = spec.get("tuck")
+    if tuck is not None:
+        bias = np.zeros(int(P.max()) + 1, np.float32) if nearer is None else np.asarray(nearer, np.float32)
+        S = _warped(np.asarray(Z0, np.float32), dy, dx) - bias[P]         # the surface under each pixel, as laid
+        tol = np.float32(tuck)
     pad = 64
     tex = CR.fibres((h + 2 * pad, w + 2 * pad), px, spec["seed"] * 104729 + 3, 1.0)
     pic = out[y0:y1, x0:x1].copy()
 
-    def shadowed(sub, m, scale, alpha):
-        """`sub` under the soft shadow `m` casts, set off by the shadow's offset times `scale`."""
+    def shadow(m, scale, alpha, zc=None):
+        """The soft shadow `m` casts, set off by the shadow's offset times `scale`: its alpha and, with `zc` (the depth
+        `m` carries), the depth of what casts it (`zc` averaged as the shadow is blurred)."""
         off = sh["offset"]
-        s = CR.blur(_shifted(m.astype(np.float32), round(off[0] * H * scale), round(off[1] * H * scale)),
-                    0.5 * sh["blur"] * px * scale)
-        a = (np.float32(alpha) * s)[..., None]
+        sx, sy, r = round(off[0] * H * scale), round(off[1] * H * scale), 0.5 * sh["blur"] * px * scale
+        s = CR.blur(_shifted(m.astype(np.float32), sx, sy), r)
+        cast = None
+        if zc is not None:
+            cast = CR.blur(_shifted(np.where(m, zc, np.float32(0.0)), sx, sy), r)
+            cast = np.divide(cast, s, out=np.zeros_like(s), where=s > 0)
+        return np.float32(alpha) * s, cast
+
+    def shadowed(sub, a):
+        """`sub` under a shadow of alpha `a`."""
+        a = a[..., None]
         return sub * (1.0 - a) + np.asarray(sh["color"], np.float32) * a
 
     def paper(j, a0, a1, b0, b1):
@@ -181,32 +204,78 @@ def compose(flat, pieces, depth, background, spec, t, dilate, nearer=None):
     if spec["rim"] or sh:
         figure = dilate(P > 0, rim) if rim > 0.5 else P > 0
         if sh:
-            pic = shadowed(pic, figure, 1.0, sh["alpha"])
+            pic = shadowed(pic, shadow(figure, 1.0, sh["alpha"])[0])
         if spec["rim"]:
             pic[figure] = (np.asarray(spec["rim"]["color"], np.float32) * paper(0, 0, h, 0, w))[figure]
     ids = [int(g) for g in np.unique(P0) if g > 0]
     far = {g: float(np.median(Z0[P0 == g])) - (float(nearer[g]) if nearer is not None else 0.0) for g in ids}
     lift = spec["lift"] * px
     margin = int(math.ceil(2.0 * lift + (PIECE_SHADOW * (reach + 2.0 * sh["blur"] * px) if sh else 0.0))) + 2
-    for g in sorted(ids, key=lambda g: (-far[g], g)):
+
+    def cut(g):
+        """Piece `g` cut, grown, its colours (and with `tuck` its depth) carried out and lifted, in its window: (window,
+        mask, colours, carried depth, the surface's depth, which pixels are another piece's), None when the scissors
+        cut it away."""
         ys, xs = np.nonzero(P == g)
         if not len(ys):
-            continue
+            return None
         a0, a1 = max(int(ys.min()) - margin, 0), min(int(ys.max()) + margin + 1, h)
         b0, b1 = max(int(xs.min()) - margin, 0), min(int(xs.max()) + margin + 1, w)
         m, colour = P[a0:a1, b0:b1] == g, F[a0:a1, b0:b1]
+        zc = surf = other = None
+        if tuck is not None:
+            surf, other = S[a0:a1, b0:b1], (P[a0:a1, b0:b1] != g) & (P[a0:a1, b0:b1] > 0)
+            zc = np.where(m, surf, np.float32(0.0))                    # 0 where the spread does not reach: no tuck
         if lift >= 0.5:
             r = np.random.default_rng([spec["seed"], g, 31])
             turn = r.uniform(0.0, 2.0 * math.pi)
             ox, oy = int(round(lift * math.cos(turn))), int(round(lift * math.sin(turn)))
             grown = dilate(m, lift)
-            colour = _spread(colour, grown, m, lift)
+            if tuck is None:
+                colour = _spread(colour, grown, m, lift)
+            else:
+                both = _spread(np.concatenate([colour, zc[..., None]], -1), grown, m, lift)
+                colour, zc = both[..., :3], _shifted(both[..., 3], ox, oy)
             m = _shifted(grown, ox, oy)
             colour = np.stack([_shifted(colour[..., c], ox, oy) for c in range(3)], -1)
+        return (a0, a1, b0, b1), m, colour, zc, surf, other
+    order = sorted(ids, key=lambda g: (-far[g], g))
+    if tuck is not None:
+        top = np.zeros((h, w), np.int64)              # 1 + the place in the order of the piece whose colour lies there
+        ztop = np.zeros((h, w), np.float32)           # and the depth that colour carries
+    for k, g in enumerate(order):
+        c = cut(g)
+        if c is None:
+            continue
+        (a0, a1, b0, b1), m, colour, zc, surf, other = c
+        lay = m if tuck is None else m & ~(other & (surf < zc - tol))
         sub = pic[a0:a1, b0:b1]
         if sh:
-            sub = shadowed(sub, m, PIECE_SHADOW, 0.8 * sh["alpha"])
-        sub[m] = (colour * paper(g, a0, a1, b0, b1))[m]
+            a, cast = shadow(m, PIECE_SHADOW, 0.8 * sh["alpha"], zc)
+            if tuck is not None:
+                a = np.where(other & (surf < cast - tol), np.float32(0.0), a)
+            sub = shadowed(sub, a)
+        sub[lay] = (colour * paper(g, a0, a1, b0, b1))[lay]
         pic[a0:a1, b0:b1] = sub
+        if tuck is not None:
+            top[a0:a1, b0:b1][lay] = k + 1
+            ztop[a0:a1, b0:b1][lay] = zc[lay]
+    if tuck is not None:
+        # in local order: each piece's growth and shadow again, over the finished stack, where a piece laid after it
+        # covered them and lies farther there than the depth they carry (a hem's shadow on the thigh laid after it)
+        for k, g in enumerate(order):
+            c = cut(g)
+            if c is None:
+                continue
+            (a0, a1, b0, b1), m, colour, zc, surf, other = c
+            later, z = top[a0:a1, b0:b1] > k + 1, ztop[a0:a1, b0:b1]
+            sub = pic[a0:a1, b0:b1]
+            if sh:
+                a, cast = shadow(m, PIECE_SHADOW, 0.8 * sh["alpha"], zc)
+                sub = shadowed(sub, np.where(later & (z > cast + tol), a, np.float32(0.0)))
+            lay = m & (P[a0:a1, b0:b1] != g) & later & (z > zc + tol) & (zc > 0)
+            sub[lay] = (colour * paper(g, a0, a1, b0, b1))[lay]
+            pic[a0:a1, b0:b1] = sub
+            z[lay] = zc[lay]
     out[y0:y1, x0:x1] = pic
     return out.astype(np.float32)

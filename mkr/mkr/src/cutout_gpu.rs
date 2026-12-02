@@ -15,10 +15,10 @@ use crate::gpu::Gpu;
 
 const WGSL: &str = include_str!("shaders/cutout.wgsl");
 const PACK_WGSL: &str = include_str!("shaders/look_pack.wgsl");
-const BINDINGS: u32 = 26;
+const BINDINGS: u32 = 31;
 const UNIFORM: u32 = 0;
 /// The bindings the shader writes.
-const WRITTEN: [u32; 10] = [10, 16, 17, 18, 19, 20, 21, 22, 23, 24];
+const WRITTEN: [u32; 13] = [10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29];
 const WRITTEN_OUT: u32 = 25;
 /// _spread's order of a step: from the left, the right, above, below.
 const SPREAD: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -75,6 +75,8 @@ struct Scratch {
     cap: u64,
     tcap: u64,
     frame: u64,
+    /// The room a look that tucks needs (the shadows' carried depth, the places and their depths): 0 until one tucks.
+    wcap: u64,
     lit: wgpu::Buffer,
     wsrc: wgpu::Buffer,
     pw: wgpu::Buffer,
@@ -84,6 +86,9 @@ struct Scratch {
     src: wgpu::Buffer,
     stamp: wgpu::Buffer,
     sbuf: wgpu::Buffer,
+    wbuf: wgpu::Buffer,
+    top: wgpu::Buffer,
+    ztop: wgpu::Buffer,
     out8: wgpu::Buffer,
     read: wgpu::Buffer,
 }
@@ -108,6 +113,7 @@ struct PackPipes {
     ids: wgpu::ComputePipeline,
     bytes1: wgpu::ComputePipeline,
     bytes3: wgpu::ComputePipeline,
+    depth: wgpu::ComputePipeline,
 }
 
 /// A job's passes handed to the cut-out on the GPU, in the layouts cutout.wgsl reads (the bytes a pass file holds, in
@@ -133,6 +139,10 @@ struct Hand {
     ngroups: usize,
     has_tex: bool,
     has_type: bool,
+    /// Whether this job's look tucks: its depth pass is handed over too (`depthb`, room for `dpixels`).
+    tuck: bool,
+    depthb: wgpu::Buffer,
+    dpixels: u64,
 }
 
 pub struct CutoutKit {
@@ -161,6 +171,7 @@ pub struct Planned {
     bg: wgpu::BindGroup,
     rim: bool,
     shadow: bool,
+    tuck: bool,
     /// The frame's bytes and where they are read back (the scratch's when planned: a later plan may grow it).
     out8: wgpu::Buffer,
     read: wgpu::Buffer,
@@ -256,13 +267,15 @@ fn dilate(pass: &mut wgpu::ComputePass, pipes: &Pipes, win: [usize; 4], round: R
     cur
 }
 
-/// Cast the shadow of the mask in half `cur` lifted by `lift` into the blur buffer's first half, boxed `r` px.
-fn cast(pass: &mut wgpu::ComputePass, pipes: &Pipes, win: [usize; 4], cur: i32, shift: [i32; 2], lift: [i32; 2], r: u32) {
-    dispatch(pass, &pipes.cast, &Op { a: [shift[0], shift[1], lift[0], lift[1]], b: [cur, 0, 0, 0], ..op(win) });
+/// Cast the shadow of the mask in half `cur` lifted by `lift` into the blur buffer's first half, boxed `r` px; with a
+/// piece `g` (0: none) of a look that tucks, the depth it carries there too (into the depth buffer's), blurred alike.
+#[allow(clippy::too_many_arguments)]
+fn cast(pass: &mut wgpu::ComputePass, pipes: &Pipes, win: [usize; 4], cur: i32, shift: [i32; 2], lift: [i32; 2], r: u32, g: i32) {
+    dispatch(pass, &pipes.cast, &Op { a: [shift[0], shift[1], lift[0], lift[1]], b: [cur, g, 0, 0], ..op(win) });
     if r > 0 {
         for k in 0..4 {
             // crayon.blur's order: down the columns, then along the rows, twice
-            dispatch(pass, &pipes.blur, &Op { b: [r as i32, 1 - k % 2, k % 2, 0], ..op(win) });
+            dispatch(pass, &pipes.blur, &Op { b: [r as i32, 1 - k % 2, k % 2, (g != 0) as i32], ..op(win) });
         }
     }
 }
@@ -318,7 +331,7 @@ impl CutoutKit {
             });
             let p = |entry: &str| crate::render::compute_pipe(device, &module, &bgl, entry, std::mem::size_of::<PackGpu>() as u32, gpu.cache.as_ref());
             PackPipes { count: p("stats_count"), hist: p("stats_hist"), select: p("stats_select"), ids: p("pack_ids"),
-                        bytes1: p("pack_bytes1"), bytes3: p("pack_bytes3"), bgl }
+                        bytes1: p("pack_bytes1"), bytes3: p("pack_bytes3"), depth: p("pack_depth"), bgl }
         };
         Ok(CutoutKit { bgl, pipes, pack, frame, units, sheet: None, scratch: None, hands: [None, None], slot: 0,
                        steps: BTreeMap::new(), times: crate::looks_gpu::LookTimes::new(gpu) })
@@ -355,6 +368,7 @@ impl CutoutKit {
                 hist: buffer(device, "look stats histograms", 4 * 4 * groups * 512, none),
                 rest: buffer(device, "look stats ranks", 4 * 2 * groups, none),
                 w, h, ids: 0, ngroups: 0, has_tex: false, has_type: false,
+                tuck: false, depthb: buffer(device, "cutout depth", 0, none), dpixels: 0,
             });
         }
         let hand = slot.as_mut().expect("hand");
@@ -362,6 +376,11 @@ impl CutoutKit {
             bail!("finish: {} material ids, more than the passes' 65536", pal.ids.len());
         }
         (hand.w, hand.h, hand.ids, hand.ngroups, hand.has_tex, hand.has_type) = (w, h, pal.ids.len(), ngroups, has_tex, has_type);
+        hand.tuck = fin.cutout.tuck.is_some();
+        if hand.tuck && hand.dpixels < hand.pixels {
+            hand.depthb = buffer(device, "cutout depth", 4 * hand.pixels, wgpu::BufferUsages::empty());
+            hand.dpixels = hand.pixels;
+        }
         gpu.queue.write_buffer(&hand.idinfo, 0, bytemuck::cast_slice(&pal.ids));
         let mut init = vec![0u32; 8 + 4 * ngroups];
         init[1] = u32::MAX;
@@ -425,6 +444,15 @@ impl CutoutKit {
             pass.dispatch_workgroups(sel, 1, 1);
         }
         drop(pass);
+        if hand.tuck {
+            // a look that tucks: its depth, as the pass file holds it
+            let bg = self.pack_group(device, ids, depth, &hand.typeb, &hand.depthb);
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look depth"), timestamp_writes: None });
+            pass.set_bind_group(0, &bg, &[]);
+            pass.set_pipeline(&self.pack.depth);
+            pass.set_immediates(0, bytemuck::bytes_of(&self.pack_rec(0)));
+            pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
+        }
         let bytes = 4 * (8 + 4 * hand.ngroups) as u64;
         enc.copy_buffer_to_buffer(&hand.stats, 0, &hand.stats_read, 0, bytes);
     }
@@ -505,13 +533,14 @@ impl CutoutKit {
         self.finish_hand(gpu, fin, pal, slot, None, counts)
     }
 
-    fn scratch(&mut self, device: &wgpu::Device, pass: u64, cap: u64, tcap: u64, frame: u64) -> &Scratch {
-        let fits = self.scratch.as_ref().is_some_and(|s| s.pass >= pass && s.cap >= cap && s.tcap >= tcap && s.frame >= frame);
+    fn scratch(&mut self, device: &wgpu::Device, pass: u64, cap: u64, tcap: u64, frame: u64, wcap: u64) -> &Scratch {
+        let fits = self.scratch.as_ref()
+            .is_some_and(|s| s.pass >= pass && s.cap >= cap && s.tcap >= tcap && s.frame >= frame && s.wcap >= wcap);
         if !fits {
             let old = self.scratch.take();
-            let (pass, cap, tcap, frame) = match old {
-                Some(s) => (s.pass.max(pass), s.cap.max(cap), s.tcap.max(tcap), s.frame.max(frame)),
-                None => (pass, cap, tcap, frame),
+            let (pass, cap, tcap, frame, wcap) = match old {
+                Some(s) => (s.pass.max(pass), s.cap.max(cap), s.tcap.max(tcap), s.frame.max(frame), s.wcap.max(wcap)),
+                None => (pass, cap, tcap, frame, wcap),
             };
             let none = wgpu::BufferUsages::empty();
             self.scratch = Some(Scratch {
@@ -519,6 +548,7 @@ impl CutoutKit {
                 cap,
                 tcap,
                 frame,
+                wcap,
                 lit: buffer(device, "cutout lit", 4 * pass, none),
                 wsrc: buffer(device, "cutout warp", 4 * cap, none),
                 pw: buffer(device, "cutout pieces", 4 * cap, none),
@@ -528,6 +558,9 @@ impl CutoutKit {
                 src: buffer(device, "cutout spread", 4 * cap, none),
                 stamp: buffer(device, "cutout stamps", 4 * cap, none),
                 sbuf: buffer(device, "cutout shadows", 8 * cap, none),
+                wbuf: buffer(device, "cutout shadows' depth", 8 * wcap, none),
+                top: buffer(device, "cutout places", 4 * wcap, none),
+                ztop: buffer(device, "cutout places' depth", 4 * wcap, none),
                 out8: buffer(device, "cutout frame out", 4 * frame, wgpu::BufferUsages::COPY_SRC),
                 read: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("cutout readback"),
@@ -602,14 +635,18 @@ impl CutoutKit {
             size: [w as u32, h as u32, fw as u32, fh as u32],
             bbox: [bx as u32, by as u32, bw as u32, bh as u32],
             misc: [tw as u32, has_tex as u32, has_type as u32, fin.shade_level],
-            misc2: [pal.ids.len() as u32, (bw * bh).max(1) as u32, (w * h) as u32, 0],
-            fl: [(s.rough * plan.px) as f32, s.grain as f32, 0.0, 0.0],
+            misc2: [pal.ids.len() as u32, (bw * bh).max(1) as u32, (w * h) as u32, s.tuck.is_some() as u32],
+            fl: [(s.rough * plan.px) as f32, s.grain as f32, s.tuck.unwrap_or(0.0) as f32, 0.0],
         };
         counts.time("finish_plan", t_plan);
         let t_gpu = std::time::Instant::now();
         gpu.queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&fr));
         let up = |label: &str, bytes: &[u8]| upload(device, label, bytes);
         let tones = up("cutout tones", bytemuck::cast_slice(&pal.tones));
+        // a look that tucks: each group's `nearer` (cutout.compose's float32 `bias`)
+        let tuck = s.tuck.is_some();
+        let bias: Vec<f32> = if tuck { (0..ngroups).map(|g| fin.nearer.get(g).copied().unwrap_or(0.0) as f32).collect() } else { Vec::new() };
+        let biasb = up("cutout nearer", bytemuck::cast_slice(&bias));
         let colors = up("cutout colours", bytemuck::cast_slice(&pal.colors));
         let steps = up("cutout steps", bytemuck::cast_slice(&pal.steps));
         let fgrid = up("cutout grids", bytemuck::cast_slice(&grid));
@@ -620,14 +657,14 @@ impl CutoutKit {
             contents: bytemuck::cast_slice(&bboxes),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
-        self.scratch(device, (w * h) as u64, (bw * bh) as u64, (tw * th) as u64, (fw * fh) as u64);
+        self.scratch(device, (w * h) as u64, (bw * bh) as u64, (tw * th) as u64, (fw * fh) as u64, if tuck { (bw * bh) as u64 } else { 0 });
         let sc = self.scratch.as_ref().expect("scratch");
         let sheet = self.sheet.as_ref().expect("sheet");
         let hand = self.hands[slot].as_ref().expect("hand");
         let bufs: [&wgpu::Buffer; BINDINGS as usize] = [
             &self.frame, &hand.idb, &hand.shadeb, &hand.texb, &hand.typeb, &hand.idinfo, &tones, &colors, &steps, &self.units,
             &sc.lit, &sheet.grid, &sheet.axes, &fgrid, &faxes, &noises, &sc.wsrc, &sc.pw, &sc.texf, &sc.pic, &sc.mask, &sc.src,
-            &sc.stamp, &sc.sbuf, &bbox_buf, &sc.out8,
+            &sc.stamp, &sc.sbuf, &bbox_buf, &sc.out8, &hand.depthb, &sc.wbuf, &sc.top, &sc.ztop, &biasb,
         ];
         let entries: Vec<wgpu::BindGroupEntry> = bufs.iter().enumerate()
             .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
@@ -679,7 +716,7 @@ impl CutoutKit {
             t.collect(gpu)?;
         }
         counts.time("finish_gpu", t_gpu);
-        Ok(Planned { rim: s.rim.is_some(), shadow: s.shadow.is_some(), plan, w, h, bg, out8: sc.out8.clone(),
+        Ok(Planned { rim: s.rim.is_some(), shadow: s.shadow.is_some(), tuck, plan, w, h, bg, out8: sc.out8.clone(),
                      read: sc.read.clone(), boxes })
     }
 
@@ -688,7 +725,7 @@ impl CutoutKit {
     pub fn lay_hand(&mut self, gpu: &Gpu, p: Planned, counts: &mut crate::looks_gpu::LookCounts) -> Result<Laid> {
         let t_gpu = std::time::Instant::now();
         let device = &gpu.device;
-        let Planned { plan, w, h, bg, rim, shadow, out8, read, boxes } = p;
+        let Planned { plan, w, h, bg, rim, shadow, tuck, out8, read, boxes } = p;
         let boxes: Vec<u32> = match boxes {
             Some((buf, index, n)) => bytemuck::cast_slice::<u8, u32>(&map_read_from(gpu, &buf, (n * 4) as u64, Some(index))?).to_vec(),
             None => Vec::new(),
@@ -709,7 +746,7 @@ impl CutoutKit {
             dispatch(&mut pass, &pipes.mask_init, &op(whole));
             let cur = plan.figure.map_or(0, |r| dilate(&mut pass, pipes, whole, r, 0));
             if let Some(c) = plan.figure_cast {
-                cast(&mut pass, pipes, whole, cur, [c.dx, c.dy], [0, 0], c.r);
+                cast(&mut pass, pipes, whole, cur, [c.dx, c.dy], [0, 0], c.r, 0);
             }
             let alpha = plan.figure_cast.map_or(0.0, |c| c.alpha);
             dispatch(&mut pass, &pipes.figure, &Op {
@@ -725,35 +762,43 @@ impl CutoutKit {
         if plan.bbox.is_some() {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cutout lay pieces"), timestamp_writes: None });
             pass.set_bind_group(0, &bg, &[]);
-            for pc in &plan.pieces {
-                let g = pc.group as usize;
-                let b = &boxes[4 * g..4 * g + 4];
-                if b[0] > b[2] {
-                    continue;
+            // far to near; a look that tucks lays them all again (cutout.compose's second pass)
+            for again in [false, true] {
+                if again && !tuck {
+                    break;
                 }
-                let m = plan.margin;
-                let win = [(b[0] as usize).saturating_sub(m), (b[1] as usize).saturating_sub(m),
-                           (b[2] as usize).saturating_add(m + 1).min(bw), (b[3] as usize).saturating_add(m + 1).min(bh)];
-                dispatch(&mut pass, &pipes.mask_init, &Op { a: [g as i32, 0, 0, 0], ..op(win) });
-                let mut cur = 0;
-                if let Some(r) = plan.grow {
-                    cur = dilate(&mut pass, pipes, win, r, 0);
-                    for step in 0..plan.spread_steps {
-                        for (k, (dx, dy)) in SPREAD.into_iter().enumerate() {
-                            let stamp = (1 + 4 * step as usize + k) as i32;
-                            dispatch(&mut pass, &pipes.spread, &Op { a: [dx, dy, stamp, 0], b: [cur, 0, 0, 0], ..op(win) });
+                for (k, pc) in plan.pieces.iter().enumerate() {
+                    let g = pc.group as usize;
+                    let b = &boxes[4 * g..4 * g + 4];
+                    if b[0] > b[2] {
+                        continue;
+                    }
+                    let m = plan.margin;
+                    let win = [(b[0] as usize).saturating_sub(m), (b[1] as usize).saturating_sub(m),
+                               (b[2] as usize).saturating_add(m + 1).min(bw), (b[3] as usize).saturating_add(m + 1).min(bh)];
+                    dispatch(&mut pass, &pipes.mask_init, &Op { a: [g as i32, 0, 0, 0], ..op(win) });
+                    let mut cur = 0;
+                    if let Some(r) = plan.grow {
+                        cur = dilate(&mut pass, pipes, win, r, 0);
+                        for step in 0..plan.spread_steps {
+                            for (k, (dx, dy)) in SPREAD.into_iter().enumerate() {
+                                let stamp = (1 + 4 * step as usize + k) as i32;
+                                dispatch(&mut pass, &pipes.spread, &Op { a: [dx, dy, stamp, 0], b: [cur, 0, 0, 0], ..op(win) });
+                            }
                         }
                     }
+                    if let Some(c) = plan.piece_cast {
+                        cast(&mut pass, pipes, win, cur, [c.dx, c.dy], pc.lift, c.r, if tuck { g as i32 } else { 0 });
+                    }
+                    // the piece's place in the order (1 + k) rides in f.y's bits
+                    let place = if tuck { f32::from_bits(k as u32 + 1) } else { 0.0 };
+                    dispatch(&mut pass, &pipes.piece, &Op {
+                        a: [pc.lift[0], pc.lift[1], pc.paper[0] as i32, pc.paper[1] as i32],
+                        b: [cur, plan.piece_cast.is_some() as i32, 0, g as i32],
+                        f: [plan.piece_cast.map_or(0.0, |c| c.alpha), place, again as u32 as f32, 0.0],
+                        ..op(win)
+                    });
                 }
-                if let Some(c) = plan.piece_cast {
-                    cast(&mut pass, pipes, win, cur, [c.dx, c.dy], pc.lift, c.r);
-                }
-                dispatch(&mut pass, &pipes.piece, &Op {
-                    a: [pc.lift[0], pc.lift[1], pc.paper[0] as i32, pc.paper[1] as i32],
-                    b: [cur, plan.piece_cast.is_some() as i32, 0, 0],
-                    f: [plan.piece_cast.map_or(0.0, |c| c.alpha), 0.0, 0.0, 0.0],
-                    ..op(win)
-                });
             }
         }
         if let Some(t) = self.times.as_mut() {

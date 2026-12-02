@@ -248,3 +248,12 @@ fn pack_bytes3(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     packed[j] = v;
 }
+
+// the depth as the pass file holds it (float32 metres a pixel), for a cut-out that tucks
+@compute @workgroup_size(16, 16)
+fn pack_depth(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= pk.width || gid.y >= pk.height {
+        return;
+    }
+    packed[gid.y * pk.width + gid.x] = bitcast<u32>(textureLoad(depth_tex, vec2<i32>(gid.xy), 0).x);
+}

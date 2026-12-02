@@ -82,6 +82,7 @@ def _job(cutout, path, t=1.3, role="frame", look="vector", rings=(), vec=VEC, ma
     # no grain, no scissors, one cut; a drop shadow cast 2^32 + 40 px right: past every window, so none on the CPU (a
     # shift narrowed to 32 bits once landed it 40 px right)
     ({"grain": 0.0, "rough": 0.0, "fps": 0.0, "shadow": {"offset": [(2 ** 32 + 40) / (2 * H), -0.02]}}, "figure"),
+    ({"fps": 8, "tuck": True}, "figure"),                      # growths and shadows tucked under nearer pieces
     ({"fps": 8}, "empty"),                                     # no piece at all: the paper and the type
     ({"fps": 8}, "bad id"),                                    # an id the tables do not hold: both stop
 ])
@@ -171,6 +172,57 @@ def test_a_piece_given_nearer_keeps_its_place_when_the_depths_cross(tmp_path, en
     assert (behind != before).any(2).sum() > 100                          # they swapped: the edge between them moved
     assert (picture(0.002, 0.05) == before).all() and (picture(-0.002, 0.05) == before).all()
     assert (picture(-0.002, 0.0) == before).all()                         # nearer = 0: as without it
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_a_tucked_piece_grows_and_shades_only_over_what_lies_behind_it(tmp_path, engine):
+    """A thigh above a skirt's hem that hangs 5 cm in front of it: her skin is one piece with her hands, held out in
+    front, so its median lays it after the skirt and its growth and shadow ate the hem's edge. With `tuck` the hem
+    stays whole and unshaded, its own edge and shadow lie over the thigh laid after it, and the skin still grows over
+    and shades the chair 30 cm behind it, as without: on the CPU (mkmmd.core.cutout) and in mkr's finish on the GPU."""
+    exe = None
+    if engine == "gpu":
+        try:
+            exe = MKR.binary()
+        except MKR.EngineError as e:
+            pytest.skip(str(e))
+    h, w = 2 * H, 2 * W
+    ids = np.zeros((h, w), np.uint16)
+    depth = np.full((h, w), 50.0, np.float32)
+    for rows, cols, mid, z in (((40, 240), (300, 700), 1, 2.6),          # her hands, in front: her skin's median
+                               ((300, 400), (300, 700), 1, 3.05),        # her thigh
+                               ((400, 600), (300, 700), 2, 3.0),         # the hem below it, nearer
+                               ((300, 400), (700, 800), 3, 3.35)):       # a chair beside it, behind
+        ids[rows[0]:rows[1], cols[0]:cols[1]], depth[rows[0]:rows[1], cols[0]:cols[1]] = mid, z
+    passes = {"id": ids, "depth": depth, "shade": np.full((h, w), 200, np.uint8), "tex": np.full((h, w, 3), 128, np.uint8)}
+    rules = [{"match": "skin", "tone": "red"}, {"match": "skirt", "tone": "blue"}, {"match": "chair", "tone": "eye"}]
+
+    def picture(tuck):
+        cut = {"rough": 0.0, "grain": 0.0, "fps": 0.0, **({"tuck": True} if tuck else {})}
+        job = _job(cut, tmp_path / f"{tuck}.png", vec=dict(VEC, materials=rules), materials=["skin", "skirt", "chair"])
+        if exe is None:
+            img = CO.compose_look(CO.look_passes(passes, "vector"), job)
+            return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+        _write_look(tmp_path / f"{tuck}.look", 0, passes)
+        rec, why = CO.gpu_finish(job)
+        assert why is None and rec["cutout"].get("tuck") == (0.01 if tuck else None)
+        (tmp_path / f"{tuck}.json").write_text(json.dumps(rec))
+        r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / f"{tuck}.look"), "--finish",
+                            str(tmp_path / f"{tuck}.json")], capture_output=True, text=True, timeout=600)
+        if r.returncode != 0 and any(s in r.stderr for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
+                                                             "the adapter")):
+            pytest.skip(f"mkr has no GPU: {r.stderr.strip()[-200:]}")
+        assert r.returncode == 0, r.stderr[-2000:]
+        return np.asarray(Image.open(tmp_path / f"{tuck}.png").convert("RGB"))
+    plain, tucked = picture(False), picture(True)
+    hem, chair = (slice(200, 300), slice(150, 350)), (slice(150, 195), slice(350, 400))      # frame pixels
+    skirt, skin = tucked[250, 250], tucked[175, 250]
+    assert (plain[hem] != skirt).any(2).sum() > 100              # without: the thigh's growth and shadow on the hem
+    assert (tucked[hem] == skirt).all()                          # tucked: the hem whole, unshaded
+    assert (tucked[chair] == plain[chair]).all()                 # the chair behind: grown over and shaded alike
+    thigh = (slice(193, 200), slice(150, 350))                   # just above the hem
+    assert (plain[thigh] == skin).all(2).all() and (tucked[thigh] != skin).any(2).sum() > 200    # the hem's edge on it
+    assert (plain[chair] == skin).all(2).sum() > 20
 
 
 def test_mkr_finishes_the_cut_out_paper_and_leaves_the_rest_to_the_cpu(monkeypatch, tmp_path):

@@ -147,7 +147,7 @@ def gpu_finish(job, memo=None):
         # _lit's test on the shade pass as look_passes reads it, for each of its bytes
         lit = (np.arange(256).astype(np.float32) / 255.0) >= spec["shadow"] * SS.LIGHT_FULL
         shared = {"background": spec["colors"]["background"],
-                  "cutout": {k: cut[k] for k in ("rough", "grain", "lift", "seed", "rim", "shadow")},
+                  "cutout": {k: cut[k] for k in ("rough", "grain", "lift", "seed", "rim", "shadow", "tuck") if k in cut},
                   "shade_level": int(np.argmax(lit)) if lit.any() else 256, "ids": ids, "tones": tones,
                   **({"nearer": [float(v) for v in nearer]} if any(nearer) else {})}
         if memo is not None:

@@ -4175,7 +4175,7 @@ them (a crayon with a `fill` reads the textures for a drawn or cel tone); `inks`
 crayon line art on a Dawn page: `sketch = {pen = "crayon", paper = "base", ink = "text", inks = "tones", boil = 1.4}`
 with `lines = {outline = 7, inner = 4}`.
 
-`cutout = true | {rim, shadow, rough, grain, lift, fps, seed}` (a shot's or a medium window's, not with a `sketch`) cuts
+`cutout = true | {rim, shadow, rough, grain, lift, fps, seed, tuck}` (a shot's or a medium window's, not with a `sketch`) cuts
 the look's fills out of construction paper (`mkmmd/core/cutout.py`, numpy only; mkr finishes it on the GPU: [mkr's
 looks](#mkrs-looks)): no lines; every line group a piece of
 coloured paper with a mottle and fibres of its own (`grain` 0..1, 0.6), its edge cut by a wandering pair of scissors
@@ -4204,6 +4204,16 @@ tone = "skin"
 group = "face"
 nearer = 0.05
 ```
+
+One depth per piece is still wrong where a piece is in several places (her skin: face, hands and legs) or two pieces
+cross: the piece laid later grows over the edge of a nearer one and shades it (a thigh over the hem in front of it, a
+guitar over the fingers on its neck). `tuck = true` (or the metres, 0.01 for `true`; off by default) carries each
+piece's depth out over its growth with its colours: its growth and shadow tuck under any other piece's surface nearer
+than that by more than `tuck`, and once every piece is laid each piece's growth and shadow are laid again, in depth
+order, where a piece laid after it covered them and lies farther there (the hem's edge and shadow over the thigh laid
+after it). Every depth these compare is less its piece's `nearer`, on both sides, so a rule still says "count this
+piece as nearer" where the eye wants it against the true depths (a face over the fringe that hangs in front of it, a
+pick over the fingertips that hold it). mkr lays the pieces twice then (about twice the look's dispatches).
 
 The frame is composed with numpy (`compose_vector`) from Workbench passes rendered at twice the frame's size and boxed down, which
 antialiases the fills and the lines:

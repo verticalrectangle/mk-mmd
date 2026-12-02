@@ -13,8 +13,9 @@ struct Frame {
     size: vec4<u32>,   // pass w, pass h, frame w, frame h
     bbox: vec4<u32>,   // box x0, y0, w, h in pass pixels
     misc: vec4<u32>,   // the pieces' sheet's width, has tex, has type, the least lit shade byte
-    misc2: vec4<u32>,  // material ids, box capacity (the second half of the mask and blur buffers), pass pixels
-    fl: vec4<f32>,     // rough px (float32), grain
+    misc2: vec4<u32>,  // material ids, box capacity (the second half of the mask and blur buffers), pass pixels,
+                       // a look that tucks (1; 0 not)
+    fl: vec4<f32>,     // rough px (float32), grain, tuck metres
 }
 
 struct Tone {
@@ -66,6 +67,15 @@ const LIT: u32 = 1u;
 @group(0) @binding(23) var<storage, read_write> sbuf: array<f32>;
 @group(0) @binding(24) var<storage, read_write> bboxes: array<atomic<u32>>;
 @group(0) @binding(25) var<storage, read_write> out8: array<u32>;
+// a look that tucks (fr.misc2.w; fl.z its metres): the depth pass (float32 metres a pass pixel), the shadows' carried
+// depth
+@group(0) @binding(26) var<storage, read> depthb: array<f32>;
+@group(0) @binding(27) var<storage, read_write> wbuf: array<f32>;
+// and per box pixel 1 + the place in the order of the piece whose colour lies there, and the depth that colour carries
+@group(0) @binding(28) var<storage, read_write> topb: array<u32>;
+@group(0) @binding(29) var<storage, read_write> ztopb: array<f32>;
+// each group's `nearer` (metres, float32), taken off the depths a look that tucks compares
+@group(0) @binding(30) var<storage, read> biasb: array<f32>;
 
 var<immediate> op: Op;
 
@@ -346,6 +356,10 @@ fn pic_init(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = at(id);
     if !inside(p) { return; }
     pic[bi(p)] = vec4<f32>(background(fr.bbox.y + p.y, fr.bbox.x + p.x), 0.0);
+    if fr.misc2.w != 0u {
+        topb[bi(p)] = 0u;
+        ztopb[bi(p)] = 0.0;
+    }
 }
 
 // the figure's mask (a.x 0) or piece a.x's (with the colours it starts from: its own pixels), into the first half
@@ -425,7 +439,7 @@ fn spread(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // a mask (half b.x) shifted by (a.z, a.w) and that by the shadow's (a.x, a.y), in the window: what is boxed into a
-// shadow, into the first half of the blur buffer
+// shadow, into the first half of the blur buffer; with b.y (a look that tucks) the depth the piece carries there too
 @compute @workgroup_size(16, 16)
 fn cast_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = at(id);
@@ -433,13 +447,21 @@ fn cast_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let q = vec2<i32>(p) - op.a.xy;
     let r = q - op.a.zw;
     var v = 0.0;
+    var z = 0.0;
     if in_win(q.x, q.y) && in_win(r.x, r.y) && mask[half(op.b.x) + u32(r.y) * fr.bbox.z + u32(r.x)] != 0u {
         v = 1.0;
+        if op.b.y != 0 {
+            z = carried(u32(r.y) * fr.bbox.z + u32(r.x));
+        }
     }
     sbuf[bi(p)] = v;
+    if op.b.y != 0 {
+        wbuf[bi(p)] = z;
+    }
 }
 
-// crayon.blur's box of b.x px each way along x (b.y 0) or y (b.y 1), the window's edges held, from half b.z to the other
+// crayon.blur's box of b.x px each way along x (b.y 0) or y (b.y 1), the window's edges held, from half b.z to the other;
+// with b.w the shadow's carried depth alike
 @compute @workgroup_size(16, 16)
 fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = at(id);
@@ -448,6 +470,7 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
     let dst0 = half(1 - op.b.z);
     let r = op.b.x;
     var sum = 0.0;
+    var wsum = 0.0;
     for (var k = -r; k <= r; k++) {
         var x = i32(p.x);
         var y = i32(p.y);
@@ -457,13 +480,41 @@ fn blur(@builtin(global_invocation_id) id: vec3<u32>) {
             y = clamp(y + k, i32(op.win.y), i32(op.win.w) - 1);
         }
         sum += sbuf[src0 + u32(y) * fr.bbox.z + u32(x)];
+        if op.b.w != 0 {
+            wsum += wbuf[src0 + u32(y) * fr.bbox.z + u32(x)];
+        }
     }
     sbuf[dst0 + bi(p)] = sum / f32(2 * r + 1);
+    if op.b.w != 0 {
+        wbuf[dst0 + bi(p)] = wsum / f32(2 * r + 1);
+    }
+}
+
+fn shade(c: vec3<f32>, a: f32) -> vec3<f32> {
+    return keep3(c * (1.0 - a)) + keep3(fr.shc.rgb * a);
 }
 
 fn shadowed(c: vec3<f32>, i: u32) -> vec3<f32> {
-    let a = keep(op.f.x * sbuf[half(op.b.z) + i]);
-    return keep3(c * (1.0 - a)) + keep3(fr.shc.rgb * a);
+    return shade(c, keep(op.f.x * sbuf[half(op.b.z) + i]));
+}
+
+// a look that tucks: the depth of the surface under box pixel j; the depth a piece carries to pixel j of its grown mask
+// (its source pixel's, 0 where the spread did not reach); whether box pixel i is a surface of another piece than g
+// nearer than depth `z` by more than the look's `tuck`. Every depth less its piece's `nearer`.
+fn surf(j: u32) -> f32 {
+    return depthb[wsrc[j]] - biasb[pw[j]];
+}
+
+fn carried(j: u32) -> f32 {
+    let s = srcb[j];
+    if s == NONE {
+        return 0.0;
+    }
+    return surf(s);
+}
+
+fn tucks(i: u32, g: u32, z: f32) -> bool {
+    return fr.misc2.w != 0u && pw[i] != g && pw[i] > 0u && surf(i) < z - fr.fl.z;
 }
 
 fn paper(p: vec2<u32>, oy: i32, ox: i32) -> f32 {
@@ -488,24 +539,70 @@ fn figure(@builtin(global_invocation_id) id: vec3<u32>) {
     pic[i] = vec4<f32>(c, 0.0);
 }
 
-// a piece: its shadow on what is under it (b.y: one, blurred in half b.z, alpha f.x), then the piece itself where its
-// grown mask (half b.x) is once lifted by (a.x, a.y), in its colours carried out to its margin, on its paper at (a.z, a.w)
+// a piece (b.w): its shadow on what is under it (b.y: one, blurred in half b.z, alpha f.x), then the piece itself where
+// its grown mask (half b.x) is once lifted by (a.x, a.y), in its colours carried out to its margin, on its paper at
+// (a.z, a.w). In a look that tucks neither lies on another piece's surface nearer than the depth they carry there, and
+// the piece's place (1 + its place in the order: f.y's bits) and that depth are kept where its colour lies; the second
+// pass (f.z one) lays its growth and shadow again where a piece laid after it covered them and lies farther there.
 @compute @workgroup_size(16, 16)
 fn piece(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = at(id);
     if !inside(p) { return; }
     let i = bi(p);
+    let g = u32(op.b.w);
+    let tuck = fr.misc2.w != 0u;
+    let place = bitcast<u32>(op.f.y);
+    let again = op.f.z != 0.0;
+    var later = false;
+    var zt = 0.0;
+    if again {
+        later = topb[i] > place;
+        zt = ztopb[i];
+    }
     var c = pic[i].rgb;
     if op.b.y != 0 {
-        c = shadowed(c, i);
+        let s = sbuf[half(op.b.z) + i];
+        var a = keep(op.f.x * s);
+        if tuck {
+            var caster = 0.0;
+            if s > 0.0 {
+                caster = wbuf[half(op.b.z) + i] / s;
+            }
+            if again {
+                if !(later && zt > caster + fr.fl.z) {
+                    a = 0.0;
+                }
+            } else if tucks(i, g, caster) {
+                a = 0.0;
+            }
+        }
+        c = shade(c, a);
     }
     let q = vec2<i32>(p) - op.a.xy;
     if in_win(q.x, q.y) {
         let j = u32(q.y) * fr.bbox.z + u32(q.x);
         if mask[half(op.b.x) + j] != 0u {
-            var s = srcb[j];
-            if s == NONE { s = j; }
-            c = flat(wsrc[s]) * paper(p, op.a.z, op.a.w);
+            var z = 0.0;
+            if tuck {
+                z = carried(j);
+            }
+            var lays = true;
+            if again {
+                lays = pw[i] != g && later && zt > z + fr.fl.z && z > 0.0;
+            } else if tuck {
+                lays = !tucks(i, g, z);
+            }
+            if lays {
+                var s = srcb[j];
+                if s == NONE { s = j; }
+                c = flat(wsrc[s]) * paper(p, op.a.z, op.a.w);
+                if tuck {
+                    if !again {
+                        topb[i] = place;
+                    }
+                    ztopb[i] = z;
+                }
+            }
         }
     }
     pic[i] = vec4<f32>(c, 0.0);

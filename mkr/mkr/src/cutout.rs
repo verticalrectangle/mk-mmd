@@ -7,7 +7,8 @@
 //! request's looks (`outputs.<output>.finish.<job>`):
 //!
 //!   {files: [PNG path], step: the scissors' cut (cutout.boil_step), background: [r, g, b],
-//!    cutout: {rough, grain, lift, seed, rim: {color, width} | null, shadow: {color, offset, blur, alpha} | null},
+//!    cutout: {rough, grain, lift, seed, rim: {color, width} | null, shadow: {color, offset, blur, alpha} | null,
+//!             tuck: metres, only when the look tucks a piece's growth and shadow under nearer surfaces},
 //!    shade_level: the least `shade` byte the look's light reaches (256: none),
 //!    ids: [[group, tone]] per material id (id 0 the background: [0, -1]),
 //!    tones: [{kind: flat | lit | drawn, cel, colors: [[r, g, b]], at: [brightness steps], grey}],
@@ -60,6 +61,9 @@ pub struct Spec {
     pub seed: u64,
     pub rim: Option<Rim>,
     pub shadow: Option<Shadow>,
+    /// Metres a surface is nearer than a piece there before the piece's growth and shadow tuck under it (none: off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuck: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Debug, Clone)]
