@@ -148,6 +148,12 @@ A pose, perform or sim key of one member is a whole build today: 595 s wall, 1,4
 Calling with every solve cached (FastBuild4's f3, load 8-9). Its stages: bake 288 (the loop's frame changes 73, the clip
 search 31, the lit meshes' capture 60, glTF export 26, the self-check 13, by-frame meshes 19, the lit section's frames
 34, transforms 11), sim 77, perform 49, stepped 44, pose 43, yarn 34, sets 23, marionette 13, cast 10, the rest ~10.
+The real case it must cut (the video's candidate 5, 2026-12-01): one member's `[[stepped]]` window changed in the
+first 5.5 s, a whole build of 1,561 s on a loaded machine (sim 427, bake 383, perform 174, yarn 161, stepped 113, sets
+97, pose 93, marionette 42); the next is one hand's pose table of one member (`[pose.<take>.hands.L]`). On the bench
+the stamp says `[[stepped]]` is read by perform, stepped and marionette, `[pose]` by perform and pose, `[[cast]]` by
+eight stages: so the per-member tracking below has to follow a member's entry through each of them, and a stepped
+window replays that member's perform, sim (its hair samples the held pose), stepped and marionette.
 The aim is under 60 s plus the member's own solve. The parts, in the order they must land:
 
 1. **Which member's entries each stage read.** The stamp's table tracker notes top-level tables per stage
@@ -180,6 +186,15 @@ The aim is under 60 s plus the member's own solve. The parts, in the order they 
    (`export_current_frame`): its nodes hold every object's and joint's transform there, so its key adds those; a key
    that leaves the member's frame0 alone keeps it whole, any other writes it again (26 s; per-node patching of the GLB's
    JSON chunk is the next step). This also speeds every whole build after the first (60 + 26 + 13 s of the bake's 288).
+   Profiled (`mk build --bake` on the bench's saved scene under cProfile, 231 s, load 5-8): the loop's frame changes
+   64 s (2,741 frames, 23 ms each), the lit section's per-frame sampling 39 (`_geom` of the by-frame meshes), the
+   capture 34 (of it the bend fit, `core/bend.py: fit`, 22 s on the 36 meshes whose normals bend), the glTF export 33,
+   bake.bin's by-frame meshes 18 (`_mesh_arrays`), the self-check 16. **Landed: the bend fit kept per mesh**
+   (`Lit._fit`): its result is kept in the project's cache under a hash of every input (the rest positions and corner
+   normals, the fans, every fitted shape, the last bake's fans of that mesh it starts from) and of the code of `fit`
+   and of the prior (mkmmd.cache.code); a mesh whose inputs are the same takes it from there. On the bench: the capture
+   43.9 -> 22.8 s (34 fits from the cache), the bake byte for byte the same as before, both with the cache filled and
+   taken (`FastBuild6`'s k1, k2 against the bake before). A pose change misses only the changed member's meshes.
 
 Estimated: open 6.5 s + replay 15-20 s + its rows 10-15 s + the clip re-search of the cameras it enters (≤ 31 s,
 typically a few) + save 3 s: 35-75 s, plus its solve.

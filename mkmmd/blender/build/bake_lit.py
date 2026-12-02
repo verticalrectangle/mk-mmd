@@ -1558,6 +1558,7 @@ class Lit:
             self._render_settings(fx.ob)
         self.screen = []                                  # screen type: a _ScreenWord per word
         store = CA.Cache(ctx.cache) if ctx is not None and getattr(ctx, "cache", None) else None
+        self.store, self.bend_code = store, None
         t0_key = time.time()
         for o in sc.objects:
             if "mk_screen" not in o.keys() or (o.type != "MESH" and o.type not in EVALUATED):
@@ -1959,9 +1960,9 @@ class Lit:
         if fans is not None:
             fan, nfan, smooth_e, cnext, cprev, ce = fans
             nface, ns = len(me.polygons), len(g["src"])
-            b = BD.fit(_get(me.vertices, "co", nv, 3).astype(float), _get(me.corner_normals, "vector", nl, 3), cv, ce,
-                       cpoly, nface, fan, nfan, smooth_e, cnext, cprev, [t.fit[k] for k in sorted(t.fit)],
-                       prior=lambda v: self._bend_prior(o.name, g["src"], v))
+            b = self._fit(o.name, g["src"], (_get(me.vertices, "co", nv, 3).astype(float),
+                                             _get(me.corner_normals, "vector", nl, 3), cv, ce, cpoly, nface, fan, nfan,
+                                             smooth_e, cnext, cprev, [t.fit[k] for k in sorted(t.fit)]))
             anyv = np.zeros(nv, np.int64)
             anyv[g["src"]] = np.arange(ns)                 # a vertex of each of Blender's, for its position
             per = np.zeros((ns, 3))
@@ -1996,10 +1997,34 @@ class Lit:
                            (d[live][:, g["src"]] @ AXES3.T).astype(np.float32))
         t.geom = g
 
-    def _bend_prior(self, name, src, v):
-        """Each fan's reference and other vertex (Blender's indices) as the bake this one replaces has them for the
-        mesh `name`, when that bake holds the same mesh (`src`: Blender's vertex of each baked one; `v`: each fan's own
-        vertex now); else None. BD.fit keeps them where they are still about as good."""
+    def _fit(self, name, src, args):
+        """BD.fit of the mesh `name` (`args`: its positional arguments, the fitted shapes last), its prior this bake's
+        last's (`_bend_prior`), taken from the store when a fit of the same inputs (every array, the prior's: the last
+        bake's fans of the mesh and `src`) by the same code (mkmmd.cache.code) is there; else fitted and left there."""
+        def prior(v):
+            return self._bend_prior(name, src, v)
+        if self.store is None:
+            return BD.fit(*args, prior=prior)
+        if self.bend_code is None:
+            self.bend_code = CA.code(BD, "fit") + CA.code(sys.modules[__name__], "Lit._bend_prior", "Lit._last_bends")
+        h = hashlib.sha256(self.bend_code.encode())
+        vertices, arrays = self._last_bends().get(name, (None, ()))
+        for a in [*args[:-1], *[x for s in args[-1] for x in s], src, *arrays, len(args[-1]), len(arrays),
+                  -1 if vertices is None else vertices]:
+            a = np.asarray(a)
+            h.update(f"{a.dtype.str}{a.shape}".encode())
+            h.update(np.ascontiguousarray(a).tobytes())
+        key = h.hexdigest()[:32]
+        got = self.store.load_npz("bend", key)
+        if got is not None:
+            return got
+        b = BD.fit(*args, prior=prior)
+        if all(isinstance(v, np.ndarray) for v in b.values()):
+            self.store.save_npz("bend", key, b)
+        return b
+
+    def _last_bends(self):
+        """{mesh: (its baked vertex count, [center, ref, other] per fan)} of the bake this one replaces, or {}."""
         if self.last_bends is None:
             self.last_bends = {}
             try:
@@ -2013,7 +2038,13 @@ class Lit:
                                                                       for k in ("center", "ref", "other")])
             except (OSError, ValueError, KeyError, TypeError):       # no bake before this one, or not one to read
                 self.last_bends = {}
-        vertices, arrays = self.last_bends.get(name, (None, ()))
+        return self.last_bends
+
+    def _bend_prior(self, name, src, v):
+        """Each fan's reference and other vertex (Blender's indices) as the bake this one replaces has them for the
+        mesh `name`, when that bake holds the same mesh (`src`: Blender's vertex of each baked one; `v`: each fan's own
+        vertex now); else None. BD.fit keeps them where they are still about as good."""
+        vertices, arrays = self._last_bends().get(name, (None, ()))
         if vertices != len(src) or any(len(a) != len(v) or (len(a) and a.max() >= len(src)) for a in arrays):
             return None
         center, ref, other = (src[a.astype(np.int64)] for a in arrays)
