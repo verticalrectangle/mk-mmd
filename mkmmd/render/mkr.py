@@ -56,11 +56,11 @@ def sampling(preset, render=None, samples=None):
 
 
 def fast_look(render, sampling, samples):
-    """`sampling` with the vector look's fast passes when the project's [render] table `render` says `fast_look =
-    true` (docs/design.md: mkr's looks): mkr's tunables gain `look_fast`, the samples the run's own (`samples`) unless
-    `sampling` has its own. Without the key `sampling` as it is (so are the frames' keys); a value other than true or
-    false is a ValueError."""
-    on = (render or {}).get("fast_look", False)
+    """`sampling` with the vector look's fast passes (docs/design.md: mkr's looks) unless the project's [render] table
+    `render` says `fast_look = false`: mkr's tunables gain `look_fast`, the samples the run's own (`samples`) unless
+    `sampling` has its own. With `fast_look = false` `sampling` as it is (the exact passes; so are the keys of the
+    frames a render drew before the fast look was the default); a value other than true or false is a ValueError."""
+    on = (render or {}).get("fast_look", True)
     if not isinstance(on, bool):
         raise ValueError(f"[render] fast_look = {on!r}: true or false")
     if not on:

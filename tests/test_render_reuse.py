@@ -143,15 +143,15 @@ def test_a_rebuild_keeps_the_frames_that_do_not_show_what_changed(tmp_path):
 
 
 def test_the_fast_look_reaches_mkr_and_every_frames_key(tmp_path):
-    """[render] fast_look (mkmmd.render.mkr.fast_look, read as mk render reads it): off, mkr's sampling and so every
-    frame's key are what they were; on, mkr's tunables say `look_fast` at the run's samples (final's own 36 at final)
-    and no frame keeps its key, so frames drawn one way are never taken for the other's."""
-    final = MKR.sampling("final")
-    assert MKR.fast_look(None, final, 64) is final and MKR.fast_look({"fast_look": False}, None, 16) is None
-    assert MKR.fast_look({"fast_look": True}, final, 64) == {"samples": 36, "params": dict(final["params"], look_fast=True)}
+    """[render] fast_look (mkmmd.render.mkr.fast_look, read as mk render reads it): `false`, mkr's sampling and so every
+    frame's key are the exact passes'; without the key or `true`, mkr's tunables say `look_fast` at the run's samples
+    (final's own 36 at final) and no frame keeps its key, so frames drawn one way are never taken for the other's."""
+    final, exact = MKR.sampling("final"), {"fast_look": False}
+    assert MKR.fast_look(exact, final, 64) is final and MKR.fast_look(exact, None, 16) is None
+    assert MKR.fast_look(None, final, 64) == {"samples": 36, "params": dict(final["params"], look_fast=True)}
     assert "look_fast" not in final["params"]
-    fast = MKR.fast_look({"fast_look": True}, None, 16)
-    assert fast == {"samples": 16, "params": {"look_fast": True}}
+    fast = MKR.fast_look({}, None, 16)
+    assert fast == MKR.fast_look({"fast_look": True}, None, 16) == {"samples": 16, "params": {"look_fast": True}}
     with pytest.raises(ValueError):
         MKR.fast_look({"fast_look": 1}, None, 16)
     sig = RU.signature(bake(tmp_path / "a", np.arange(REST + 4, dtype=np.float32)))

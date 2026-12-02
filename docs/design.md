@@ -200,7 +200,7 @@ Paths are relative to the project folder (`~` works). Every section is optional 
 | `[scene]` | scene stage | `start`, `end` (frame range; default: 3 s of pre-roll before `frame0` to the last frame of the clip), `settle_frames` (24: the frames the rest pose takes to ease into the base pose) |
 | `[look]` | sets, props, lights, post | `palette`, `slots`, and the colour management keys: see [Lights and the look](#lights-and-the-look) and [Palettes](#palettes) |
 | `[[look.span]]` | lights, the bake, mkr | a part of the clip seen through another look (`from`, `to` and any of `exposure`, `contrast`, `gamma`; what it leaves out is `[look]`'s): see [Lights and the look](#lights-and-the-look) |
-| `[render]` | `mk render` | `samples`, `shutter`, `engine`: see [Rendering and post](#rendering-and-post) |
+| `[render]` | `mk render` | `samples`, `shutter`, `engine`, `fast_look`: see [Rendering and post](#rendering-and-post) |
 | `[post]` | `mk post` | the grade: see [Rendering and post](#rendering-and-post) |
 | `[[post.span]]` | `mk post` | a part of the clip graded its own way (`from`, `to`, `fade` and any of the grade's keys, laid over `[post]`'s): [Spans](#spans) |
 | `[[excerpt]]` | `mk post` | spans of the clip written as videos of their own beside each output (`name`, `from`, `to`, `outputs`, `loop`): [Excerpts](#excerpts) |
@@ -7973,8 +7973,9 @@ slots = { gold = "#f2c46d" }        # one slot overridden for this project
 
 With `engine = "mkr"` the final preset's own 64 samples are drawn as 36 of twice the scene's shadow rays ([mkr](#mkr): its samples).
 
-`[render]` (all optional) overrides the preset: `samples`, `shutter` (the motion blur shutter, 0.35) and `engine` (`eevee`, the
-default (EEVEE Next), `cycles`, `workbench` or `mk`, below). A fisheye shot ([Fisheye shots](#fisheye-shots)) needs `cycles`:
+`[render]` (all optional) overrides the preset: `samples`, `shutter` (the motion blur shutter, 0.35), `engine` (`eevee`, the
+default (EEVEE Next), `cycles`, `workbench` or `mk`, below) and `fast_look` (true; `false` has mkr draw the vector look's
+passes the exact way: [mkr's looks](#mkrs-looks)). A fisheye shot ([Fisheye shots](#fisheye-shots)) needs `cycles`:
 under another engine the render stops before it starts, naming the frame and the camera. `--samples`, `--percent` and `--engine` override both for one run; `--output NAME` renders some
 outputs, `--frames SPEC` some frames (default the whole clip), `--jobs N` runs N Blender processes per output that share the frames.
 Frames are claimed with an empty file first, so a stopped render resumes; frames and layers on disk that are older than the built
@@ -8690,8 +8691,9 @@ are made on threads of their own; a file's decoded levels are kept between runs 
 `~/.cache/mkr/images`), named by the file's path, size and modification time, its colour space and how mkr converts
 images, and removed once no run has read them for 30 days.
 
-`[render] fast_look = true` (off by default; read by `mkmmd.render.mkr.fast_look`, in mkr's tunables as `look_fast` and
-so in every frame's key) draws the vector look's shade and texture passes the fast way (`looks_gpu.rs`
+`[render] fast_look` (true by default; `false` draws the passes as above, which is also what mkr does by itself and what
+`mk parity` compares with Blender; read by `mkmmd.render.mkr.fast_look`, in mkr's tunables as `look_fast` and so in every
+frame's key: frames drawn the other way are drawn again) draws the vector look's shade and texture passes the fast way (`looks_gpu.rs`
 shade_encode_fast, tex_encode_fast; `shaders/look_fast.wgsl`, `look_shadow.wgsl`): one unjittered sample at twice the
 frame's size (the id pass's raster, whose planar depth places each pixel in the world), the look's light's shadow from
 a depth map along it instead of the stencil volumes (8192 texels across each axis's power-of-two extent of metres
@@ -8701,13 +8703,17 @@ each pass's sample through Workbench's film with the 16 samples' 3 x 3 weights s
 in place of 16 jittered samples: the paper's frayed edges, which the texture's antialiasing gives the drawn tones, stay
 (one sample without the kernel cut them clean and doubled the difference). On stars_calling's café shot (120 final
 frames) a look's passes take 8 ms of GPU instead of 360 (the shade 4 ms instead of 333, its volumes 296), the cut-out
-50 ms, the looks 6.0 s of wall time instead of 45.4 (mkr 15.6 s instead of 52.8); against today's frames 0.27 levels
+50 ms, the looks 6.0 s of wall time instead of 45.4 (mkr 15.6 s instead of 52.8); against the exact frames 0.27 levels
 mean |difference|, under 1 % of pixels off by more than 8 (along the paper's edges and in drawn eyes), and the same to
 the eye at three times their size. The street sample (120 frames and their plates): 10.9 s instead of 22.4 s. The
 whole cut (2741 frames, 4020 looks of which 653 copies, 4240 figure masks): 133 s of mkr instead of 846 to 852, a drawn
 look 6 ms of GPU for its passes and 20 ms for its cut-out (15 of them laying the pieces); between consecutive frames
-the share of pixels the fast look moves by more than 6 levels where today's stays within 1 is about that of the
-reverse (0.02 to 0.13 % on the café, the strings close to the lens, a fast pull-back and a two-shot's plate).
+the share of pixels the fast look moves by more than 6 levels where the exact one stays within 1 is about that of the
+reverse (0.02 to 0.13 % on the café, the strings close to the lens, a fast pull-back and a two-shot's plate). The cut
+as posted (its close shots' cut-outs tucked, the strings laid inside the neck's piece): `mk render` 108 s instead of 872
+to 947; a frame's pixels off by more than 8 levels 0.5 to 3.2 % (most in the wide shots of the room, along every paper
+edge), a plate's 0.2 to 0.7 %, by more than 48 levels 0.03 %, the figure masks the same bytes; the same to the eye at
+three times the size on the frets and strings, an ear's tuft and the drawn eyes.
 
 ### Post
 
