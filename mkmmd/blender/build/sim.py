@@ -12,8 +12,9 @@
          the vehicle's velocity enters the air (exposure: the share of its motion the air does not follow); `speed`
          [[t, v], ...] and `direction` [[t, x, y, z], ...] may be keys on clip seconds (the air past a body that flies:
          rising, slowing, turning; linear between, held outside)
-  use_masks = false, anchor_free = 0.25, substeps = 10, settle_s = 1.5, engine = "auto" (or "numpy", "numba", "gpu":
-                              mkmmd.solvers.strands_gpu, the same model stepped on the card in 32-bit floats)
+  use_masks = false, anchor_free = 0.25, substeps = 10, settle_s = 1.5, engine = "auto" (mkmmd.solvers.strands_gpu, the
+                              same model stepped on the card in 32-bit floats, where mkr-solve is built, a solve past its
+                              limits on the CPU; else strands' numba, else numpy), "gpu", "numba" or "numpy"
   gravity = [[t, scale], ...] the world's gravity over time (1 as it is, 0 none: the hair floats; linear between keys,
                               held outside them; the first frame settles under the first key's)
   loop = false                a clip that loops: after the run, the frame before clip time 0 takes the state the last
@@ -31,8 +32,9 @@ the colliders (they move with the hair). Chain bones get LINEAR rotation keys on
 The members' passes of a level are one job: their sources are sampled in one go over the frames, each pass is given
 the colliders that come within its reach on some frame (`near`: the solver would never gather the others, so the
 result is the one of all of them to the bit, and a change far from a member keeps its solve's cache), and their
-solves run side by side (Ctx.solve_all). A member whose sampling reads bones another member's sim keys (a collider hung
-on its hair) waits for that member as it did when members ran one after another (`_rounds`).
+solves run side by side (Ctx.solve_all; those on the card in one run of mkr-solve). A member whose sampling reads bones
+another member's sim keys (a collider hung on its hair) waits for that member as it did when members ran one after another
+(`_rounds`).
 
 Worn props (with or without a [sim.<cast>] table): `simulate_cables` swings their cords (mkmmd.solvers.cable) and
 `simulate_straps` lets their straps move as bands do (mkmmd.solvers.strap)."""
@@ -49,6 +51,7 @@ from ...core import families as FAM
 from ...core import tables as TB
 from ...solvers import geom
 from ...solvers import strands as ST
+from ...solvers import strands_gpu as GPU
 from .. import keys as K
 from .. import scope as SCOPE
 from ..ops_sample import resolve_collider
@@ -331,8 +334,9 @@ class _Pass:
         loop = _loop_frame(ctx, m, spec)
         if loop is not None:
             solver_spec["loop"] = loop
-        return ("mkmmd.solvers.strands_gpu" if solver_spec["engine"] == "gpu" else "mkmmd.solvers.strands"), arrays, \
-            solver_spec, self.tag
+        engine = solver_spec["engine"]
+        self.gpu = engine == "gpu" or engine == "auto" and gpu_solver()
+        return ("mkmmd.solvers.strands_gpu" if self.gpu else "mkmmd.solvers.strands"), arrays, solver_spec, self.tag
 
     def key(self, res):
         """Key the solved chain bones, LINEAR on every frame; a twitch keyed on a chain bone rides the sim."""
@@ -417,6 +421,15 @@ def _rounds(ctx, members):
     return [[m for m, r in zip(members, rnd) if r == k] for k in range(max(rnd, default=-1) + 1)]
 
 
+def gpu_solver():
+    """Whether mkr-solve is built (strands_gpu.binary): engine "auto" then solves on the card."""
+    try:
+        GPU.binary()
+    except RuntimeError:
+        return False
+    return True
+
+
 def _loop_frame(ctx, m, spec):
     """`loop`: the frame before clip time 0, where the second run starts from the clip's end; None without it."""
     loop = spec.get("loop", False)
@@ -483,6 +496,10 @@ def run(ctx):
             passes = [_Pass(ctx, mem, lv) for mem in group if lv in mem["levels"]]
             calls, samples = _sample(ctx, passes, None if samples is None else (samples, keyed))
             for p, (res, rep) in zip(passes, ctx.solve_all(calls)):
+                if p.gpu and rep.get("engine") != "gpu":
+                    most = ", ".join(f"{n} {what}" for what, n in GPU.LIMITS.items())
+                    ctx.log(f"sim {p.tag}: past the GPU solver's limits ({most} a solve), solved on the CPU "
+                            f"({rep.get('engine')})")
                 p.key(res)
                 keyed.update((p.m.arm.name, b) for b in p.chains.bones)
                 mem = p.mem

@@ -730,12 +730,14 @@ height.
 `--until STAGE` stops after a stage and saves, `--skip STAGE` leaves one out). It prints the per-stage report and the build log as
 JSON; `WARNING` lines in the log are findings (a hand short of its goal, a prop over its form limit, a pattern that matches
 nothing). Solvers (secondary motion, grips, the pen) run outside Blender as `python -m <module> IN.npz OUT.npz` on the CLI's
-Python, those a stage has at once side by side (as many as the cores and the memory hold, the biggest first), and are cached in
-`<project>/.mk/cache/` by a hash of their inputs and of their code. A stage that samples the scene on every frame (the
-gaze's targets, the shots' mounts and targets, the secondary motion's sources, the folds' bones, the cloth's motion key)
-evaluates only what it reads and what that depends on (`mkmmd.blender.scope`: parents, constraint and driver targets, the
-objects modifiers name), every other object left out of the view layer's evaluation for the pass and put back after: on a
-set dressed with a thousand animated props a frame change went from 13 to 4 ms, the samples the same.
+Python, those a stage has at once side by side (as many as the cores and the memory hold, the biggest first; the secondary
+motion's solves on the card all in one process, `python -m mkmmd.solvers.strands_gpu IN OUT IN OUT ...`, one run of
+`mkr-solve`), and are cached in `<project>/.mk/cache/` by a hash of their inputs and of their code. A stage that samples the
+scene on every frame (the gaze's targets, the shots' mounts and targets, the secondary motion's sources, the folds' bones,
+the cloth's motion key) evaluates only what it reads and what that depends on (`mkmmd.blender.scope`: parents, constraint
+and driver targets, the objects modifiers name), every other object left out of the view layer's evaluation for the pass
+and put back after: on a set dressed with a thousand animated props a frame change went from 13 to 4 ms, the samples the
+same.
 
 A build with nothing changed is not run again: a build that succeeds leaves a stamp in `<project>/.mk/cache/build/`
 (`mkmmd/core/buildstamp.py`) and the next `mk build` of the same `.blend` answers its report (with `unchanged`) without
@@ -3048,10 +3050,10 @@ first volley at `start`, the others never). The report counts the keys dealt as 
 ### Sim
 
 `[sim.<cast>]` simulates secondary motion (hair, ears, tails, skirts, ribbons) outside Blender, with `mkmmd.solvers.strands`
-(numpy, with optional numba kernels), and bakes it to keys. It runs last, after everything that moves, because the solver reads
-the final animation of the chains' anchors, the model's own collision bodies, the props (and their keyed motion) and the fingers.
-It needs the member's `rig.json` (the chains and bodies come from it; a member without one raises). `mk build --skip sim` leaves
-it out for a quick look at poses and performance.
+(on the card with `mkr-solve` where it is built, else numba or numpy: `engine`), and bakes it to keys. It runs last, after
+everything that moves, because the solver reads the final animation of the chains' anchors, the model's own collision bodies,
+the props (and their keyed motion) and the fingers. It needs the member's `rig.json` (the chains and bodies come from it; a
+member without one raises). `mk build --skip sim` leaves it out for a quick look at poses and performance.
 
 | Key | Meaning |
 |---|---|
@@ -3067,7 +3069,7 @@ it out for a quick look at poses and performance.
 | `anchor_free` | metres near a chain's root where it does not collide with the body it hangs from and the PMX masks apply (default 0.25) |
 | `substeps` | solver steps per frame (default 10) |
 | `settle_s` | seconds the first frame is settled under gravity before the run (default 1.5) |
-| `engine` | `"auto"` (default: numba when installed, `pip install 'mk-mmd[fast]'`), `"numpy"` or `"numba"` (an error without numba); the same dynamics and the same results to rounding. `"gpu"` (`mkmmd.solvers.strands_gpu`) steps the same model on the card in 32-bit floats with `mkr-solve` (crate `mkr/mkr-solve`: `cargo build --release -p mkr-solve` in `mkr/`, or `$MK_MKR_SOLVE`; it waits for the GPU lock; at most 256 bones, 128 chains, 256 links and 512 shapes a solve): stars_calling's seventeen solves took 67 s on the card in one run against ~1300 CPU-seconds of numba. It follows numba to hundredths of a millimetre while a strand hangs free, but where a contact is sensitive (a lock pinched against an arm, a skirt pressed on a seat) that difference grows to centimetres within a few frames, as numba's own result does when one input moves by 10^-7 m (on stars_calling numba moves a skirt by 30 cm when one source moves by 10^-12 m): a look tuned frame by frame on numba's hair keeps numba |
+| `engine` | `"auto"` (default): on the card where `mkr-solve` is built (crate `mkr/mkr-solve`: `cargo build --release -p mkr-solve` in `mkr/`, or `$MK_MKR_SOLVE`), else on the CPU (numba when installed, `pip install 'mk-mmd[fast]'`, else numpy). `"gpu"`, `"numba"` or `"numpy"` ask for one (an error without it); numpy and numba give the same results to rounding. The card (`mkmmd.solvers.strands_gpu`) steps the same model in 32-bit floats, every solve of a level in one run of `mkr-solve` (it waits for the GPU lock), at most 256 bones, 128 chains, 256 lateral links and 512 shapes a solve: under `"auto"` a solve past that is solved on the CPU (the log says so), under `"gpu"` it is an error. A card that fails (`mkr-solve` exits 4) fails the build under either (`"numba"` then solves on the CPU): `"auto"` never moves a take to the CPU behind your back. On stars_calling (2741 frames, seventeen solves in two levels) the card solved them in 85 s of the build (the eleven trunks in one run of 71 s, the six branches in one of 14 s), where numba took 531 s side by side on 12 cores and a run of `mkr-solve` a solve, each waiting for the card in turn, 347 s; the sim stage took 295 s (825 s with numba). It follows numba to hundredths of a millimetre while a strand hangs free, but where a contact is sensitive (a lock pinched against an arm, a skirt pressed on a seat) that difference grows to centimetres within a few frames, as numba's own result does when one input moves by 10^-7 m (on stars_calling numba moves a skirt by 30 cm when one source moves by 10^-12 m): a look tuned frame by frame on numba's hair says `engine = "numba"`. Where hair moves, the report's `ratio` and `jerk_p95_mm` agree with numba's per family; a family at rest (a seated skirt) is exactly still on numba but moves by a micron a frame on the card (`jerk_mm` <= 0.001), so a `jitter` ratio there means nothing: judge it by `jerk_p95_mm`. Drawn, stars_calling's frames hold still where numba's do and change from frame to frame within 1.5 % of numba's per shot |
 | `loop` | `true` for a clip that loops (default false): after the run, the frame before clip time 0 takes the state the last frame left (every particle's place, speed and target) and the clip is simulated again from it, so frame 0's hair, ears and skirt go on from the last frame's instead of from what the pre-roll left (hair lying on a surface stays where it landed, so no pre-roll arrives at the end's state by itself). That second run need not end where the first did, so where the two runs lie nearest (after clip time 0) the first run's frames take over again, crossfaded over half a second: the clip ends as the first run did and frame 0 goes on from that end. Give the body the pose of the clip's end on the frame before 0 (the keys before 0 the end's). Needs a pre-roll; the sim takes about twice as long; the report's `passes` add `loop` {`frame`, `residual_mm` (how far the second run's end lies from the first's), `switch` (the frames of the crossfade), `switch_mm` (the most the runs differ there)} |
 
 The `penetration` check takes the same `use_masks` and `anchor_free` and measures like the solver; the model's own bodies collide
@@ -3154,16 +3156,18 @@ render the solved particles and the penetration reported is the penetration that
 without launching it, and a lock pinched near its root (a dancer's arm sweeping it against her back) is pushed, not flung:
 the rest-shape targets the damping measures against are held within 6 m/s of riding rigidly with the anchor
 (`TARGET_SPEED`), as the pinched segments' frames flap and the targets below would otherwise swing at tens of m/s and whip
-the lock out. Results are cached in `<project>/.mk/cache/strands/` by a hash of the inputs and of the solver's code, one
-entry per member and level.
+the lock out. Results are cached in `<project>/.mk/cache/strands_gpu/` (`strands/` when a CPU engine was asked for, or
+`"auto"` had no `mkr-solve`) by a hash of the inputs and of the solver's code, one entry per member and level: a result of
+one engine is never taken for another's.
 
 The members' passes of a level are one job: their sources are sampled in one go over the frames (a later level samples again
 only what the keys of the one before move), each pass is given the colliders that come within its reach on some frame, and
-their solves run side by side. A collider that never comes within the solver's reach of a member's chains (its chains' length
-from their anchors, the soft union's reach and half a metre to spare, on every frame) is left out of that member's solve, and
-the solver is told how many shapes the scene had (`shapes_total`: the soft union's reach follows the count), so the result is
-the one among all of them to the bit and a change far from a member keeps its solve's cache. A member whose sampling reads
-bones another member's sim keys (a collider hung on her hair) is solved after that member, as members were one after another.
+their solves run at once: those on the card in one run of `mkr-solve`, the CPU's side by side beside it. A collider that never
+comes within the solver's reach of a member's chains (its chains' length from their anchors, the soft union's reach and half a
+metre to spare, on every frame) is left out of that member's solve, and the solver is told how many shapes the scene had
+(`shapes_total`: the soft union's reach follows the count), so the result is the one among all of them to the bit and a
+change far from a member keeps its solve's cache. A member whose sampling reads bones another member's sim keys (a collider
+hung on her hair) is solved after that member, as members were one after another.
 The report's `passes` give each pass's `near`: the colliders it was given.
 
 ```toml

@@ -1,5 +1,6 @@
 """Strands on the GPU: the model of mkmmd.solvers.strands stepped by mkr-solve (mkr/mkr-solve: wgpu compute, 32-bit
-floats, one workgroup per solve). Chosen by `[sim.<cast>] engine = "gpu"`; numba stays the default.
+floats, one workgroup per solve). The build's engine wherever mkr-solve is built (`[sim.<cast>] engine = "auto"`, the
+default; `"gpu"` asks for it, an error without it); without it "auto" is strands' own (numba, else numpy).
 
 The setup is strands' own (its _Model and the numba engine's packing: parameters, collision enables, ties and their
 colour classes, the chain-major bone order, the first frame's state), and so are the results' keys and report
@@ -9,9 +10,11 @@ contact amplifies the difference (docs/design.md: Sim, `engine`).
 
 Command line:  python -m mkmmd.solvers.strands_gpu IN.npz OUT.npz [IN.npz OUT.npz ...]
   IN / OUT as mkmmd.solvers.strands (its docstring); the report's engine is "gpu". Several pairs are solved by one run of
-  mkr-solve, side by side on the card. mkr-solve is $MK_MKR_SOLVE, else <repo>/mkr/target/release/mkr-solve; it takes
-  the GPU lock (mkmmd.gpulock) unless its caller holds it. Exit codes: 0 ok, 2 bad input, 3 the simulation went
-  non-finite, 4 a GPU error.
+  mkr-solve, side by side on the card (the build hands it every solve of a level at once). A solve past the kernel's
+  LIMITS is refused (exit 2) unless its spec's engine is "auto": strands then solves it on the CPU beside the run (the
+  report's engine is strands'). mkr-solve is $MK_MKR_SOLVE, else <repo>/mkr/target/release/mkr-solve; it takes the GPU
+  lock (mkmmd.gpulock) unless its caller holds it. Exit codes (the worst of the solves'): 0 ok, 2 bad input, 3 the
+  simulation went non-finite, 4 a GPU error. Each OUT is written whole, and only for a solve that succeeded.
 Plan and result files of mkr-solve (OUT.plan, OUT.res beside OUT, removed after) are bundles: b"MKSOLV01", the JSON
 header's length (u64 LE), the header {"scalars", "arrays": {name: {dtype, shape, offset}}}, padding to 16 bytes, the
 arrays (mkr/mkr-solve/src/lib.rs: Bundle, Plan)."""
@@ -31,6 +34,7 @@ from . import strands as ST
 
 VERSION = 1                     # bump when mkr-solve's results change: the build's cache key hashes this file, not the kernel
 NO_SHAPE = -1e38                # mkr-solve's depth where no shape is near (the numba engine's -1e300)
+LIMITS = {"bones": 256, "chains": 128, "lateral links": 256, "shapes": 512}   # mkr-solve's MAXB, MAXC, MAXL, MAXK
 
 
 def binary():
@@ -97,6 +101,7 @@ class Solve:
         with np.load(path, allow_pickle=False) as z:
             a = {k: z[k] for k in z.files}
         spec = json.loads(str(a["spec"]))
+        self.engine = spec.get("engine", "auto")
         rig = spec["rig"]
         fps = float(spec.get("fps", 30.0))
         chains = geom.Chains(rig, spec.get("families"))
@@ -140,6 +145,14 @@ class Solve:
         self.eng = ST._NumbaEngine(M, out, 1)           # the numba engine's packing (one group: every chain, every tie)
         self.eng.xs = self.eng.Ds = self.eng.dep = self.eng.who = None    # its own records: mkr-solve's instead
         self.setup_s = time.perf_counter() - t0
+
+    def refused(self):
+        """Why mkr-solve cannot take this solve (past one of LIMITS: its plan would be refused), or None."""
+        M = self.M
+        for what, n in (("bones", M.N), ("chains", len(M.roots)), ("lateral links", M.nlinks), ("shapes", M.K)):
+            if n > LIMITS[what]:
+                return f"{n} {what}: the GPU solver takes at most {LIMITS[what]}"
+        return None
 
     def plan(self, path):
         """Write mkr-solve's plan of this solve."""
@@ -286,51 +299,86 @@ class Solve:
         return {"quats": quats, "x": res.x, "pen": res.pen, "report": np.array(json.dumps(info, ensure_ascii=False))}
 
 
+def _save(path, arrays):
+    """np.savez to `path`, whole or not at all."""
+    with open(path + ".part", "wb") as fh:
+        np.savez(fh, **arrays)
+    os.replace(path + ".part", path)
+
+
+def _on_cpu(inp, outp):
+    """strands' own solve of IN to OUT (its engine "auto": numba when installed); strands.main's exit code."""
+    code = ST.main([inp, outp + ".cpu.npz"])
+    if code == 0:
+        os.replace(outp + ".cpu.npz", outp)
+    return code
+
+
 def solve(pairs, log=None):
     """Solve [(IN.npz, OUT.npz)] in one run of mkr-solve (their setups and finishes on threads); returns the exit code
-    (strands.main's)."""
+    (strands.main's, the worst of the solves'). A solve past LIMITS is refused alone, or with the engine "auto" solved
+    by strands on the CPU beside the run. Each OUT is written whole, and only for a solve that succeeded."""
     t0 = time.perf_counter()
-    jobs = []
+    jobs, cpu, codes = [], [], []
     with ThreadPoolExecutor(max(1, min(len(pairs), os.cpu_count() or 1, 8))) as pool:
         try:
-            jobs = [(s, str(outp)) for s, (_, outp) in zip(pool.map(Solve, [p[0] for p in pairs]), pairs)]
+            solves = list(pool.map(Solve, [p[0] for p in pairs]))
         except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
             print(f"strands: bad input: {type(e).__name__}: {e}", file=sys.stderr)
             return 2
+        for s, (inp, outp) in zip(solves, pairs):
+            why = s.refused()
+            if why is None:
+                jobs.append((s, str(outp)))
+            elif s.engine == "auto":
+                if log:
+                    log(f"strands: {inp}: {why}: solved on the CPU")
+                cpu.append((str(inp), str(outp)))
+            else:
+                print(f"strands: {inp}: {why} (engine \"auto\" solves it on the CPU)", file=sys.stderr)
+                codes.append(2)
         try:
-            exe = binary()
-        except RuntimeError as e:
-            print(f"strands: {e}", file=sys.stderr)
-            return 2
-        try:
-            list(pool.map(lambda j: j[0].plan(j[1] + ".plan"), jobs))
-            args = [a for _, outp in jobs for a in (outp + ".plan", outp + ".res")]
-            t1 = time.perf_counter()
-            run = subprocess.run([str(exe)] + args, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                 check=False)
-            if log:
-                for line in run.stderr.splitlines():
-                    log(line)
-            if run.returncode not in (0, 3):
-                print(run.stderr[-3000:], file=sys.stderr)
-                return 4 if run.returncode == 4 else 2
-            gpu_s = time.perf_counter() - t1
-
-            def done(job):
-                s, outp = job
+            if jobs:
                 try:
-                    np.savez(outp, **s.finish(outp + ".res", gpu_s, t0))
-                    return 0
-                except FloatingPointError as e:
-                    print(str(e), file=sys.stderr)
-                    return 3
+                    exe = binary()
+                except RuntimeError as e:
+                    print(f"strands: {e}", file=sys.stderr)
+                    return 2
+                list(pool.map(lambda j: j[0].plan(j[1] + ".plan"), jobs))
+            cpu = [pool.submit(_on_cpu, inp, outp) for inp, outp in cpu]
+            if jobs:
+                args = [a for _, outp in jobs for a in (outp + ".plan", outp + ".res")]
+                t1 = time.perf_counter()
+                run = subprocess.run([str(exe)] + args, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     check=False)
+                if log:
+                    for line in run.stderr.splitlines():
+                        log(line)
+                gpu_s = time.perf_counter() - t1
 
-            return max(pool.map(done, jobs), default=0)
-        finally:
-            for _, outp in jobs:
-                for ext in (".plan", ".res"):
+                def done(job):
+                    s, outp = job
                     try:
-                        os.unlink(outp + ext)
+                        _save(outp, s.finish(outp + ".res", gpu_s, t0))
+                        return 0
+                    except FloatingPointError as e:
+                        print(f"{e} ({outp})", file=sys.stderr)
+                        return 3
+
+                if run.returncode in (0, 3):
+                    codes += pool.map(done, jobs)
+                else:
+                    print(run.stderr[-3000:], file=sys.stderr)
+                    if run.returncode == 4:
+                        print("strands: the GPU failed (mkr-solve's exit 4); `engine = \"numba\"` in [sim.<cast>] "
+                              "solves on the CPU", file=sys.stderr)
+                    codes.append(4 if run.returncode == 4 else 2)
+            return max(codes + [f.result() for f in cpu], default=0)
+        finally:
+            for _, outp in pairs:
+                for ext in (".plan", ".res", ".part", ".cpu.npz"):
+                    try:
+                        os.unlink(str(outp) + ext)
                     except FileNotFoundError:
                         pass
 

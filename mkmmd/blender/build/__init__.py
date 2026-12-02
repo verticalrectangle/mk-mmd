@@ -22,8 +22,8 @@ Stages run in order; each reads its own section of mk.toml and records what late
   marionette  a marionette's threads from the cross's anchors to her bones on every frame (after stepped)
   wire     [[flight]] props baked where their targets ended up (lag, heading, bank, perches), their wires drawn
   save     the .blend
-Solvers run as `python -m <module> IN.npz OUT.npz` on the CLI's Python, side by side, cached by a hash of their inputs and
-of their code."""
+Solvers run as `python -m <module> IN.npz OUT.npz` on the CLI's Python, side by side (those on the card all in one run),
+cached by a hash of their inputs and of their code."""
 import ast
 import hashlib
 import json
@@ -40,6 +40,7 @@ from ..runtime import CTX, op
 
 PKG = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the mkmmd package's folder
 SOLVE_BYTES = 384e6                         # what a solver process holds beyond a few copies of its input
+BATCHED = {"mkmmd.solvers.strands_gpu"}     # solvers given every solve of a call in one process: one run on the card
 
 TIMELINE = "audio/timeline.json"            # where a table's `timeline` defaults to (`mk timeline analyze` writes it)
 STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "flight", "perform", "ribbons", "shots", "lights",
@@ -172,9 +173,9 @@ class Ctx:
         """Run solvers [(module, arrays, spec, tag)] as `python -m module IN.npz OUT.npz` on the CLI's Python. IN holds
         `arrays` plus `spec` (JSON text); each is cached by a hash of all of it and of the solver's code (`solver_code`:
         editing a solver invalidates its results, and only its) in <cache>/<solver>/<tag>-<key>.npz. Those not cached
-        run side by side, as many at once as the cores and the memory hold, the biggest first. Returns [(output
-        arrays, report dict)] in the order of `calls`, report being the solver's `report` JSON text when it writes
-        one."""
+        run side by side (a BATCHED solver's all in one process), as many at once as the cores and the memory hold, the
+        biggest first. Returns [(output arrays, report dict)] in the order of `calls`, report being the solver's
+        `report` JSON text when it writes one."""
         jobs, todo = [], {}
         for module, arrays, spec, tag in calls:
             arrays = dict(arrays, spec=np.array(json.dumps(spec, sort_keys=True, default=str)))
@@ -209,48 +210,57 @@ class Ctx:
         return out
 
     def _run_solvers(self, todo):
-        """Run the solves `todo` (solve_all's jobs), another whenever `room_for` one; a failure stops the launching,
-        lets the running ones finish (their results are cached) and raises."""
+        """Run the solves `todo` (solve_all's jobs): a BATCHED solver's all in one process (`python -m module IN OUT IN
+        OUT ...`, started first), the others a process each, the biggest first, another whenever `room_for` one. A
+        failure stops the launching, lets the running ones finish (their results are cached) and raises, naming the
+        solve; a batch's other solves keep theirs (it writes each OUT whole, and only for a solve that succeeded)."""
         if not self.python:
             raise BuildError("no solver Python configured (the CLI passes its own interpreter)")
         env = dict(os.environ)
         env.pop("PYTHONHOME", None)
         env.pop("PYTHONPATH", None)
         todo = sorted(todo, key=lambda j: -j["bytes"])
+        runs = [[j for j in todo if j["module"] == m] for m in dict.fromkeys(j["module"] for j in todo)
+                if m in BATCHED] + [[j] for j in todo if j["module"] not in BATCHED]
         running, failed = [], []
-        while running or (todo and not failed):
-            while todo and not failed and room_for(todo[0]["bytes"], running):
-                j = todo.pop(0)
-                mine = os.path.abspath(os.path.join(j["dir"], f"{j['tag']}-{j['key']}.{os.getpid()}"))   # this process's
-                j["inp"], j["part"], j["err"] = mine + ".in.npz", mine + ".npz", mine + ".err"   # own files: a breathe
-                np.savez(j["inp"], **j["arrays"])                                            # probe may solve beside us
-                j["t0"] = time.time()
-                with open(j["err"], "wb") as err:              # run from the mkmmd whose code the key hashed
-                    j["proc"] = subprocess.Popen([self.python, "-m", j["module"], j["inp"], j["part"]],
-                                                 cwd=os.path.dirname(PKG), stdin=subprocess.DEVNULL, stdout=err,
-                                                 stderr=err, env=env)
-                running.append(j)
-            done = [j for j in running if j["proc"].poll() is not None]
+        while running or (runs and not failed):
+            while runs and not failed and room_for(sum(j["bytes"] for j in runs[0]), running):
+                jobs, args = runs.pop(0), []
+                for j in jobs:
+                    mine = os.path.abspath(os.path.join(j["dir"], f"{j['tag']}-{j['key']}.{os.getpid()}"))   # this
+                    j["inp"], j["part"] = mine + ".in.npz", mine + ".npz"          # process's own files: a breathe
+                    np.savez(j["inp"], **j["arrays"])                             # probe may solve beside us
+                    args += [j["inp"], j["part"]]
+                r = {"jobs": jobs, "module": jobs[0]["module"], "bytes": sum(j["bytes"] for j in jobs),
+                     "err": mine + ".err", "t0": time.time()}
+                if len(jobs) > 1:
+                    self.log(f"{r['module']}: {len(jobs)} solves in one run")
+                with open(r["err"], "wb") as err:              # run from the mkmmd whose code the key hashed
+                    r["proc"] = subprocess.Popen([self.python, "-m", r["module"]] + args, cwd=os.path.dirname(PKG),
+                                                 stdin=subprocess.DEVNULL, stdout=err, stderr=err, env=env)
+                running.append(r)
+            done = [r for r in running if r["proc"].poll() is not None]
             if not done:
                 time.sleep(0.05)
                 continue
-            running = [j for j in running if j["proc"].returncode is None]   # (jobs hold arrays: no == on them)
-            for j in done:
-                if j["proc"].returncode != 0 or not os.path.exists(j["part"]):   # the input stays for a rerun by hand
-                    kept = os.path.join(j["dir"], f"{j['tag']}.failed.in.npz")
-                    os.replace(j["inp"], kept)
-                    with open(j["err"], encoding="utf-8", errors="replace") as fh:
-                        tail = fh.read()[-3000:]
-                    os.unlink(j["err"])
-                    failed.append(f"{j['module']} failed ({j['proc'].returncode}); its input is kept: "
-                                  f"`{os.path.basename(self.python)} -m {j['module']} {kept} OUT.npz` reruns it:\n{tail}")
-                    if running:
-                        self.log(f"{j['module']} {j['tag']} failed: {len(running)} running solves finish first")
-                    continue
-                os.unlink(j["inp"])
-                os.unlink(j["err"])
-                os.replace(j["part"], j["out"])        # whole or not at all for a build that reads it meanwhile
-                self.log(f"{j['module']}: solved in {time.time() - j['t0']:.1f}s ({j['tag']})")
+            running = [r for r in running if r["proc"].returncode is None]   # (jobs hold arrays: no == on them)
+            for r in done:
+                code, module = r["proc"].returncode, r["module"]
+                with open(r["err"], encoding="utf-8", errors="replace") as fh:
+                    tail = fh.read()[-3000:]
+                os.unlink(r["err"])
+                for j in r["jobs"]:
+                    if not os.path.exists(j["part"]) or (code != 0 and module not in BATCHED):   # the input stays
+                        kept = os.path.join(j["dir"], f"{j['tag']}.failed.in.npz")               # for a rerun by hand
+                        os.replace(j["inp"], kept)
+                        failed.append(f"{module} {j['tag']} failed ({code}); its input is kept: `"
+                                      f"{os.path.basename(self.python)} -m {module} {kept} OUT.npz` reruns it:\n{tail}")
+                        if running:
+                            self.log(f"{module} {j['tag']} failed: {len(running)} running solves finish first")
+                        continue
+                    os.unlink(j["inp"])
+                    os.replace(j["part"], j["out"])        # whole or not at all for a build that reads it meanwhile
+                    self.log(f"{module}: solved in {time.time() - r['t0']:.1f}s ({j['tag']})")
         if failed:
             raise BuildError(failed[0])
 

@@ -45,7 +45,7 @@ def _rig():
     return {"bones": bones, "chains": chains, "bodies": []}
 
 
-def busy_job(path, F=40, loop=None):
+def busy_job(path, F=40, loop=None, engine="numba"):
     """IN.npz of a solve on a moving head and spinning hips among every kind of shape and a floor, in a gusty,
     turbulent air, under a gravity that dips."""
     rig = _rig()
@@ -71,7 +71,7 @@ def busy_job(path, F=40, loop=None):
     rest_R, rest_p = np.tile(np.eye(3), (4, 1, 1)), np.zeros((4, 3))
     rest_p[0], rest_p[1] = [0.0, 0.0, 1.5], [0.0, 0.0, 1.0]
     spec = {"rig": rig, "armature": "Arm", "frames": [1, F], "fps": 30, "substeps": 5, "settle_s": 0.5,
-            "sources": sources, "colliders": colliders, "engine": "numba", "window": [1, F],
+            "sources": sources, "colliders": colliders, "engine": engine, "window": [1, F],
             "wind": {"direction": [1, 0.3, 0], "speed": 2.0, "gust": 1.0, "gust_period": 1.0, "turbulence": 1.0,
                      "seed": 2},
             "params": {"skirt": {"shear": 0.5}, "side_hair": {"inertia": 0.7}}, "shapes_total": 9}
@@ -122,6 +122,15 @@ def test_bad_input_is_refused_before_the_gpu(tmp_path, capsys):
     np.savez(tmp_path / "bad.npz", **a)
     assert strands_gpu.main([str(tmp_path / "bad.npz"), str(tmp_path / "out.npz")]) == 2
     assert "spec.sources lacks" in capsys.readouterr().err
+
+
+def test_past_the_kernels_limits_auto_solves_on_the_cpu_and_gpu_is_refused_alone(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(strands_gpu.LIMITS, "bones", 10)                       # the busy scene's 39 bones are past it
+    auto, gpu = ((busy_job(tmp_path / f"{e}.in.npz", engine=e), tmp_path / f"{e}.npz") for e in ("auto", "gpu"))
+    assert strands_gpu.solve([auto, gpu]) == 2
+    assert "39 bones: the GPU solver takes at most 10" in capsys.readouterr().err and not gpu[1].exists()
+    with np.load(auto[1]) as z:
+        assert json.loads(str(z["report"]))["engine"] == ("numba" if strands.HAVE_NUMBA else "numpy")
 
 
 # ---------------------------------------------------------------- on the GPU, against numba

@@ -300,3 +300,21 @@ held in Python); setting up `scope.only` 13.2 s over 52 calls; the guitars' `del
   stepped's `_held` in compiled code (per-key Python over 66,000 curves, 45 s of the stage); the guitars' `delaunay`
   (25 s under the profiler, every build makes the same mesh) cached by its points; the glTF export (23 s) kept whole
   when no node and no mesh changed.
+
+### The sim's solves on the card, a run a level (2026-12-02)
+
+`[sim.<cast>] engine = "auto"` (every table without the key) now solves on the card where `mkr-solve` is built, and the
+build hands every solve of a level to one run of it (one process: `python -m mkmmd.solvers.strands_gpu IN OUT IN OUT
+...`) instead of a process a solve, each of which waited for the GPU lock in turn (docs/design.md: Sim, `engine`). The
+bench copy of Stars Calling (2741 frames, 17 solves: 11 trunks at level 0, 6 branches at level 1), whole builds (their
+other stages differ: c3 was cold); a level is timed from its first solve's launch to its last `solved in`:
+
+| seconds | strands L0 | strands L1 | sim stage | build |
+|---|---|---|---|---|
+| numba, side by side on 12 cores (c3) | 510 | 21 | 825 | 1478 |
+| the card, a process a solve (every table `"gpu"`, fastc13) | 299 | 47 | 571 | 985 |
+| the card, a run a level (no `engine` key, GpuDefault's b1) | 71 | 14 | 295 | 702 |
+
+The level-0 run is 59 s of the card and ~10 s of Python around it (the 11 setups, then their finishes on 8 threads).
+Of b1's 295 s of sim the strands' solves are now 85; the two cords' solves (`mkmmd.solvers.cable`, on the CPU after the
+strands, 138 s as in fastc13) and the sampling and keying (~72 s) are the rest.
