@@ -556,8 +556,9 @@ def draw(bake, output, frames, out_dir, cfg, layers=None, timeout=3600 * 12, ext
     if composer.errors:
         raise EngineError(f"composing mkr's look passes: {composer.errors[0]}")
     drawn = rep.get("looks") or {}
-    if drawn.get("finished", 0) != len(finish):
-        raise EngineError(f"mkr finished {drawn.get('finished', 0)} of the {len(finish)} look jobs it was to finish")
+    done = drawn.get("finished", 0) + drawn.get("linked", 0)       # linked: a copy of an earlier job's picture
+    if done != len(finish):
+        raise EngineError(f"mkr finished {done} of the {len(finish)} look jobs it was to finish")
     rep["looks"] = dict(stats, gpu={"finished": len(finish), "seconds": drawn.get("finish_seconds", 0.0)},
                         cpu_because=because)
     return rep
