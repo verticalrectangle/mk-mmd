@@ -7,15 +7,18 @@ floats a row] into bake.bin, marked where the bake stage writes them: bones, mat
 cameras, keyed node values), and whose rows they are where only some frames read them ([float offset, floats a row,
 scope]: "camera:NAME" the frames seen through it, "armature:NAME" the frames that show a mesh it bends, "mesh:NAME" the
 frames that show it); everything else in the bake counts as part of every frame, but for the looks of [[look.span]]s
-(bake.json lit.view `spans`: a run of frames seen through another look's LUT), which are their frames' own. So
+(bake.json lit.view `spans`: a run of frames seen through another look's LUT), which are their frames' own, and each
+shot's `styles` (its looks and their rules), which are the frames' own that read that shot. So
 
     signature(bake)   {"static": a digest of everything but those rows and spans, "frames": [a digest of frame k's
                        rows of no scope], "scoped": {scope: [a digest of its rows of frame k]}, "shows": {scope:
                        [whether frame k shows it]} for the armatures and meshes some frames do not, "view": [a digest
-                       of the look frame k is seen through, None for the view's own]}
-    keys(...)         {frame: key}: the static digest, the run's settings, the frame's layers, the frame's look, and
-                      the rows of the frames a shutter can reach (RADIUS either side of it): all those of no scope, and
-                      those of the cameras it is seen through and of the armatures and meshes it shows
+                       of the look frame k is seen through, None for the view's own], "styles": {shot: a digest of
+                       its styles}}
+    keys(...)         {frame: key}: the static digest, the run's settings, the frame's layers, the frame's look, the
+                      styles of the shots it reads, and the rows of the frames a shutter can reach (RADIUS either side
+                      of it): all those of no scope, and those of the cameras it is seen through and of the armatures
+                      and meshes it shows
 
 and a frame on disk whose stored key (keys.json beside the frames: `load`, `save`) is its key now shows what a render
 now would draw, however old the file is. The scopes are what makes a change stay where it is: a camera's clip range
@@ -59,9 +62,13 @@ def _file(h, path):
 
 def canonical(doc):
     """bake.json as a signature reads it: without what a build writes anew and no picture reads (the self-check's
-    measurements, `lit.check`) or what only some frames read (the [[look.span]]s' looks, lit.view `spans`: `_views`),
-    and with mmd_tools' bind nodes numbered in the order they come (their names differ from build to build)."""
+    measurements, `lit.check`) or what only some frames read (the [[look.span]]s' looks, lit.view `spans`: `_views`;
+    each shot's `styles`: `keys` takes those of the shots a frame reads), and with mmd_tools' bind nodes numbered in
+    the order they come (their names differ from build to build)."""
     doc = dict(doc)
+    if isinstance(doc.get("shots"), list):
+        doc["shots"] = [{k: v for k, v in s.items() if k != "styles"} if isinstance(s, dict) else s
+                        for s in doc["shots"]]
     if isinstance(doc.get("lit"), dict):
         lit = {k: v for k, v in doc["lit"].items() if k != "check"}
         if isinstance(lit.get("view"), dict):
@@ -151,14 +158,19 @@ def signature(bake, doc=None):
             "scoped": {s: [h.hexdigest() for h in hs] for s, hs in scoped.items()},
             "shows": {s: flags.tolist() for s, flags in _shows(doc, data, n).items()
                       if s in scoped and not flags.all()},
-            "view": _views(bake, doc, n)}
+            "view": _views(bake, doc, n),
+            "styles": {s["name"]: hashlib.blake2b(json.dumps(s.get("styles"), sort_keys=True, ensure_ascii=False)
+                                                  .encode("utf-8"), digest_size=16).hexdigest()
+                       for s in doc.get("shots") or [] if isinstance(s, dict) and "name" in s}}
 
 
-def keys(sig, frame0, frames, settings, layers, cameras=None):
+def keys(sig, frame0, frames, settings, layers, cameras=None, shots=None):
     """{frame: key} of `frames` (Blender frames; one outside the clip gets none) under the signature `sig`:
     `settings` is what the run draws with and for (JSON: the renderer, its samples and tunables, the size, the
     shutter, the output), `layers(frame)` the frame's own layers (JSON), `cameras(frame)` the names of the cameras the
-    frame and its layers are seen through (None, or no `cameras`: every camera's rows count)."""
+    frame and its layers are seen through (None, or no `cameras`: every camera's rows count), `shots(frame)` the names
+    of the shots whose styles it reads (None, or no `shots`: every shot's count)."""
+    styles = sig.get("styles") or {}
     n = len(sig["frames"])
     views = sig.get("view")                                # per frame: the look of the [[look.span]] that holds it
     base = _digest()
@@ -177,6 +189,9 @@ def keys(sig, frame0, frames, settings, layers, cameras=None):
         look = views[k] if views else None
         if look is not None:                               # a [[look.span]]'s: the view's own is in the static digest
             h.update(b"view:" + look.encode())
+        names = shots(f) if shots is not None else None
+        for name in sorted(styles) if names is None else sorted(set(names)):
+            h.update(b"styles:" + name.encode("utf-8") + b":" + styles.get(name, "-").encode())
         seen = cameras(f) if cameras is not None else None
         seen = None if seen is None else {"camera:" + c for c in seen}
         window = range(k - RADIUS, k + RADIUS + 1)

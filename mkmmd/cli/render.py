@@ -128,21 +128,45 @@ def stale_files(d, frames, built):
 def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
     """({output: {frame: key}}, {output: what they are made under}) (mkmmd.render.reuse: keys, and the signature's parts
     with the run's settings, for `changed`) of the frames of `outs` mkr draws whole: the frame and every layer of it,
-    none left to Blender, none in a look (a composer finishes those). ({}, {}) for a bake that does not say what it
-    holds a row a frame (`mk build --bake` with this mk writes it), and when no frame is drawn whole (the bake's
-    signature is not read then)."""
+    none left to Blender, none in a look composed here (a composer finishes those). A frame or layer in a look mkr
+    finishes itself (the cut-out paper) is mkr's whole: its key holds each such look's job, its look's set and its
+    finish record (all but the files), so a change of the look or of anything its picture is made from draws it again.
+    ({}, {}) for a bake that does not say what it holds a row a frame (`mk build --bake` with this mk writes it), and
+    when no frame is drawn whole (the bake's signature is not read then)."""
     from ..core import shotstyle as SS
     from ..render import mkr as MKR
+    from ..render import plan as PL
     from ..render import reuse as RU
-    wholes = {}
+    wholes, looked = {}, {}
+    blob = None
     for o in outs:
         plan = drawn["outputs"][o.name]
-        looks = (((req.get("looks") or {}).get("outputs") or {}).get(o.name) or {}).get("frames") or {}
-        theirs = {int(f) for f in looks} | set(plan["keep"]["blender"]) | set(plan["screen"]["blender"])
+        lr = ((req.get("looks") or {}).get("outputs") or {}).get(o.name) or {}
+        ids = MKR.look_ids(req, o.name)
+        if ids and blob is None:
+            blob = PL.load(bake)[1]
+        recs = MKR.compose_jobs(doc, blob, o.name, lr, o.size, cfg["percent"], ".", ids) if ids else {}
+        fin = MKR.finishes(recs)[0]
+
+        def look(jid, lr=lr, fin=fin):
+            """What look job `jid` draws from beyond the bake's rows (None: composed here, never kept)."""
+            if int(jid) not in fin:
+                return None
+            job = {k: v for k, v in lr["jobs"][int(jid)].items() if k != "id"}
+            return {"job": job, "set": lr["sets"][job["set"]],
+                    "finish": {k: v for k, v in fin[int(jid)].items() if k != "files"}}
+        theirs = set(plan["keep"]["blender"]) | set(plan["screen"]["blender"])
         theirs |= {f for f, why in plan["layers"].items() if any(why)}
-        theirs |= {int(f) for f, items in req["items"].items()
-                   if any(o.name in (it.get("looks") or {}) for it in items)}
+        seen = {}
+        for f in plan["draw"]:
+            jids = [j for j in [(lr.get("frames") or {}).get(str(f))] if j is not None]
+            jids += [it["looks"][o.name] for it in req["items"].get(str(f), ()) if o.name in (it.get("looks") or {})]
+            if jids:
+                seen[f] = [look(j) for j in jids]
+                if None in seen[f]:
+                    theirs.add(f)
         wholes[o.name] = [f for f in plan["draw"] if f not in theirs]
+        looked[o.name] = seen
     if not any(wholes.values()):
         return {}, {}
     try:
@@ -161,18 +185,32 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
     table = {e["name"]: e for e in doc.get("shots") or []}
     out, about = {}, {}
     for o in outs:
+        def shots_of(f):
+            """The shots frame f reads: its own in the cut and those its layers name (None for one not found)."""
+            return [SS.shot_at(doc.get("shots"), f)] + [table.get(it.get("shot")) for it in req["items"].get(str(f), ())]
+
         def cameras(f, name=o.name):
             """The cameras frame f is seen through: its shot's in the cut, and the shots' its layers name (a shot or a
             camera not found: None, every camera's rows then count)."""
-            shots = [SS.shot_at(doc.get("shots"), f)]
-            shots += [table.get(it.get("shot")) for it in req["items"].get(str(f), ())]
-            names = [(e.get("cameras") or {}).get(name) if e else None for e in shots]
+            names = [(e.get("cameras") or {}).get(name) if e else None for e in shots_of(f)]
+            return None if None in names else names
+
+        def shots(f):
+            """The shots whose styles frame f reads (one not found: None, every shot's then count)."""
+            names = [e.get("name") if e else None for e in shots_of(f)]
             return None if None in names else names
         settings = dict(base, output=o.name, size=list(o.size))
         about[o.name] = {"parts": sig["parts"], "settings": settings}
-        out[o.name] = RU.keys(sig, doc["frame0"], wholes[o.name], settings,
-                              lambda f: {"items": req["items"].get(str(f)), "keep": keep, "screen": f in screen},
-                              cameras)
+
+        def layers(f, name=o.name):
+            """The frame's own layers, and the looks it and they are finished in (the items without their run's job
+            ids, which change with the frames asked for)."""
+            looks = looked[name].get(f)
+            if not looks:
+                return {"items": req["items"].get(str(f)), "keep": keep, "screen": f in screen}
+            items = [{k: v for k, v in it.items() if k != "looks"} for it in req["items"].get(str(f), ())]
+            return {"items": items, "keep": keep, "screen": f in screen, "looks": looks}
+        out[o.name] = RU.keys(sig, doc["frame0"], wholes[o.name], settings, layers, cameras, shots)
     return out, about
 
 

@@ -7936,17 +7936,23 @@ scene show the scene of an earlier build, so they are drawn again (the report's 
 are), except the ones an mkr render can tell the rebuild left as they were (the report's `reused`). mkr draws the same picture
 from the same input, bit for bit (but for the speck the driver's colour compression leaves in a frame now and then:
 [mkr](#mkr); a check of kept frames against a render from nothing runs both with `RADV_DEBUG=nodcc`), so every frame
-it draws whole (the frame and each layer of it: none left to Blender, none in
-a look) gets a key, stored in `keys.json` beside the frames: a digest of everything in the bake that is not held a row a frame,
+it draws whole (the frame and each layer of it: none left to Blender, none in a look composed on the CPU) gets a key,
+stored in `keys.json` beside the frames: a digest of everything in the bake that is not held a row a frame,
 of the run's settings (mkr's binary, its samples and tunables, the size, the shutter, the output), of the frame's own layers,
+of the looks mkr finishes it and its layers in itself (the cut-out paper: each look job, its look and its finish record,
+the tones, the cut-out's keys and the `nearer` of each rule among them), of the styles of the shots it and its layers
+are seen in (each shot's looks and their rules, apart from the rest of the bake),
 and of the rows of the frames its shutter can reach (two either side): those that belong to no one thing, those of the cameras
 the frame and its layers are seen through, and those of the armatures and meshes it shows (`mkmmd/render/reuse.py`; the bake's
 `per_frame`). A frame whose key is what it was stays, however old its file. So a rebuild after a change draws what the change
 reaches: a character's frames from where her motion changes to where she leaves the cut (her hair and skirt carry the change
 on), the whole of a shot whose camera was moved or whose content changed (a camera's clip range follows what its shot shows),
 and every frame after a change to a material, a mesh, a by-frame geometry, the cut or the type on screen, which are part of
-every frame; so are the bones of every character a frame shows, wherever she stands. Two scenes of one clip are kept apart
-by showing, not by place: give each member `[[cast]] shows` (her scene's clip seconds, [Cast](#cast)), and the frames of
+every frame after a change to a material, a mesh, a by-frame geometry, the cut or the type on screen, which are part of
+every frame; so are the bones of every character a frame shows, wherever she stands. A change to a shot's look draws that
+shot's frames (and the layers seen through it) and no others; on the bench, a cut-out video of 2741 frames, a rebuild
+that changed nothing keeps every frame, and a pose nudged on five frames draws those and the two either side (9 of 41:
+the same bytes as a render from nothing), with the fast look as without. Two scenes of one clip are kept apart
 the other scene do not show her, so a change to her draws her own frames and no others. No test of where she stands can
 do it soundly: a shadow ray's steps read the light's map in directions far wider than the way to the light, and every
 step's caster, near or far, takes part in deciding whether a later step is a hit, so a caster counts wherever it is the

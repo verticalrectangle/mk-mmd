@@ -91,6 +91,26 @@ def test_a_spans_look_is_its_own_frames(tmp_path):
     assert len(changed(one, looked("own", [span(102, 104, "view_lut_0.bin")], dark, own=b"own2"))) == N   # every frame's
 
 
+def test_a_shots_look_rules_are_its_own_frames(tmp_path):
+    """A shot's styles (its looks and their rules: the cut-out's keys, a tone) are part of the frames that read that
+    shot alone: a rule changed in one shot draws its frames again and no others; a frame that names no shot reads
+    every shot's."""
+    floats = np.arange(REST + 4, dtype=np.float32)
+
+    def styled(name, grain):
+        path = bake(tmp_path / name, floats)
+        doc = json.loads((path / "bake.json").read_text())
+        doc["shots"] = [{"name": n, "styles": {"o": {"vector": {"cutout": {"grain": g}}}}}
+                        for n, g in (("a", 0.6), ("b", grain))]
+        (path / "bake.json").write_text(json.dumps(doc))
+        sig = RU.signature(path)
+        shots = lambda f: None if f == FRAME0 else ["a"] if f < FRAME0 + 6 else ["b"]
+        return RU.keys(sig, FRAME0, range(FRAME0, FRAME0 + N), {"samples": 16}, lambda f: None, None, shots)
+    was = styled("was", 0.6)
+    assert styled("same", 0.6) == was
+    assert changed(was, styled("b", 0.7)) == [100] + list(range(106, 112))
+
+
 def test_the_fast_look_reaches_mkr_and_every_frames_key(tmp_path):
     """[render] fast_look (mkmmd.render.mkr.fast_look, read as mk render reads it): off, mkr's sampling and so every
     frame's key are what they were; on, mkr's tunables say `look_fast` at the run's samples (final's own 36 at final)
