@@ -159,6 +159,15 @@ pub struct Noise {
 impl Noise {
     /// crayon.noise(rng, (rows, cols), (cy, cx)).
     pub fn new(rng: &mut Rng, rows: usize, cols: usize, cy: f64, cx: f64) -> Noise {
+        Noise::shaped(rows, cols, cy, cx, |n| (0..n).map(|_| rng.uniform(-1.0, 1.0) as f32).collect())
+    }
+
+    /// `new` with the grid's values the next ones of `draws` (the same numbers as from its Rng).
+    pub fn of(draws: &mut Draws, rows: usize, cols: usize, cy: f64, cx: f64) -> Noise {
+        Noise::shaped(rows, cols, cy, cx, |n| draws.take(n).to_vec())
+    }
+
+    fn shaped(rows: usize, cols: usize, cy: f64, cx: f64, grid: impl FnOnce(usize) -> Vec<f32>) -> Noise {
         let (cy, cx) = (cy.max(1.0), cx.max(1.0));
         let (gh, gw) = ((rows as f64 / cy) as usize + 2, (cols as f64 / cx) as usize + 2);
         let axis = |n: usize, c: f64| -> Vec<(u32, f32)> {
@@ -169,7 +178,7 @@ impl Noise {
                 (i as u32, f * f * (3.0f32 - 2.0f32 * f))
             }).collect()
         };
-        Noise { grid: rng.grid(gh, gw), cols: gw, ys: axis(rows, cy), xs: axis(cols, cx) }
+        Noise { grid: grid(gh * gw), cols: gw, ys: axis(rows, cy), xs: axis(cols, cx) }
     }
 
     /// The field at (row, col), as numpy blends it (for tests).
@@ -182,13 +191,56 @@ impl Noise {
     }
 }
 
+/// The uniform draws of the Rngs the fields take, kept per seed: a field is the next `gh x gw` draws of its Rng, so the
+/// fields of one seed are slices of one stream whatever their sizes (every look's sheet and textures, a boil step's
+/// scissors), drawn once.
+#[derive(Default)]
+pub struct Streams {
+    kept: Vec<(Vec<u64>, Rng, Vec<f32>)>,
+}
+
+/// One Rng's draws from its start (`Streams::draws`).
+pub struct Draws<'a> {
+    rng: &'a mut Rng,
+    vals: &'a mut Vec<f32>,
+    at: usize,
+}
+
+impl Draws<'_> {
+    fn take(&mut self, n: usize) -> &[f32] {
+        while self.vals.len() < self.at + n {
+            self.vals.push(self.rng.uniform(-1.0, 1.0) as f32);
+        }
+        self.at += n;
+        &self.vals[self.at - n..self.at]
+    }
+}
+
+impl Streams {
+    /// The draws of `Rng::new(entropy)`, from its first; the last few seeds' are kept.
+    pub fn draws(&mut self, entropy: &[u64]) -> Draws<'_> {
+        let i = match self.kept.iter().position(|k| k.0 == entropy) {
+            Some(i) => i,
+            None => {
+                if self.kept.len() >= 4 {
+                    self.kept.remove(0);
+                }
+                self.kept.push((entropy.to_vec(), Rng::new(entropy), Vec::new()));
+                self.kept.len() - 1
+            }
+        };
+        let (_, rng, vals) = &mut self.kept[i];
+        Draws { rng, vals, at: 0 }
+    }
+}
+
 /// crayon.fibres' four fields (mottle, the fibres' two, the fine grain) of a `rows` x `cols` sheet.
-pub fn fibres(rows: usize, cols: usize, px: f64, seed: u64) -> [Noise; 4] {
-    let mut rng = Rng::new(&[seed, 1515]);
-    let a = Noise::new(&mut rng, rows, cols, 90.0 * px, 90.0 * px);
-    let b = Noise::new(&mut rng, rows, cols, 1.4 * px, 10.0 * px);
-    let c = Noise::new(&mut rng, rows, cols, 30.0 * px, 30.0 * px);
-    let d = Noise::new(&mut rng, rows, cols, 1.2 * px, 1.2 * px);
+pub fn fibres(streams: &mut Streams, rows: usize, cols: usize, px: f64, seed: u64) -> [Noise; 4] {
+    let mut d = streams.draws(&[seed, 1515]);
+    let a = Noise::of(&mut d, rows, cols, 90.0 * px, 90.0 * px);
+    let b = Noise::of(&mut d, rows, cols, 1.4 * px, 10.0 * px);
+    let c = Noise::of(&mut d, rows, cols, 30.0 * px, 30.0 * px);
+    let d = Noise::of(&mut d, rows, cols, 1.2 * px, 1.2 * px);
     [a, b, c, d]
 }
 
@@ -373,7 +425,8 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn new(w: usize, h: usize, stats: &PassStats, fin: &Finish, groups: &[[u32; 2]]) -> Result<Plan> {
+    pub fn new(w: usize, h: usize, stats: &PassStats, fin: &Finish, groups: &[[u32; 2]], streams: &mut Streams)
+               -> Result<Plan> {
         let px = w.min(h) as f64 / 1080.0;
         let s = &fin.cutout;
         let top = stats.top as usize;
@@ -404,13 +457,13 @@ impl Plan {
         let (bx0, bx1) = (x0.saturating_sub(m), (x1 + m + 1).min(w));
         let (bh, bw) = (by1 - by0, bx1 - bx0);
         plan.bbox = Some([bx0, by0, bw, bh]);
-        let mut rng = Rng::new(&[s.seed, fin.step, 4242]);
+        let mut rng = streams.draws(&[s.seed, fin.step, 4242]);
         for _ in 0..2 {
             for (c, _) in ROUGH_CELLS {
-                plan.rough.push(Noise::new(&mut rng, bh, bw, c * px, c * px));
+                plan.rough.push(Noise::of(&mut rng, bh, bw, c * px, c * px));
             }
         }
-        plan.tex = fibres(bh + 2 * PAD, bw + 2 * PAD, px, tex_seed).into();
+        plan.tex = fibres(streams, bh + 2 * PAD, bw + 2 * PAD, px, tex_seed).into();
         let paper = |j: u64| {
             let mut r = Rng::new(&[s.seed, j, 99]);
             let oy = r.below(2 * PAD as u64) as u32;

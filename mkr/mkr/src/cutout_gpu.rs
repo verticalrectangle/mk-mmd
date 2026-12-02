@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::cutout::{Finish, Noise, PAD, Palette, PassStats, Passes, Plan, Round, SCALE, fibres, unit};
+use crate::cutout::{Finish, Noise, PAD, Palette, PassStats, Passes, Plan, Round, SCALE, Streams, fibres, unit};
 use crate::gpu::Gpu;
 
 const WGSL: &str = include_str!("shaders/cutout.wgsl");
@@ -136,7 +136,10 @@ fn lay_tables(plan: &Plan, boxes: &[u32], bw: usize, bh: usize) -> LayTables {
     let reach = plan.grow.map_or(0, |r| (r.square + r.steps) as i64);
     let m = plan.margin as i64;
     let (mut pieces, mut grow, mut casts) = (Vec::new(), Vec::<[u32; 4]>::new(), Vec::<[u32; 4]>::new());
-    let mut per_tile: Vec<Vec<[u32; 2]>> = vec![Vec::new(); ntx * nty];
+    // each piece's span of tiles and shadow tiles, counted per tile, then laid out tile by tile in the pieces' order
+    // (no list a tile: a count and a prefix sum)
+    let mut spans: Vec<(u32, [i64; 4], Option<[i64; 4]>, u32)> = Vec::new();
+    let mut count = vec![0u32; ntx * nty];
     for pc in &plan.pieces {
         let g = pc.group as usize;
         let b = &boxes[4 * g..4 * g + 4];
@@ -178,15 +181,10 @@ fn lay_tables(plan: &Plan, boxes: &[u32], bw: usize, bh: usize) -> LayTables {
         if let Some(u) = span {
             for ty in u[1]..=u[3] {
                 for tx in u[0]..=u[2] {
-                    let cs = match shadow {
-                        Some(st) if tx >= st[0] && tx <= st[2] && ty >= st[1] && ty <= st[3] => {
-                            cfirst + ((ty - st[1]) * (st[2] - st[0] + 1) + tx - st[0]) as u32
-                        }
-                        _ => NONE,
-                    };
-                    per_tile[ty as usize * ntx + tx as usize].push([k, cs]);
+                    count[ty as usize * ntx + tx as usize] += 1;
                 }
             }
+            spans.push((k, u, shadow, cfirst));
         }
         pieces.push(LayPiece {
             win: win.map(|v| v as u32),
@@ -195,14 +193,33 @@ fn lay_tables(plan: &Plan, boxes: &[u32], bw: usize, bh: usize) -> LayTables {
             paper: [pc.paper[0], pc.paper[1], 0, 0],
         });
     }
-    let mut list = Vec::with_capacity(per_tile.len() + 1 + 2 * per_tile.iter().map(Vec::len).sum::<usize>());
+    let total: usize = count.iter().map(|&c| c as usize).sum();
+    let head = count.len() + 1;
+    let mut list = vec![0u32; head + 2 * total];
     let mut at = 0u32;
-    for t in &per_tile {
-        list.push(at);
-        at += t.len() as u32;
+    for (t, &c) in count.iter().enumerate() {
+        list[t] = at;
+        at += c;
     }
-    list.push(at);
-    list.extend(per_tile.iter().flatten().flatten());
+    list[count.len()] = at;
+    let mut next: Vec<u32> = list[..count.len()].to_vec();
+    for (k, u, shadow, cfirst) in spans {
+        for ty in u[1]..=u[3] {
+            for tx in u[0]..=u[2] {
+                let cs = match shadow {
+                    Some(st) if tx >= st[0] && tx <= st[2] && ty >= st[1] && ty <= st[3] => {
+                        cfirst + ((ty - st[1]) * (st[2] - st[0] + 1) + tx - st[0]) as u32
+                    }
+                    _ => NONE,
+                };
+                let t = ty as usize * ntx + tx as usize;
+                let i = head + 2 * next[t] as usize;
+                list[i] = k;
+                list[i + 1] = cs;
+                next[t] += 1;
+            }
+        }
+    }
     let (ngrow, ncast) = (grow.len() as u32, casts.len() as u32);
     grow.append(&mut casts);
     LayTables { pieces, entries: grow, ngrow, ncast, list }
@@ -312,6 +329,8 @@ pub struct CutoutKit {
     hands: [Option<Hand>; 2],
     slot: usize,
     steps: BTreeMap<u64, Vec<u32>>,
+    /// The noise fields' draws, kept per seed (cutout.rs Streams).
+    streams: Streams,
     /// GPU timestamps of the cut's stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`) and the laying's (`lay.figure`,
     /// `lay.pieces`, `lay.frame`) with MKR_LOOK_TIMES=1 (looks_gpu.rs adds them to the report's `looks.phases`).
     pub(crate) times: Option<crate::looks_gpu::LookTimes>,
@@ -528,7 +547,7 @@ impl CutoutKit {
                         bytes1: p("pack_bytes1"), bytes3: p("pack_bytes3"), depth: p("pack_depth"), bgl }
         };
         Ok(CutoutKit { bgl, pipes, lay, lay_bufs: None, pack, frame, units, sheet: None, scratch: None, hands: [None, None],
-                       slot: 0, steps: BTreeMap::new(), times: crate::looks_gpu::LookTimes::new(gpu) })
+                       slot: 0, steps: BTreeMap::new(), streams: Streams::default(), times: crate::looks_gpu::LookTimes::new(gpu) })
     }
 
     /// Begin a job's hand-over into the slot the job before did not take (`slot`): its id table (the palette of `fin`)
@@ -802,14 +821,14 @@ impl CutoutKit {
         if stats.top > u16::MAX as u32 {
             bail!("material id {} beyond 65535", stats.top);
         }
-        let plan = Plan::new(w, h, &stats, fin, &pal.ids)?;
+        let plan = Plan::new(w, h, &stats, fin, &pal.ids, &mut self.streams)?;
         if pal.tones.iter().any(|t| t[0] == crate::cutout::KIND_DRAWN || t[1] != 0) && !has_tex {
             bail!("the look draws tones from the textures and the passes have no tex");
         }
         let (fw, fh) = (w / SCALE, h / SCALE);
         let key = (w, h, plan.sheet_seed);
         if self.sheet.as_ref().is_none_or(|s| s.key != key) {
-            let f = fibres(h, w, plan.px, plan.sheet_seed);
+            let f = fibres(&mut self.streams, h, w, plan.px, plan.sheet_seed);
             let (grid, axes, descs) = pack(&f.iter().collect::<Vec<_>>());
             self.sheet = Some(Sheet {
                 key,
