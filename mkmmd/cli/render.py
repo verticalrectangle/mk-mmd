@@ -126,13 +126,13 @@ def stale_files(d, frames, built):
 
 
 def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
-    """({output: {frame: key}}, {output: what they are made under}) (mkmmd.render.reuse: keys, and the signature's parts
-    with the run's settings, for `changed`) of the frames of `outs` mkr draws whole: the frame and every layer of it,
+    """({output: {frame: key}}, {output: what they are made under}, {output: {frame: its key's parts}})
+    (mkmmd.render.reuse: keys, about, why) of the frames of `outs` mkr draws whole: the frame and every layer of it,
     none left to Blender, none in a look composed here (a composer finishes those). A frame or layer in a look mkr
     finishes itself (the cut-out paper) is mkr's whole: its key holds each such look's job, its look's set and its
     finish record (all but the files), so a change of the look or of anything its picture is made from draws it again.
-    ({}, {}) for a bake that does not say what it holds a row a frame (`mk build --bake` with this mk writes it), and
-    when no frame is drawn whole (the bake's signature is not read then)."""
+    ({}, {}, {}) for a bake that does not say what it holds a row a frame (`mk build --bake` with this mk writes it),
+    and when no frame is drawn whole (the bake's signature is not read then)."""
     from ..core import shotstyle as SS
     from ..render import mkr as MKR
     from ..render import plan as PL
@@ -149,11 +149,12 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
         fin = MKR.finishes(recs)[0]
 
         def look(jid, lr=lr, fin=fin):
-            """What look job `jid` draws from beyond the bake's rows (None: composed here, never kept)."""
+            """What look job `jid` draws from beyond the bake's rows (None: composed here, never kept): the job but for
+            the run's numbering (its id, its set's place among the run's sets: the set is there by what it holds)."""
             if int(jid) not in fin:
                 return None
-            job = {k: v for k, v in lr["jobs"][int(jid)].items() if k != "id"}
-            return {"job": job, "set": lr["sets"][job["set"]],
+            job = lr["jobs"][int(jid)]
+            return {"job": {k: v for k, v in job.items() if k not in ("id", "set")}, "set": lr["sets"][job["set"]],
                     "finish": {k: v for k, v in fin[int(jid)].items() if k != "files"}}
         theirs = set(plan["keep"]["blender"]) | set(plan["screen"]["blender"])
         theirs |= {f for f, why in plan["layers"].items() if any(why)}
@@ -168,13 +169,13 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
         wholes[o.name] = [f for f in plan["draw"] if f not in theirs]
         looked[o.name] = seen
     if not any(wholes.values()):
-        return {}, {}
+        return {}, {}, {}
     try:
         sig = RU.signature(bake, doc)
     except (OSError, RU.ReuseError):
         sig = None
     if sig is None:
-        return {}, {}
+        return {}, {}, {}
     exe = MKR.binary().stat()
     base = {"mkr": [exe.st_size, exe.st_mtime_ns], "percent": cfg["percent"],
             "samples": sampling["samples"] if sampling is not None else cfg["samples"],
@@ -183,7 +184,7 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
     keep = (req.get("keep") or {}).get("materials")
     screen = {int(f) for f in req.get("screen") or ()}
     table = {e["name"]: e for e in doc.get("shots") or []}
-    out, about = {}, {}
+    out, about, parts = {}, {}, {}
     for o in outs:
         def shots_of(f):
             """The shots frame f reads: its own in the cut and those its layers name (None for one not found)."""
@@ -200,7 +201,6 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
             names = [e.get("name") if e else None for e in shots_of(f)]
             return None if None in names else names
         settings = dict(base, output=o.name, size=list(o.size))
-        about[o.name] = {"parts": sig["parts"], "settings": settings}
 
         def layers(f, name=o.name):
             """The frame's own layers, and the looks it and they are finished in (the items without their run's job
@@ -210,9 +210,30 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
                 return {"items": req["items"].get(str(f)), "keep": keep, "screen": f in screen}
             items = [{k: v for k, v in it.items() if k != "looks"} for it in req["items"].get(str(f), ())]
             return {"items": items, "keep": keep, "screen": f in screen, "looks": looks}
-        out[o.name] = RU.keys(sig, doc["frame0"], wholes[o.name], settings, layers, cameras, shots)
-    return out, about
+        parts[o.name] = {}
+        out[o.name] = RU.keys(sig, doc["frame0"], wholes[o.name], settings, layers, cameras, shots, parts[o.name])
+        about[o.name] = RU.about(sig, settings, parts[o.name])
+    return out, about, parts
 
+
+def by_shot(doc, frames, keys, kept, was, now, parts):
+    """One line a shot of what a render of `frames` keeps and draws of an output (mkmmd.render.reuse): "SHOT: kept K,
+    drawn D (why: frames, ...)", a drawn frame's why being what of its key changed since its key was stored (`was`,
+    `now`: the stored `about` and this run's), "not kept" for a frame mkr does not draw whole (no key)."""
+    from ..core import shotstyle as SS
+    from ..render import reuse as RU
+    count = {}
+    for f in frames:
+        shot = (SS.shot_at(doc.get("shots"), f) or {}).get("name", "-")
+        c = count.setdefault(shot, [0, 0, {}])
+        if f in kept:
+            c[0] += 1
+            continue
+        c[1] += 1
+        for w in (RU.why(was, now, f, parts[f]) if f in keys else ["not kept"]) or ["other"]:
+            c[2][w] = c[2].get(w, 0) + 1
+    return [f"{s}: kept {k}, drawn {d}" + (" (" + ", ".join(f"{w} {n}" for w, n in sorted(r.items())) + ")" if r else "")
+            for s, (k, d, r) in count.items()]
 
 def mk_plan(proj, outs, frames, percent):
     """mk's renderer's plan for these frames (mkmmd.render.plan) from the scene's bake, which must be as new as the scene."""
@@ -281,7 +302,7 @@ def run(args):
     if keep:                                               # the mask of where those materials are seen: keep/<frame>.png
         keep = {"armature": CN.armature_name(next(c for c in proj.cast if c.get("name") == keep["cast"])),
                 "materials": keep["materials"]}
-    kept, keys, drawn, doc, because = {o.name: set() for o in outs}, {}, {}, {}, {}
+    kept, keys, drawn, doc, because, shots = {o.name: set() for o in outs}, {}, {}, {}, {}, {}
     if own == "mkr":                                       # its frames a rebuild left as they were stay (RU)
         from ..render import mkr as MKR
         from ..render import reuse as RU
@@ -301,13 +322,15 @@ def run(args):
             sampling = MKR.fast_look(render, MKR.sampling(args.preset, render, args.samples), cfg["samples"])
         except ValueError as e:
             raise UsageError(str(e)) from None
-        keys, about = frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling)
+        keys, about, parts = frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling)
         for o in outs:
             d = frames_dir(proj, args.preset, o.name)
-            stored = RU.load(d)
+            stored, was = RU.load(d), RU.load(d, about=True)
             kept[o.name] = {f for f, k in keys.get(o.name, {}).items() if stored.get(f) == k}
+            if keys.get(o.name):                           # one line a shot: what is kept, what is drawn and why
+                shots[o.name] = by_shot(doc, frames, keys[o.name], kept[o.name], was, about[o.name], parts[o.name])
             if stored and keys.get(o.name) and not kept[o.name]:      # none stays: what every frame reads changed
-                because[o.name] = RU.changed(RU.load(d, about=True), about[o.name])
+                because[o.name] = RU.changed(was, about[o.name])
             if stored and not args.keep:                   # a stored key says what its file shows, not a new drawing
                 RU.save(d, {f: k for f, k in stored.items() if f in kept[o.name] or f not in frames})
     stale, reused = {}, {}
@@ -322,7 +345,8 @@ def run(args):
     need_mb = 0.0
     for o in outs:
         d = frames_dir(proj, args.preset, o.name)
-        todo = [f for f in frames if f"{f:05d}" not in on_disk(d)]
+        have = on_disk(d)
+        todo = [f for f in frames if f"{f:05d}" not in have]
         scale = (max(o.size) / 1920.0) ** 2
         mb = EST_MB[100 if cfg["percent"] > 50 else 50]
         need_mb += len(todo) * mb * scale
@@ -371,7 +395,8 @@ def run(args):
             ids = MKR.look_ids(mine, o.name)
             looks = MKR.compose_jobs(doc, blob, o.name, mine["looks"]["outputs"][o.name], o.size, cfg["percent"], d,
                                      ids) if ids else None
-            todo[o.name] = ([f for f in own_frames[o.name] if f"{f:05d}" not in on_disk(d)], mine, looks)
+            have = on_disk(d)
+            todo[o.name] = ([f for f in own_frames[o.name] if f"{f:05d}" not in have], mine, looks)
         if args.no_blender:                                # mkr or nothing: say what Blender would have drawn, and why
             share = {o.name: MKR.blender_share(drawn["outputs"][o.name], drawn["outputs"][o.name]["theirs"])
                      for o in outs}
@@ -394,7 +419,8 @@ def run(args):
         """The Blender jobs of one output (none when mk's engine draws all it needs and every layer)."""
         d = frames_dir(proj, args.preset, o.name)
         mine = set(own_frames[o.name])
-        left = [f for f in frames if f not in mine and f"{f:05d}" not in on_disk(d)]
+        have = on_disk(d)
+        left = [f for f in frames if f not in mine and f"{f:05d}" not in have]
         dem, extra = demands, {}
         if own == "mkr":                                   # Blender draws the layers mkr leaves, and its own frames'
             theirs = drawn["outputs"][o.name]["theirs"]
@@ -421,25 +447,26 @@ def run(args):
             return [f.result() for f in futs]
     with GL.held("mk render --post" if args.post else "mk render"):    # the post alongside runs inside this hold
         code = finish_run(args, proj, outs, frames, t0, own, keep, demands, drawn, own_frames, engine_run, promised,
-                          blender, stale, reused, because)
+                          blender, stale, reused, because, shots)
     if keys and code == 0:                                 # what this run drew whole, and what it kept, by its key
         for o in outs:
             d = frames_dir(proj, args.preset, o.name)
-            stored = RU.load(d)
+            stored, was = RU.load(d), RU.load(d, about=True)
             for f, k in keys[o.name].items():
                 if f in kept[o.name] or all((d / r).exists() and (d / r).stat().st_mtime >= t0 - 2.0
                                             for r in promised[o.name][f]):
                     stored[f] = k
-            RU.save(d, stored, about[o.name])
+            RU.save(d, stored, dict(about[o.name], frames={**(was.get("frames") or {}), **about[o.name]["frames"]}))
     return code
 
 
 def finish_run(args, proj, outs, frames, t0, own, keep, demands, drawn, own_frames, engine_run, promised, blender,
-               stale=None, reused=None, because=None):
+               stale=None, reused=None, because=None, shots=None):
     """The drawing of a render (mk's engine's thread `engine_run`, Blender's jobs `blender(o)`) under its manifests,
     with `mk post --follow` alongside when asked; its report emitted, its exit code. `stale`: {output: files of an
     earlier build found}; `reused`: {output: frames older than the scene kept because it left them as they were};
-    `because`: {output: what changed for every frame, when none could be kept (mkmmd.render.reuse.changed)}."""
+    `because`: {output: what changed for every frame, when none could be kept (mkmmd.render.reuse.changed)};
+    `shots`: {output: one line a shot of the frames kept and drawn, and why (`by_shot`)}."""
     for o in outs:                                         # what each frame gets, for mk post --follow
         PR.write(frames_dir(proj, args.preset, o.name), promised[o.name], frames)
     post = start_post(args, proj, outs) if args.post else None
@@ -511,6 +538,8 @@ def finish_run(args, proj, outs, frames, t0, own, keep, demands, drawn, own_fram
                 report[o.name]["stale"]["every_frame_because"] = because[o.name]
         if (reused or {}).get(o.name):
             report[o.name]["reused"] = reused[o.name]
+        if (shots or {}).get(o.name):
+            report[o.name]["by_shot"] = shots[o.name]
     out["render_seconds"] = round(time.time() - t0, 1)
     if post is not None:                                   # the videos, finished as the frames came
         out["post"], ok = posted(post)

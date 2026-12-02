@@ -111,6 +111,37 @@ def test_a_shots_look_rules_are_its_own_frames(tmp_path):
     assert changed(was, styled("b", 0.7)) == [100] + list(range(106, 112))
 
 
+def test_a_rebuild_keeps_the_frames_that_do_not_show_what_changed(tmp_path):
+    """A mesh's arrays, record and materials are the frames' own that show it, read by what they hold wherever the
+    build put them: a hat that grew (its array longer, the scarf's after it moved) draws the hat's frames again and
+    keeps the scarf's; the scarf's vertices or its material changed draw the scarf's frames and keep the hat's."""
+    def built(name, hat=2, scarf=(1.0, 2.0), wool=0.5):
+        path = tmp_path / name
+        path.mkdir()
+        flags = np.zeros((2, N), np.float32)
+        flags[0, :4] = flags[1, 6:] = 1                            # the hat on the first four frames, the scarf on the last six
+        np.concatenate([flags.ravel(), np.arange(24, dtype=np.float32)]).astype("<f4").tofile(path / "bake.bin")
+        hat_bytes = np.arange(3 * hat, dtype="<f4").tobytes()
+        at = -(-len(hat_bytes) // 16) * 16
+        scarf_bytes = np.repeat(np.asarray(scarf, "<f4"), 3).tobytes()
+        (path / "lit.bin").write_bytes(hat_bytes.ljust(at, b"\0") + scarf_bytes)
+
+        def mesh(m, shown, matrix, vertices, offset, material):
+            return {"name": m, "kind": "static", "shown": shown, "matrix": {"offset": matrix, "frames": 1},
+                    "vertices": vertices, "attributes": {"position": {"offset": offset, "comp": 3, "type": "f32"}},
+                    "materials": [material]}
+        doc = {"frames": N, "frame0": FRAME0, "per_frame": [[0, 1], [N, 1]],
+               "lit": {"images": {}, "materials": {"felt": {"settings": {}}, "wool": {"settings": {"roughness": wool}}},
+                       "meshes": [mesh("hat", 0, 2 * N, hat, 0, "felt"), mesh("scarf", N, 2 * N + 12, 2, at, "wool")]}}
+        (path / "bake.json").write_text(json.dumps(doc))
+        return RU.keys(RU.signature(path), FRAME0, range(FRAME0, FRAME0 + N), {"samples": 16}, lambda f: None)
+    was = built("was")
+    assert built("same") == was
+    assert changed(was, built("hat", hat=3)) == list(range(100, 106))        # the hat's frames and the shutter's reach
+    assert changed(was, built("scarf", scarf=(1.0, 2.5))) == list(range(104, 112))
+    assert changed(was, built("wool", wool=0.6)) == list(range(104, 112))
+
+
 def test_the_fast_look_reaches_mkr_and_every_frames_key(tmp_path):
     """[render] fast_look (mkmmd.render.mkr.fast_look, read as mk render reads it): off, mkr's sampling and so every
     frame's key are what they were; on, mkr's tunables say `look_fast` at the run's samples (final's own 36 at final)

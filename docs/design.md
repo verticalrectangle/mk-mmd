@@ -7937,30 +7937,40 @@ are), except the ones an mkr render can tell the rebuild left as they were (the 
 from the same input, bit for bit (but for the speck the driver's colour compression leaves in a frame now and then:
 [mkr](#mkr); a check of kept frames against a render from nothing runs both with `RADV_DEBUG=nodcc`), so every frame
 it draws whole (the frame and each layer of it: none left to Blender, none in a look composed on the CPU) gets a key,
-stored in `keys.json` beside the frames: a digest of everything in the bake that is not held a row a frame,
-of the run's settings (mkr's binary, its samples and tunables, the size, the shutter, the output), of the frame's own layers,
-of the looks mkr finishes it and its layers in itself (the cut-out paper: each look job, its look and its finish record,
-the tones, the cut-out's keys and the `nearer` of each rule among them), of the styles of the shots it and its layers
-are seen in (each shot's looks and their rules, apart from the rest of the bake),
-and of the rows of the frames its shutter can reach (two either side): those that belong to no one thing, those of the cameras
-the frame and its layers are seen through, and those of the armatures and meshes it shows (`mkmmd/render/reuse.py`; the bake's
-`per_frame`). A frame whose key is what it was stays, however old its file. So a rebuild after a change draws what the change
-reaches: a character's frames from where her motion changes to where she leaves the cut (her hair and skirt carry the change
-on), the whole of a shot whose camera was moved or whose content changed (a camera's clip range follows what its shot shows),
-and every frame after a change to a material, a mesh, a by-frame geometry, the cut or the type on screen, which are part of
-every frame after a change to a material, a mesh, a by-frame geometry, the cut or the type on screen, which are part of
-every frame; so are the bones of every character a frame shows, wherever she stands. A change to a shot's look draws that
-shot's frames (and the layers seen through it) and no others; on the bench, a cut-out video of 2741 frames, a rebuild
-that changed nothing keeps every frame, and a pose nudged on five frames draws those and the two either side (9 of 41:
-the same bytes as a render from nothing), with the fast look as without. Two scenes of one clip are kept apart
-the other scene do not show her, so a change to her draws her own frames and no others. No test of where she stands can
-do it soundly: a shadow ray's steps read the light's map in directions far wider than the way to the light, and every
-step's caster, near or far, takes part in deciding whether a later step is a hit, so a caster counts wherever it is the
-nearest on a texel a step reads, out of view and past the light's reach included (measured: a character moved 35 m from
-the other scene's lights, past their reach and out of view, changed 32 pixels of that scene's frame by one level, through
-those lights' maps). When no frame can be kept the report's `stale` says what changed for all of them
-(`every_frame_because`: `bake.json`, `bake.bin` for the values that are not a row a frame, `lit.bin` for the meshes, a view
-table, `images`, or `settings`). It all rests on a build that gives the same bake for the same scene, which a builder has to
+stored in `keys.json` beside the frames: a digest of the run's settings (mkr's binary, its samples and tunables, the size,
+the shutter, the output), of the frame's own layers, of the looks mkr finishes it and its layers in itself (the cut-out
+paper: each look job but for the run's numbering of jobs and sets, its look set and its finish record, the tones, the
+cut-out's keys and the `nearer` of each rule among them), of the styles of the shots it and its layers are seen in (each
+shot's looks and their rules), of what it shows, and of the rows of the frames its shutter can reach (two either side;
+the bake's `per_frame`). What a frame shows is read thing by thing (`mkmmd/render/reuse.py`): each mesh a frame in its
+shutter's reach shows (the bake's `shown` flags), with its record, its arrays, its materials (node trees, animated values,
+Workbench records) and its rows (matrix, shape keys, the by-frame geometry it has on that frame); each armature that
+bends one of them, with its bones' rows; each camera the frame and its layers are seen through, with its rows. What
+belongs to no one thing is every frame's: the world, the lights, node groups, the images by their bytes, the render's and
+the view's settings, the cut, the type on screen, the names and order of every mesh, camera and material, and any byte
+of `bake.bin` or `lit.bin` no record reads. A record's offset into those files counts as the bytes it points at (each
+record's length rule: attributes by vertices, components and type, triangles, matrices, a light's values, an animated
+socket's, the bend tables), wherever the build put them, so a rebuild that rewrote one character's arrays and moved
+everyone else's keeps the frames that do not show her. Left out as what no picture reads: the self-check's measurements,
+the site viewer's records (`nodes`, `shown`, `morphs`, `by_frame`, `scene.glb`) and mmd_tools' bind node names
+(numbered in the order they come: a build names them after a hash). A frame whose key is what it was stays, however old
+its file. So a rebuild after a change draws what the change reaches: a character's frames from where her motion changes
+to where she leaves the cut (her hair and skirt carry the change on), the frames that show a mesh, a material or a
+by-frame geometry that changed, the whole of a shot whose camera was moved (a camera's clip range follows what its shot
+shows), and every frame after a change to the world, a light, the cut or the type on screen. A change to a shot's look
+draws that shot's frames (and the layers seen through it) and no others; on the bench, a cut-out video of 2741 frames,
+a rebuild that changed nothing keeps every frame, and a pose nudged on five frames draws those and the two either side
+(9 of 41: the same bytes as a render from nothing), with the fast look as without. The report's `by_shot` says, a line a
+shot, how many frames were kept and drawn and, for those drawn, what of their key changed (`statics of mesh:NAME`,
+`rows`, `styles of SHOT`, `layers`, `settings`, `statics: bake.json`...; `new` where none was stored). A mesh counts on
+every frame that shows it, in view or not: no test of where she stands can do it soundly: a shadow ray's steps read the
+light's map in directions far wider than the way to the light, and every step's caster, near or far, takes part in
+deciding whether a later step is a hit, so a caster counts wherever it is the nearest on a texel a step reads, out of
+view and past the light's reach included (measured: a character moved 35 m from the other scene's lights, past their
+reach and out of view, changed 32 pixels of that scene's frame by one level, through those lights' maps). When no frame
+can be kept the report's `stale` says what changed for all of them (`every_frame_because`: `bake.json`, `bake.bin` or
+`lit.bin` for bytes no record reads, a view table, `images`, or `settings`). It all rests on a build that gives the same
+bake for the same scene, which a builder has to
 see to: bmesh hands over the faces and the edges that `create_uvsphere` and `extrude_face_region` make in an order that
 differs from run to run (the edges in a direction that does too), an exact Boolean its faces, and a bevel after them
 then gives another mesh each time. A builder that calls the first puts them in the order of their vertices after it
