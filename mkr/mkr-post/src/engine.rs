@@ -76,8 +76,9 @@ pub struct Pending {
     marks: Vec<String>,
 }
 
-/// Frames in flight at most: submitted, or being taken back (one readback buffer each).
-pub const SLOTS: usize = 3;
+/// Frames in flight at most: submitted, or being taken back (one readback buffer each). Enough that the frames' writer
+/// (the encoder's pipe) and the GPU's pace never hold the submitting thread up on their own.
+pub const SLOTS: usize = 6;
 
 /// MKR_POST_PROFILE's GPU timestamps: per readback slot a query set, its resolve and read buffers.
 struct Stamps {

@@ -13,12 +13,17 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 use mkr_post::engine::{self, Engine, Inputs, Layers, Picture};
+use mkr_post::fx::{Input, clip};
 use mkr_post::gpu::Gpu;
 use mkr_post::job::{Job, Setup};
 
 /// Jobs read ahead of the one on the GPU (their files decoded and uploaded meanwhile): enough for the reader threads
 /// (mk post's eight) to stay busy while one job waits on a clip's decoder.
 const AHEAD: usize = 12;
+/// Jobs read further ahead still, only to name the clip frames they will ask (fx::clip::want): a clip's ffmpeg is
+/// started where they will need it, seeking and decoding while the frames before are drawn (a start at a 4K clip's
+/// frame takes up to seconds). mk post keeps more jobs than this in flight (mkmmd.postframes.SINK_LOOKAHEAD).
+const LOOK: usize = 240;
 
 #[derive(Parser)]
 #[command(name = "mkr-post", about = "mk post's frames on the GPU")]
@@ -106,23 +111,41 @@ fn serve(setup: &str, threads: usize, stats: Option<i32>, yuv: bool) -> Result<(
     let engine = Engine::new(Gpu::new()?, setup)?;
     let (w, h) = engine.size();
     let (tx, rx) = mpsc::sync_channel::<mpsc::Receiver<Result<(Job, Inputs)>>>(AHEAD);
+    let (look_tx, look_rx) = mpsc::sync_channel::<Result<Job>>(LOOK);
     let device = engine.gpu.device.clone();
     let layers: std::sync::Arc<dyn Layers> = std::sync::Arc::new(engine::Files);
     std::thread::spawn(move || {
+        // each job as it comes, the clip frames it will ask wanted now (LOOK jobs before its files are read)
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if line.trim().is_empty() {
                 continue;
             }
+            let job = serde_json::from_str::<Job>(&line).with_context(|| format!("not a job: {line}"));
+            if let Ok(job) = &job {
+                for op in &job.ops {
+                    for input in op.effect().inputs() {
+                        if let Input::Clip { source, index } = &input {
+                            clip::want(source, *index);
+                        }
+                    }
+                }
+            }
+            if look_tx.send(job).is_err() {
+                break;
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        // each job's files read on a reader thread, AHEAD jobs ahead of the one on the GPU
+        for job in look_rx {
             let (otx, orx) = mpsc::channel();
             if tx.send(orx).is_err() {
                 break;
             }
             let (device, layers) = (device.clone(), layers.clone());
             rayon::spawn(move || {
-                let got = serde_json::from_str::<Job>(&line)
-                    .with_context(|| format!("not a job: {line}"))
-                    .and_then(|job| layers.inputs(&job, w, h, &device).map(|i| (job, i)));
+                let got = job.and_then(|job| layers.inputs(&job, w, h, &device).map(|i| (job, i)));
                 otx.send(got).ok();
             });
         }

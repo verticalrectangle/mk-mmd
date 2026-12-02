@@ -52,8 +52,11 @@ from .core.typeset import TextError
 
 CHUNK = 12                  # consecutive frames a worker finishes in one go (an effect running on frame to frame goes on)
 AHEAD = 2                   # chunks in flight per worker, so the encoder seldom waits for one to start
+SINK_AHEAD = 8              # ... when mkr-post writes the frames into the encoder (its jobs are small): planning runs on
+                            # past SINK_LOOKAHEAD
 LOOKAHEAD = 8               # frames handed to mkr-post before the first of them is taken back
-SINK_LOOKAHEAD = 32         # ... when mkr-post writes them into the encoder itself: planning runs on that far ahead
+SINK_LOOKAHEAD = 256        # ... when mkr-post writes them into the encoder itself: it reads 240 of them ahead only to
+                            # start its clips' decoders where they will be needed (mkr-post's LOOK), seconds early
 INLINE_WORK = 24 * 1920 * 1080   # pixels x frames under which one process finishes the frames (workers take seconds to start)
 MAX_JOBS = 4                # workers by default: the machine is shared (renders, builds) and its memory runs out first
 GPU_JOBS = 3                # ... when mkr-post finishes the frames: the workers only plan them, ahead of the GPU
@@ -494,10 +497,10 @@ def chunks(out, size, ways=1, most=None):
     return runs
 
 
-def _planned(out, jobs, chunk, pool=None):
+def _planned(out, jobs, chunk, pool=None, ahead=AHEAD):
     """(k, route, rgb24 bytes or mkr-post job, stats) of every frame of `out` in order (Output.plan), from this process
     or from `jobs` workers (`pool`, Planners, else a pool of its own) over runs of about `chunk` frames (chunks): each
-    run in its turn, AHEAD runs a worker ahead of the one handed on, and the heavy ones (Output.heavy, a group of them
+    run in its turn, `ahead` runs a worker ahead of the one handed on, and the heavy ones (Output.heavy, a group of them
     in one run a worker) long before theirs, from the start, so their pictures are there when it comes: one worker
     fewer than `jobs` on them at most, and EARLY_BYTES of their pictures not yet handed on. What the runs' cut effects
     settle joins `out`'s notes. Following a render, a run in its turn is planned once the render has its files
@@ -521,9 +524,9 @@ def _planned(out, jobs, chunk, pool=None):
     seen = {note.get("transition") for note in out.notes}
 
     def submit(at):
-        """The runs up to jobs * AHEAD past run `at` in their turn, then heavy runs before theirs: those at work."""
+        """The runs up to jobs * ahead past run `at` in their turn, then heavy runs before theirs: those at work."""
         nonlocal turn
-        while turn < len(runs) and turn < at + jobs * AHEAD:
+        while turn < len(runs) and turn < at + jobs * ahead:
             if turn not in work:
                 out.wait(runs[turn][-1])
                 work[turn] = pool.submit(out, runs[turn])
@@ -626,8 +629,8 @@ def finished(out, jobs=1, chunk=None, server=None, kept=None):
     thread of their own (_Sender; `kept` the clip frames the run's outputs share, mkmmd.gpufx.footage.Kept), LOOKAHEAD
     of them in flight. A server with a sink writes every frame into the encoder itself, the ones finished here handed
     through it in order, SINK_LOOKAHEAD in flight; their bytes come out None."""
-    planned = _planned(out, jobs, chunk or CHUNK)
     sink = server is not None and server.sink is not None
+    planned = _planned(out, jobs, chunk or CHUNK, ahead=SINK_AHEAD if sink else AHEAD)
     ahead = SINK_LOOKAHEAD if sink else LOOKAHEAD
     sender = None if server is None else _Sender(out, server, kept)
     slots = deque()

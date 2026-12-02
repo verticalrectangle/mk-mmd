@@ -39,6 +39,7 @@ from .numbers import f32, f32s
 
 CARD = ("h264",)            # codecs the card (VAAPI) decodes to the very planes ffmpeg's software decoder gives
 _CODECS = {}                # clip path -> its video's codec (ffprobe, once a process)
+_CARDS = {}                 # (MK_VAAPI_DEVICE, MK_CONFIG) -> the card (_card: the config read once, not every frame)
 
 
 def _codec(path):
@@ -57,8 +58,11 @@ def _codec(path):
 
 def _card():
     """The render node the card decodes on (the config's vaapi_device), None when there is none or no ffmpeg."""
-    dev = CFG.load()["vaapi_device"]
-    return dev if dev and Path(dev).exists() and shutil.which("ffmpeg") else None
+    key = (os.environ.get("MK_VAAPI_DEVICE"), os.environ.get("MK_CONFIG"))
+    if key not in _CARDS:
+        dev = CFG.load()["vaapi_device"]
+        _CARDS[key] = dev if dev and Path(dev).exists() and shutil.which("ffmpeg") else None
+    return _CARDS[key]
 
 
 def source(clip):

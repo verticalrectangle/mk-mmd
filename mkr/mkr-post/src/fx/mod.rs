@@ -627,9 +627,18 @@ impl Ctx<'_> {
     }
 }
 
+/// Clip frames staged last (their planes only read on the GPU), with the device they are on: the frames after that
+/// show the same clip frame (a 30 fps clip in a 60 fps video shows each twice) bind the buffer again instead of
+/// uploading 12 MB more of a 4K frame.
+static STAGED_CLIPS: Mutex<std::collections::VecDeque<(wgpu::Device, Input, wgpu::Buffer)>> =
+    Mutex::new(std::collections::VecDeque::new());
+/// How many: a few frames' worth of the clips on the GPU at once.
+const STAGED_CLIPS_KEPT: usize = 8;
+
 /// What the reader of a frame's files uploads for its ops on `device` (engine::Files), so the thread that submits the
 /// frame only binds it: every input but a figure layer (widened on the GPU by Ctx::upload) and a file kept for many
-/// frames (a sticker tile, a lattice: on the GPU from frame to frame), each once.
+/// frames (a sticker tile, a lattice: on the GPU from frame to frame), each once; a clip frame staged for a frame
+/// before is bound again (STAGED_CLIPS).
 pub fn stage(device: &wgpu::Device, inputs: Vec<(Input, Arc<Decoded>)>) -> HashMap<Input, wgpu::Buffer> {
     use rayon::prelude::*;
     use wgpu::util::DeviceExt;
@@ -638,11 +647,25 @@ pub fn stage(device: &wgpu::Device, inputs: Vec<(Input, Arc<Decoded>)>) -> HashM
         .collect();
     wanted.into_par_iter()
         .map(|(i, d)| {
+            let clip = matches!(i, Input::Clip { .. });
+            if clip {
+                let kept = STAGED_CLIPS.lock().unwrap();
+                if let Some((_, _, b)) = kept.iter().find(|(dev, k, _)| dev == device && *k == i) {
+                    return (i, b.clone());
+                }
+            }
             let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("input"),
                 contents: d.bytes(),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             });
+            if clip {
+                let mut kept = STAGED_CLIPS.lock().unwrap();
+                kept.push_back((device.clone(), i.clone(), b.clone()));
+                while kept.len() > STAGED_CLIPS_KEPT {
+                    kept.pop_front();
+                }
+            }
             (i, b)
         })
         .collect()

@@ -24,11 +24,11 @@ through BT.601, swscale's default; a player reads untagged HD as BT.709. So an u
 in its colours, its greens darker and its blues and reds shifted (some 30 code values on saturated ones, a dozen on
 an ordinary day's footage), and a tagged one within two code values of its own decode (swscale's fixed point, about
 one too dark). The true read (`true = True`) decodes as a player does, exactly: ffmpeg hands over the frame's own planes
-(`-f rawvideo` in its own pixel format, nothing converted; seeking half a frame before the frame's time, so it is the
-frame OpenCV calls by that index) and numpy turns them into RGB through the clip's matrix (its tag; untagged, BT.709 at
-1280 wide or over 576 lines, BT.601 below) and range (limited unless tagged full), each chroma sample over the pixels
-it covers, as OpenCV's own decode lays it, rounded to the nearest code value. Reads that do not ask for it are
-OpenCV's, as they were: what a finished video drew from them stays as it is.
+(`-f rawvideo` in its own pixel format, nothing converted; frame i is the one on screen i / fps into the clip by the
+frames' own timestamps, the same wherever the read started: _true_open) and numpy turns them into RGB through the
+clip's matrix (its tag; untagged, BT.709 at 1280 wide or over 576 lines, BT.601 below) and range (limited unless tagged
+full), each chroma sample over the pixels it covers, as OpenCV's own decode lays it, rounded to the nearest code value.
+Reads that do not ask for it are OpenCV's, as they were: what a finished video drew from them stays as it is.
 
 A clip may carry a matte, its alpha, as a second video beside it: `<stem>.matte<suffix>` (`hand.mp4` and
 `hand.matte.mp4`), grey (white the clip, black nothing), the same size and frame count. OpenCV drops a video's own alpha
@@ -53,6 +53,8 @@ FITS = ("cover", "contain")
 FRAMES = 3                      # decoded frames kept per clip (a 4K frame is 25 MB)
 PICTURES = 2                    # fitted pictures kept per clip (one shown over several frames of a slower clip)
 SKIP = 120                      # frames read on rather than seeking (a seek decodes on from the key frame before)
+SEEK_MARGIN = 4.0               # frames before the one wanted that the true read's ffmpeg seeks to (its own cut after a
+                                # seek is a frame off now and then: the frames' timestamps make the cut)
 OPEN = 2                        # clips a source always keeps open, the last asked (a 4K decoder and its frames: some 300 MB)
 OPEN_BYTES = 600 << 20          # and as many more as fit this (a clip counts w * h * 36 bytes: 4K 300 MB, 1080p 75 MB):
                                 # a project that shows four clips frame after frame must not reopen two every frame
@@ -310,6 +312,7 @@ class Clip:
         self._true = None                               # true_format, once a true frame is asked
         self._true_frames = OrderedDict()
         self._ffmpeg, self._true_next, self._true_buf = None, 0, None   # its decoder, the frame it gives next
+        self._true_pts = None                           # the frames' timestamps (_true_table), once a true frame is asked
         self._ffmpeg_end = None                         # what ends that decoder, at close or when the clip goes
 
     @property
@@ -395,18 +398,50 @@ class Clip:
                 raise FootageError(f"{self.path.name}: {e}") from None
         return self._true
 
+    def _true_table(self):
+        """The timestamps of the clip's frames (s from the video's start, in the order shown): its packets', as ffprobe
+        reads them without decoding, asked once (fx/clip.rs Table reads them the same)."""
+        if self._true_pts is None:
+            fmt = self.true_format()
+            cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of",
+                   "csv=p=0", str(self.path)]
+            try:
+                done = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            except (OSError, subprocess.SubprocessError) as e:
+                raise FootageError(f"{self.path.name}: ffprobe could not read its frames' timestamps ({e})") from None
+            pts = []
+            for line in done.stdout.splitlines():
+                try:
+                    pts.append(float(line.strip().rstrip(",")) - fmt["start"])
+                except ValueError:
+                    pass
+            if done.returncode != 0 or not pts:
+                raise FootageError(f"{self.path.name}: ffprobe gives no timestamps of its frames "
+                                   f"({done.stderr.strip()[:300]})")
+            self._true_pts = np.sort(np.asarray(pts, np.float64))
+        return self._true_pts
+
+    def _true_index(self, i):
+        """The frame (its place in the timestamps' order) on screen at index i: the last whose timestamp is not past
+        i / fps, by half a frame's leeway (a timestamp a hair off its slot is that slot's; a slot the clip skips shows
+        the frame before)."""
+        pts = self._true_table()
+        return max(int(np.searchsorted(pts, (i + 0.5) / self.fps, side="right")) - 1, 0)
+
     def _true_frame(self, i):
-        """Frame `i` by the true read: ffmpeg's planes of it through the clip's matrix and range (yuv_rgb). ffmpeg reads
-        on from the frame it gave last, or starts again from half a frame before frame i's time."""
-        got = self._true_frames.get(i)
+        """Frame `i` by the true read: ffmpeg's planes of the frame on screen at its time by the frames' own timestamps
+        (_true_index), through the clip's matrix and range (yuv_rgb). ffmpeg reads on from the frame it gave last, or
+        starts again at it."""
+        j = self._true_index(i)
+        got = self._true_frames.get(j)
         if got is not None:
-            self._true_frames.move_to_end(i)
+            self._true_frames.move_to_end(j)
             return got
         fmt = self.true_format()
-        if self._ffmpeg is None or not self._true_next <= i <= self._true_next + SKIP:
-            self._true_open(i)
-        while self._true_next <= i:
-            planes = self._true_planes(fmt, self._true_next == i)
+        if self._ffmpeg is None or not self._true_next <= j <= self._true_next + SKIP:
+            self._true_open(j)
+        while self._true_next <= j:
+            planes = self._true_planes(fmt, self._true_next == j)
             if planes is None:
                 n = self._true_next
                 self._true_close()
@@ -414,26 +449,32 @@ class Clip:
                                    f"end before it)")
             self._true_next += 1
         rgb = yuv_rgb(*planes, fmt)
-        self._true_frames[i] = rgb
+        self._true_frames[j] = rgb
         while len(self._true_frames) > FRAMES:
             self._true_frames.popitem(last=False)
         return rgb
 
-    def _true_open(self, i):
-        """ffmpeg decoding the clip's planes from frame `i` on: a seek to half a frame before its time (from the video's
-        own start), so the frames before it are dropped and it comes first."""
+    def _true_open(self, j):
+        """ffmpeg decoding the clip's planes from frame `j` (its place in _true_table) on, the clip's timestamps kept:
+        a seek a few frames before it (ffmpeg's own cut after a seek is a frame off now and then), and what comes before
+        it dropped by its timestamp (halfway between it and the frame before), so it comes first and every frame after
+        it is the next by timestamp, wherever the read started."""
         self._true_close()
         fmt = self.true_format()
-        cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", str(DECODE_THREADS)]
-        if i > 0:
-            cmd += ["-seek_timestamp", "1", "-ss", f"{fmt['start'] + (i - 0.5) / self.fps:.6f}"]
-        cmd += ["-i", str(self.path), "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt",
-                fmt["pix"], "pipe:1"]
+        pts = self._true_table()
+        cmd = ["ffmpeg", "-v", "error", "-nostdin", "-threads", str(DECODE_THREADS), "-copyts"]
+        cut = fmt["start"] + 0.5 * (pts[j - 1] + pts[j]) if 0 < j < len(pts) else None
+        if cut is not None and cut - SEEK_MARGIN / self.fps > fmt["start"]:
+            cmd += ["-seek_timestamp", "1", "-ss", f"{cut - SEEK_MARGIN / self.fps:.6f}"]
+        cmd += ["-i", str(self.path), "-map", "0:v:0"]
+        if cut is not None:
+            cmd += ["-vf", f"select=gte(t\\,{cut:.6f})"]
+        cmd += ["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", fmt["pix"], "pipe:1"]
         try:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except OSError as e:
             raise FootageError(f"{self.path.name}: ffmpeg did not start for the true read ({e})") from None
-        self._ffmpeg, self._true_next = proc, i
+        self._ffmpeg, self._true_next = proc, j
         self._ffmpeg_end = weakref.finalize(self, _stop, proc)
 
     def _true_close(self):

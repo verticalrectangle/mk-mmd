@@ -14,7 +14,21 @@ pub struct Gpu {
     pub timestamps: bool,
     /// Whether kernels may use 64-bit floats (a film's grain spread is worked out in them on the GPU).
     pub f64: bool,
+    /// The passes' parameters made uniform buffers (`uniform`), by their bytes.
+    uniforms: std::sync::Mutex<Uniforms>,
 }
+
+/// Uniform buffers by their bytes, each with when it was last asked (the clock): a pass's parameters never change once
+/// written (UNIFORM alone, no copy into it), so the same parameters again, frame after frame, take the same buffer
+/// instead of a new one made and filled.
+#[derive(Default)]
+struct Uniforms {
+    clock: u64,
+    by_bytes: std::collections::HashMap<Vec<u8>, (wgpu::Buffer, u64)>,
+}
+
+/// Uniform buffers kept (some bytes each); past it those not asked for the last half as many asks are let go of.
+const UNIFORMS: usize = 16384;
 
 impl Gpu {
     /// The most capable adapter (a discrete GPU first), with its own limits for buffer sizes (a 4K picture of vec4
@@ -76,7 +90,10 @@ impl Gpu {
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter: wgpu::AdapterInfo) -> Gpu {
         let f = device.features();
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        Gpu { device, queue, adapter, timestamps: f.contains(stamps), f64: f.contains(wgpu::Features::SHADER_F64) }
+        Gpu {
+            device, queue, adapter, timestamps: f.contains(stamps), f64: f.contains(wgpu::Features::SHADER_F64),
+            uniforms: Default::default(),
+        }
     }
 
     /// A compute pipeline for entry point `entry` of the kernel source `src` (the prelude prepended), its bind group
@@ -115,13 +132,27 @@ impl Gpu {
         })
     }
 
-    /// A uniform buffer holding `data` (one pass's parameters).
+    /// A uniform buffer holding `data` (one pass's parameters): the one made for the same bytes before, while it is
+    /// kept (Uniforms).
     pub fn uniform(&self, data: &[u8]) -> wgpu::Buffer {
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let mut u = self.uniforms.lock().unwrap();
+        u.clock += 1;
+        let clock = u.clock;
+        if let Some((b, used)) = u.by_bytes.get_mut(data) {
+            *used = clock;
+            return b.clone();
+        }
+        let b = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("params"),
             contents: data,
             usage: wgpu::BufferUsages::UNIFORM,
-        })
+        });
+        if u.by_bytes.len() >= UNIFORMS {
+            let recent = clock.saturating_sub(UNIFORMS as u64 / 2);
+            u.by_bytes.retain(|_, (_, used)| *used > recent);
+        }
+        u.by_bytes.insert(data.to_vec(), (b.clone(), clock));
+        b
     }
 
     /// A buffer of `n` indirect dispatches (three u32 each: x, y, z workgroups) a kernel writes for passes after it.

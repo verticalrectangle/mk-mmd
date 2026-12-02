@@ -235,6 +235,32 @@ def test_the_true_read_decodes_by_the_clips_own_matrix_tagged_or_not_where_openc
     assert (sd["matrix"], sd["full"], sd["depth"], sd["tagged"]) == ("smpte170m", True, 8, False)
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg")
+def test_the_true_read_gives_a_frame_by_its_own_timestamp_wherever_it_started(tmp_path):
+    """A lossless clip whose frames carry their number in their luma, B-frames, and a slot its timestamps skip (frame k
+    at k / 30 s, from frame 40 on a slot later): each index is the frame on screen at its time, the same whether the
+    read ran on to it from the start or a fresh clip seeked there (fx/clip.rs picks the same)."""
+    w, h, n = 64, 48, 90
+    path = tmp_path / "numbered_gap.mp4"
+    planes = b"".join(bytes([16 + 2 * k]) * (w * h) + bytes([128]) * (w * h // 2) for k in range(n))
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", f"{w}x{h}", "-r", "30",
+                    "-i", "-", "-vf", "setpts=N/30/TB+gte(N\\,40)/30/TB", "-fps_mode", "passthrough", "-c:v", "libx264",
+                    "-qp", "0", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p", "-video_track_timescale", "30", str(path)],
+                   input=planes, check=True)
+    on = FT.Clip(path)
+    pts = np.array([k / 30 + (k >= 40) / 30 for k in range(n)])
+    shown = [int(np.searchsorted(pts, (i + 0.5) / on.fps, side="right")) - 1 for i in range(on.count)]
+    read_on = [int(on.frame(i, true=True)[0, 0, 1]) for i in range(on.count)]
+    luma = [int(FT.yuv_rgb(np.full((2, 2), 16 + 2 * k, np.uint8), np.full((1, 1), 128, np.uint8),
+                           np.full((1, 1), 128, np.uint8), on.true_format())[0, 0, 1]) for k in range(n)]
+    assert read_on == [luma[j] for j in shown]
+    for i in (60, 41, 44, 40, 39, 3, 88, 42, 0, 75):
+        fresh = FT.Clip(path)
+        assert int(fresh.frame(i, true=True)[0, 0, 1]) == read_on[i], f"index {i}"
+        fresh.close()
+    on.close()
+
+
 def test_a_later_output_shows_the_clip_frames_an_earlier_one_decoded_as_its_own_fit_makes_them(tmp_path):
     path = tmp_path / "clip.mp4"
     vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 24.0, (48, 32))
