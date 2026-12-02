@@ -8038,7 +8038,7 @@ the frame (a frame already on disk without one gets it).
 
 #### The round
 
-`mk round [--project P] [--preset final] [--output NAME] [--expect SHOT[,SHOT...]] [--no-build] [--no-post] [--accept]`
+`mk round [--project P] [--preset final] [--output NAME] [--expect SHOT[,SHOT...]] [--no-build] [--no-post] [--strict] [--accept]`
 (`mkmmd/cli/round.py`) is a round of a video as one command, so that a fix that moves the picture somewhere nobody looks
 is seen before the inspector's eyes are spent: it does not judge whether a look reads right, it makes sure the eyes look
 at the frames that moved and that nothing moves unseen. In order, each step in its own process, its seconds in the report:
@@ -8062,8 +8062,14 @@ at the frames that moved and that nothing moves unseen. In order, each step in i
    are the changed shots `--expect` (or the project's `[round] expect = ["shot", ...]`) does not name: with an
    expectation an unexpected shot fails the round; without one the diff only reports. A name the cut does not have is a
    usage error.
-4. Every `[[check]]` of the project, as `mk check` runs them (skipped, and said so, when it has none): a failed check
-   fails the round.
+4. Every `[[check]]` of the project, as `mk check` runs them (skipped, and said so, when it has none), against the
+   baseline's results (`checks.json` beside its frames, by name): a check fails the round when it passed at the baseline
+   and fails now (`newly failing`), when the baseline did not have it (`new`), and when it lies further outside its limits
+   than at the baseline (`worse`: 240 then, 250 now against a `max` of 0; an error where the baseline had a value). A
+   check that failed at the baseline as far out or further is KNOWN: it does not fail the round, and `report.md` lists it
+   under its own heading with both values (a round that can never pass is one nobody runs; the trade it stands for is
+   in plain sight in every packet). `--strict` fails on any failing check; with no baseline (or one accepted without
+   checks) every failing check fails the round.
 5. On a pass: `mk post --preset PRESET --gpu --output NAME` (not with `--no-post`), then the packet
    `out/round/<stamp>/`: `report.json` (the whole report), `report.md` (the steps' seconds; by shot: kept, drawn, what
    changed against the baseline, frames, pixels, where; the checks' lines) and `sheets/<shot>__<layer>.png`, for each
@@ -8073,8 +8079,9 @@ at the frames that moved and that nothing moves unseen. In order, each step in i
    and makes no packet: its JSON names what failed (`failed`: `unexpected shots ...`, `checks`, or the step that broke).
 
 `mk round --accept` makes the frames as they stand the baseline: a reflink copy of the frames folder (`cp -a
---reflink=auto`, made beside it and swapped in whole) with its `keys.json` and the `mk.toml` that made them; nothing else
-runs. Accept after the inspector has passed the packet; the next round's diff is against it. Exit 0 only on a pass, 1 a
+--reflink=auto`, made beside it and swapped in whole) with its `keys.json` and the `mk.toml` that made them, and the
+project's checks run now, their results (name, metric, value, ok, limits, error) kept beside them in `checks.json`;
+nothing else runs. Accept after the inspector has passed the packet; the next round's diff is against it. Exit 0 only on a pass, 1 a
 failed round, 2 usage, 3 a step that broke. On the bench (a cut-out video of 2741 frames, 97 489 files with its layers),
 two candidates' frames: their keys agree on 1384 frames, the 31 063 files of the other 1357 are read (29 914 the same
 bytes, 1 149 decoded) in 7 s, where a byte compare of every file took 31 s; the frames and plate runs it finds are the

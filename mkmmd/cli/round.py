@@ -19,14 +19,16 @@ HELP = """A round, in order (docs/design.md: The round):
      frames whose keys agree are not opened, the others' files compared by one `mkr diff`; by shot and layer (frame,
      plate/NAME, figure, point): frames, runs, pixels, the largest difference, the changed box. With --expect (or the
      project's [round] expect = [...]) a changed shot not named fails the round; without, the diff only reports.
-  4. every [[check]] of the project, as mk check runs them: a failed check fails the round.
+  4. every [[check]] of the project, as mk check runs them, against the baseline's: a check that passed there and fails
+     now, or fails further outside its limits than there, fails the round; one that failed there as much or more is
+     KNOWN and does not (--strict: any failing check fails); with no baseline any failing check fails the round.
   5. on a pass: mk post --preset PRESET --gpu --output NAME (not with --no-post), then the packet
      out/round/<stamp>/: report.json, report.md and sheets/<shot>__<layer>.png, a before|after sheet of each changed
      shot and layer's most changed frames, cropped to the changed box.
 Exit 0 only on a pass, 1 on a failed round, 2 usage, 3 a step that broke.
 
 `mk round --accept`: the frames as they stand become the baseline (a reflink copy with keys.json and the mk.toml that
-made them); nothing else runs.
+made them), with the project's checks run now and their results kept beside them (checks.json); nothing else runs.
 
 Examples:
   mk round --output 9x16                         # the round; the diff reports what moved
@@ -44,6 +46,7 @@ def add(sub):
     p.add_argument("--expect", metavar="SHOT[,SHOT...]", help="the shots this round may change: another one fails it")
     p.add_argument("--no-build", action="store_true", help="the round on what is built: no mk build")
     p.add_argument("--no-post", action="store_true", help="no mk post on a pass (the packet is still made)")
+    p.add_argument("--strict", action="store_true", help="fail on any failing check, known at the baseline or not")
     p.add_argument("--accept", action="store_true", help="make the frames on disk the baseline, and nothing else")
     add_project_arg(p)
     p.set_defaults(func=run)
@@ -89,16 +92,73 @@ def _copy(src, dst):
         shutil.rmtree(old)
 
 
+CHECKS = "checks.json"                          # the baseline's checks: [{name, metric, value, ok, min, max, error}]
+
+
+def _check_rows(results):
+    """What a baseline keeps of each check's result."""
+    return [{k: r[k] for k in ("name", "metric", "value", "ok", "min", "max", "error") if k in r} for r in results]
+
+
 def accept(proj, frames):
+    """The frames as they stand become the baseline, with the project's checks run now (their results kept beside them:
+    a round then fails only on a check that got worse); (exit code, report)."""
     t0 = time.time()
     if not (frames / "keys.json").is_file():
         raise UsageError(f"{frames} holds no keys.json: render it with mkr (mk render --engine mkr) before accepting it")
+    checks = None
+    if proj.checks:
+        code, doc, _ = _mk(["check", "--project", str(proj.root)])
+        if code not in (OK, CHECK_FAILED):
+            return code, {"error": f"mk check: {doc.get('error') or 'failed'}", "accepted": None}
+        checks = _check_rows(doc.get("results") or [])
     base = baseline_dir(frames)
     _copy(frames, base)
     shutil.copy2(proj.root / "mk.toml", base / "mk.toml")
+    if checks is not None:
+        (base / CHECKS).write_text(json.dumps(checks, indent=1, ensure_ascii=False), encoding="utf-8")
     from ..render import reuse as RU
-    return {"accepted": str(base), "frames": len(RD._top(base)), "keys": len(RU.load(base)),
-            "seconds": round(time.time() - t0, 2)}
+    return OK, {"accepted": str(base), "frames": len(RD._top(base)), "keys": len(RU.load(base)),
+                "checks": None if checks is None else {"passed": sum(c["ok"] for c in checks),
+                                                       "failed": [c["name"] for c in checks if not c["ok"]]},
+                "seconds": round(time.time() - t0, 2)}
+
+
+def _excess(r):
+    """How far a check's result lies outside its limits (None: no value, an error)."""
+    v = r.get("value")
+    if not isinstance(v, (int, float)):
+        return None
+    lo, hi = r.get("min"), r.get("max")
+    return max(0.0, v - hi if hi is not None else 0.0) + max(0.0, lo - v if lo is not None else 0.0)
+
+
+def judge_checks(results, baseline, strict=False):
+    """The checks against the baseline's ({name: result}, or None without a baseline): {failing: [{name, why, now,
+    baseline}], known: [...]}. A failing check fails the round when there is no baseline, when it is new or passed at
+    the baseline (`newly failing`), when it lies further outside its limits than at the baseline (`worse`; an error where
+    the baseline had a value is worse), and with `strict` always; otherwise it failed at the baseline as much or more and
+    is `known`."""
+    out = {"failing": [], "known": []}
+    for r in results:
+        if r.get("ok"):
+            continue
+        was = (baseline or {}).get(r.get("name"))
+        row = {"name": r.get("name"), "now": r.get("error") or r.get("value"),
+               "baseline": None if was is None else (was.get("error") or was.get("value"))}
+        if baseline is None:
+            why = "no baseline"
+        elif was is None:
+            why = "new"
+        elif was.get("ok"):
+            why = "newly failing"
+        else:
+            a, b = _excess(was), _excess(r)
+            why = "worse" if (b is None and a is not None) or (a is not None and b is not None and b > a) else None
+            if why is None and strict:
+                why = "strict"
+        (out["failing"] if why else out["known"]).append(dict(row, why=why) if why else row)
+    return out
 
 
 def _shots(proj):
@@ -135,10 +195,11 @@ def run(args):
         raise UsageError(f"pass --output (the project's: {[o.name for o in proj.outputs]})")
     frames = frames_dir(proj, args.preset, out.name)
     if args.accept:
-        if args.expect or args.no_build or args.no_post:
-            raise UsageError("--accept only copies the frames: no other flag")
-        emit(accept(proj, frames))
-        return OK
+        if args.expect or args.no_build or args.no_post or args.strict:
+            raise UsageError("--accept only takes the frames and the checks as they stand: no other flag")
+        code, doc = accept(proj, frames)
+        emit(doc)
+        return code
     t0 = time.time()
     shots = _shots(proj)
     expect = _expect(args, proj, shots)
@@ -191,19 +252,26 @@ def run(args):
     # 4. the checks
     if not proj.checks:
         steps["checks"] = {"skipped": "the project has no [[check]]"}
-        checks_ok = True
+        failing = []
     else:
         code, doc, s = _mk(["check", *common])
-        checks_ok = code == OK
         steps["checks"] = {"code": code, "seconds": s, "passed": doc.get("passed"), "failed": doc.get("failed"),
                            "results": doc.get("results") or [], **({"error": doc.get("error")} if "error" in doc else {})}
         if code not in (OK, CHECK_FAILED):
             return done(code, "checks")
+        try:
+            was = json.loads((base / CHECKS).read_text(encoding="utf-8"))
+            was = {r["name"]: r for r in was}
+        except (OSError, ValueError, KeyError, TypeError):
+            was = None
+        judged = judge_checks(steps["checks"]["results"], was, args.strict)
+        steps["checks"].update(judged, against=str(base / CHECKS) if was is not None else None)
+        failing = judged["failing"]
     why = []
     if diff and diff["unexpected"]:
         why.append("unexpected shots " + ", ".join(diff["unexpected"]))
-    if not checks_ok:
-        why.append("checks")
+    if failing:
+        why.append("checks " + ", ".join(f"{f['name']!r} ({f['why']})" for f in failing))
     if why:
         return done(CHECK_FAILED, "; ".join(why))
     # 5. a pass: the post, then the packet
@@ -258,7 +326,8 @@ def markdown(report, sheets):
             note = (f"{s['same_key']} of {s['frames']} frames kept their key (not opened); {s['compared']} files "
                     f"compared, {s['same_bytes']} the same bytes, {s['decoded']} decoded")
         if name == "checks" and "skipped" not in s:
-            note = f"{s.get('passed')} passed, {s.get('failed')} failed"
+            note = (f"{s.get('passed')} passed, {s.get('failed')} failed"
+                    + (f" ({len(s['known'])} known at the baseline)" if s.get("known") else ""))
         lines.append(f"| {name} | {s.get('seconds', '')} | {note} |")
     lines.append(f"| round | {report['seconds']} | |")
     diff = (st.get("diff") or {}).get("by_shot") or {}
@@ -287,13 +356,20 @@ def markdown(report, sheets):
                          + (f"; sheet [{sheet}]({sheet})" if sheet else ""))
         lines.append("")
     checks = (st.get("checks") or {}).get("results") or []
+    known = {k["name"]: k for k in (st.get("checks") or {}).get("known") or []}
     if checks:
         lines += ["## Checks", ""]
         for r in checks:
             lim = " ".join(f"{k} {r[k]}" for k in ("min", "max") if r.get(k) is not None)
             val = r.get("value")
             val = f"{val:.4g}" if isinstance(val, (int, float)) else str(val)
-            lines.append(f"- {'ok' if r.get('ok') else 'FAIL'} {r.get('name')}: {r.get('error') or val}"
-                         + (f" ({lim})" if lim else ""))
+            mark = "ok" if r.get("ok") else "KNOWN" if r.get("name") in known else "FAIL"
+            lines.append(f"- {mark} {r.get('name')}: {r.get('error') or val}" + (f" ({lim})" if lim else ""))
+        lines.append("")
+    if known:
+        lines += ["## Known failing checks", "",
+                  "Failing at the baseline too, and no worse now (`--strict` fails on them):", ""]
+        for k in known.values():
+            lines.append(f"- {k['name']}: baseline {k['baseline']}, now {k['now']}")
         lines.append("")
     return "\n".join(lines)

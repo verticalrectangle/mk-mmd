@@ -107,20 +107,51 @@ def project(tmp_path):
     return tmp_path
 
 
-def round_(proj, monkeypatch, capsys, *flags):
-    """`mk round` on `proj` with the build, the render and the post answered without Blender or the GPU."""
+def round_(proj, monkeypatch, capsys, *flags, checks=()):
+    """`mk round` on `proj` with the build, the render, the checks (answering `checks`) and the post answered without
+    Blender or the GPU."""
     calls = []
 
     def mk(argv):
         calls.append(argv[0])
         if argv[0] == "render":
             return 0, {"outputs": {"o": {"rendered": 0, "by_shot": ["open: kept 3, drawn 0", "verse: kept 3, drawn 0"]}}}, 0.1
+        if argv[0] == "check":
+            ok = all(r["ok"] for r in checks)
+            return (0 if ok else 1), {"ok": ok, "passed": sum(r["ok"] for r in checks),
+                                      "failed": sum(not r["ok"] for r in checks), "results": list(checks)}, 0.1
         return 0, {}, 0.1
     monkeypatch.setattr(RO, "_mk", mk)
     args = CLI.build_parser().parse_args(["round", "--project", str(proj), "--output", "o", *flags])
     code = args.func(args)
     return code, json.loads(capsys.readouterr().out), calls
 
+
+def test_a_check_failing_at_the_baseline_is_known_until_it_gets_worse(tmp_path, monkeypatch, capsys):
+    proj = project(tmp_path)
+    with open(proj / "mk.toml", "a") as fh:
+        for name in ("steady", "trade", "spare"):
+            fh.write(f'\n[[check]]\nname = "{name}"\nmetric = "jitter"\nmax = 0.5\n')
+
+    def res(steady, trade, spare):
+        return [{"name": n, "metric": "jitter", "value": v, "max": 0.5, "ok": v <= 0.5}
+                for n, v in (("steady", steady), ("trade", trade), ("spare", spare))]
+    # no baseline yet: a failing check fails the round
+    assert RO.judge_checks(res(0.1, 2.4, 0.1), None)["failing"][0]["why"] == "no baseline"
+    code, acc, _ = round_(proj, monkeypatch, capsys, "--accept", checks=res(0.1, 2.4, 0.9))
+    assert code == 0 and acc["checks"] == {"passed": 1, "failed": ["trade", "spare"]}
+    go = lambda *flags, now: round_(proj, monkeypatch, capsys, "--no-build", "--no-post", *flags, checks=now)[:2]
+    code, rep = go(now=res(0.1, 2.4, 0.7))                       # as bad as at the baseline, and better: known
+    assert code == 0 and [k["name"] for k in rep["steps"]["checks"]["known"]] == ["trade", "spare"]
+    md = (proj / "out" / "round" / os.path.basename(rep["packet"]) / "report.md").read_text()
+    assert "## Known failing checks" in md and "- trade: baseline 2.4, now 2.4" in md
+    code, rep = go(now=res(0.1, 2.5, 0.7))                       # worse than at the baseline
+    assert code == 1 and rep["steps"]["checks"]["failing"] == [
+        {"name": "trade", "now": 2.5, "baseline": 2.4, "why": "worse"}]
+    code, rep = go(now=res(0.6, 2.4, 0.9))                       # passed at the baseline, fails now
+    assert code == 1 and [(f["name"], f["why"]) for f in rep["steps"]["checks"]["failing"]] == [("steady", "newly failing")]
+    code, rep = go("--strict", now=res(0.1, 2.4, 0.9))           # strict: every failing check fails
+    assert code == 1 and [f["why"] for f in rep["steps"]["checks"]["failing"]] == ["strict", "strict"]
 
 def test_an_unexpected_shot_fails_the_round(tmp_path, monkeypatch, capsys):
     needs_mkr()
