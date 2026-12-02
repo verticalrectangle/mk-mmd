@@ -5,6 +5,7 @@ pub mod bend;
 pub mod camera;
 pub mod cutout;
 pub mod cutout_gpu;
+pub mod diff;
 pub mod digest;
 pub mod dither;
 pub mod dof;

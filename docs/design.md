@@ -209,6 +209,7 @@ Paths are relative to the project folder (`~` works). Every section is optional 
 | `[credits]` | `mk assets credits` | `assets` (slugs the credits must name besides the cast's), `lines` (the project's own lines) |
 | `[colliders]` | sim, checks | named lists of collision shapes: see [Colliders](#colliders) |
 | `[[check]]` | `mk check` | `name`, `metric`, `args`, `frames`, `min`, `max`: see [Checks](#checks) |
+| `[round]` | `mk round` | `expect`: the shots a round may change, another one fails it: see [The round](#the-round) |
 | `[[set]]`, `[[prop]]`, `[[scatter]]`, `[[vehicle]]`, `[[cast]]`, `[pose.<cast>]`, `[[motion.<cast>]]`, `[perform.<cast>]`, `[[ribbon]]`, `[[shot]]`, `[[transition]]`, `[[insert]]`, `[[glitch]]`, `[[light]]`, `[[text]]`, `[[key]]`, `[sim.<cast>]`, `[[stepped]]` | `mk build` | one build stage each: see [Building](#building) |
 
 ```toml
@@ -261,7 +262,9 @@ ref/<set>.json          measurements of reference clips (mk ref measure)
 footage/pexels_<id>.mp4 stock footage a footage frame effect shows (mk ref footage)
 build/<name>.blend      mk build
 renders/<preset>/<output>/<frame>.png   mk render (+ plate/ matte/ back/ point/ screen/ keep/ layers)
+renders/<preset>/<output>.accepted/     mk round --accept (the baseline: the frames, keys.json, mk.toml)
 out/<name>_<output>[_<preset>].mp4      mk post
+out/round/<stamp>/                      mk round (on a pass: report.json, report.md, sheets/)
 .mk/                    cache and look output (not kept in git)
 ```
 
@@ -8028,6 +8031,50 @@ leaves them out). Screen type ([Text](#screen-type)) is `screen/<frame>.png`, st
 `negative = true` type also `negative/<frame>.png`, whose alpha is the coverage that inverts the picture, written before it). With
 `[post] keep` ([Post](#post)) each frame gets `keep/<frame>.png` too, the mask of where the kept materials are seen, drawn before
 the frame (a frame already on disk without one gets it).
+
+#### The round
+
+`mk round [--project P] [--preset final] [--output NAME] [--expect SHOT[,SHOT...]] [--no-build] [--no-post] [--accept]`
+(`mkmmd/cli/round.py`) is a round of a video as one command, so that a fix that moves the picture somewhere nobody looks
+is seen before the inspector's eyes are spent: it does not judge whether a look reads right, it makes sure the eyes look
+at the frames that moved and that nothing moves unseen. In order, each step in its own process, its seconds in the report:
+
+1. `mk build` as it is (nothing, a look, a camera, one member, whole). `--no-build`: the round on what is built (the
+   report says so).
+2. `mk render --engine mkr --no-blender` of the output's whole clip: its frames whose keys did not change stay, the others
+   are drawn; the report's `render.by_shot` (kept, drawn, why).
+3. The diff against the baseline, `renders/<preset>/<output>.accepted/`: the frames of the last accepted round (no
+   baseline: the diff is skipped and said so). Keys first (`mkmmd/render/rounddiff.py`): a frame whose key is the
+   baseline's is the same picture, its layers too, and none of its files is opened; when every key agrees the folders are
+   not even walked. The files of the other frames (the frame and its layers below the folder) are compared by one native
+   process, `mkr diff` (`mkr/mkr/src/diff.rs`, on rayon's pool): the same bytes are the same file; a PNG that differs is
+   decoded on both sides and compared pixel by pixel (the pixels that differ in any channel by any level, `pixels8` those
+   by more than 8 levels, the largest difference, the box of the changed pixels; two pictures of other sizes differ
+   everywhere); another file (a point layer's JSON) differs by its bytes; a file on one side only is said so. The
+   report's `diff.by_shot` is `{shot: {layer: {frames, runs, pixels, pixels8, max, box}}}`: the shot of a frame as the
+   bake's cut has it, the layer `frame`, `plate/<name>`, `figure`, `point` (any other layer by its folder), `runs` the
+   changed frames as `[first, last]` ranges, `box` the union of the changed boxes in frame fractions `[x0, y0, x1, y1]`
+   from the top left (`bytes` instead for files compared by their bytes, `only_in` for files on one side). `diff.unexpected`
+   are the changed shots `--expect` (or the project's `[round] expect = ["shot", ...]`) does not name: with an
+   expectation an unexpected shot fails the round; without one the diff only reports. A name the cut does not have is a
+   usage error.
+4. Every `[[check]]` of the project, as `mk check` runs them (skipped, and said so, when it has none): a failed check
+   fails the round.
+5. On a pass: `mk post --preset PRESET --gpu --output NAME` (not with `--no-post`), then the packet
+   `out/round/<stamp>/`: `report.json` (the whole report), `report.md` (the steps' seconds; by shot: kept, drawn, what
+   changed against the baseline, frames, pixels, where; the checks' lines) and `sheets/<shot>__<layer>.png`, for each
+   changed shot and layer a before|after sheet of its four most changed frames, each side labelled with its frame,
+   cropped to the union of their changed boxes (padded by a twentieth of the frame) and scaled by a whole step up to
+   3x, or down to fit. The sheets are drawn by `mkr diff --sheets` over those frames alone. A failed round posts nothing
+   and makes no packet: its JSON names what failed (`failed`: `unexpected shots ...`, `checks`, or the step that broke).
+
+`mk round --accept` makes the frames as they stand the baseline: a reflink copy of the frames folder (`cp -a
+--reflink=auto`, made beside it and swapped in whole) with its `keys.json` and the `mk.toml` that made them; nothing else
+runs. Accept after the inspector has passed the packet; the next round's diff is against it. Exit 0 only on a pass, 1 a
+failed round, 2 usage, 3 a step that broke. On the bench (a cut-out video of 2741 frames, 97 489 files with its layers),
+two candidates' frames: their keys agree on 1384 frames, the 31 063 files of the other 1357 are read (29 914 the same
+bytes, 1 149 decoded) in 7 s, where a byte compare of every file took 31 s; the frames and plate runs it finds are the
+byte compare's exactly.
 
 #### mk's own renderer
 

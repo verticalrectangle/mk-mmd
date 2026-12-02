@@ -4,6 +4,7 @@
 //!              [--motion-blur] [--shutter 0.35] [--params FILE.json] [--threads N]
 //!   mkr info --bake DIR [--output NAME]... [--frames SPEC] [--layers FILE.json]
 //!   mkr cutout --look FILE.look --finish FILE.json
+//!   mkr diff --a DIR --b DIR --list FILE --json OUT [--sheets DIR --max-sheets 4]
 //!   mkr params
 //!
 //! `--layers` is a request for the layers mk render writes beside the frames (mkr/mkr/src/layers.rs). Each command
@@ -123,6 +124,28 @@ enum Cmd {
         #[arg(long)]
         finish: PathBuf,
     },
+    /// Compare the files a list names in two folders of frames and layers (diff.rs): the pixels changed, the largest
+    /// difference, the box; with `--sheets`, a before|after sheet of each tag's most changed files. The report is
+    /// written to `--json` and printed.
+    Diff {
+        /// The folder before (the baseline).
+        #[arg(long)]
+        a: PathBuf,
+        /// The folder after.
+        #[arg(long)]
+        b: PathBuf,
+        /// Paths relative to both folders, one a line; a tab and a tag after one puts it on that tag's sheet.
+        #[arg(long)]
+        list: PathBuf,
+        #[arg(long)]
+        json: PathBuf,
+        /// Where the sheets go, `<tag>.png`.
+        #[arg(long)]
+        sheets: Option<PathBuf>,
+        /// The most changed files a sheet shows.
+        #[arg(long, default_value_t = 4)]
+        max_sheets: usize,
+    },
     /// The tunables `--params` takes, with their defaults.
     Params,
 }
@@ -135,6 +158,7 @@ fn main() {
         }
         Cmd::Info { bake, output, frames, layers } => run_info(bake, output, frames, layers),
         Cmd::Cutout { look, finish } => run_cutout(look, finish),
+        Cmd::Diff { a, b, list, json, sheets, max_sheets } => run_diff(a, b, list, json, sheets, max_sheets),
         Cmd::Params => serde_json::to_value(Params::default()).map_err(Into::into),
     };
     match result {
@@ -161,6 +185,19 @@ fn run_cutout(look: PathBuf, finish: PathBuf) -> Result<serde_json::Value> {
     mkr::output::write_image(path, w, h, 3, &mkr::output::Pixels::Rgbx(rgba).rows(w, h)?)?;
     Ok(json!({"files": fin.files, "finish_seconds": (seconds * 1000.0).round() / 1000.0,
               "seconds": (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0}))
+}
+
+/// `mkr diff`: the report diff.rs makes, written to `json`; printed without its lists of files (their counts instead).
+fn run_diff(a: PathBuf, b: PathBuf, list: PathBuf, json: PathBuf, sheets: Option<PathBuf>, max_sheets: usize)
+            -> Result<serde_json::Value> {
+    let mut report = mkr::diff::run(&a, &b, &list, sheets.as_deref(), max_sheets)?;
+    std::fs::write(&json, serde_json::to_vec(&report)?).with_context(|| format!("cannot write {}", json.display()))?;
+    for k in ["changed", "missing"] {
+        let n = report[k].as_array().map_or(0, |v| v.len());
+        report[k] = json!(n);
+    }
+    report["json"] = json!(json.to_string_lossy());
+    Ok(report)
 }
 
 fn run_info(bake: PathBuf, outputs: Vec<String>, frames: Option<String>, layers: Option<PathBuf>)
