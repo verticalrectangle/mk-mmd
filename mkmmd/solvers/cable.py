@@ -1,5 +1,6 @@
 """Cable: a cord hanging from a moving plug (a guitar lead from its jack), swung by the plug's motion: numpy only, never
-imports bpy, deterministic.
+imports bpy, deterministic. The reference of mkmmd.solvers.cable_gpu (the same model stepped by mkr-solve on the card),
+and the build's engine where mkr-solve is not built.
 
 Model (a position-based rope)
   particles  points SEG apart along the cord, resampled from the hung shape (mkmmd.core.cable.hang's control points,
@@ -22,6 +23,8 @@ Model (a position-based rope)
   enables    particles within ANCHOR_FREE metres of the plug along the cord do not collide with bodies (the jack sits
              against the guitar, in front of the hips).
   output     x (F, N, 3): world positions on every frame of `frames`.
+  inputs     the plug's path on every substep (`path`: the settle's, then from each frame's plug to the next's) and the
+             bodies on every frame (`worlds`) are worked out once, for both engines.
 
 Files (python -m mkmmd.solvers.cable IN.npz OUT.npz; mkmmd.blender.build.sim writes IN):
   IN   arrays shape (M, 3) the hung cord's control points (world, the first at the plug); src_pos (F, S, 3) and
@@ -29,8 +32,8 @@ Files (python -m mkmmd.solvers.cable IN.npz OUT.npz; mkmmd.blender.build.sim wri
        name], geom.Shapes order), plug (index of the plug's source), dir_src and dir (the cord's direction out of the
        plug, in that source's frame), bodies (rig.json bodies to collide with), armature, floor_z, radius, fps,
        substeps, settle_s.
-  OUT  x (F, N, 3) and report (JSON text): points, length_m, segment_mm, stretch_pct_max, body_pen_mm_max,
-       floor_pen_mm_max, seconds."""
+  OUT  x (F, N, 3) and report (JSON text): version, engine ("numpy"; cable_gpu's "gpu"), points, length_m, segment_mm,
+       stretch_pct_max, body_pen_mm_max, floor_pen_mm_max, seconds."""
 import json
 import math
 import sys
@@ -54,6 +57,8 @@ TAUT = 0.02           # share of its length a hanging segment may be over before
 DRAG_AT = 0.15        # ... and a segment lying on the floor: that much pull drags it over the floor (less is the rounds')
 ANCHOR_FREE = 0.12    # m along the cord from the plug without body collisions
 MARGIN = 0.002        # m added to the cord's radius for collisions
+LYING = 0.004         # m above its radius off the floor a particle lies on it (the taut pass leaves it to the friction)
+TOUCH = 1e-4         # m above its radius off the floor a particle touches it (the friction holds it)
 GRAVITY = np.array([0.0, 0.0, -9.81])
 
 
@@ -127,7 +132,7 @@ class Rope:
                 x[k:] = self.tail
                 moved = True
         hang, drag = self.L * (1.0 + TAUT), self.L * (1.0 + DRAG_AT)
-        lying = -math.inf if self.floor is None else self.floor + 0.004
+        lying = -math.inf if self.floor is None else self.floor + LYING
         for i in range(2, len(x)):
             on_floor = x[i, 2] - self.r[i] <= lying             # what lies on the floor is only dragged by a real pull
             d = x[i] - x[i - 1]
@@ -197,7 +202,7 @@ class Rope:
             if W and (k % COLLIDE_EVERY == COLLIDE_EVERY - 1 or k == ITERS - 1):
                 self._bodies(x, W)
         if self.floor is not None:                              # Coulomb friction: the floor takes back of a touching
-            touch = (x[:, 2] <= self.floor + self.r + 1e-4) & (self.w > 0)     # particle's slide what its weight's grip
+            touch = (x[:, 2] <= self.floor + self.r + TOUCH) & (self.w > 0)    # particle's slide what its weight's grip
             slide = x[touch, :2] - self.prev[touch, :2]         # can in a substep (MU g dt^2), and holds it still under
             s = np.linalg.norm(slide, axis=1)                   # STICK of that
             lim = MU * 9.81 * dt * dt
@@ -223,9 +228,79 @@ class Rope:
         return stretch, body, max(floor, 0.0)
 
 
-def _unit(v):
+def _units(v):
     v = np.asarray(v, float)
-    return v / max(float(np.linalg.norm(v)), 1e-12)
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
+
+
+def start(shape, plug_pos):
+    """The cord's particles before the settle: resampled from the hung shape, the first at the plug."""
+    X0 = resample(shape)
+    X0[0] = plug_pos[0]
+    return X0
+
+
+def path(plug_pos, plug_dir, fps, substeps, settle_s):
+    """(positions (R, 3), directions (R, 3), settle): the plug and the cord's unit direction out of it on every substep,
+    the settle's first (the first frame's, `settle` of them), then `substeps` a frame, each frame's going from the frame
+    before's (the first frame's from itself) linearly, the directions made unit at both ends and between."""
+    S = int(substeps)
+    settle = int(round(float(settle_s) * float(fps) * S))
+    du = _units(plug_dir)
+    a, da = np.concatenate([plug_pos[:1], plug_pos[:-1]]), np.concatenate([du[:1], du[:-1]])
+    u = ((np.arange(S) + 1) / S)[None, :, None]
+    pos = (a[:, None] + (plug_pos - a)[:, None] * u).reshape(-1, 3)
+    dirs = _units((da[:, None] + (du - da)[:, None] * u).reshape(-1, 3))
+    return (np.concatenate([np.repeat(plug_pos[:1], settle, 0), pos]),
+            np.concatenate([np.repeat(du[:1], settle, 0), dirs]), settle)
+
+
+def worlds(P, src_R, src_pos):
+    """geom.world on every frame at once: {kind: geom.world's tuple, what moves with a leading frame axis}, or None
+    without bodies; `at` gives a frame's."""
+    if not any(P[k]["n"] for k in geom.KINDS):
+        return None
+    W = {}
+
+    def place(src, v):
+        return src_pos[:, src] + np.einsum("fkij,kj->fki", src_R[:, src], v)
+
+    s = P["sphere"]
+    if s["n"]:
+        W["sphere"] = (place(s["src"], s["c"]), s["R"])
+    c = P["capsule"]
+    if c["n"]:
+        W["capsule"] = (place(c["src"], c["a"]), place(c["src"], c["b"]), c["R"])
+    for kind in ("box", "cylinder"):
+        b = P[kind]
+        if b["n"]:
+            W[kind] = (place(b["src"], b["M"][:, :3, 3]), src_R[:, b["src"]] @ b["M"][:, :3, :3],
+                       b["half"] if kind == "box" else (b["R"], b["hh"]), b["rnd"])
+    return W
+
+
+def at(Ws, f):
+    """Frame f's bodies (geom.world's W) of `worlds`."""
+    if Ws is None:
+        return None
+    W = {}
+    for kind, v in Ws.items():
+        if kind == "sphere":
+            W[kind] = (v[0][f], v[1])
+        elif kind == "capsule":
+            W[kind] = (v[0][f], v[1][f], v[2])
+        else:
+            W[kind] = (v[0][f], v[1][f], v[2], v[3])
+    return W
+
+
+def report(X0, L, worst, seconds, engine):
+    """The solve's report (the OUT file's): worst = (stretch as a share, body and floor penetration m) over the frames."""
+    length = float(np.linalg.norm(np.diff(X0, axis=0), axis=1).sum())
+    return {"version": VERSION, "engine": engine, "points": int(len(X0)), "length_m": round(length, 3),
+            "segment_mm": round(L * 1000, 1), "stretch_pct_max": round(worst[0] * 100, 2),
+            "body_pen_mm_max": round(worst[1] * 1000, 2), "floor_pen_mm_max": round(worst[2] * 1000, 2),
+            "seconds": round(seconds, 2)}
 
 
 def simulate(shape, plug_pos, plug_dir, P, src_pos, src_R, floor_z, radius, fps=30.0, substeps=8, settle_s=2.0):
@@ -234,37 +309,50 @@ def simulate(shape, plug_pos, plug_dir, P, src_pos, src_R, floor_z, radius, fps=
     (F, S, 3, 3); floor_z the floor's height or None."""
     t0 = time.perf_counter()
     plug_pos, plug_dir = np.asarray(plug_pos, float), np.asarray(plug_dir, float)
-    F = len(plug_pos)
-    X0 = resample(shape)
-    X0[0] = plug_pos[0]
+    F, S = len(plug_pos), int(substeps)
+    X0 = start(shape, plug_pos)
     rope = Rope(X0, radius, floor_z)
-    have = any(P[k]["n"] for k in geom.KINDS)
-    world = (lambda f: geom.world(P, src_R[f], src_pos[f])) if have else (lambda f: None)
-    dt = 1.0 / (float(fps) * int(substeps))
-    W = world(0)
-    d0 = _unit(plug_dir[0])
-    for _ in range(int(round(float(settle_s) * float(fps) * int(substeps)))):
-        rope.step(dt, plug_pos[0], d0, W)
+    Ws = worlds(P, src_R, src_pos)
+    dt = 1.0 / (float(fps) * S)
+    pos, dirs, settle = path(plug_pos, plug_dir, fps, S, settle_s)
+    W = at(Ws, 0)
+    for r in range(settle):
+        rope.step(dt, pos[r], dirs[r], W)
     out = np.zeros((F, len(X0), 3))
     worst = [0.0, 0.0, 0.0]
     for f in range(F):
-        a, da = (plug_pos[f - 1], _unit(plug_dir[f - 1])) if f else (plug_pos[0], d0)
-        b, db = plug_pos[f], _unit(plug_dir[f])
-        W = world(f)
-        for s in range(int(substeps)):
-            u = (s + 1) / int(substeps)
-            rope.step(dt, a + (b - a) * u, _unit(da + (db - da) * u), W)
+        W = at(Ws, f)
+        for r in range(settle + f * S, settle + (f + 1) * S):
+            rope.step(dt, pos[r], dirs[r], W)
         out[f] = rope.x
         worst = [max(o, m) for o, m in zip(worst, rope.measure(W))]
-    length = float(np.linalg.norm(np.diff(X0, axis=0), axis=1).sum())
-    rep = {"version": VERSION, "points": int(len(X0)), "length_m": round(length, 3),
-           "segment_mm": round(rope.L * 1000, 1), "stretch_pct_max": round(worst[0] * 100, 2),
-           "body_pen_mm_max": round(worst[1] * 1000, 2), "floor_pen_mm_max": round(worst[2] * 1000, 2),
-           "seconds": round(time.perf_counter() - t0, 2)}
-    return out, rep
+    return out, report(X0, rope.L, worst, time.perf_counter() - t0, "numpy")
 
 
 # ---------------------------------------------------------------- command line
+def read(path):
+    """IN.npz (the module docstring) -> simulate's arguments (a dict)."""
+    with np.load(path, allow_pickle=False) as z:
+        a = {k: z[k] for k in z.files}
+    spec = json.loads(str(a["spec"]))
+    shapes = geom.Shapes()
+    for s in spec["sources"]:
+        shapes.src(*s)
+    n_src = len(shapes.sources)
+    geom.model_shapes(shapes, {"bodies": spec.get("bodies", [])}, spec.get("armature", ""))
+    if len(shapes.sources) != n_src:
+        raise ValueError(f"spec.sources lacks {shapes.sources[n_src:]}")
+    src_pos = np.asarray(a["src_pos"], float)
+    src_R = geom.quat_to_mat(np.asarray(a["src_quat"], float).reshape(-1, 4)).reshape(src_pos.shape[:2] + (3, 3))
+    plug, dsrc = int(spec["plug"]), int(spec["dir_src"])
+    floor_z = spec.get("floor_z")
+    return {"shape": np.asarray(a["shape"], float), "plug_pos": src_pos[:, plug],
+            "plug_dir": np.einsum("fij,j->fi", src_R[:, dsrc], np.asarray(spec["dir"], float)), "P": shapes.pack(),
+            "src_pos": src_pos, "src_R": src_R, "floor_z": None if floor_z is None else float(floor_z),
+            "radius": float(spec["radius"]), "fps": float(spec.get("fps", 30.0)),
+            "substeps": int(spec.get("substeps", 8)), "settle_s": float(spec.get("settle_s", 2.0))}
+
+
 def main(argv=None):
     """python -m mkmmd.solvers.cable IN.npz OUT.npz (module docstring: the file formats). Returns the exit code."""
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -272,24 +360,7 @@ def main(argv=None):
         print("usage: python -m mkmmd.solvers.cable IN.npz OUT.npz", file=sys.stderr)
         return 2
     try:
-        with np.load(argv[0], allow_pickle=False) as z:
-            a = {k: z[k] for k in z.files}
-        spec = json.loads(str(a["spec"]))
-        shapes = geom.Shapes()
-        for s in spec["sources"]:
-            shapes.src(*s)
-        n_src = len(shapes.sources)
-        geom.model_shapes(shapes, {"bodies": spec.get("bodies", [])}, spec.get("armature", ""))
-        if len(shapes.sources) != n_src:
-            raise ValueError(f"spec.sources lacks {shapes.sources[n_src:]}")
-        src_pos = np.asarray(a["src_pos"], float)
-        src_R = geom.quat_to_mat(np.asarray(a["src_quat"], float).reshape(-1, 4)).reshape(src_pos.shape[:2] + (3, 3))
-        plug, dsrc = int(spec["plug"]), int(spec["dir_src"])
-        plug_dir = np.einsum("fij,j->fi", src_R[:, dsrc], np.asarray(spec["dir"], float))
-        floor_z = spec.get("floor_z")
-        x, rep = simulate(np.asarray(a["shape"], float), src_pos[:, plug], plug_dir, shapes.pack(), src_pos, src_R,
-                          None if floor_z is None else float(floor_z), float(spec["radius"]),
-                          float(spec.get("fps", 30.0)), int(spec.get("substeps", 8)), float(spec.get("settle_s", 2.0)))
+        x, rep = simulate(**read(argv[0]))
     except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
         print(f"cable: bad input: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

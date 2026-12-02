@@ -318,3 +318,21 @@ other stages differ: c3 was cold); a level is timed from its first solve's launc
 The level-0 run is 59 s of the card and ~10 s of Python around it (the 11 setups, then their finishes on 8 threads).
 Of b1's 295 s of sim the strands' solves are now 85; the two cords' solves (`mkmmd.solvers.cable`, on the CPU after the
 strands, 138 s as in fastc13) and the sampling and keying (~72 s) are the rest.
+
+### The cords on the card (2026-12-02)
+
+The worn props' cords are stepped by `mkr-solve` where it is built (`mkmmd.solvers.cable_gpu`, docs/design.md: Sim):
+every cord of the build in one run, a workgroup a cord, a dispatch covering thousands of substeps (the bench's two
+cords: 25,768 substeps each, 21 submissions). The same bench, cold builds of fresh copies (Cords1's b0 and b2, load 2-7
+with the test suite beside them):
+
+| seconds | cords (launch to last `solved in`) | sim stage | build |
+|---|---|---|---|
+| numpy, two processes side by side (b0; b1: 138, 295, 702) | 145 | 310 | 763 |
+| the card, one run (b2) | 3.6 | 176 | 597 |
+
+The run is ~3 s of the card and ~0.6 s of Python around it. The card works in 64-bit floats as numpy does (they agree to
+0.002 mm on every frame, where a 1e-7 m nudge of the plug parts numpy from itself by up to 0.55 m), and this card runs
+them at 1/32 of its 32-bit rate: the 16 constraint rounds of a substep are ~1.8 s of the 3, the taut pass's walk down the
+cord (one thread) most of the rest. On the bench the cords wait for the hair (their bodies ride the simulated skirt's
+bones), so they now solve while the straps are sampled; a cord that reads nothing the hair keys starts before the hair.

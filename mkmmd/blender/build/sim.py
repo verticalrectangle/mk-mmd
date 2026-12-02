@@ -36,11 +36,13 @@ solves run side by side (Ctx.solve_all; those on the card in one run of mkr-solv
 another member's sim keys (a collider hung on its hair) waits for that member as it did when members ran one after another
 (`_rounds`).
 
-Worn props (with or without a [sim.<cast>] table): `simulate_cables` swings their cords (mkmmd.solvers.cable) and
-`simulate_straps` lets their straps move as bands do (mkmmd.solvers.strap)."""
+Worn props (with or without a [sim.<cast>] table): `simulate_cables` swings their cords (mkmmd.solvers.cable_gpu where
+mkr-solve is built, else mkmmd.solvers.cable; solved beside the hair when they read nothing its keys move, else beside
+the straps) and `simulate_straps` lets their straps move as bands do (mkmmd.solvers.strap)."""
 import hashlib
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import bpy
 import numpy as np
@@ -489,6 +491,8 @@ def run(ctx):
         out[name] = info = {"families": fams, "colliders": len(items), "floor_z": floor, "passes": [], "bones": 0}
         members.append({"name": name, "m": m, "spec": spec, "fams": fams, "levels": levels, "bodies": bodies,
                         "items": items, "info": info, "pen": 0.0})
+    cords = cable_jobs(ctx)
+    solving = _cables_beside_hair(ctx, cords, members)
     k0 = ctx.frame0 - int(ctx.frames[0])
     for group in _rounds(ctx, members):
         samples, keyed = None, set()                    # a later level samples again only what the keys since moved
@@ -515,10 +519,11 @@ def run(ctx):
         info["penetration_mm_max"] = round(mem["pen"] * 1000, 2)
         ctx.log("sim", mem["name"], json.dumps({k: v for k, v in info.items() if k != "passes"}, ensure_ascii=False),
                 [(p["level"], p["chains"], p["bones"], p["near"], p["seconds"]) for p in info["passes"]])
-    cables = simulate_cables(ctx)
-    if cables:
-        out["cables"] = cables
+    if cords and solving is None:
+        solving = cable_solves(ctx, cords)             # the straps are sampled and solved meanwhile
     straps = simulate_straps(ctx)
+    if cords:
+        out["cables"] = simulate_cables(ctx, cords, solving)
     if straps:
         out["straps"] = straps
     return out
@@ -530,15 +535,10 @@ CABLE_STEPS = 3               # curve steps between two particles (3 cm apart): 
 #                               3.4 m lead too many vertices to bake on every frame
 
 
-def simulate_cables(ctx):
-    """Swing the cord of every worn prop whose wear `cable` has not `sim = false` (docs/design.md: Playing a worn
-    guitar) with mkmmd.solvers.cable: from the hung shape (the pose stage's), the plug follows the jack on every frame
-    and the cord falls against the wearer's collision bodies (all but the hair's, ears' and tail's) and the floor it was
-    hung on (the wearer's root at the settled base pose: keys may lift her off it). The curve gets a control point every
-    few centimetres, keyed on every frame (LINEAR), in place of
-    the hook that only dragged its top. Every cord's sources are sampled in one pass over the frames and the cords are
-    solved side by side."""
-    out, jobs = {}, []
+def cable_jobs(ctx):
+    """The cord of every worn prop whose wear `cable` has not `sim = false` (docs/design.md: Playing a worn guitar):
+    [(prop name, its curve, the hung shape, the sources its solve reads, its spec)]."""
+    jobs = []
     skip_fams = FAM.HAIR_FAMILIES | {"ears", "tail"}
     for pname, prop in ctx.props.items():
         worn = getattr(prop, "worn", None)
@@ -564,16 +564,61 @@ def simulate_cables(ctx):
                 "floor_z": float(worn["floor_z"]), "radius": float(cs.get("radius", 0.0032)),
                 "fps": ctx.fps, "substeps": CABLE_SUBSTEPS, "settle_s": CABLE_SETTLE_S}
         jobs.append((pname, obj, shape, list(shapes.sources), spec))
-    if not jobs:
-        return out
+    return jobs
+
+
+def _cable_calls(ctx, jobs):
+    """Every cord's solve (Ctx.solve_all's calls), its sources sampled in one pass over the frames: on the card where
+    mkr-solve is built (as the hair's engine "auto")."""
     pos, rot = sample_sources([s for job in jobs for s in job[3]], ctx.frames, WM.of(ctx))
+    module = "mkmmd.solvers.cable_gpu" if gpu_solver() else "mkmmd.solvers.cable"
     calls, at = [], 0
     for pname, obj, shape, sources, spec in jobs:            # each cord's columns, as its own pass gave them
         p, r = (np.ascontiguousarray(x[:, at:at + len(sources)]) for x in (pos, rot))
         at += len(sources)
-        calls.append(("mkmmd.solvers.cable", {"shape": shape, "src_pos": p, "src_quat": _quats(r)}, spec,
-                      f"cable-{pname}"))
-    for (pname, obj, *_), (res, rep) in zip(jobs, ctx.solve_all(calls)):
+        calls.append((module, {"shape": shape, "src_pos": p, "src_quat": _quats(r)}, spec, f"cable-{pname}"))
+    return calls
+
+
+def cable_solves(ctx, jobs):
+    """Sample the cords' sources and start their solves (Ctx.solve_all) on a thread: a future of its results."""
+    calls = _cable_calls(ctx, jobs)
+    pool = ThreadPoolExecutor(1)
+    solving = pool.submit(ctx.solve_all, calls)
+    pool.shutdown(wait=False)
+    return solving
+
+
+def _cables_beside_hair(ctx, jobs, members):
+    """The cords' solves started before the hair's (cable_solves), when nothing they read (`_support`) moves with a bone
+    the hair keys: the hair's first sampling hides them, and the card takes the two runs in turn. None when they must
+    wait for the hair's keys (a body on a simulated skirt bone), said in the log."""
+    if not jobs:
+        return None
+    keyed = {(m["m"].arm.name, b) for m in members for pieces in m["levels"].values() for c in pieces
+             for b in c["bones"]}
+    hit = _support([s for job in jobs for s in job[3]]) & keyed
+    if hit:
+        ctx.log(f"cables: solved after the hair: they read {len(hit)} bones it keys "
+                f"({', '.join(f'{a}:{b}' for a, b in sorted(hit)[:3])}{' ...' if len(hit) > 3 else ''})")
+        return None
+    return cable_solves(ctx, jobs)
+
+
+def simulate_cables(ctx, jobs, solving):
+    """Swing the cords `jobs` (cable_jobs) with mkmmd.solvers.cable_gpu or mkmmd.solvers.cable, their solves `solving`
+    (cable_solves): from the hung shape (the pose stage's), the plug follows the jack on every frame and the cord falls
+    against the wearer's collision bodies (all but the hair's, ears' and tail's) and the floor it was hung on (the
+    wearer's root at the settled base pose: keys may lift her off it). The curve gets a control point every few
+    centimetres, keyed on every frame (LINEAR), in place of the hook that only dragged its top. Every cord's sources are
+    sampled in one pass over the frames and the cords are solved side by side."""
+    out = {}
+    results = solving.result()
+    gpu = gpu_solver()
+    for (pname, obj, *_), (res, rep) in zip(jobs, results):
+        if gpu and rep.get("engine") != "gpu":
+            ctx.log(f"cable {pname}: solved on the CPU ({rep.get('engine')}): past the GPU solver's limits or the "
+                    f"card failed (the solve's log says which)")
         x = np.asarray(res["x"], float)
         cu = obj.data
         cu.splines.clear()

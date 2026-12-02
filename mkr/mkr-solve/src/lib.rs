@@ -17,6 +17,8 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 
+pub mod cable;
+
 /// The kernel.
 pub const SHADER: &str = include_str!("strands.wgsl");
 const WG: usize = 256;
@@ -138,11 +140,11 @@ impl Bundle {
         self.arrays.get(name).map(|a| a.1.as_slice())
     }
 
-    fn uint(&self, key: &str) -> Result<usize> {
+    pub(crate) fn uint(&self, key: &str) -> Result<usize> {
         self.scalars.get(key).and_then(|v| v.as_u64()).map(|v| v as usize).with_context(|| format!("plan: no {key}"))
     }
 
-    fn float(&self, key: &str) -> Result<f64> {
+    pub(crate) fn float(&self, key: &str) -> Result<f64> {
         self.scalars.get(key).and_then(|v| v.as_f64()).with_context(|| format!("plan: no {key}"))
     }
 }
@@ -229,7 +231,11 @@ pub struct Plan {
 
 impl Plan {
     pub fn read(path: &Path) -> Result<Plan> {
-        let b = Bundle::read(path)?;
+        Plan::from_bundle(&Bundle::read(path)?)
+    }
+
+    /// The solve a plan's bundle holds (strands_gpu.py writes it).
+    pub fn from_bundle(b: &Bundle) -> Result<Plan> {
         let nb = b.uint("nb")?;
         let nc = b.uint("nc")?;
         let nk = b.uint("nk")?;
@@ -620,6 +626,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: String,
+    /// shaders may use 64-bit floats (the cords' kernel does)
+    pub f64: bool,
 }
 
 impl Gpu {
@@ -644,6 +652,7 @@ impl Gpu {
             bail!("{} offers {} bytes of workgroup memory, mkr-solve needs {need}", info.name,
                   have.max_compute_workgroup_storage_size);
         }
+        let f64 = adapter.features().contains(wgpu::Features::SHADER_F64);
         let limits = wgpu::Limits {
             max_storage_buffer_binding_size: have.max_storage_buffer_binding_size,
             max_buffer_size: have.max_buffer_size,
@@ -653,7 +662,7 @@ impl Gpu {
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("mkr-solve"),
-            required_features: wgpu::Features::empty(),
+            required_features: if f64 { wgpu::Features::SHADER_F64 } else { wgpu::Features::empty() },
             required_limits: limits,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
@@ -664,7 +673,7 @@ impl Gpu {
             eprintln!("mkr-solve: GPU error: {e}");
             std::process::exit(4);
         }));
-        Ok(Gpu { device, queue, adapter: format!("{} ({:?}, {})", info.name, info.backend, info.driver_info) })
+        Ok(Gpu { device, queue, adapter: format!("{} ({:?}, {})", info.name, info.backend, info.driver_info), f64 })
     }
 }
 
@@ -790,29 +799,8 @@ pub fn run(gpu: &Gpu, plans: &[Plan], log: &mut dyn FnMut(&str)) -> Result<(Vec<
         }
     }
     let t2 = Instant::now();
-    let read = |src: &wgpu::Buffer, bytes: usize| -> Result<Vec<u8>> {
-        let dst = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("read"),
-            size: bytes.max(16) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("read") });
-        enc.copy_buffer_to_buffer(src, 0, &dst, 0, bytes.max(16) as u64);
-        gpu.queue.submit([enc.finish()]);
-        let slice = dst.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
-            tx.send(r).ok();
-        });
-        dev.poll(wgpu::PollType::wait_indefinitely()).context("GPU wait")?;
-        rx.recv().context("readback")?.context("readback")?;
-        let v = slice.get_mapped_range().context("readback")?[..bytes].to_vec();
-        dst.unmap();
-        Ok(v)
-    };
-    let outv: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&read(&b_outv, 16 * p.outv)?);
-    let outu: Vec<u32> = bytemuck::pod_collect_to_vec(&read(&b_outu, 4 * p.outu)?);
+    let outv: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(&read_back(gpu, &b_outv, 16 * p.outv)?);
+    let outu: Vec<u32> = bytemuck::pod_collect_to_vec(&read_back(gpu, &b_outu, 4 * p.outu)?);
     let mut solved = Vec::with_capacity(plans.len());
     for (i, pl) in plans.iter().enumerate() {
         let (ov, ow, oo) = p.out_at[i];
@@ -833,6 +821,30 @@ pub fn run(gpu: &Gpu, plans: &[Plan], log: &mut dyn FnMut(&str)) -> Result<(Vec<
             submissions,
         },
     ))
+}
+
+/// The first `bytes` of a storage buffer, copied back from the card.
+pub(crate) fn read_back(gpu: &Gpu, src: &wgpu::Buffer, bytes: usize) -> Result<Vec<u8>> {
+    let dev = &gpu.device;
+    let dst = dev.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("read"),
+        size: bytes.max(16) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("read") });
+    enc.copy_buffer_to_buffer(src, 0, &dst, 0, bytes.max(16) as u64);
+    gpu.queue.submit([enc.finish()]);
+    let slice = dst.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |r| {
+        tx.send(r).ok();
+    });
+    dev.poll(wgpu::PollType::wait_indefinitely()).context("GPU wait")?;
+    rx.recv().context("readback")?.context("readback")?;
+    let v = slice.get_mapped_range().context("readback")?[..bytes].to_vec();
+    dst.unmap();
+    Ok(v)
 }
 
 /// The result file of a solve: rec (slots, bones, 8) f32, who (slots, bones) i32, org (slots) i32.

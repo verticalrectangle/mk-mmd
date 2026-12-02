@@ -40,7 +40,8 @@ from ..runtime import CTX, op
 
 PKG = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the mkmmd package's folder
 SOLVE_BYTES = 384e6                         # what a solver process holds beyond a few copies of its input
-BATCHED = {"mkmmd.solvers.strands_gpu"}     # solvers given every solve of a call in one process: one run on the card
+BATCHED = {"mkmmd.solvers.strands_gpu",     # solvers given every solve of a call in one process: one run on the card
+           "mkmmd.solvers.cable_gpu"}
 
 TIMELINE = "audio/timeline.json"            # where a table's `timeline` defaults to (`mk timeline analyze` writes it)
 STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "flight", "perform", "ribbons", "shots", "lights",

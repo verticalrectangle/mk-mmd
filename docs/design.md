@@ -3197,8 +3197,22 @@ gravity, air drag (a swing dies in about a second), a little bending stiffness, 
 the wearer, and collisions with the wearer's bodies from `rig.json` (not the hair's, ears' or tail's; none within 12 cm of the
 plug). The plug follows the jack on every frame and the cord leaves it along the anchor's `dir`; the far end lies where the
 pose stage hung it. The first frame is held for 2 s so the cord settles into its own shape, and the curve's control points are
-keyed on every frame (LINEAR), replacing the hook. The report has `cables`: per prop `points`, `length_m`, `segment_mm`,
-`stretch_pct_max`, `body_pen_mm_max`, `floor_pen_mm_max`, `seconds`.
+keyed on every frame (LINEAR), replacing the hook. Where `mkr-solve` is built (as for the hair's `engine = "auto"`; there is
+no key) the cords are stepped on the card (`mkmmd.solvers.cable_gpu`: cable.py's model, its inputs worked out by cable.py's
+own code, every cord of the build in one run, a workgroup a cord, thousands of substeps a dispatch) in 64-bit floats as numpy
+steps them, but for the segments' length rounds, whose corrections are worked in 32-bit floats from the 64-bit lengths (to
+1e-7 of themselves) and the square roots and divisions, taken to a few roundings of numpy's: on the bench's two cords (3101
+frames) the card's particles were within 0.002 mm of numpy's on every frame and their reports equal. A cord past its limits
+(512 particles), and every cord when the card fails, is solved by numpy beside the run (the build logs it); without
+`mkr-solve` numpy solves them all, side by side. Results are cached in `<project>/.mk/cache/cable_gpu/` (`cable/` for
+numpy's) by a hash of the inputs and of the solver's code: a result of one engine is never taken for the other's. A cord's
+sources (the jack, the prop, the wearer's bodies but the hair's, ears' and tail's) may hang on no bone the sim keys (the
+build checks what they hang on against every simulated bone, as it does for members): then the cords are sampled and
+their solves started before the hair's, and solve while the hair's first level is sampled. A cord that reads such a bone
+(a body on a simulated skirt bone: the bench's guitarists') waits for the hair's keys, the build logs which bones, and
+its solve runs while the straps are sampled and solved. The report has `cables`: per
+prop `engine` (`gpu` or `numpy`), `points`, `length_m`, `segment_mm`, `stretch_pct_max`, `body_pen_mm_max`,
+`floor_pen_mm_max`, `seconds` (and on the card `mkr_solve`: the adapter and the run's seconds).
 
 And it lets the strap of every worn prop move as a band does (`mkmmd.solvers.strap`): the pose stage laid it on the wearer at
 rest and sorted its points; here the points that lie on her (from the band's first touch to its last) are carried by her

@@ -1,11 +1,20 @@
-//! The kernel parses and validates (uniform control flow around its barriers included) without a GPU.
+//! The kernels parse and validate (uniform control flow around their barriers included) without a GPU.
 
-#[test]
-fn kernel_validates() {
-    let module = naga::front::wgsl::parse_str(mkr_solve::SHADER).unwrap_or_else(|e| {
-        panic!("{}", e.emit_to_string(mkr_solve::SHADER));
+fn validates(src: &str) {
+    let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+        panic!("{}", e.emit_to_string(src));
     });
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
-        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(mkr_solve::SHADER)));
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+}
+
+#[test]
+fn kernel_validates() {
+    validates(mkr_solve::SHADER);
+}
+
+#[test]
+fn cable_kernel_validates() {
+    validates(mkr_solve::cable::SHADER);
 }
