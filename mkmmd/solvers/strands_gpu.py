@@ -12,74 +12,28 @@ Command line:  python -m mkmmd.solvers.strands_gpu IN.npz OUT.npz [IN.npz OUT.np
   IN / OUT as mkmmd.solvers.strands (its docstring); the report's engine is "gpu". Several pairs are solved by one run of
   mkr-solve, side by side on the card (the build hands it every solve of a level at once). A solve past the kernel's
   LIMITS is refused (exit 2) unless its spec's engine is "auto": strands then solves it on the CPU beside the run (the
-  report's engine is strands'). mkr-solve is $MK_MKR_SOLVE, else <repo>/mkr/target/release/mkr-solve; it takes the GPU
-  lock (mkmmd.gpulock) unless its caller holds it. Exit codes (the worst of the solves'): 0 ok, 2 bad input, 3 the
-  simulation went non-finite, 4 a GPU error. Each OUT is written whole, and only for a solve that succeeded.
-Plan and result files of mkr-solve (OUT.plan, OUT.res beside OUT, removed after) are bundles: b"MKSOLV01", the JSON
-header's length (u64 LE), the header {"scalars", "arrays": {name: {dtype, shape, offset}}}, padding to 16 bytes, the
-arrays (mkr/mkr-solve/src/lib.rs: Bundle, Plan)."""
+  report's engine is strands'). mkr-solve is card.binary(); it takes the GPU lock (mkmmd.gpulock) unless its caller
+  holds it. Exit codes (the worst of the solves'): 0 ok, 2 bad input, 3 the simulation went non-finite, 4 a GPU error.
+  Each OUT is written whole, and only for a solve that succeeded.
+Plan and result files of mkr-solve (OUT.plan, OUT.res beside OUT, removed after) are card's bundles
+(mkr/mkr-solve/src/lib.rs: Bundle, Plan)."""
 import json
 import os
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 
 from . import geom
 from . import strands as ST
+from .card import binary, read_bundle, save, write_bundle
 
 VERSION = 1                     # bump when mkr-solve's results change: the build's cache key hashes this file, not the kernel
 NO_SHAPE = -1e38                # mkr-solve's depth where no shape is near (the numba engine's -1e300)
 LIMITS = {"bones": 256, "chains": 128, "lateral links": 256, "shapes": 512}   # mkr-solve's MAXB, MAXC, MAXL, MAXK
-
-
-def binary():
-    """The mkr-solve executable: $MK_MKR_SOLVE, else the release build in the repository's mkr/ workspace."""
-    given = os.environ.get("MK_MKR_SOLVE")
-    path = Path(given).expanduser() if given else \
-        Path(__file__).resolve().parents[2] / "mkr" / "target" / "release" / "mkr-solve"
-    if not path.is_file():
-        raise RuntimeError(f"mkr-solve not found at {path}: build it (`cargo build --release -p mkr-solve` in mkr/) or "
-                           f"set MK_MKR_SOLVE")
-    return path
-
-
-# ---------------------------------------------------------------- bundles (mkr-solve's plans and results)
-def write_bundle(path, scalars, arrays):
-    """arrays: {name: ndarray of float64 / float32 / int32 / uint32}."""
-    names = sorted(arrays)
-    heads, off, blobs = {}, 0, []
-    for n in names:
-        a = np.ascontiguousarray(arrays[n])
-        dt = {np.dtype("f8"): "<f8", np.dtype("f4"): "<f4", np.dtype("i4"): "<i4", np.dtype("u4"): "<u4"}[a.dtype]
-        heads[n] = {"dtype": dt, "shape": list(a.shape), "offset": off}
-        b = a.astype(dt, copy=False).tobytes()
-        blobs.append(b + b"\0" * (-len(b) % 16))
-        off += len(blobs[-1])
-    head = json.dumps({"scalars": scalars, "arrays": heads}).encode()
-    with open(path, "wb") as fh:
-        fh.write(b"MKSOLV01" + np.uint64(len(head)).tobytes() + head + b"\0" * (-(16 + len(head)) % 16))
-        for b in blobs:
-            fh.write(b)
-
-
-def read_bundle(path):
-    data = Path(path).read_bytes()
-    if data[:8] != b"MKSOLV01":
-        raise ValueError(f"{path}: not a mkr-solve bundle")
-    hl = int(np.frombuffer(data[8:16], "<u8")[0])
-    head = json.loads(data[16:16 + hl])
-    start = -(-(16 + hl) // 16) * 16
-    arrays = {}
-    for n, a in head["arrays"].items():
-        dt = np.dtype(a["dtype"])
-        count = int(np.prod(a["shape"])) if a["shape"] else 1
-        arrays[n] = np.frombuffer(data, dt, count, start + a["offset"]).reshape(a["shape"])
-    return head["scalars"], arrays
 
 
 # ---------------------------------------------------------------- one solve: strands' model, planned for mkr-solve
@@ -299,13 +253,6 @@ class Solve:
         return {"quats": quats, "x": res.x, "pen": res.pen, "report": np.array(json.dumps(info, ensure_ascii=False))}
 
 
-def _save(path, arrays):
-    """np.savez to `path`, whole or not at all."""
-    with open(path + ".part", "wb") as fh:
-        np.savez(fh, **arrays)
-    os.replace(path + ".part", path)
-
-
 def _on_cpu(inp, outp):
     """strands' own solve of IN to OUT (its engine "auto": numba when installed); strands.main's exit code."""
     code = ST.main([inp, outp + ".cpu.npz"])
@@ -359,7 +306,7 @@ def solve(pairs, log=None):
                 def done(job):
                     s, outp = job
                     try:
-                        _save(outp, s.finish(outp + ".res", gpu_s, t0))
+                        save(outp, s.finish(outp + ".res", gpu_s, t0))
                         return 0
                     except FloatingPointError as e:
                         print(f"{e} ({outp})", file=sys.stderr)
@@ -368,7 +315,8 @@ def solve(pairs, log=None):
                 if run.returncode in (0, 3):
                     codes += pool.map(done, jobs)
                 else:
-                    print(run.stderr[-3000:], file=sys.stderr)
+                    if not log:                         # (a log has had every line)
+                        print(run.stderr[-3000:], file=sys.stderr)
                     if run.returncode == 4:
                         print("strands: the GPU failed (mkr-solve's exit 4); `engine = \"numba\"` in [sim.<cast>] "
                               "solves on the CPU", file=sys.stderr)

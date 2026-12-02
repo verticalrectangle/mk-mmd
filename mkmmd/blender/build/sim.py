@@ -38,7 +38,8 @@ another member's sim keys (a collider hung on its hair) waits for that member as
 
 Worn props (with or without a [sim.<cast>] table): `simulate_cables` swings their cords (mkmmd.solvers.cable_gpu where
 mkr-solve is built, else mkmmd.solvers.cable; solved beside the hair when they read nothing its keys move, else beside
-the straps) and `simulate_straps` lets their straps move as bands do (mkmmd.solvers.strap)."""
+the straps) and `simulate_straps` lets their straps move as bands do (mkmmd.solvers.strap_gpu where mkr-solve is built,
+else mkmmd.solvers.strap)."""
 import hashlib
 import json
 import os
@@ -51,6 +52,7 @@ from ... import cache as CA
 from ...core import cast as CN
 from ...core import families as FAM
 from ...core import tables as TB
+from ...solvers import card
 from ...solvers import geom
 from ...solvers import strands as ST
 from ...solvers import strands_gpu as GPU
@@ -424,9 +426,9 @@ def _rounds(ctx, members):
 
 
 def gpu_solver():
-    """Whether mkr-solve is built (strands_gpu.binary): engine "auto" then solves on the card."""
+    """Whether mkr-solve is built (card.binary): engine "auto" then solves on the card."""
     try:
-        GPU.binary()
+        card.binary()
     except RuntimeError:
         return False
     return True
@@ -661,11 +663,12 @@ def _skinned_points(arm, points, bones, weights):
 
 def simulate_straps(ctx):
     """Let the strap of every worn prop whose wear `strap` has not `sim = false` move as a band does (docs/design.md:
-    Playing a worn guitar) with mkmmd.solvers.strap: where it lies on its wearer her skin carries it (a helper mesh
-    skinned like her says where, on every frame), at the buttons the prop holds it, and the runs between hang with the
-    strap's `slack`, swing and settle. The band's mesh is then played from a point cache beside the scene
-    (<blend>.wear/<strap>.pc2, a Mesh Cache modifier), in place of the one stiff shape that rode the prop. Every strap
-    is sampled in one pass over the frames and the straps are solved side by side."""
+    Playing a worn guitar) with mkmmd.solvers.strap_gpu where mkr-solve is built (as the hair's engine "auto"), else
+    mkmmd.solvers.strap: where it lies on its wearer her skin carries it (a helper mesh skinned like her says where, on
+    every frame), at the buttons the prop holds it, and the runs between hang with the strap's `slack`, swing and settle.
+    The band's mesh is then played from a point cache beside the scene (<blend>.wear/<strap>.pc2, a Mesh Cache
+    modifier), in place of the one stiff shape that rode the prop. Every strap is sampled in one pass over the frames
+    and the straps are solved side by side (on the card in one run)."""
     from . import cloth as CLOTH
     from . import wear as WEAR
     out, jobs = {}, []
@@ -705,14 +708,15 @@ def simulate_straps(ctx):
             bpy.data.objects.remove(j["probe"])
             bpy.data.meshes.remove(me)
     unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)   # noqa: E731
-    calls = []
+    gpu = gpu_solver()
+    module, calls = "mkmmd.solvers.strap_gpu" if gpu else "mkmmd.solvers.strap", []
     for j in jobs:
         st, n, W, skinned = j["st"], j["n"], j["W"], j["skinned"]
         T = j["prop"].worn["T"]                                  # the band as built: in the prop's frame (T is orthonormal)
         own, own_n = (st["path"] - T[:3, 3]) @ T[:3, :3], st["normals"] @ T[:3, :3]
         under = skinned[:, 2 * n:].copy()
         under[:, ~j["real"]] = np.nan
-        calls.append(("mkmmd.solvers.strap",
+        calls.append((module,
                       {"rest": st["path"], "kind": st["kind"],
                        "held": np.einsum("fij,nj->fni", W[:, :3, :3], own) + W[:, None, :3, 3],
                        "held_n": unit(np.einsum("fij,nj->fni", W[:, :3, :3], own_n)),
@@ -721,6 +725,9 @@ def simulate_straps(ctx):
                       {"fps": ctx.fps, "substeps": STRAP_SUBSTEPS, "slack": st["slack"], "standoff": st["standoff"],
                        "settle_s": STRAP_SETTLE_S}, f"strap-{j['pname']}"))
     for j, (res, rep) in zip(jobs, ctx.solve_all(calls)):
+        if gpu and rep.get("engine") != "gpu":
+            ctx.log(f"strap {j['pname']}: solved on the CPU ({rep.get('engine')}): past the GPU solver's limits or the "
+                    f"card failed (the solve's log says which)")
         st, obj, W = j["st"], j["obj"], j["W"]
         Wi = np.linalg.inv(W)                                    # the band on every frame, in the strap object's frame
         x = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["x"], float)) + Wi[:, None, :3, 3]

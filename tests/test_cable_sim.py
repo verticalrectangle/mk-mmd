@@ -10,8 +10,8 @@ import pytest
 from mkmmd.core import cable as CB
 from mkmmd.solvers import cable as RC
 from mkmmd.solvers import cable_gpu as RG
+from mkmmd.solvers import card
 from mkmmd.solvers import geom
-from mkmmd.solvers import strands_gpu
 
 FPS = 30.0
 
@@ -67,7 +67,7 @@ def test_a_plug_that_walks_past_the_cords_slack_drags_its_far_end_and_the_cord_d
 
 def _have_solver():
     try:
-        strands_gpu.binary()
+        card.binary()
         return True
     except RuntimeError:
         return False

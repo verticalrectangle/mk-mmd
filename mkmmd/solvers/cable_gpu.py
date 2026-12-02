@@ -11,23 +11,21 @@ a threshold (the floor's grip, a segment pulled taut, a body's surface) takes on
 Command line:  python -m mkmmd.solvers.cable_gpu IN.npz OUT.npz [IN.npz OUT.npz ...]
   IN / OUT as mkmmd.solvers.cable (its docstring). Every cord is solved in one run of mkr-solve, side by side on the card
   (the build hands it every cord at once); a cord past LIMITS is solved by cable on the CPU beside the run, and so is
-  every cord when the card fails (mkr-solve's exit 4: said on stderr; the reports' engine says which ran). mkr-solve is
-  strands_gpu.binary(); it takes the GPU lock. Exit codes (the worst of the solves'): 0 ok, 2 bad input, 3 the cord went
-  non-finite. Each OUT is written whole, and only for a solve that succeeded. Plans and results (OUT.plan, OUT.res,
-  removed after) are strands_gpu's bundles; a cord's plan has the scalar solver = "cable" (mkr/mkr-solve/src/cable.rs)."""
+  every cord when the card fails (mkr-solve's exit 4: said on stderr; the reports' engine says which ran): card.run.
+  mkr-solve is card.binary(); it takes the GPU lock. Exit codes (the worst of the solves'): 0 ok, 2 bad input, 3 the
+  cord went non-finite. Each OUT is written whole, and only for a solve that succeeded. Plans and results (OUT.plan,
+  OUT.res, removed after) are card's bundles; a cord's plan has the scalar solver = "cable"
+  (mkr/mkr-solve/src/cable.rs)."""
 import json
 import math
-import os
-import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
 from . import cable as C
-from . import geom
-from .strands_gpu import binary, read_bundle, write_bundle
+from . import card
+from .card import read_bundle, write_bundle
 
 VERSION = 1                     # bump when mkr-solve's results change: the build's cache key hashes this file, not the kernel
 LIMITS = {"points": 512, "held points": 8}     # mkr-solve's cable::MAXN, MAXPIN
@@ -120,81 +118,10 @@ class Solve:
         return {"x": x.astype(np.float32), "report": np.array(json.dumps(rep))}
 
 
-def _save(path, arrays):
-    """np.savez to `path`, whole or not at all."""
-    with open(path + ".part", "wb") as fh:
-        np.savez(fh, **arrays)
-    os.replace(path + ".part", path)
-
-
-def _on_cpu(inp, outp):
-    """cable's own solve of IN to OUT; cable.main's exit code."""
-    code = C.main([inp, outp + ".cpu.npz"])
-    if code == 0:
-        os.replace(outp + ".cpu.npz", outp)
-    return code
-
-
 def solve(pairs, log=None):
-    """Solve the cords [(IN.npz, OUT.npz)] in one run of mkr-solve (their setups and finishes on threads); returns the
-    exit code (the worst of the solves'). A cord past LIMITS, and every cord when the card fails, is solved by cable on
-    the CPU. Each OUT is written whole, and only for a solve that succeeded."""
-    say = log or (lambda m: None)
-    jobs, cpu, codes = [], [], []
-    with ThreadPoolExecutor(max(1, min(len(pairs), os.cpu_count() or 1, 8))) as pool:
-        try:
-            solves = list(pool.map(Solve, [p[0] for p in pairs]))
-        except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
-            print(f"cable: bad input: {type(e).__name__}: {e}", file=sys.stderr)
-            return 2
-        for s, (inp, outp) in zip(solves, pairs):
-            why = s.refused()
-            if why is None:
-                jobs.append((s, str(outp)))
-            else:
-                say(f"cable: {inp}: {why}: solved on the CPU")
-                cpu.append((str(inp), str(outp)))
-        try:
-            if jobs:
-                try:
-                    exe = binary()
-                except RuntimeError as e:
-                    print(f"cable: {e}", file=sys.stderr)
-                    return 2
-                list(pool.map(lambda j: j[0].plan(j[1] + ".plan"), jobs))
-                args = [a for _, outp in jobs for a in (outp + ".plan", outp + ".res")]
-                run = subprocess.run([str(exe)] + args, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                                     check=False)
-                for line in run.stderr.splitlines():
-                    say(line)
-
-                def done(job):
-                    s, outp = job
-                    try:
-                        _save(outp, s.finish(outp + ".res"))
-                        return 0
-                    except FloatingPointError as e:
-                        print(f"{e} ({outp})", file=sys.stderr)
-                        return 3
-
-                if run.returncode in (0, 3):
-                    codes += pool.map(done, jobs)
-                elif run.returncode == 4:
-                    print(f"cable: the GPU failed (mkr-solve's exit 4): {len(jobs)} cords solved on the CPU",
-                          file=sys.stderr)
-                    cpu += [(s.path, outp) for s, outp in jobs]
-                else:
-                    print(run.stderr[-3000:], file=sys.stderr)
-                    codes.append(2)
-            codes += pool.map(lambda p: _on_cpu(*p), cpu)
-            return max(codes, default=0)
-        finally:
-            for _, outp in pairs:
-                for ext in (".plan", ".res", ".part", ".cpu.npz"):
-                    try:
-                        os.unlink(str(outp) + ext)
-                    except FileNotFoundError:
-                        pass
+    """Solve the cords [(IN.npz, OUT.npz)] in one run of mkr-solve, cable on the CPU where it cannot (card.run); returns
+    the exit code."""
+    return card.run(pairs, Solve, C.main, "cable", log)
 
 
 def main(argv=None):

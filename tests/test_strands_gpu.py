@@ -3,14 +3,14 @@ import json
 import numpy as np
 import pytest
 
-from mkmmd.solvers import geom, strands, strands_gpu
+from mkmmd.solvers import card, geom, strands, strands_gpu
 
 needs_numba = pytest.mark.skipif(not strands.HAVE_NUMBA, reason="numba is not installed")
 
 
 def _have_solver():
     try:
-        strands_gpu.binary()
+        card.binary()
         return True
     except RuntimeError:
         return False
@@ -88,8 +88,8 @@ def busy_job(path, F=40, loop=None, engine="numba"):
 def test_bundles_round_trip_every_dtype(tmp_path):
     arrays = {"a": np.arange(6, dtype=np.float64).reshape(2, 3), "b": np.array([1.5], np.float32),
               "c": np.array([[-1, 2]], np.int32), "d": np.zeros((0, 2), np.uint32)}
-    strands_gpu.write_bundle(tmp_path / "x.plan", {"n": 3, "f": [1.0, 2.0]}, arrays)
-    sc, got = strands_gpu.read_bundle(tmp_path / "x.plan")
+    card.write_bundle(tmp_path / "x.plan", {"n": 3, "f": [1.0, 2.0]}, arrays)
+    sc, got = card.read_bundle(tmp_path / "x.plan")
     assert sc == {"n": 3, "f": [1.0, 2.0]}
     for k, v in arrays.items():
         assert got[k].dtype == v.dtype and np.array_equal(got[k], v)
@@ -98,7 +98,7 @@ def test_bundles_round_trip_every_dtype(tmp_path):
 def test_the_plan_is_the_numba_engines_model(tmp_path):
     s = strands_gpu.Solve(busy_job(tmp_path / "in.npz"))
     s.plan(tmp_path / "x.plan")
-    sc, a = strands_gpu.read_bundle(tmp_path / "x.plan")
+    sc, a = card.read_bundle(tmp_path / "x.plan")
     e, M = s.eng, s.M
     assert (sc["nb"], sc["nc"], sc["nk"], sc["f"]) == (M.N, len(M.roots), M.K, M.F) == (39, 11, 4, 40)
     assert sc["nl"] == len(M.link_a) > 0 and sc["nsa"] + sc["nha"] == M.nshear > 0

@@ -3221,13 +3221,24 @@ by the prop, and the runs between hang: `slack` longer than the straight way (a 
 relative to their ends dying in a fraction of a second, a little bending stiffness, never farther from an end than the
 band between is long, and her surface under them (a slack run lies on her chest or her hip). A run's facing goes from
 one end's to the other's and leans into its bow, so a run that sags edge on rolls over. The first frame is held for
-1 s. The band's mesh on every frame is written beside the scene (`<blend>.wear/<strap>.pc2`) and played by a Mesh Cache
-modifier (the bake holds it frame by frame); its `.pc2.key` beside it hashes what made it (the solved band in the strap's
-frame, its width and thickness, the code of `band_mesh`), and a build that would make the same frames keeps the file. Every
-cord's sources, and every strap, are sampled in one pass over the frames and solved side by side. `--skip sim`, or
-`sim = false` in the wear's `strap`, leaves the one shape that rides the prop: a bar. The hair collides with the strap as
-it was laid (capsules riding the prop). The report has `straps`: per prop `points`, `free`, `runs`, `bow_mm_max` (how far
-a run hangs from the straight way), `stretch_pct_max`, `seconds`.
+1 s. Where `mkr-solve` is built (as for the cords; there is no key) the straps are stepped on the card
+(`mkmmd.solvers.strap_gpu`: strap.py's model, its inputs worked out by strap.py's own code, every strap of the build in
+one run, a workgroup a strap, thousands of substeps a dispatch) in 64-bit floats as numpy steps them (a set may stand
+hundreds of metres from the origin, where a 32-bit float cannot hold a substep's fall), but for the segments' length
+rounds, whose corrections are worked in 32-bit floats from the 64-bit lengths; the facings and the report are numpy's
+own code over the solved line. On the bench's six straps (3101 frames) the card's points were within 1e-9 m of numpy's
+on every frame (a 1e-7 m nudge of the prop parts numpy from itself by up to 6e-6 m) and their reports equal. A strap
+past its limits (256 points), and every strap when the card fails, is solved by numpy beside the run (the build logs
+it); without `mkr-solve` numpy solves them all, side by side. Results are cached in `<project>/.mk/cache/strap_gpu/`
+(`strap/` for numpy's) by a hash of the inputs and of the solver's code: a result of one engine is never taken for the
+other's. The band's mesh on every frame is written beside the scene (`<blend>.wear/<strap>.pc2`) and played by a Mesh
+Cache modifier (the bake holds it frame by frame); its `.pc2.key` beside it hashes what made it (the solved band in the
+strap's frame, its width and thickness, the code of `band_mesh`), and a build that would make the same frames keeps the
+file. Every cord's sources, and every strap, are sampled in one pass over the frames and solved side by side.
+`--skip sim`, or `sim = false` in the wear's `strap`, leaves the one shape that rides the prop: a bar. The hair collides
+with the strap as it was laid (capsules riding the prop). The report has `straps`: per prop `engine` (`gpu` or `numpy`),
+`points`, `free`, `runs`, `bow_mm_max` (how far a run hangs from the straight way), `stretch_pct_max`, `seconds` (and on
+the card `mkr_solve`: the adapter and the run's seconds).
 
 ### Folds
 

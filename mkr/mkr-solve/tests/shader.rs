@@ -18,3 +18,8 @@ fn kernel_validates() {
 fn cable_kernel_validates() {
     validates(mkr_solve::cable::SHADER);
 }
+
+#[test]
+fn strap_kernel_validates() {
+    validates(mkr_solve::strap::SHADER);
+}

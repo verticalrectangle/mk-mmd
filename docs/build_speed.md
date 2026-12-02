@@ -336,3 +336,25 @@ The run is ~3 s of the card and ~0.6 s of Python around it. The card works in 64
 them at 1/32 of its 32-bit rate: the 16 constraint rounds of a substep are ~1.8 s of the 3, the taut pass's walk down the
 cord (one thread) most of the rest. On the bench the cords wait for the hair (their bodies ride the simulated skirt's
 bones), so they now solve while the straps are sampled; a cord that reads nothing the hair keys starts before the hair.
+
+### The straps on the card (2026-12-02)
+
+The worn props' straps are stepped by `mkr-solve` where it is built (`mkmmd.solvers.strap_gpu`, docs/design.md: Playing
+a worn guitar): every strap of the build in one run, a workgroup a strap, a dispatch covering thousands of substeps (the
+bench's six straps: 96 points, 58 of them free, 25,288 substeps each, 10 submissions). The same bench copy with its
+straps' cache removed (Straps1's b0, cold, and b2, `--force` with the card's caches moved aside: the hair, the cords
+and the straps all solve in both; load 2-7 with the test suite beside them):
+
+| seconds | straps (launch to last `solved in`) | sim stage | build |
+|---|---|---|---|
+| numpy, six processes side by side (b0) | 47.4 | 209 | 663 |
+| the card, one run (b2; b1: 2.5) | 2.0 | 169 | 564 |
+
+The run is ~0.94 s of the card and ~1 s of Python and process start around it (reading the six inputs, planning,
+the facings and the reports over every frame). The card keeps the points in 64-bit floats: three of the bench's sets
+stand 100 to 430 m from the origin, where a 32-bit float resolves 30 um and a substep's fall is 43 um (numpy's model
+stepped in 32-bit floats strays 10 mm from its 64-bit self there, 0.08 mm near the origin). The length rounds' shares
+are worked in 32-bit floats from the 64-bit lengths, as for the cords. The card's points lie within 1e-9 m of numpy's on
+every frame, where a 1e-7 m nudge of the prop parts numpy from itself by up to 6e-6 m; the reports are equal.
+A strap that solves again also writes its point cache again (`band_mesh` frame by frame in Blender's Python): ~5 s a
+strap, 30 s for the six in b1, now the larger part of a changed strap's cost.

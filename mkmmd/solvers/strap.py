@@ -1,5 +1,7 @@
 """Strap: the band of a worn prop's strap through a clip. Where it lies on its wearer she carries it, at the buttons the
-prop holds it, and between the two it hangs: a soft band, not a bar. numpy only, never imports bpy, deterministic.
+prop holds it, and between the two it hangs: a soft band, not a bar. numpy only, never imports bpy, deterministic. The
+reference of mkmmd.solvers.strap_gpu (the same model stepped by mkr-solve on the card), and the build's engine where
+mkr-solve is not built.
 
 Model (a position-based band)
   points     the band's line as it was laid on her at rest (mkmmd.core.wear.strap_path), each of a kind: 0 held by the
@@ -19,21 +21,22 @@ Model (a position-based band)
   settle     the first frame is held for `settle_s` seconds, so the runs hang before the clip starts.
   faces      a held or carried point faces as the prop or her skin turns it; along a free run the facing goes from one
              end's to the other's and leans into the run's bow (a hanging band bends about its flat side: one that
-             sags edge on rolls over).
+             sags edge on rolls over). Worked out from the solved line once over every frame, by both engines.
 
 Files (python -m mkmmd.solvers.strap IN.npz OUT.npz; mkmmd.blender.build.sim writes IN):
   IN   arrays rest (n, 3) the line at rest; kind (n,); held, carried (F, n, 3) each point as the prop and as her skin
        take it, world, on every frame; held_n, carried_n (F, n, 3) its facing likewise; under (F, n, 3) the point of
        her skin under it (NaN: nothing under it); spec (JSON text): fps, substeps, slack, standoff, settle_s.
-  OUT  x (F, n, 3) and n (F, n, 3): the line and its facing, world; report (JSON text): points, free, runs,
-       bow_mm_max (how far a free run hangs from the straight way between its ends), stretch_pct_max, seconds."""
+  OUT  x (F, n, 3) and n (F, n, 3): the line and its facing, world; report (JSON text): version, engine ("numpy";
+       strap_gpu's "gpu"), points, free, runs, bow_mm_max (how far a free run hangs from the straight way between its
+       ends), stretch_pct_max, seconds."""
 import json
 import sys
 import time
 
 import numpy as np
 
-VERSION = 1
+VERSION = 2
 ITERS = 12            # constraint rounds per substep
 DRAG = 9.0            # 1/s: a free point's motion relative to its run's ends dies at this rate (a band is lossy)
 BEND = 0.08           # share of a free point's offset from its neighbours' midpoint removed per substep
@@ -120,67 +123,83 @@ class Band:
                 new[has] += up[has] * np.maximum(short, 0.0)[:, None]
         self.xp, self.x, self.tgt = x, new, tgt.copy()
 
-    def faces(self, held_n, carried_n):
-        """The band's facing (n, 3): the prop's and her skin's at the points they hold, and along a free run from one
-        end's to the other's, leaning into the run's bow."""
+    def faces(self, x, held_n, carried_n):
+        """The band's facing (F, n, 3) along its line x (F, n, 3) on every frame: the prop's and her skin's at the
+        points they hold, and along a free run from one end's to the other's, leaning into the run's bow."""
         N = np.where((self.kind == 0)[:, None], held_n, carried_n).astype(float)
-        x = self.x
         for i0, i1 in self.runs:
             a, b = i0 - 1, i1 + 1
             u = self.u[i0:i1 + 1, None]
-            n = N[a] * (1.0 - u) + N[b] * u
-            chord = _unit(x[b] - x[a])
-            off = x[i0:i1 + 1] - x[a]
-            bow = off - (off @ chord)[:, None] * chord
-            lean = np.where((n * bow).sum(1, keepdims=True) < 0.0, -1.0, 1.0)
-            N[i0:i1 + 1] = _unit(n) + lean * bow / BOW
-        T = _unit(np.gradient(x, axis=0))
-        N = N - (N * T).sum(1, keepdims=True) * T
+            n = N[:, a:a + 1] * (1.0 - u) + N[:, b:b + 1] * u
+            chord = _unit(x[:, b] - x[:, a])
+            off = x[:, i0:i1 + 1] - x[:, a:a + 1]
+            bow = off - np.matmul(off, chord[:, :, None]) * chord[:, None]
+            lean = np.where((n * bow).sum(2, keepdims=True) < 0.0, -1.0, 1.0)
+            N[:, i0:i1 + 1] = _unit(n) + lean * bow / BOW
+        T = _unit(np.gradient(x, axis=1))
+        N = N - (N * T).sum(2, keepdims=True) * T
         return _unit(N)
 
-    def measure(self):
+    def measure(self, x):
         """(the largest bow of a free run from the straight way between its ends (m), the largest stretch of a segment
-        of one over its length (a ratio))."""
-        x, bow = self.x, 0.0
+        of one over its length (a ratio)) along the line x (F, n, 3) over every frame."""
+        bow = 0.0
         for i0, i1 in self.runs:
-            chord = _unit(x[i1 + 1] - x[i0 - 1])
-            off = x[i0:i1 + 1] - x[i0 - 1]
-            bow = max(bow, float(np.linalg.norm(off - (off @ chord)[:, None] * chord, axis=1).max()))
-        seg = np.linalg.norm(np.diff(x, axis=0), axis=1)
-        return bow, float((seg[self.loose] / self.L[self.loose]).max() - 1.0) if self.loose.any() else 0.0
+            chord = _unit(x[:, i1 + 1] - x[:, i0 - 1])
+            off = x[:, i0:i1 + 1] - x[:, i0 - 1:i0]
+            bow = max(bow, float(np.linalg.norm(off - np.matmul(off, chord[:, :, None]) * chord[:, None], axis=2).max()))
+        seg = np.linalg.norm(np.diff(x, axis=1), axis=2)
+        return bow, float((seg[:, self.loose] / self.L[self.loose]).max() - 1.0) if self.loose.any() else 0.0
+
+
+def setup(rest, kind, held, carried, under, fps=30.0, substeps=8, slack=0.006, standoff=0.007, settle_s=1.0):
+    """What both engines step (mkmmd.solvers.strap_gpu plans it for the card): (the Band; on every frame (F, n, 3)
+    where the prop and her skin put the points, her skin under them (NaN: none) and the way out of her there; the
+    substep's length (s); the settle's substeps)."""
+    held, carried, under = np.asarray(held, float), np.asarray(carried, float), np.asarray(under, float)
+    band = Band(rest, kind, slack, standoff)
+    up = _unit(carried - under)                                  # her skin carries both: out of her, as she turns
+    return (band, band.targets(held, carried), under, up, 1.0 / (float(fps) * int(substeps)),
+            int(round(float(settle_s) * float(fps) * int(substeps))))
+
+
+def report(band, x, seconds, engine):
+    """The solve's report (the OUT file's) of the band's line x (F, n, 3)."""
+    bow, stretch = band.measure(x)
+    return {"version": VERSION, "engine": engine, "points": int(band.n), "free": int(band.free.sum()),
+            "runs": len(band.runs), "bow_mm_max": round(bow * 1000, 1),
+            "stretch_pct_max": round(max(stretch, 0.0) * 100, 2), "seconds": round(seconds, 2)}
 
 
 def simulate(rest, kind, held, carried, held_n, carried_n, under, fps=30.0, substeps=8, slack=0.006, standoff=0.007,
              settle_s=1.0):
     """(x (F, n, 3), faces (F, n, 3), report dict): the band through every frame (module docstring)."""
     t0 = time.perf_counter()
-    held, carried, under = np.asarray(held, float), np.asarray(carried, float), np.asarray(under, float)
-    band = Band(rest, kind, slack, standoff)
-    F = len(held)
-    dt = 1.0 / (float(fps) * int(substeps))
+    band, tgt, under, up, dt, settle = setup(rest, kind, held, carried, under, fps, substeps, slack, standoff, settle_s)
+    band.start(tgt[0])
+    for _ in range(settle):
+        band.step(dt, tgt[0], under[0], up[0])
+    S = int(substeps)
+    x = np.zeros((len(tgt), band.n, 3))
+    for f in range(len(tgt)):
+        a = max(f - 1, 0)                                        # the first frame goes on from itself
+        for s in range(S):
+            w = (s + 1) / S
+            band.step(dt, tgt[a] + (tgt[f] - tgt[a]) * w, under[a] + (under[f] - under[a]) * w,
+                      _unit(up[a] + (up[f] - up[a]) * w))
+        x[f] = band.x
+    return x, band.faces(x, held_n, carried_n), report(band, x, time.perf_counter() - t0, "numpy")
 
-    def frame(f):
-        up = _unit(carried[f] - under[f])                        # her skin carries both: out of her, as she turns
-        return band.targets(held[f], carried[f]), under[f], up
 
-    tgt, und, up = frame(0)
-    band.start(tgt)
-    for _ in range(int(round(float(settle_s) * float(fps) * int(substeps)))):
-        band.step(dt, tgt, und, up)
-    x, faces = np.zeros((F, band.n, 3)), np.zeros((F, band.n, 3))
-    worst = [0.0, 0.0]
-    for f in range(F):
-        a = frame(f - 1) if f else (tgt, und, up)
-        b = frame(f)
-        for s in range(int(substeps)):
-            w = (s + 1) / int(substeps)
-            band.step(dt, a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, _unit(a[2] + (b[2] - a[2]) * w))
-        x[f], faces[f] = band.x, band.faces(held_n[f], carried_n[f])
-        worst = [max(o, m) for o, m in zip(worst, band.measure())]
-    rep = {"version": VERSION, "points": int(band.n), "free": int(band.free.sum()), "runs": len(band.runs),
-           "bow_mm_max": round(worst[0] * 1000, 1), "stretch_pct_max": round(worst[1] * 100, 2),
-           "seconds": round(time.perf_counter() - t0, 2)}
-    return x, faces, rep
+def read(path):
+    """IN.npz (the module docstring) -> simulate's arguments (a dict)."""
+    with np.load(path, allow_pickle=False) as z:
+        a = {k: z[k] for k in z.files}
+    spec = json.loads(str(a["spec"]))
+    return {"rest": a["rest"], "kind": a["kind"], "held": a["held"], "carried": a["carried"], "held_n": a["held_n"],
+            "carried_n": a["carried_n"], "under": a["under"], "fps": float(spec.get("fps", 30.0)),
+            "substeps": int(spec.get("substeps", 8)), "slack": float(spec.get("slack", 0.006)),
+            "standoff": float(spec.get("standoff", 0.007)), "settle_s": float(spec.get("settle_s", 1.0))}
 
 
 # ---------------------------------------------------------------- command line
@@ -191,12 +210,7 @@ def main(argv=None):
         print("usage: python -m mkmmd.solvers.strap IN.npz OUT.npz", file=sys.stderr)
         return 2
     try:
-        with np.load(argv[0], allow_pickle=False) as z:
-            a = {k: z[k] for k in z.files}
-        spec = json.loads(str(a["spec"]))
-        x, faces, rep = simulate(a["rest"], a["kind"], a["held"], a["carried"], a["held_n"], a["carried_n"], a["under"],
-                                 float(spec.get("fps", 30.0)), int(spec.get("substeps", 8)), float(spec.get("slack", 0.006)),
-                                 float(spec.get("standoff", 0.007)), float(spec.get("settle_s", 1.0)))
+        x, faces, rep = simulate(**read(argv[0]))
     except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
         print(f"strap: bad input: {type(e).__name__}: {e}", file=sys.stderr)
         return 2

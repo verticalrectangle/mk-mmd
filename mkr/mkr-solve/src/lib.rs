@@ -18,6 +18,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail, ensure};
 
 pub mod cable;
+pub mod strap;
 
 /// The kernel.
 pub const SHADER: &str = include_str!("strands.wgsl");
@@ -626,7 +627,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub adapter: String,
-    /// shaders may use 64-bit floats (the cords' kernel does)
+    /// shaders may use 64-bit floats (the cords' and the straps' kernels do)
     pub f64: bool,
 }
 
