@@ -301,6 +301,9 @@ struct Targets {
     normals: wgpu::TextureView,
     id: wgpu::Texture,
     depthv: wgpu::Texture,
+    /// Their first layer's first level: the views drawn into and read (`look_targets`).
+    idv: wgpu::TextureView,
+    dv: wgpu::TextureView,
     /// Workbench's film (one vec4 a pixel; the fast shade's one sample, look_fast.wgsl)
     film: wgpu::Buffer,
     pixels: wgpu::Buffer,
@@ -862,7 +865,7 @@ impl Renderer<'_> {
                     let t = std::time::Instant::now();
                     self.write_look_draws(kit, set, Some(&staged.shown))?;
                     let (mut enc, ti) = self.id_encode(kit, &cam, vw, vh, seed, &subject)?;
-                    let (idv, dv) = (kit.targets[ti].id.create_view(&Default::default()), kit.targets[ti].depthv.create_view(&Default::default()));
+                    let (idv, dv) = (kit.targets[ti].idv.clone(), kit.targets[ti].dv.clone());
                     mark(&mut kit.times, &mut enc, "id.stats");
                     ck.hand_ids(&self.gpu.device, &mut enc, &idv, &dv);
                     let ids_at = self.submit_pass(kit, enc)?;
@@ -870,7 +873,7 @@ impl Renderer<'_> {
                     let t = std::time::Instant::now();
                     let (mut enc, ti) = self.shade_encode(kit, &cam, vw, vh, wb, total, seed, set, &subject, &staged.shown)?;
                     // the shade pass may have made its targets anew (its volumes grew): the views of these
-                    let (idv, dv) = (kit.targets[ti].id.create_view(&Default::default()), kit.targets[ti].depthv.create_view(&Default::default()));
+                    let (idv, dv) = (kit.targets[ti].idv.clone(), kit.targets[ti].dv.clone());
                     mark(&mut kit.times, &mut enc, "pack");
                     ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, false, &idv, &dv);
                     self.submit_pass(kit, enc)?;
@@ -1177,8 +1180,7 @@ impl Renderer<'_> {
         let (opaque, faint): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| self.tex_alpha(di) >= 0.5);
         mark(&mut kit.times, &mut enc, "id.draw");
         {
-            let idv = t.id.create_view(&Default::default());
-            let dv = t.depthv.create_view(&Default::default());
+            let (idv, dv) = (&t.idv, &t.dv);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("look ids"),
                 color_attachments: &[
@@ -1402,7 +1404,7 @@ impl Renderer<'_> {
         queue.write_buffer(&fast.fit_buf, 0, bytemuck::cast_slice(&[u32::MAX, 0, u32::MAX, 0, u32::MAX, 0, 0, 0]));
         let device = &self.gpu.device;
         let t = &kit.targets[ti];
-        let depthv = t.depthv.create_view(&Default::default());
+        let depthv = &t.dv;
         fn e(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding, resource } }
         let fbg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("look fast"),
@@ -2155,31 +2157,39 @@ impl Renderer<'_> {
             })
         };
         let rt = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        // The sample's picture, which a compute pass reads straight after each sample's draws, is made as two layers of
-        // two mip levels of which only the first level of the first layer is used: RADV never colour-compresses such a
-        // texture (DCC; radv_use_dcc_for_image_early), and compressed, a 64-byte block of a texture pass's sample came
-        // out otherwise now and then (the same few places of a frame, one drawing in some tens).
-        let color = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("look sample"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 2 },
-            mip_level_count: 2,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: COLOR_FORMAT,
-            usage: rt | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        }).create_view(&wgpu::TextureViewDescriptor {
+        // The pictures a compute pass reads straight after their draws (the sample's, the normals, the ids and the
+        // planar depth) are made as two layers of two mip levels of which only the first level of the first layer is
+        // used: RADV never colour-compresses such a texture (DCC; radv_use_dcc_for_image_early), and compressed, a
+        // 64-byte block of a texture pass's sample came out otherwise now and then (the same few places of a frame, one
+        // drawing in some tens), and a block of the fast look's normals or planar depth moved its shadow map's window
+        // (a plate's thin shadows otherwise in a whole run's one or two pictures).
+        let plain = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 2 },
+                mip_level_count: 2,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let first = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2),
             mip_level_count: Some(1),
             array_layer_count: Some(1),
             ..Default::default()
         });
+        let color = first(&plain("look sample", COLOR_FORMAT, rt | wgpu::TextureUsages::TEXTURE_BINDING));
         let depth = tex("look depth", DEPTH_FORMAT, rt).create_view(&Default::default());
         let stencil = tex("look stencil", STENCIL_FORMAT, rt).create_view(&Default::default());
-        let normals = tex("look normals", COLOR_FORMAT, rt | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
-        // read back for the spool, or handed to the cut-out where they are (cutout_gpu.rs: bound as textures)
-        let id = tex("look ids", ID_FORMAT, rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
-        let depthv = tex("look planar depth", DEPTHV_FORMAT, rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
+        let normals = first(&plain("look normals", COLOR_FORMAT, rt | wgpu::TextureUsages::TEXTURE_BINDING));
+        // read back for the spool (layer 0, mip 0), or handed to the cut-out where they are (cutout_gpu.rs: bound as
+        // textures)
+        let id = plain("look ids", ID_FORMAT, rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
+        let depthv = plain("look planar depth", DEPTHV_FORMAT, rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
+        let (idv, dv) = (first(&id), first(&depthv));
         let n = (w * h) as u64;
         let film = sized(device, "look film", n * 32, wgpu::BufferUsages::STORAGE);
         let pixels = sized(device, "look pixels", n * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
@@ -2206,8 +2216,8 @@ impl Renderer<'_> {
         let draw_bg = group("looks", &normals);
         // the normals pass draws into the normals: its group holds the sample picture there instead (unread)
         let draw_bg_pre = group("looks' normals pass", &color);
-        kit.targets.push(Targets { w, h, color, depth, stencil, normals, id, depthv, film, pixels, readback, acc_bg, res_bg,
-                                   draw_bg, draw_bg_pre });
+        kit.targets.push(Targets { w, h, color, depth, stencil, normals, id, depthv, idv, dv, film, pixels, readback, acc_bg,
+                                   res_bg, draw_bg, draw_bg_pre });
         kit.targets.len() - 1
     }
 

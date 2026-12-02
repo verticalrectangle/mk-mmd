@@ -8592,12 +8592,16 @@ passes "less or equal" (the complement of "greater": the same stencil, and the h
 counts nothing) and Workbench's film a vec4 a pixel (it had two), stars_calling's whole cut (2741 frames and 1279
 plates: 4020 looks, 653 of them copies) took 846 to 852 s of mkr at `--preset final` (1835 s before the passes were
 handed over on the GPU, 1271 s after) and 348 s at draft (1011 to 1225 s, then 696 s). The pictures a compute pass reads
-straight after a sample's draws (the look's sample, `look_targets`; the layers' samples, `layers_gpu.rs` layer_targets)
-are textures of two layers and two mip levels of which only the first level is used: RADV never colour-compresses such a
-texture (DCC), and compressed, a block of a sample came out otherwise now and then (specks of 1 to 15 levels in a few
-pixels, in some frames and figure masks in a thousand; the original binary has them too). Two runs of the whole cut are
-the same bytes, and of its 97489 files (frames, plates, figures, points) all but 15 frames are the original binary's
-bytes; those 15 are specks of the original binary's own run (it draws them as the new one does when run again).
+straight after their draws (the look's sample, normals, ids and planar depth, `look_targets`; the layers' samples,
+`layers_gpu.rs` layer_targets) are textures of two layers and two mip levels of which only the first level is used: RADV
+never colour-compresses such a texture (DCC), and compressed, a block came out otherwise now and then: specks of 1 to 15
+levels in a few pixels (in some frames and figure masks in a thousand; the original binary has them too), and under the
+fast look whole plates, its shadow map being fitted to what the normals and the planar depth show: a stale block there
+moved the map and with it every shadow edge of the picture (lit and shade swapped in up to 5900 pixels; 0 to 4 plates
+of each whole run of the cut, with every binary before the normals, ids and planar depth were made so). Two runs of the
+whole cut are the same bytes, and of its 97489 files (frames, plates, figures, points) all but 15 frames are the
+original binary's bytes; those 15 are specks of the original binary's own run (it draws them as the new one does when
+run again). Under the fast look, five whole runs of the cut are the same 97489 files.
 
 `MKR_LOOK_TIMES=1` also times the id pass's numbers for the plan (`id.stats`), the hand-over (`pack`) and the cut-out's
 stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.grow`, `lay.cast`, `lay.compose`,
