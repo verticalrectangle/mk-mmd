@@ -195,6 +195,11 @@ The aim is under 60 s plus the member's own solve. The parts, in the order they 
    and of the prior (mkmmd.cache.code); a mesh whose inputs are the same takes it from there. On the bench: the capture
    43.9 -> 22.8 s (34 fits from the cache), the bake byte for byte the same as before, both with the cache filled and
    taken (`FastBuild6`'s k1, k2 against the bake before). A pose change misses only the changed member's meshes.
+   **Landed: the self-check kept per mesh** (`Lit._check_key`): a mesh's measure is kept in the project's cache under
+   a hash of all it reads (its rest arrays in lit.bin, bend arrays, morph deltas, joints and weights, each check
+   frame's truth, morph values, matrix and joint rows in bake.bin) and of the code of `check`. On the bench the check
+   went 17.8 -> 3.4 s (282 meshes from the cache), the bake byte for byte the same both when it filled the cache and
+   when it took from it (`FastBuild6`'s k3, k4).
 
 Estimated: open 6.5 s + replay 15-20 s + its rows 10-15 s + the clip re-search of the cameras it enters (≤ 31 s,
 typically a few) + save 3 s: 35-75 s, plus its solve.

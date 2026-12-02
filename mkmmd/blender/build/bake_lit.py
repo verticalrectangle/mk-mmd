@@ -1558,7 +1558,7 @@ class Lit:
             self._render_settings(fx.ob)
         self.screen = []                                  # screen type: a _ScreenWord per word
         store = CA.Cache(ctx.cache) if ctx is not None and getattr(ctx, "cache", None) else None
-        self.store, self.bend_code = store, None
+        self.store, self.bend_code, self.check_code = store, None, None
         t0_key = time.time()
         for o in sc.objects:
             if "mk_screen" not in o.keys() or (o.type != "MESH" and o.type not in EVALUATED):
@@ -2023,6 +2023,43 @@ class Lit:
             self.store.save_npz("bend", key, b)
         return b
 
+    def _check_key(self, t, rec, a, nv, pos0, nor0, tris, bend, lit, flt, arms, attr):
+        """The store's key of `check`'s measure of the track `t` (record `rec`, attributes `a`): a hash of everything the
+        measure reads (its rest positions and normals, triangles, bend arrays, morph deltas and joints, each check
+        frame's truth with its morph values, matrix and joints' rows) and of the code of `check` (mkmmd.cache.code); None
+        without a store."""
+        if self.store is None:
+            return None
+        if self.check_code is None:
+            self.check_code = CA.code(sys.modules[__name__], "Lit.check")
+        parts = [rec["kind"], nv, pos0, nor0, tris, t.geom["src"], t.geom["corner"], bend is not None]
+        if bend is not None:
+            parts += [bend[k] for k in ("fan", "alpha", "beta", "center", "ref", "other")]
+            parts += [x for k in ("corners", "edges", "faces") for x in bend[k]]
+        m = rec["morphs"]
+        nk = len(m["names"]) if m else 0
+        if m:
+            parts.append(np.frombuffer(lit, "<f4", nk * nv * 3, m["deltas"]))
+        nb = 0
+        if rec["kind"] == "skinned":
+            arm = arms[rec["armature"]]
+            nb = len(arm["bones"])
+            have = [j for j in ("joints", "joints2", "weights", "weights2") if j in a]
+            parts += [" ".join(have), *[attr(a[j], nv) for j in have]]
+        for k, (tp, tn) in sorted(t.truth.items()):
+            mo = rec["matrix"]["offset"] + 12 * (k if rec["matrix"]["frames"] > 1 else 0)
+            parts += [k, tp, tn, flt[mo:mo + 12]]
+            if m:
+                parts.append(flt[m["values"] + nk * k:][:nk])
+            if nb:
+                parts.append(flt[arm["offset"] + nb * 12 * k:][:nb * 12])
+        h = hashlib.sha256(self.check_code.encode())
+        for x in parts:
+            x = np.asarray(x)
+            h.update(f"{x.dtype.str}{x.shape}".encode())
+            h.update(np.ascontiguousarray(x).tobytes())
+        return h.hexdigest()[:32]
+
     def _last_bends(self):
         """{mesh: (its baked vertex count, [center, ref, other] per fan)} of the bake this one replaces, or {}."""
         if self.last_bends is None:
@@ -2295,6 +2332,12 @@ class Lit:
                         **{k: (arr(b[k]["offsets"], b[k]["count"] + 1, "u32").astype(np.int64),
                                arr(b[k]["items"], b[k]["size"], "u32").astype(np.int64))
                            for k in ("corners", "edges", "faces")}}
+            key = self._check_key(t, rec, a, nv, pos0, nor0, tris, bend if b is not None else None, lit, flt, arms,
+                                  attr)
+            got = self.store.load_json("check", key) if key is not None else None
+            if got is not None:                            # the same mesh, rows and truth: the same measure
+                out[rec["name"]] = got
+                continue
             worst, angles, skinned = 0.0, [], []
             for k, (tp, tn) in sorted(t.truth.items()):
                 pos = pos0.copy()
@@ -2327,6 +2370,8 @@ class Lit:
             out[rec["name"]] = {"mm": round(worst * 1000.0, 4), "normal_deg": stats(angles)}
             if skinned:
                 out[rec["name"]]["skinned_normal_deg"] = stats(skinned)
+            if key is not None:
+                self.store.save_json("check", key, out[rec["name"]])
         screen = {}
         for sw in self.screen:                             # screen type: its check frames decoded from lit.bin
             if sw.rec is None:
