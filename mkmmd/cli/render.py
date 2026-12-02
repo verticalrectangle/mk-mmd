@@ -129,10 +129,22 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
     """({output: {frame: key}}, {output: what they are made under}) (mkmmd.render.reuse: keys, and the signature's parts
     with the run's settings, for `changed`) of the frames of `outs` mkr draws whole: the frame and every layer of it,
     none left to Blender, none in a look (a composer finishes those). ({}, {}) for a bake that does not say what it
-    holds a row a frame (`mk build --bake` with this mk writes it)."""
+    holds a row a frame (`mk build --bake` with this mk writes it), and when no frame is drawn whole (the bake's
+    signature is not read then)."""
     from ..core import shotstyle as SS
     from ..render import mkr as MKR
     from ..render import reuse as RU
+    wholes = {}
+    for o in outs:
+        plan = drawn["outputs"][o.name]
+        looks = (((req.get("looks") or {}).get("outputs") or {}).get(o.name) or {}).get("frames") or {}
+        theirs = {int(f) for f in looks} | set(plan["keep"]["blender"]) | set(plan["screen"]["blender"])
+        theirs |= {f for f, why in plan["layers"].items() if any(why)}
+        theirs |= {int(f) for f, items in req["items"].items()
+                   if any(o.name in (it.get("looks") or {}) for it in items)}
+        wholes[o.name] = [f for f in plan["draw"] if f not in theirs]
+    if not any(wholes.values()):
+        return {}, {}
     try:
         sig = RU.signature(bake, doc)
     except (OSError, RU.ReuseError):
@@ -149,14 +161,6 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
     table = {e["name"]: e for e in doc.get("shots") or []}
     out, about = {}, {}
     for o in outs:
-        plan = drawn["outputs"][o.name]
-        looks = (((req.get("looks") or {}).get("outputs") or {}).get(o.name) or {}).get("frames") or {}
-        theirs = {int(f) for f in looks} | set(plan["keep"]["blender"]) | set(plan["screen"]["blender"])
-        theirs |= {f for f, why in plan["layers"].items() if any(why)}
-        theirs |= {int(f) for f, items in req["items"].items()
-                   if any(o.name in (it.get("looks") or {}) for it in items)}
-        whole = [f for f in plan["draw"] if f not in theirs]
-
         def cameras(f, name=o.name):
             """The cameras frame f is seen through: its shot's in the cut, and the shots' its layers name (a shot or a
             camera not found: None, every camera's rows then count)."""
@@ -166,7 +170,7 @@ def frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling):
             return None if None in names else names
         settings = dict(base, output=o.name, size=list(o.size))
         about[o.name] = {"parts": sig["parts"], "settings": settings}
-        out[o.name] = RU.keys(sig, doc["frame0"], whole, settings,
+        out[o.name] = RU.keys(sig, doc["frame0"], wholes[o.name], settings,
                               lambda f: {"items": req["items"].get(str(f)), "keep": keep, "screen": f in screen},
                               cameras)
     return out, about

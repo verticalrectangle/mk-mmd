@@ -154,6 +154,11 @@ impl Writer {
         Ok(Writer { pool, tx, rx, pending: 0 })
     }
 
+    /// The pictures worth queueing so that every writer has one and the next waits: twice the writers.
+    pub fn depth(&self) -> usize {
+        2 * self.pool.current_num_threads()
+    }
+
     /// Wait while `limit` or more pictures are queued (bounding the memory they hold).
     fn room(&mut self, limit: usize) -> Result<()> {
         while self.pending >= limit {

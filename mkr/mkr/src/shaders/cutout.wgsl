@@ -803,6 +803,7 @@ fn carried_at(slot: u32, s: vec2<i32>) -> f32 {
 }
 
 var<workgroup> fastw: u32;
+var<workgroup> spreads: atomic<u32>;
 
 const GW: u32 = 4u;          // words a row of lay_grow's region (128 px a side at most)
 const SMAX: u32 = 48u;       // the spread's region, px a side at most
@@ -909,6 +910,7 @@ fn lay_grow(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
         }
         gflag[en.w] = f;
         fastw = f;
+        atomicStore(&spreads, 0u);
     }
     if workgroupUniformLoad(&fastw) != MIXED { return; }
     for (var k = li; k < side * nw; k += 256u) {
@@ -937,6 +939,26 @@ fn lay_grow(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
         cur = 1u - cur;
         workgroupBarrier();
     }
+    // the spread changes only pixels grown and not the piece's own; a tile none of whose pixels is such keeps its own
+    // pixels' sources as they start (every read of gsrc is of a grown pixel): no spread
+    let cp = t0 + vec2<i32>(i32(li % 16u), i32(li / 16u));
+    let cown = in_w(cp, w) && pw[bix(cp)] == g;
+    let cx = li % 16u + u32(apron);
+    let cy = li / 16u + u32(apron);
+    if ((g_load(cur, cy * GW + (cx >> 5u)) >> (cx & 31u)) & 1u) != 0u && !cown {
+        atomicOr(&spreads, 1u);
+    }
+    workgroupBarrier();
+    if li == 0u {
+        fastw = atomicLoad(&spreads);
+    }
+    if workgroupUniformLoad(&fastw) == 0u {
+        if li < 16u {
+            gmask[en.w * 16u + li] = g_shift(cur, i32(li) + apron, 0, apron, side) & 0xffffu;
+        }
+        gsrc[en.w * 256u + li] = select(NONE, bix(cp), cown);
+        return;
+    }
     // the colours start from the piece's own pixels and step out over its grown mask (the tile and nspread px round it)
     let so = t0 - i32(nspread);
     let sside = 16u + 2u * nspread;
@@ -950,13 +972,16 @@ fn lay_grow(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
     }
     workgroupBarrier();
     var dirs = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    // a round only over the pixels that can still reach the tile in the rounds left (the tile and nspread - st px
+    // round it): a value moves at most a pixel each way a round, so the tile's sources are those of the whole region
     for (var st = 0u; st < nspread; st++) {
+        let rs = sside - 2u * st;
         for (var d = 0u; d < 4u; d++) {
             let dxy = dirs[d];
             let mark = 1u + 4u * st + d;
-            for (var k = li; k < sside * sside; k += 256u) {
-                let lx = k % sside;
-                let ly = k / sside;
+            for (var k = li; k < rs * rs; k += 256u) {
+                let lx = k % rs + st;
+                let ly = k / rs + st;
                 let i = ly * SMAX + lx;
                 let gx = lx + gofs;
                 let gy = ly + gofs;
@@ -1017,14 +1042,21 @@ fn c_cast(pc: LayPiece, co: vec2<i32>, cside: u32, shift: vec2<i32>, depth: bool
 }
 
 // blur's box of r px each way down the columns, along the rows, twice, the window's edges held, over the region in
-// cba (the result in cba again)
+// cba (the result in cba again). The tile (2 r px in from the region's sides) is all that is read of the result: the
+// last pass, along the rows, is worked out on the tile alone and the one before it, down the columns, on the tile's
+// rows alone (each reads its own row or column only)
 fn c_blur(co: vec2<i32>, cside: u32, r: i32, w: vec4<u32>, li: u32) {
     if r > 0 {
+        let c0 = 2u * u32(r);
         for (var step = 0u; step < 4u; step++) {
             let src = step % 2u;
-            for (var k = li; k < cside * cside; k += 256u) {
-                let lx = i32(k % cside);
-                let ly = i32(k / cside);
+            let rows0 = select(0u, c0, step >= 2u);
+            let nrows = select(cside, 16u, step >= 2u);
+            let cols0 = select(0u, c0, step == 3u);
+            let ncols = select(cside, 16u, step == 3u);
+            for (var k = li; k < nrows * ncols; k += 256u) {
+                let lx = i32(cols0 + k % ncols);
+                let ly = i32(rows0 + k / ncols);
                 var sum = 0.0;
                 for (var j = -r; j <= r; j++) {
                     var x = co.x + lx;

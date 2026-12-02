@@ -528,7 +528,9 @@ pub struct LookCounts {
     /// Jobs to finish whose whole input was an earlier job's (`job_digest`): not drawn, their file a copy of its.
     pub linked: usize,
     /// Wall seconds by phase over every job: `stage` (posing the frame), each pass by name (drawn, read back and
-    /// laid out), the cut-out's `finish_plan` (its CPU plan) and `finish_gpu`, `write` (waiting on the writers).
+    /// laid out), the cut-out's waits (`finish_stats` for the passes' numbers, `finish_boxes` for the pieces' boxes,
+    /// `finish_out` for the frame), its CPU plan (`finish_plan`) and the rest of its CPU work (`finish_gpu`: tables,
+    /// uploads, submissions), `write` (waiting on the writers).
     pub phases: BTreeMap<String, f64>,
 }
 
@@ -720,7 +722,7 @@ impl Renderer<'_> {
             let mut linked = false;
             if let (Some(key), Some(path)) = (key, &path) {
                 if let Some(src) = drawn.get(&key) {
-                    writer.copy(src, path.clone(), 4)?;
+                    writer.copy(src, path.clone(), writer.depth())?;
                     linked = true;
                 } else if let Some(f) = [planned.as_mut().map(|p| &mut p.0), laid.as_mut().map(|l| &mut l.0)].into_iter()
                     .flatten().find(|f| f.key == key) {
@@ -2263,9 +2265,10 @@ fn land(f: Flight, done: (u32, u32, Vec<u8>), writer: &mut Writer, drawn: &mut s
         counts: &mut LookCounts) -> Result<()> {
     let t = std::time::Instant::now();
     let (fw, fh, rgba) = done;
-    let shared = writer.push_shared(f.path, fw, fh, Pixels::Rgbx(rgba), 4)?;
+    let depth = writer.depth();
+    let shared = writer.push_shared(f.path, fw, fh, Pixels::Rgbx(rgba), depth)?;
     for to in f.extra {
-        writer.copy(&shared, to, 4)?;
+        writer.copy(&shared, to, depth)?;
     }
     drawn.insert(f.key, shared);
     counts.time("write", t);

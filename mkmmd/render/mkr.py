@@ -112,7 +112,7 @@ def _call(argv, timeout, layers=None, composer=None, params=None):
             fd, path = tempfile.mkstemp(prefix=MEM.scratch_prefix(kind), suffix=".json")
             paths.append(path)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(doc, fh, ensure_ascii=False)
+                fh.write(json.dumps(doc, ensure_ascii=False))     # dumps: the C encoder (dump's is Python's own)
             argv = [*argv, flag, path]
         proc = subprocess.Popen([str(binary()), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         t0 = time.time()
@@ -387,25 +387,20 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
     return out
 
 
-def _done(path):
-    """Whether a layer file is finished (on disk and not an empty claim)."""
-    return path.is_file() and path.stat().st_size > 0
-
-
 def split(req, out_plan, frames_dir, output=None):
     """(mine, theirs) for one output: `mine` the request mkr draws (`draw`), every layer not on disk that `plan` gave it
     and, with `output`, the look jobs of its frames and layers; `theirs` what Blender's job draws: "demands" {frame:
     [items]}, "keep" and "screen" (mkr's frames whose keep mask or screen type mkr cannot draw), with "mk_keep" /
     "mk_screen" the frames whose own mkr draws. A frame's screen type is on disk with its screen layer and, where
     `plan` says it has negative type ("negative"), its negative layer."""
-    root = Path(frames_dir)
+    have = TR.finished_files(frames_dir)
     verdicts = out_plan.get("layers") or {}
     mine = {"items": {}, "keep": None, "screen": None}
     theirs = {"demands": {}}
     for f, items in req["items"].items():
         why = verdicts.get(int(f)) or ["mkr info did not sort it"] * len(items)
         for item, reason in zip(items, why):
-            if _done(root / TR.rel_paths(item, f)[-1]):
+            if TR.rel_paths(item, f)[-1] in have:
                 continue
             if reason is None:
                 mine["items"].setdefault(f, []).append(item)
@@ -416,8 +411,8 @@ def split(req, out_plan, frames_dir, output=None):
 
     def done(kind, f):
         if kind == "keep":
-            return _done(root / KP.rel(f))
-        return _done(root / SRT.layer_rel(f)) and (f not in negative or _done(root / SRT.negative_rel(f)))
+            return KP.rel(f) in have
+        return SRT.layer_rel(f) in have and (f not in negative or SRT.negative_rel(f) in have)
 
     for kind in ("keep", "screen"):
         sorted_ = out_plan.get(kind) or {}
@@ -432,7 +427,7 @@ def split(req, out_plan, frames_dir, output=None):
     looks = ((req.get("looks") or {}).get("outputs") or {}).get(output) if output else None
     if looks:
         draw = {int(f) for f in out_plan.get("draw") or ()}
-        at = {f: j for f, j in looks["frames"].items() if int(f) in draw and not _done(root / f"{int(f):05d}.png")}
+        at = {f: j for f, j in looks["frames"].items() if int(f) in draw and f"{int(f):05d}.png" not in have}
         mine["looks"] = {"outputs": {output: {"sets": looks["sets"], "jobs": looks["jobs"], "frames": at}}}
     return mine, theirs
 
@@ -518,7 +513,7 @@ def draw(bake, output, frames, out_dir, cfg, layers=None, timeout=3600 * 12, ext
     (the tunables of an `extra` --params over them); mkr's report. `looks` ({job id: `compose_jobs` record}) are the look
     jobs of `layers`: mkr finishes those it can itself on the GPU (`finishes`) and draws the passes of the others into a
     Composer's spool, whose workers finish them meanwhile (the report's "looks": the Composer's counts, `gpu` {finished,
-    seconds} and `cpu_because` {why: jobs})."""
+    seconds}, `cpu_because` {why: jobs} and `mkr`, mkr's own looks report: its counts and its phases' seconds)."""
     if not frames and empty(layers):
         return {"rendered": 0}
     samples = sampling["samples"] if sampling is not None else cfg["samples"]
@@ -560,7 +555,7 @@ def draw(bake, output, frames, out_dir, cfg, layers=None, timeout=3600 * 12, ext
     if done != len(finish):
         raise EngineError(f"mkr finished {done} of the {len(finish)} look jobs it was to finish")
     rep["looks"] = dict(stats, gpu={"finished": len(finish), "seconds": drawn.get("finish_seconds", 0.0)},
-                        cpu_because=because)
+                        cpu_because=because, mkr=drawn)
     return rep
 
 

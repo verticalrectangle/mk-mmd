@@ -8504,7 +8504,8 @@ its shadow cast and boxed in its own window with the window's edges held, then t
 grain, the box down to the frame in numpy's order and the type laid over it. Every float step is numpy's float32 one, a
 product kept apart from the sum it goes into (the driver would fuse them into one fma, and a scissors' cut that falls
 exactly between two pixels went the other way). What it does not port is composed on the CPU as before, chosen per job,
-and the report's `looks` says how many went which way (`gpu` {finished, seconds}, `cpu_because` {why: jobs}): a
+and the report's `looks` says how many went which way (`gpu` {finished, seconds}, `cpu_because` {why: jobs}, and `mkr`:
+mkr's own count of its looks with their `phases`, so that `mk render`'s report is mkr's profile too): a
 silhouette look, a vector look without `cutout` (lines, the sketch), a matte, a frame with a ring live on it, a `seed`
 past what mkr carries exactly in 64 bits (seed x 104729 + 3 under 2^64); a pass id the job's tables do not hold stops mkr
 as it stops the CPU, and a shadow offset past every window casts nothing, as on the CPU;
@@ -8527,8 +8528,10 @@ look's shadow volumes are uploaded once per look (every casting mesh's edges and
 frame), and once a frame a compute pass lists the edges that can be a silhouette and the caps of the meshes that cast
 on it, which every sample draws indirectly: the stencil wraps, so the order changes nothing, and an edge is left out
 only where both faces surely face the light the same way (a margin over another compilation's rounding). The report's
-`looks.phases` gives the wall seconds of each phase (`stage`, `id`, `shade`, `tex`, `type`, `finish_plan`,
-`finish_gpu`, `write`); `MKR_LOOK_TIMES=1` adds each part's GPU time (`gpu_ms.*`: on stars_calling's café shot, 120
+`looks.phases` gives the wall seconds of each phase (`stage`, `id`, `shade`, `tex`, `type`; the cut-out's waits,
+`finish_stats` for the passes' numbers, `finish_boxes` for the pieces' boxes and `finish_out` for the frame, and its CPU
+work, `finish_plan` the plan and `finish_gpu` the rest; `write`, waiting while twice as many pictures as PNG writers
+are queued); `MKR_LOOK_TIMES=1` adds each part's GPU time (`gpu_ms.*`: on stars_calling's café shot, 120
 final frames, the shadow volumes are 304 ms of a frame's 500). That shot went from 113 to 70 s, its 120 frames the same
 bytes as before.
 
@@ -8558,7 +8561,9 @@ stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.grow`,
 scissors' cut (`cut.warp`: 18.9 to 1.5 ms of GPU a café look, 11.8 to 0.9 on the theatre's), which also notes which
 pieces each tile holds. The pieces are laid all at once (`cutout_gpu.rs` lay_tables): every piece's mask grown and its
 colours carried out a 16 x 16 tile at a time (`lay.grow`), then every piece's shadow a tile at a time (`lay.cast`), each
-in one dispatch for all pieces (a tile a piece fills, or that no step of its growth reaches, is done at once), then
+in one dispatch for all pieces (a tile a piece fills, or that no step of its growth reaches, is done at once; the
+colours are carried only in a tile with a pixel grown past the piece's own, each step only over the pixels that can
+still reach the tile, and a shadow's last two box passes only over what the tile reads of them), then
 every pixel of the figure's box walks the pieces over its tile far to near (`lay.compose`); a plan whose growth or
 shadow reaches past what a tile's region holds is laid piece by piece (`lay.pieces`), and the figure's mask is grown a
 bit a pixel. The same bytes; the cut-out 29 to 19.5 ms of GPU a café look and 46 to 24 on the theatre's (with `tuck`:

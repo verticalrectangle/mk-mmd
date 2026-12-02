@@ -783,11 +783,11 @@ impl CutoutKit {
     }
 
     /// A job's cut-out planned on the CPU from its passes' numbers (slot `slot`'s, found in submission `index`: waited
-    /// for), its fields uploaded and its cut submitted, the pieces' boxes to be read back (`lay_hand`). The wait and the
-    /// plan go to `counts`' phase `finish_plan`, the rest to `finish_gpu`.
+    /// for), its fields uploaded and its cut submitted, the pieces' boxes to be read back (`lay_hand`). The wait goes to
+    /// `counts`' phase `finish_stats`, the plan to `finish_plan`, the rest to `finish_gpu`.
     pub fn plan_hand(&mut self, gpu: &Gpu, fin: &Finish, pal: Palette, slot: usize, index: Option<wgpu::SubmissionIndex>,
                      counts: &mut crate::looks_gpu::LookCounts) -> Result<Planned> {
-        let t_plan = std::time::Instant::now();
+        let mut t_plan = std::time::Instant::now();
         let device = &gpu.device;
         let (w, h, has_tex, has_type) = {
             let hand = self.hands[slot].as_ref().context("no passes handed over")?;
@@ -797,6 +797,8 @@ impl CutoutKit {
             bail!("vector passes of {w} x {h} are not twice a frame");
         }
         let stats = self.read_stats(gpu, slot, index)?;
+        counts.time("finish_stats", t_plan);
+        t_plan = std::time::Instant::now();
         if stats.top > u16::MAX as u32 {
             bail!("material id {} beyond 65535", stats.top);
         }
@@ -923,16 +925,19 @@ impl CutoutKit {
                      read: sc.read.clone(), boxes })
     }
 
-    /// A planned job's figure and pieces laid once its cut's boxes are read back (waited for), and its frame boxed
-    /// down and copied out, submitted: the frame to read with `out_hand`. Its seconds go to `finish_gpu`.
+    /// A planned job's figure and pieces laid once its cut's boxes are read back (waited for: `counts`' phase
+    /// `finish_boxes`), and its frame boxed down and copied out, submitted: the frame to read with `out_hand`. The rest
+    /// of its seconds go to `finish_gpu`.
     pub fn lay_hand(&mut self, gpu: &Gpu, p: Planned, counts: &mut crate::looks_gpu::LookCounts) -> Result<Laid> {
-        let t_gpu = std::time::Instant::now();
+        let t_wait = std::time::Instant::now();
         let device = &gpu.device;
         let Planned { plan, w, h, bg, rim, shadow, tuck, out8, read, boxes } = p;
         let boxes: Vec<u32> = match boxes {
             Some((buf, index, n)) => bytemuck::cast_slice::<u8, u32>(&map_read_from(gpu, &buf, (n * 4) as u64, Some(index))?).to_vec(),
             None => Vec::new(),
         };
+        counts.time("finish_boxes", t_wait);
+        let t_gpu = std::time::Instant::now();
         let [_, _, bw, bh] = plan.bbox.unwrap_or([0; 4]);
         let (fw, fh) = (w / SCALE, h / SCALE);
         let pipes = &self.pipes;

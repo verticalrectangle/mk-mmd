@@ -52,6 +52,7 @@ need Blender (a bone seen through a camera) are `point/<key>/<frame>.json`: {"p"
 frame heights per metre there}."""
 import json
 import math
+import os
 from pathlib import Path
 
 from . import echoes as EC
@@ -916,16 +917,29 @@ def figure_rel(key, frame):
     return rel_paths({"kind": "figure", "key": key}, frame)[0]
 
 
+def finished_files(root):
+    """The finished files under the folder `root` (on disk and not an empty claim), '/'-separated paths relative to it:
+    one walk of the folder instead of a look at every file a request names."""
+    out, todo = set(), [""]
+    while todo:
+        rel = todo.pop()
+        try:
+            it = os.scandir(os.path.join(root, rel))
+        except OSError:
+            continue
+        with it:
+            for e in it:
+                if e.is_dir():
+                    todo.append(rel + e.name + "/")
+                elif e.is_file() and e.stat().st_size > 0:
+                    out.add(rel + e.name)
+    return out
+
+
 def pending_items(frames_dir, dem):
     """[(frame, item)] of the demands `dem` whose finishing file is not in `frames_dir` (missing or empty)."""
-    root = Path(frames_dir)
-    out = []
-    for f, items in dem.items():
-        for item in items:
-            p = root / rel_paths(item, f)[-1]
-            if not p.exists() or p.stat().st_size == 0:
-                out.append((f, item))
-    return out
+    have = finished_files(frames_dir) if dem else set()
+    return [(f, item) for f, items in dem.items() for item in items if rel_paths(item, f)[-1] not in have]
 
 
 def stale_point(path):
