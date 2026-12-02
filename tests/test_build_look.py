@@ -51,6 +51,7 @@ def test_a_look_change_is_made_on_the_saved_scene_as_a_whole_build_makes_it(tmp_
     for i, (change, tables) in enumerate(changes):
         made = build(**change)                                          # the looks made on the saved scene
         assert made.get("looks", {}).get("tables") == tables, made.get("looks")
+        assert (bake / "bake.json").stat().st_mtime >= blend.stat().st_mtime   # `mk render` draws from this bake
         assert "unchanged" in build(**change)                           # and stamped
         keep = tmp_path / f"made_{i}"
         shutil.copytree(bake, keep / "t.bake")

@@ -181,6 +181,7 @@ def test_a_camera_change_is_made_on_the_saved_scene_as_a_whole_build_makes_it(tm
         assert made["cameras"]["shots"] == shots, made.get("cameras")
         assert sorted(made["cameras"]["made"]) == sorted(f"{s}@{o}" for s in shots for o in ("16x9", "9x16"))
         assert isinstance(made["cameras"]["clip"]["evaluated"], int)     # what can come into view, not the scene
+        assert (bake / "bake.json").stat().st_mtime >= blend.stat().st_mtime   # `mk render` draws from this bake
         assert "unchanged" in build(**change)                           # and stamped
         keep = tmp_path / f"made_{len(shots)}"
         shutil.copytree(bake, keep / "t.bake")

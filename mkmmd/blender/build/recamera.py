@@ -225,6 +225,8 @@ def run(args):
     RD.stage("save")
     sc.frame_set(ctx.frame0)
     bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
+    if "bake" in report:                           # the bake is this scene's: `mk render` draws from a bake that is
+        os.utime(os.path.join(os.path.splitext(blend)[0] + ".bake", "bake.json"))   # as new as its scene, saved after
     seconds["save"] = round(time.time() - t, 2)
     seconds["op"] = round(time.time() - t0, 2)
     ctx.log("cameras made again:", ", ".join(cams), seconds)
