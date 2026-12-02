@@ -203,3 +203,64 @@ The aim is under 60 s plus the member's own solve. The parts, in the order they 
 
 Estimated: open 6.5 s + replay 15-20 s + its rows 10-15 s + the clip re-search of the cameras it enters (≤ 31 s,
 typically a few) + save 3 s: 35-75 s, plus its solve.
+
+### The replay: a work order (2026-12-02)
+
+What each stage leaves for one member `m` (its root, armature `m.arm`, meshes, and `ctx.cast[m]`), so what a replay
+must put back before running the member's stages again, and who reads it after:
+
+| stage | leaves on the member | read after by |
+|---|---|---|
+| cast | the model appended (root, armature, meshes, materials; the cast cache's .blend), placed | everything |
+| pose (`[pose.<m>]`, `[[move.<m>]]` through moves.apply, which rewrites the pose and perform tables) | keys on the armature's bones (`key_bone_quats`, `_arm`, `_locs`), the hands' goal empties `<m>_hand.L/R`, `_elbow`, `_wrist`, `_twist`, `_sight` with their keys, the IK / copy / limit / locked-track constraints on the arm bones, worn props parented and keyed (wear.py), `m.seat`, `m.base`; its grip solves (cached by their inputs) | perform (the base pose, seat, goals), shots (targets on her bones, a camera's follow), sim (the hair samples the posed bones), stepped, marionette, yarn (its ends on hands), the bake |
+| motion (`[[motion.<m>]]`) | NLA strips on the armature | perform, stepped (the strip's clock), the bake |
+| perform (`[perform.<m>]`, `[[stepped]]`, `[pose.<m>]`) | more keys on the same bones and goals, shape-key (morph) keys, prop keys | shots, sim, stepped, the bake |
+| sim (`[[sim]]`, `[[colliders]]`, `[[cast]]`) | keys on the hair chain bones (from the solve), strap point caches (`mk_strap_points`, modifiers), cords | stepped, the bake; another member's sim when its colliders are within reach |
+| stepped (`[[stepped]]`) | **every** fcurve under the member's root rewritten in place to held steps (hold_all), the motion strips' clocks keyed, straps' cache clocks | marionette, yarn, the bake |
+| marionette | keys on its strings' and controller's objects, the member's bones | the bake |
+| yarn | yarn curve objects and their keys, between two members' hands | the bake |
+
+Stepped is the one that destroys what it reads: a replay of a member whose stepped window or anything before it
+changed needs the member's curves as they were before stepped. So the full build keeps, per member, its actions as
+they stand before stepped (a copy of each action in the saved scene, or in a side .blend), and a replay starts from
+those: remove the member's goal empties and constraints and its yarn, restore its actions to the pre-pose state (the
+cast stage leaves no keys: clear them) or to the pre-stepped copy, then run moves/pose/perform/sim/stepped/marionette for
+it alone with `ctx.cast` holding only it (each stage's loop already goes member by member), the other members' state
+as saved. The shared stages in between (shots, lights, text, keys) run again only where the rules of dependence
+(above) send them: a camera reading the member is made again from samples read on the replayed scene, not from the
+kept ones.
+
+The cheapest partial wins short of the replay, in order of value:
+1. The bake's frame walk with the untouched members left out (SCOPE.only, as the camera path does). Measured on the
+   bench's saved scene (`FastBuild6`'s `scripts/cast_walk.py`, 400 frames mid-clip, load 14-17): a frame change with
+   everything 20-27 ms, with no member (the sets, props, cameras: 4.4 ms), with one member (Reisen, 54 objects) and
+   the rest 5.4 ms. The 13 members are four fifths of the walk: for one member's change the bake's walk would go from
+   55-74 s (2,741 frames) to about 15 s.
+2. The bake's rows of the members nothing touched kept from the last bake (their bones, morphs, by-frame meshes and
+   lit tracks are byte ranges of bake.bin and lit.bin at offsets bake.json records); only the replayed member's
+   rows and the cameras' clip ranges written (as `bake.recamera` writes a camera's rows into a reflinked copy).
+3. A checkpoint of the scene saved after the last stage no member table reaches (scene, sets, props, vehicles, cast:
+   on candidate 5's machine sets alone was 97 s), so a member's change starts a whole-stage rerun from there; on
+   its own this saves only those stages, 30-100 s of a 525-1561 s build.
+
+### The frame walks, counted (2026-12-02)
+
+A whole `--force` build of the bench under cProfile (`FastBuild6`'s `runs/build.prof`, 688 s wall, load 8-16; a
+frame change is Blender's C call, counted inside its caller): the bake's walk 70.8 s (2,743 frame changes, 26 ms
+each); the sim's sampling 60.3 s in 3 walks (`sample_sources`: one per level of chains; a level reads the keys the one
+before wrote, so they cannot be one); the yarn stage 47.2 s in 6 walks (`build_one`: one per yarn, ~2,260 frames each);
+perform 36.0 s in 13 walks (`_sample_pass`: one per member, each after the member's own turn, walk and marionette
+cross are keyed, and `marionette.prepare` reads the scene too); stepped 45 s with no walk (`_held`, 66,000 curves
+held in Python); setting up `scope.only` 13.2 s over 52 calls; the guitars' `delaunay` (sets) 24.9 s.
+
+- **Tried and not kept: the yarns' six walks folded into one** (every yarn's objects prepared, all sampled in one walk
+  with the union of what they read evaluated; a yarn that reads another yarn's objects kept its own walk). The bake of
+  a whole build with it was the bytes of one without, and the stage took 27.1 s at load 13-18 against 27.7-30.4 s at
+  load 7-20 before: within the noise. A walk's frame costs what it evaluates (the members its reads hang on, ~1.5 ms
+  a member a frame), so six walks over one member each cost about one walk over the six: folding walks gains little
+  where each is already scoped (yarn, perform, the sim's levels). The lever is what a frame evaluates, not how often
+  the frames are walked.
+- Next, by measured cost: the bake's walk with only the changed member evaluated (one member's change, above);
+  stepped's `_held` in compiled code (per-key Python over 66,000 curves, 45 s of the stage); the guitars' `delaunay`
+  (25 s under the profiler, every build makes the same mesh) cached by its points; the glTF export (23 s) kept whole
+  when no node and no mesh changed.
