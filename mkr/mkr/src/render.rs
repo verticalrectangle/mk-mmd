@@ -635,40 +635,52 @@ impl<'b> Renderer<'b> {
             gpu.queue.submit(Some(enc.finish()));
         }
 
-        // images, samplers, tables: each file decoded once (Blender's copies of one image share its texture), the
-        // files on the CPU's threads at once, uploaded in order
-        let mut first: std::collections::HashMap<(bool, &str, &str), usize> = std::collections::HashMap::new();
-        let of: Vec<usize> = mats.images.iter().enumerate()
-            .map(|(i, (_, rec))| *first.entry((rec.missing, rec.file.as_str(), rec.colorspace.as_str())).or_insert(i)).collect();
-        let decoded: Vec<Option<Result<crate::images::Pixels>>> = {
-            use rayon::prelude::*;
-            mats.images.par_iter().enumerate()
-                .map(|(i, (name, rec))| (of[i] == i).then(|| crate::images::load(&bake.dir, rec).with_context(|| format!("image {name}"))))
-                .collect()
-        };
-        let mut images: Vec<wgpu::TextureView> = Vec::with_capacity(mats.images.len());
-        for (i, ((name, _), px)) in mats.images.iter().zip(decoded).enumerate() {
-            images.push(match px {
-                Some(px) => pipelines::upload_texture(&gpu, name, &px?),
-                None => images[of[i]].clone(),
+        // the pipelines made on threads of their own while the images are read: each file decoded once (Blender's
+        // copies of one image share its texture) or read as an earlier run kept it (images.rs load_kept), the files on
+        // the CPU's threads at once, uploaded in order; then the samplers and tables
+        let layouts = pipelines::layouts(device, mats.images.len().max(1) as u32);
+        let threads = crate::gpu::compile_threads();
+        let (pipes, compile_seconds, images) = std::thread::scope(|sc| -> Result<_> {
+            let made = sc.spawn(|| {
+                let t_compile = Instant::now();
+                let pipes = pipelines::make(&gpu, &layouts, &mats, &used, params.shadow_mode, threads, lit.lights.len(), lit_frames);
+                pipes.map(|p| (p, t_compile.elapsed().as_secs_f64()))
             });
-        }
-        if images.is_empty() {
-            images.push(pipelines::upload_texture(&gpu, "none", &crate::images::magenta()));
-        }
+            let mut first: std::collections::HashMap<(bool, &str, &str), usize> = std::collections::HashMap::new();
+            let of: Vec<usize> = mats.images.iter().enumerate()
+                .map(|(i, (_, rec))| *first.entry((rec.missing, rec.file.as_str(), rec.colorspace.as_str())).or_insert(i)).collect();
+            let kept = crate::gpu::cache_dir().map(|d| d.join("images"));
+            if let Some(d) = &kept {
+                crate::images::prune_kept(d);
+            }
+            let decoded: Vec<Option<Result<crate::images::Pixels>>> = {
+                use rayon::prelude::*;
+                mats.images.par_iter().enumerate()
+                    .map(|(i, (name, rec))| (of[i] == i).then(|| {
+                        crate::images::load_kept(&bake.dir, rec, kept.as_deref()).with_context(|| format!("image {name}"))
+                    }))
+                    .collect()
+            };
+            let mut images: Vec<wgpu::TextureView> = Vec::with_capacity(mats.images.len());
+            for (i, ((name, _), px)) in mats.images.iter().zip(decoded).enumerate() {
+                images.push(match px {
+                    Some(px) => pipelines::upload_texture(&gpu, name, &px?),
+                    None => images[of[i]].clone(),
+                });
+            }
+            if images.is_empty() {
+                images.push(pipelines::upload_texture(&gpu, "none", &crate::images::magenta()));
+            }
+            eprintln!("mkr: {} images uploaded ({:.1} s)", images.len(), t0.elapsed().as_secs_f64());
+            let (pipes, seconds) = made.join().expect("the pipeline thread panicked")?;
+            Ok((pipes, seconds, images))
+        })?;
         let samplers = pipelines::samplers(device, params.anisotropy);
         let (lw, lh, ll, ldata) = mats.shade_lut();
         let shade_lut = pipelines::table_texture(&gpu, "mkr-shade lut", lw, lh, ll.max(2), &pad_layers(&ldata, lw, lh, ll));
         let n = crate::ltc::LTC_SIZE as u32;
         let ltc_data: Vec<f32> = crate::ltc::table(params.ltc_glossy).into_iter().flatten().collect();
         let ltc = pipelines::table_texture(&gpu, "ltc", n, n, 1, &ltc_data);
-
-        eprintln!("mkr: {} images uploaded ({:.1} s)", images.len(), t0.elapsed().as_secs_f64());
-        let layouts = pipelines::layouts(device, images.len() as u32);
-        let t_compile = Instant::now();
-        let threads = crate::gpu::compile_threads();
-        let pipes = pipelines::make(&gpu, &layouts, &mats, &used, params.shadow_mode, threads, lit.lights.len(), lit_frames)?;
-        let compile_seconds = t_compile.elapsed().as_secs_f64();
         eprintln!("mkr: pipelines made ({:.1} s, {threads} threads)", t0.elapsed().as_secs_f64());
 
         // the film

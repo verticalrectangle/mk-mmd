@@ -1,8 +1,10 @@
 //! The cut-out paper look finished on the GPU (cutout.rs says what and how; shaders/cutout.wgsl draws it): a vector
 //! job's passes in, the frame's 8-bit RGBA out. The lit mask is opened and closed over the passes, the scissors' cut
-//! warps the box round the figure, then the figure's shadow and rim and every piece far to near (its mask grown, its
-//! colours carried out over the margin step by step as cutout._spread carries them, lifted, its shadow boxed and laid,
-//! the piece on its paper), and the box is boxed down to the frame with the type laid over it.
+//! warps the box round the figure (noting per 16 x 16 tile which pieces it holds), then the figure's shadow and rim (its
+//! mask grown a bit a pixel) and the pieces: every piece's mask grown and its colours carried out over the margin step
+//! by step as cutout._spread carries them, then every piece's shadow boxed, all pieces' tiles in one dispatch each (a
+//! tile the piece fills or that no step reaches done at once), then every pixel lays the pieces over it far to near
+//! (lay_compose); and the box is boxed down to the frame with the type laid over it.
 
 use std::collections::BTreeMap;
 
@@ -15,10 +17,10 @@ use crate::gpu::Gpu;
 
 const WGSL: &str = include_str!("shaders/cutout.wgsl");
 const PACK_WGSL: &str = include_str!("shaders/look_pack.wgsl");
-const BINDINGS: u32 = 31;
+const BINDINGS: u32 = 33;
 const UNIFORM: u32 = 0;
 /// The bindings the shader writes.
-const WRITTEN: [u32; 13] = [10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 27, 28, 29];
+const WRITTEN: [u32; 15] = [10, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27, 29, 30, 31];
 const WRITTEN_OUT: u32 = 25;
 /// _spread's order of a step: from the left, the right, above, below.
 const SPREAD: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
@@ -34,6 +36,7 @@ struct FrameGpu {
     misc: [u32; 4],
     misc2: [u32; 4],
     fl: [f32; 4],
+    misc3: [u32; 4],
 }
 
 #[repr(C)]
@@ -59,6 +62,150 @@ struct Pipes {
     figure: wgpu::ComputePipeline,
     piece: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
+    fig_grow: wgpu::ComputePipeline,
+    fig_unpack: wgpu::ComputePipeline,
+}
+
+/// The pieces laid all at once (cutout.wgsl lay_grow, lay_cast, lay_compose: `by_tiles`).
+struct LayPipes {
+    bgl: wgpu::BindGroupLayout,
+    grow: wgpu::ComputePipeline,
+    cast: wgpu::ComputePipeline,
+    compose: wgpu::ComputePipeline,
+}
+
+/// A piece as the laying by tiles reads it (cutout.wgsl LayPiece).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LayPiece {
+    win: [u32; 4],
+    gt: [u32; 4],
+    info: [i32; 4],
+    paper: [u32; 4],
+}
+
+/// What lay_grow, lay_cast and lay_compose take (`lay_tables`).
+struct LayTables {
+    pieces: Vec<LayPiece>,
+    /// lay_grow's entries, then lay_cast's: (piece, tile x, tile y, slot).
+    entries: Vec<[u32; 4]>,
+    ngrow: u32,
+    ncast: u32,
+    /// Per tile of the box: offsets, then (piece, shadow slot or NONE) pairs.
+    list: Vec<u32>,
+}
+
+/// The slots of lay_grow's and lay_cast's tiles, grown to the most seen.
+struct LayBufs {
+    gslots: u64,
+    cslots: u64,
+    gmask: wgpu::Buffer,
+    gsrc: wgpu::Buffer,
+    cshadow: wgpu::Buffer,
+    /// What each grown-mask and shadow slot holds (cutout.wgsl EMPTY, FULL, MIXED).
+    gflag: wgpu::Buffer,
+    cflag: wgpu::Buffer,
+    /// The depth each shadow slot's caster carries there, boxed as the shadow is (a look that tucks): room for `dslots`.
+    dslots: u64,
+    cdepth: wgpu::Buffer,
+}
+
+/// cutout.wgsl's regions round a tile: lay_grow's growth and spread (128 px a side, the spread's 48), lay_cast's blur
+/// (48): a wider plan is laid step by step (the same picture).
+fn by_tiles(plan: &Plan) -> bool {
+    let reach = plan.grow.map_or(0, |r| r.square + r.steps);
+    reach + plan.spread_steps <= 56 && plan.spread_steps <= 16 && plan.piece_cast.is_none_or(|c| c.r <= 8)
+}
+
+/// The tiles (first x, first y, last x, last y) a box-pixel rectangle (x0, y0, x1, y1, end excluded) touches.
+fn tiles_of(r: [i64; 4]) -> Option<[i64; 4]> {
+    (r[0] < r[2] && r[1] < r[3]).then(|| [r[0] >> 4, r[1] >> 4, (r[2] - 1) >> 4, (r[3] - 1) >> 4])
+}
+
+fn clip(r: [i64; 4], w: [i64; 4]) -> [i64; 4] {
+    [r[0].max(w[0]), r[1].max(w[1]), r[2].min(w[2]), r[3].min(w[3])]
+}
+
+/// The pieces' tables for the laying by tiles from the boxes the cut left them (`boxes`: per group x0, y0, x1, y1,
+/// inclusive, box pixels; x0 > x1: none): each piece's window as the step-by-step laying takes it, the tiles its grown
+/// mask covers (its box and the growth's reach) and those its picture can change (that mask lifted, and its shadow:
+/// the lifted mask shifted and boxed 2 r each way), inside the window.
+fn lay_tables(plan: &Plan, boxes: &[u32], bw: usize, bh: usize) -> LayTables {
+    const NONE: u32 = u32::MAX;
+    let (ntx, nty) = (bw.div_ceil(16), bh.div_ceil(16));
+    let reach = plan.grow.map_or(0, |r| (r.square + r.steps) as i64);
+    let m = plan.margin as i64;
+    let (mut pieces, mut grow, mut casts) = (Vec::new(), Vec::<[u32; 4]>::new(), Vec::<[u32; 4]>::new());
+    let mut per_tile: Vec<Vec<[u32; 2]>> = vec![Vec::new(); ntx * nty];
+    for pc in &plan.pieces {
+        let g = pc.group as usize;
+        let b = &boxes[4 * g..4 * g + 4];
+        if b[0] > b[2] {
+            continue;
+        }
+        let (x0, y0, x1, y1) = (b[0] as i64, b[1] as i64, b[2] as i64, b[3] as i64);
+        let win = [(x0 - m).max(0), (y0 - m).max(0), (x1 + m + 1).min(bw as i64), (y1 + m + 1).min(bh as i64)];
+        let grown = clip([x0 - reach, y0 - reach, x1 + reach + 1, y1 + reach + 1], win);
+        let Some(gt) = tiles_of(grown) else { continue };
+        let k = pieces.len() as u32;
+        let gfirst = grow.len() as u32;
+        for ty in gt[1]..=gt[3] {
+            for tx in gt[0]..=gt[2] {
+                let slot = grow.len() as u32;
+                grow.push([k, tx as u32, ty as u32, slot]);
+            }
+        }
+        let (lx, ly) = (pc.lift[0] as i64, pc.lift[1] as i64);
+        let lifted = [grown[0] + lx, grown[1] + ly, grown[2] + lx, grown[3] + ly];
+        let colour = tiles_of(clip(lifted, win));
+        let shadow = plan.piece_cast.and_then(|c| {
+            let (dx, dy, r) = (c.dx as i64, c.dy as i64, 2 * c.r as i64);
+            tiles_of(clip([lifted[0] + dx - r, lifted[1] + dy - r, lifted[2] + dx + r, lifted[3] + dy + r], win))
+        });
+        let cfirst = casts.len() as u32;
+        if let Some(st) = shadow {
+            for ty in st[1]..=st[3] {
+                for tx in st[0]..=st[2] {
+                    let slot = casts.len() as u32;
+                    casts.push([k, tx as u32, ty as u32, slot]);
+                }
+            }
+        }
+        let span = match (colour, shadow) {
+            (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+            (a, b) => a.or(b),
+        };
+        if let Some(u) = span {
+            for ty in u[1]..=u[3] {
+                for tx in u[0]..=u[2] {
+                    let cs = match shadow {
+                        Some(st) if tx >= st[0] && tx <= st[2] && ty >= st[1] && ty <= st[3] => {
+                            cfirst + ((ty - st[1]) * (st[2] - st[0] + 1) + tx - st[0]) as u32
+                        }
+                        _ => NONE,
+                    };
+                    per_tile[ty as usize * ntx + tx as usize].push([k, cs]);
+                }
+            }
+        }
+        pieces.push(LayPiece {
+            win: win.map(|v| v as u32),
+            gt: [gt[0] as u32, gt[1] as u32, (gt[2] - gt[0] + 1) as u32, (gt[3] - gt[1] + 1) as u32],
+            info: [g as i32, pc.lift[0], pc.lift[1], gfirst as i32],
+            paper: [pc.paper[0], pc.paper[1], 0, 0],
+        });
+    }
+    let mut list = Vec::with_capacity(per_tile.len() + 1 + 2 * per_tile.iter().map(Vec::len).sum::<usize>());
+    let mut at = 0u32;
+    for t in &per_tile {
+        list.push(at);
+        at += t.len() as u32;
+    }
+    list.push(at);
+    list.extend(per_tile.iter().flatten().flatten());
+    let (ngrow, ncast) = (grow.len() as u32, casts.len() as u32);
+    grow.append(&mut casts);
+    LayTables { pieces, entries: grow, ngrow, ncast, list }
 }
 
 /// The background's sheet, kept while the passes' size and the seed stay.
@@ -75,7 +222,10 @@ struct Scratch {
     cap: u64,
     tcap: u64,
     frame: u64,
-    /// The room a look that tucks needs (the shadows' carried depth, the places and their depths): 0 until one tucks.
+    /// Words of the box's tiles' summaries (warp: tuni a word a tile, tpres misc2.w words a tile).
+    tiles: u64,
+    /// The room a look that tucks needs laid step by step (the shadows' carried depth, the places and their depths):
+    /// 0 until one does.
     wcap: u64,
     lit: wgpu::Buffer,
     wsrc: wgpu::Buffer,
@@ -91,6 +241,8 @@ struct Scratch {
     ztop: wgpu::Buffer,
     out8: wgpu::Buffer,
     read: wgpu::Buffer,
+    tuni: wgpu::Buffer,
+    tpres: wgpu::Buffer,
 }
 
 #[repr(C)]
@@ -148,6 +300,8 @@ struct Hand {
 pub struct CutoutKit {
     bgl: wgpu::BindGroupLayout,
     pipes: Pipes,
+    lay: LayPipes,
+    lay_bufs: Option<LayBufs>,
     pack: PackPipes,
     frame: wgpu::Buffer,
     units: wgpu::Buffer,
@@ -248,6 +402,17 @@ fn dispatch(pass: &mut wgpu::ComputePass, pipe: &wgpu::ComputePipeline, op: &Op)
     pass.dispatch_workgroups(w.div_ceil(16), h.div_ceil(16), 1);
 }
 
+/// A workgroup an entry of the lay tables, entries `first` .. `first + n` (cutout.wgsl lay_entry: 32768 a row).
+fn dispatch_entries(pass: &mut wgpu::ComputePass, pipe: &wgpu::ComputePipeline, first: u32, n: u32, mut op: Op) {
+    if n == 0 {
+        return;
+    }
+    op.win = [first, first + n, 0, 0];
+    pass.set_pipeline(pipe);
+    pass.set_immediates(0, bytemuck::bytes_of(&op));
+    pass.dispatch_workgroups(n.min(32768), n.div_ceil(32768), 1);
+}
+
 fn op(win: [usize; 4]) -> Op {
     Op { win: win.map(|v| v as u32), ..Default::default() }
 }
@@ -300,7 +465,36 @@ impl CutoutKit {
             blur: p("blur"),
             figure: p("figure"),
             piece: p("piece"),
+            fig_grow: p("fig_grow"),
+            fig_unpack: p("fig_unpack"),
             finish: p("finish"),
+        };
+        let lay = {
+            let lay_entry = |binding: u32| {
+                let read_only = binding < 3;
+                wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                }
+            };
+            let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..9).map(lay_entry).collect();
+            let lbgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("cutout lay"), entries: &entries });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("cutout lay"),
+                bind_group_layouts: &[Some(&bgl), Some(&lbgl)],
+                immediate_size: std::mem::size_of::<Op>() as u32,
+            });
+            let p = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: gpu.cache.as_ref(),
+            });
+            LayPipes { grow: p("lay_grow"), cast: p("lay_cast"), compose: p("lay_compose"), bgl: lbgl }
         };
         let frame = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("cutout frame"),
@@ -333,8 +527,8 @@ impl CutoutKit {
             PackPipes { count: p("stats_count"), hist: p("stats_hist"), select: p("stats_select"), ids: p("pack_ids"),
                         bytes1: p("pack_bytes1"), bytes3: p("pack_bytes3"), depth: p("pack_depth"), bgl }
         };
-        Ok(CutoutKit { bgl, pipes, pack, frame, units, sheet: None, scratch: None, hands: [None, None], slot: 0,
-                       steps: BTreeMap::new(), times: crate::looks_gpu::LookTimes::new(gpu) })
+        Ok(CutoutKit { bgl, pipes, lay, lay_bufs: None, pack, frame, units, sheet: None, scratch: None, hands: [None, None],
+                       slot: 0, steps: BTreeMap::new(), times: crate::looks_gpu::LookTimes::new(gpu) })
     }
 
     /// Begin a job's hand-over into the slot the job before did not take (`slot`): its id table (the palette of `fin`)
@@ -533,14 +727,15 @@ impl CutoutKit {
         self.finish_hand(gpu, fin, pal, slot, None, counts)
     }
 
-    fn scratch(&mut self, device: &wgpu::Device, pass: u64, cap: u64, tcap: u64, frame: u64, wcap: u64) -> &Scratch {
-        let fits = self.scratch.as_ref()
-            .is_some_and(|s| s.pass >= pass && s.cap >= cap && s.tcap >= tcap && s.frame >= frame && s.wcap >= wcap);
+    #[allow(clippy::too_many_arguments)]
+    fn scratch(&mut self, device: &wgpu::Device, pass: u64, cap: u64, tcap: u64, frame: u64, tiles: u64, wcap: u64) -> &Scratch {
+        let fits = self.scratch.as_ref().is_some_and(|s| s.pass >= pass && s.cap >= cap && s.tcap >= tcap && s.frame >= frame
+                                                         && s.tiles >= tiles && s.wcap >= wcap);
         if !fits {
             let old = self.scratch.take();
-            let (pass, cap, tcap, frame, wcap) = match old {
-                Some(s) => (s.pass.max(pass), s.cap.max(cap), s.tcap.max(tcap), s.frame.max(frame), s.wcap.max(wcap)),
-                None => (pass, cap, tcap, frame, wcap),
+            let (pass, cap, tcap, frame, tiles, wcap) = match old {
+                Some(s) => (s.pass.max(pass), s.cap.max(cap), s.tcap.max(tcap), s.frame.max(frame), s.tiles.max(tiles), s.wcap.max(wcap)),
+                None => (pass, cap, tcap, frame, tiles, wcap),
             };
             let none = wgpu::BufferUsages::empty();
             self.scratch = Some(Scratch {
@@ -548,6 +743,7 @@ impl CutoutKit {
                 cap,
                 tcap,
                 frame,
+                tiles,
                 wcap,
                 lit: buffer(device, "cutout lit", 4 * pass, none),
                 wsrc: buffer(device, "cutout warp", 4 * cap, none),
@@ -556,7 +752,8 @@ impl CutoutKit {
                 pic: buffer(device, "cutout picture", 16 * cap, none),
                 mask: buffer(device, "cutout masks", 8 * cap, none),
                 src: buffer(device, "cutout spread", 4 * cap, none),
-                stamp: buffer(device, "cutout stamps", 4 * cap, none),
+                // a word a pixel, or the figure's grown bits (two halves of a word per 32 px of a row: fig_grow)
+                stamp: buffer(device, "cutout stamps", 4 * cap.max(2 * (cap + 32)), none),
                 sbuf: buffer(device, "cutout shadows", 8 * cap, none),
                 wbuf: buffer(device, "cutout shadows' depth", 8 * wcap, none),
                 top: buffer(device, "cutout places", 4 * wcap, none),
@@ -568,6 +765,8 @@ impl CutoutKit {
                     usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }),
+                tuni: buffer(device, "cutout tiles' piece", 4 * tiles, none),
+                tpres: buffer(device, "cutout tiles' pieces", 4 * tiles, none),
             });
         }
         self.scratch.as_ref().expect("scratch")
@@ -626,6 +825,8 @@ impl CutoutKit {
         all.append(&mut descs);
         all.resize(12, [0; 4]);
         let ngroups = pal.ids.iter().map(|g| g[0]).max().unwrap_or(0) as usize + 1;
+        let gwords = ngroups.div_ceil(32);
+        let tiles = (bw.div_ceil(16) * bh.div_ceil(16) * gwords).max(1) as u64;
         let bboxes: Vec<u32> = (0..ngroups).flat_map(|_| [u32::MAX, u32::MAX, 0, 0]).collect();
         let s = &fin.cutout;
         let fr = FrameGpu {
@@ -635,8 +836,9 @@ impl CutoutKit {
             size: [w as u32, h as u32, fw as u32, fh as u32],
             bbox: [bx as u32, by as u32, bw as u32, bh as u32],
             misc: [tw as u32, has_tex as u32, has_type as u32, fin.shade_level],
-            misc2: [pal.ids.len() as u32, (bw * bh).max(1) as u32, (w * h) as u32, s.tuck.is_some() as u32],
+            misc2: [pal.ids.len() as u32, (bw * bh).max(1) as u32, (w * h) as u32, gwords as u32],
             fl: [(s.rough * plan.px) as f32, s.grain as f32, s.tuck.unwrap_or(0.0) as f32, 0.0],
+            misc3: [s.tuck.is_some() as u32, (s.tuck.is_some() && !by_tiles(&plan)) as u32, 0, 0],
         };
         counts.time("finish_plan", t_plan);
         let t_gpu = std::time::Instant::now();
@@ -657,14 +859,15 @@ impl CutoutKit {
             contents: bytemuck::cast_slice(&bboxes),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         });
-        self.scratch(device, (w * h) as u64, (bw * bh) as u64, (tw * th) as u64, (fw * fh) as u64, if tuck { (bw * bh) as u64 } else { 0 });
+        let wcap = if tuck && !by_tiles(&plan) { (bw * bh) as u64 } else { 0 };
+        self.scratch(device, (w * h) as u64, (bw * bh) as u64, (tw * th) as u64, (fw * fh) as u64, tiles, wcap);
         let sc = self.scratch.as_ref().expect("scratch");
         let sheet = self.sheet.as_ref().expect("sheet");
         let hand = self.hands[slot].as_ref().expect("hand");
         let bufs: [&wgpu::Buffer; BINDINGS as usize] = [
             &self.frame, &hand.idb, &hand.shadeb, &hand.texb, &hand.typeb, &hand.idinfo, &tones, &colors, &steps, &self.units,
             &sc.lit, &sheet.grid, &sheet.axes, &fgrid, &faxes, &noises, &sc.wsrc, &sc.pw, &sc.texf, &sc.pic, &sc.mask, &sc.src,
-            &sc.stamp, &sc.sbuf, &bbox_buf, &sc.out8, &hand.depthb, &sc.wbuf, &sc.top, &sc.ztop, &biasb,
+            &sc.stamp, &sc.sbuf, &bbox_buf, &sc.out8, &sc.tuni, &sc.tpres, &hand.depthb, &sc.wbuf, &sc.top, &sc.ztop, &biasb,
         ];
         let entries: Vec<wgpu::BindGroupEntry> = bufs.iter().enumerate()
             .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
@@ -743,8 +946,30 @@ impl CutoutKit {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cutout lay figure"), timestamp_writes: None });
             pass.set_bind_group(0, &bg, &[]);
             let whole = [0, 0, bw, bh];
-            dispatch(&mut pass, &pipes.mask_init, &op(whole));
-            let cur = plan.figure.map_or(0, |r| dilate(&mut pass, pipes, whole, r, 0));
+            // the figure grown a bit a pixel (fig_grow, a word a thread), unpacked into the mask's first half
+            let words = (bw.div_ceil(32) * bh) as u32;
+            let grow = |pass: &mut wgpu::ComputePass, a: [i32; 4]| {
+                pass.set_pipeline(&pipes.fig_grow);
+                pass.set_immediates(0, bytemuck::bytes_of(&Op { a, ..Default::default() }));
+                let groups = words.div_ceil(64);
+                pass.dispatch_workgroups(groups.min(65536), groups.div_ceil(65536), 1);
+            };
+            grow(&mut pass, [0, 0, 0, 0]);
+            let mut bits = 0;
+            if let Some(r) = plan.figure {
+                if r.square > 0 {
+                    for kind in 1..3 {
+                        grow(&mut pass, [kind, r.square as i32, bits, 0]);
+                        bits = 1 - bits;
+                    }
+                }
+                for _ in 0..r.steps {
+                    grow(&mut pass, [3, 0, bits, 0]);
+                    bits = 1 - bits;
+                }
+            }
+            dispatch(&mut pass, &pipes.fig_unpack, &Op { a: [0, 0, bits, 0], ..op(whole) });
+            let cur = 0;
             if let Some(c) = plan.figure_cast {
                 cast(&mut pass, pipes, whole, cur, [c.dx, c.dy], [0, 0], c.r, 0);
             }
@@ -756,10 +981,65 @@ impl CutoutKit {
                 ..op(whole)
             });
         }
-        if let Some(t) = self.times.as_mut() {
-            t.mark(&mut enc, "lay.pieces");
-        }
-        if plan.bbox.is_some() {
+        if plan.bbox.is_some() && by_tiles(&plan) {
+            // every piece's grown mask and colours, then every piece's shadow, a tile at a time, all at once; then
+            // every pixel of the box walks the pieces that touch its tile far to near
+            let tab = lay_tables(&plan, &boxes, bw, bh);
+            let (gslots, cslots) = (tab.ngrow as u64, tab.ncast as u64);
+            let dslots = if tuck { cslots } else { 0 };
+            if self.lay_bufs.as_ref().is_none_or(|b| b.gslots < gslots || b.cslots < cslots || b.dslots < dslots) {
+                let (gs, cs, ds) = self.lay_bufs.as_ref()
+                    .map_or((gslots, cslots, dslots), |b| (b.gslots.max(gslots), b.cslots.max(cslots), b.dslots.max(dslots)));
+                let none = wgpu::BufferUsages::empty();
+                self.lay_bufs = Some(LayBufs {
+                    gslots: gs,
+                    cslots: cs,
+                    gmask: buffer(device, "cutout grown masks", 64 * gs, none),
+                    gsrc: buffer(device, "cutout grown colours", 1024 * gs, none),
+                    cshadow: buffer(device, "cutout piece shadows", 1024 * cs, none),
+                    gflag: buffer(device, "cutout grown masks' kinds", 4 * gs, none),
+                    cflag: buffer(device, "cutout piece shadows' kinds", 4 * cs, none),
+                    dslots: ds,
+                    cdepth: buffer(device, "cutout piece shadows' depth", 1024 * ds, none),
+                });
+            }
+            let lb = self.lay_bufs.as_ref().expect("lay buffers");
+            let lp = upload(device, "cutout lay pieces", bytemuck::cast_slice(&tab.pieces));
+            let lent = upload(device, "cutout lay entries", bytemuck::cast_slice(&tab.entries));
+            let llist = upload(device, "cutout lay tiles", bytemuck::cast_slice(&tab.list));
+            let bufs = [&lp, &lent, &llist, &lb.gmask, &lb.gsrc, &lb.cshadow, &lb.gflag, &lb.cflag, &lb.cdepth];
+            let entries: Vec<wgpu::BindGroupEntry> = bufs.iter().enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
+            let lbg = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("cutout lay"), layout: &self.lay.bgl, entries: &entries });
+            let (square, steps) = plan.grow.map_or((0, 0), |r| (r.square as i32, r.steps as i32));
+            let spread = plan.spread_steps as i32;
+            let (ntx, nty) = (bw.div_ceil(16) as u32, bh.div_ceil(16) as u32);
+            let alpha = plan.piece_cast.map_or(0.0, |c| c.alpha);
+            for stage in ["lay.grow", "lay.cast", "lay.compose"] {
+                if let Some(t) = self.times.as_mut() {
+                    t.mark(&mut enc, stage);
+                }
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(stage), timestamp_writes: None });
+                pass.set_bind_group(0, &bg, &[]);
+                pass.set_bind_group(1, &lbg, &[]);
+                match stage {
+                    "lay.grow" => dispatch_entries(&mut pass, &self.lay.grow, 0, tab.ngrow,
+                                                   Op { a: [square, steps, spread, square + steps + spread], ..Default::default() }),
+                    "lay.cast" => if let Some(c) = plan.piece_cast {
+                        dispatch_entries(&mut pass, &self.lay.cast, tab.ngrow, tab.ncast, Op { b: [c.dx, c.dy, c.r as i32, 0], ..Default::default() });
+                    },
+                    _ => {
+                        pass.set_pipeline(&self.lay.compose);
+                        pass.set_immediates(0, bytemuck::bytes_of(&Op { win: [ntx, ntx * nty, 0, 0], f: [alpha, 0.0, 0.0, 0.0], ..Default::default() }));
+                        pass.dispatch_workgroups(ntx, nty, 1);
+                    }
+                }
+            }
+        } else if plan.bbox.is_some() {
+            // a plan past the regions cutout.wgsl's tiles hold (by_tiles): each piece laid in turn, step by step
+            if let Some(t) = self.times.as_mut() {
+                t.mark(&mut enc, "lay.pieces");
+            }
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("cutout lay pieces"), timestamp_writes: None });
             pass.set_bind_group(0, &bg, &[]);
             // far to near; a look that tucks lays them all again (cutout.compose's second pass)

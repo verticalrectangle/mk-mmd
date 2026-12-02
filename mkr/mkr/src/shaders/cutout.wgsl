@@ -14,8 +14,9 @@ struct Frame {
     bbox: vec4<u32>,   // box x0, y0, w, h in pass pixels
     misc: vec4<u32>,   // the pieces' sheet's width, has tex, has type, the least lit shade byte
     misc2: vec4<u32>,  // material ids, box capacity (the second half of the mask and blur buffers), pass pixels,
-                       // a look that tucks (1; 0 not)
+                       // words of a tile's groups (tpres)
     fl: vec4<f32>,     // rough px (float32), grain, tuck metres
+    misc3: vec4<u32>,  // a look that tucks (1; 0 not), its pieces laid step by step (the places kept: 1; 0 not)
 }
 
 struct Tone {
@@ -67,15 +68,43 @@ const LIT: u32 = 1u;
 @group(0) @binding(23) var<storage, read_write> sbuf: array<f32>;
 @group(0) @binding(24) var<storage, read_write> bboxes: array<atomic<u32>>;
 @group(0) @binding(25) var<storage, read_write> out8: array<u32>;
-// a look that tucks (fr.misc2.w; fl.z its metres): the depth pass (float32 metres a pass pixel), the shadows' carried
-// depth
-@group(0) @binding(26) var<storage, read> depthb: array<f32>;
-@group(0) @binding(27) var<storage, read_write> wbuf: array<f32>;
-// and per box pixel 1 + the place in the order of the piece whose colour lies there, and the depth that colour carries
-@group(0) @binding(28) var<storage, read_write> topb: array<u32>;
-@group(0) @binding(29) var<storage, read_write> ztopb: array<f32>;
-// each group's `nearer` (metres, float32), taken off the depths a look that tucks compares
-@group(0) @binding(30) var<storage, read> biasb: array<f32>;
+@group(0) @binding(26) var<storage, read_write> tuni: array<u32>;
+@group(0) @binding(27) var<storage, read_write> tpres: array<u32>;
+// a look that tucks (fr.misc3.x; fl.z its metres): the depth pass (float32 metres a pass pixel); laid step by step the
+// shadows' carried depth, and per box pixel 1 + the place in the order of the piece whose colour lies there and the
+// depth that colour carries; each group's `nearer` (metres, float32), taken off the depths a look that tucks compares
+@group(0) @binding(28) var<storage, read> depthb: array<f32>;
+@group(0) @binding(29) var<storage, read_write> wbuf: array<f32>;
+@group(0) @binding(30) var<storage, read_write> topb: array<u32>;
+@group(0) @binding(31) var<storage, read_write> ztopb: array<f32>;
+@group(0) @binding(32) var<storage, read> biasb: array<f32>;
+
+// the pieces laid all at once (lay_grow, lay_cast, lay_compose): each piece far to near, the entries of the two
+// dispatches (piece, tile x, tile y, slot), per tile of the box the pieces that touch it far to near (offsets, then
+// (piece, shadow slot) pairs), the grown masks (16 words a slot, a word a row) and colours' pixels (a word a pixel) of
+// each piece's tiles, the shadows (a float a pixel) of each piece's shadow tiles, and what each grown-mask and shadow
+// slot holds (gflag, cflag: a tile of nothing, of all, or worked out pixel by pixel in the slot's words); in a look
+// that tucks, the depth each shadow's caster carries, boxed as the shadow (cdepth: a float a pixel)
+struct LayPiece {
+    win: vec4<u32>,    // its window: x0, y0, x1, y1 (end excluded), box pixels
+    gt: vec4<u32>,     // its grown mask's tiles: first x, first y, across, down
+    info: vec4<i32>,   // its group, its lift (x, y), its first grown-mask slot
+    paper: vec4<u32>,  // where its paper is cut from the sheet (oy, ox)
+}
+
+@group(1) @binding(0) var<storage, read> lp: array<LayPiece>;
+@group(1) @binding(1) var<storage, read> lent: array<vec4<u32>>;
+@group(1) @binding(2) var<storage, read> llist: array<u32>;
+@group(1) @binding(3) var<storage, read_write> gmask: array<u32>;
+@group(1) @binding(4) var<storage, read_write> gsrc: array<u32>;
+@group(1) @binding(5) var<storage, read_write> cshadow: array<f32>;
+@group(1) @binding(6) var<storage, read_write> gflag: array<u32>;
+@group(1) @binding(7) var<storage, read_write> cflag: array<u32>;
+@group(1) @binding(8) var<storage, read_write> cdepth: array<f32>;
+
+const EMPTY: u32 = 0u;
+const FULL: u32 = 1u;
+const MIXED: u32 = 2u;
 
 var<immediate> op: Op;
 
@@ -293,6 +322,9 @@ fn paper_sheet(@builtin(global_invocation_id) id: vec3<u32>) {
 // same integers as an atomic a pixel, without a piece's pixels contending for its four addresses)
 var<workgroup> wb_key: array<atomic<u32>, 512>;       // a group (0: a free slot)
 var<workgroup> wb_box: array<atomic<u32>, 2048>;      // per slot: x0, y0, x1, y1
+var<workgroup> wb_lo: atomic<u32>;                    // the tile's least and greatest group (0 past the box)
+var<workgroup> wb_hi: atomic<u32>;
+var<workgroup> wb_pres: array<atomic<u32>, 256>;     // the tile's groups, a bit each (misc2.w words, 256 at most here)
 
 fn wb_slot(g: u32) -> u32 {
     var s = (g * 2654435761u) >> 23u;
@@ -309,7 +341,8 @@ fn wb_slot(g: u32) -> u32 {
 }
 
 @compute @workgroup_size(16, 16)
-fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32,
+        @builtin(workgroup_id) wg: vec3<u32>) {
     for (var s = li; s < 512u; s += 256u) {
         atomicStore(&wb_key[s], 0u);
         atomicStore(&wb_box[4u * s], NONE);
@@ -317,8 +350,14 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         atomicStore(&wb_box[4u * s + 2u], 0u);
         atomicStore(&wb_box[4u * s + 3u], 0u);
     }
+    atomicStore(&wb_pres[li], 0u);
+    if li == 0u {
+        atomicStore(&wb_lo, NONE);
+        atomicStore(&wb_hi, 0u);
+    }
     workgroupBarrier();
     let p = at(id);
+    var gv = 0u;
     if inside(p) {
         let rough = fr.fl.x;
         let dy = keep((keep(0.7 * fnoise(4u, p.y, p.x)) + keep(0.3 * fnoise(5u, p.y, p.x))) * rough);
@@ -330,6 +369,7 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
         wsrc[i] = s;
         let g = group_at(s);
         pw[i] = g;
+        gv = g;
         if g > 0u {
             let k = 4u * wb_slot(g);
             atomicMin(&wb_box[k], p.x);
@@ -338,6 +378,9 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
             atomicMax(&wb_box[k + 3u], p.y);
         }
     }
+    // a pixel past the box counts as no group: only a whole tile can be one piece's alone
+    atomicMin(&wb_lo, gv);
+    atomicMax(&wb_hi, gv);
     workgroupBarrier();
     for (var s = li; s < 512u; s += 256u) {
         let g = atomicLoad(&wb_key[s]);
@@ -348,6 +391,37 @@ fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_
             atomicMax(&bboxes[4u * g + 3u], atomicLoad(&wb_box[4u * s + 3u]));
         }
     }
+    // the tile's summary for the laying (lay_grow): the one group all its pixels hold (0: none such), and the groups
+    // it holds, a bit each (misc2.w words a tile)
+    let t = wg.y * ((fr.bbox.z + 15u) / 16u) + wg.x;
+    if li == 0u {
+        let lo = atomicLoad(&wb_lo);
+        tuni[t] = select(0u, lo, lo == atomicLoad(&wb_hi));
+    }
+    if fr.misc2.w <= 256u {
+        // each thread its two slots' groups into the tile's bits, then a thread a word out
+        for (var s = li; s < 512u; s += 256u) {
+            let g = atomicLoad(&wb_key[s]);
+            if g != 0u {
+                atomicOr(&wb_pres[g / 32u], 1u << (g % 32u));
+            }
+        }
+        workgroupBarrier();
+        if li < fr.misc2.w {
+            tpres[t * fr.misc2.w + li] = atomicLoad(&wb_pres[li]);
+        }
+    } else {
+        for (var w = li; w < fr.misc2.w; w += 256u) {
+            var v = 0u;
+            for (var s = 0u; s < 512u; s++) {
+                let g = atomicLoad(&wb_key[s]);
+                if g != 0u && g / 32u == w {
+                    v |= 1u << (g % 32u);
+                }
+            }
+            tpres[t * fr.misc2.w + w] = v;
+        }
+    }
 }
 
 // the background's paper under the figure
@@ -356,7 +430,7 @@ fn pic_init(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = at(id);
     if !inside(p) { return; }
     pic[bi(p)] = vec4<f32>(background(fr.bbox.y + p.y, fr.bbox.x + p.x), 0.0);
-    if fr.misc2.w != 0u {
+    if fr.misc3.y != 0u {
         topb[bi(p)] = 0u;
         ztopb[bi(p)] = 0.0;
     }
@@ -379,6 +453,73 @@ fn mask_init(@builtin(global_invocation_id) id: vec3<u32>) {
 
 fn half(which: i32) -> u32 {
     return select(0u, fr.misc2.y, which != 0);
+}
+
+// The figure's mask grown a bit a pixel (the box's rows in words of 32 px, two halves one after the other in `stamp`,
+// which the figure does not use otherwise): the same pixels as mask_init, dil_square and dil_cross over the whole box
+// (a word a thread, the box's right edge left out), then unpacked into the first half of `mask` (fig_unpack).
+fn fb_words() -> u32 {
+    return (fr.bbox.z + 31u) / 32u;
+}
+
+fn fb(which: u32, row: i32, wi: i32) -> u32 {
+    let n = fb_words();
+    if row < 0 || row >= i32(fr.bbox.w) || wi < 0 || wi >= i32(n) { return 0u; }
+    return stamp[which * n * fr.bbox.w + u32(row) * n + u32(wi)];
+}
+
+// the row's bits from pixel 32 wi + s on
+fn fb_shift(which: u32, row: i32, wi: i32, s: i32) -> u32 {
+    let q = wi + (s >> 5u);
+    let b = u32(s & 31);
+    let lo = fb(which, row, q);
+    if b == 0u { return lo; }
+    return (lo >> b) | (fb(which, row, q + 1) << (32u - b));
+}
+
+// a.x: 0 the figure's own pixels, 1 the square a.y px along x, 2 along y, 3 a step of the cross; from half a.z into
+// the other (the figure's own pixels into the first)
+@compute @workgroup_size(64)
+fn fig_grow(@builtin(global_invocation_id) id: vec3<u32>) {
+    let n = fb_words();
+    let k = id.y * 4194304u + id.x;
+    if k >= n * fr.bbox.w { return; }
+    let row = i32(k / n);
+    let wi = i32(k % n);
+    let src = u32(op.a.z);
+    var v = 0u;
+    if op.a.x == 0 {
+        let x0 = u32(wi) * 32u;
+        for (var b = 0u; b < 32u; b++) {
+            if x0 + b < fr.bbox.z && pw[u32(row) * fr.bbox.z + x0 + b] > 0u {
+                v |= 1u << b;
+            }
+        }
+    } else if op.a.x == 1 {
+        v = fb(src, row, wi);
+        for (var s = 1; s <= op.a.y; s++) {
+            v |= fb_shift(src, row, wi, s) | fb_shift(src, row, wi, -s);
+        }
+    } else if op.a.x == 2 {
+        for (var s = -op.a.y; s <= op.a.y; s++) {
+            v |= fb(src, row + s, wi);
+        }
+    } else {
+        v = fb(src, row, wi) | fb_shift(src, row, wi, 1) | fb_shift(src, row, wi, -1) | fb(src, row - 1, wi)
+            | fb(src, row + 1, wi);
+    }
+    let left = i32(fr.bbox.z) - wi * 32;
+    let within = select((1u << u32(max(left, 0))) - 1u, 0xffffffffu, left >= 32);
+    let dst = select(1u - src, 0u, op.a.x == 0);
+    stamp[dst * n * fr.bbox.w + k] = v & within;
+}
+
+// the grown figure (half a.z of the bits) into the first half of `mask`
+@compute @workgroup_size(16, 16)
+fn fig_unpack(@builtin(global_invocation_id) id: vec3<u32>) {
+    let p = at(id);
+    if !inside(p) { return; }
+    mask[bi(p)] = (fb(u32(op.a.z), i32(p.y), i32(p.x / 32u)) >> (p.x % 32u)) & 1u;
 }
 
 // shotstyle.dilate's square: a.x px along x (a.y 0) or y (a.y 1), from half a.z into the other, inside the window
@@ -514,7 +655,7 @@ fn carried(j: u32) -> f32 {
 }
 
 fn tucks(i: u32, g: u32, z: f32) -> bool {
-    return fr.misc2.w != 0u && pw[i] != g && pw[i] > 0u && surf(i) < z - fr.fl.z;
+    return fr.misc3.x != 0u && pw[i] != g && pw[i] > 0u && surf(i) < z - fr.fl.z;
 }
 
 fn paper(p: vec2<u32>, oy: i32, ox: i32) -> f32 {
@@ -550,7 +691,7 @@ fn piece(@builtin(global_invocation_id) id: vec3<u32>) {
     if !inside(p) { return; }
     let i = bi(p);
     let g = u32(op.b.w);
-    let tuck = fr.misc2.w != 0u;
+    let tuck = fr.misc3.x != 0u;
     let place = bitcast<u32>(op.f.y);
     let again = op.f.z != 0.0;
     var later = false;
@@ -601,6 +742,466 @@ fn piece(@builtin(global_invocation_id) id: vec3<u32>) {
                         topb[i] = place;
                     }
                     ztopb[i] = z;
+                }
+            }
+        }
+    }
+    pic[i] = vec4<f32>(c, 0.0);
+}
+
+// ------------------------------------------------------------------------------------------------ the pieces at once
+// Every piece's grown mask and colours (lay_grow) and shadow (lay_cast) a tile at a time, all pieces' tiles in one
+// dispatch each, to the same numbers as mask_init .. blur (above): each tile over a region round it held in workgroup
+// memory whose rim is wrong only as deep as its steps reach (the region reaches past them: cutout_gpu.rs by_tiles), so
+// that the tile is exact. Then lay_compose lays them as `piece` does, every pixel walking the pieces that touch its
+// tile far to near: a piece's shadow where it reaches (exactly nothing elsewhere: c * 1 + 0), then the piece itself.
+
+fn in_w(p: vec2<i32>, w: vec4<u32>) -> bool {
+    return p.x >= i32(w.x) && p.y >= i32(w.y) && p.x < i32(w.z) && p.y < i32(w.w);
+}
+
+fn bix(p: vec2<i32>) -> u32 {
+    return u32(p.y) * fr.bbox.z + u32(p.x);
+}
+
+// the entry a workgroup of lay_grow or lay_cast takes (win.x: the first, win.y: the end), NONE past them
+fn lay_entry(wg: vec3<u32>) -> u32 {
+    let e = op.win.x + wg.y * 32768u + wg.x;
+    return select(NONE, e, e < op.win.y);
+}
+
+// the slot of the grown-mask tile of piece `pc` that holds box pixel s (NONE outside its tiles)
+fn gslot(pc: LayPiece, s: vec2<i32>) -> u32 {
+    let t = vec2<u32>(s) >> vec2<u32>(4u);
+    if t.x < pc.gt.x || t.y < pc.gt.y || t.x - pc.gt.x >= pc.gt.z || t.y - pc.gt.y >= pc.gt.w {
+        return NONE;
+    }
+    return u32(pc.info.w) + (t.y - pc.gt.y) * pc.gt.z + t.x - pc.gt.x;
+}
+
+// whether piece pixel s of slot `slot` is grown (a slot all or nothing holds no words)
+fn grown_in(slot: u32, s: vec2<i32>) -> bool {
+    if slot == NONE { return false; }
+    let f = gflag[slot];
+    if f != MIXED { return f == FULL; }
+    return ((gmask[slot * 16u + (u32(s.y) & 15u)] >> (u32(s.x) & 15u)) & 1u) != 0u;
+}
+
+// the pass pixel whose colour grown pixel s of slot `slot` takes (NONE: its own; a tile all the piece's own takes its own)
+fn grown_src(slot: u32, s: vec2<i32>) -> u32 {
+    if gflag[slot] == FULL { return NONE; }
+    return gsrc[slot * 256u + (u32(s.y) & 15u) * 16u + (u32(s.x) & 15u)];
+}
+
+// a look that tucks: the depth grown pixel s of slot `slot` carries (its source pixel's surface; 0 where the spread did
+// not reach), as `carried` takes it
+fn carried_at(slot: u32, s: vec2<i32>) -> f32 {
+    if gflag[slot] == FULL { return surf(bix(s)); }
+    let j = gsrc[slot * 256u + (u32(s.y) & 15u) * 16u + (u32(s.x) & 15u)];
+    if j == NONE { return 0.0; }
+    return surf(j);
+}
+
+var<workgroup> fastw: u32;
+
+const GW: u32 = 4u;          // words a row of lay_grow's region (128 px a side at most)
+const SMAX: u32 = 48u;       // the spread's region, px a side at most
+var<workgroup> gma: array<atomic<u32>, 512>;
+var<workgroup> gmb: array<atomic<u32>, 512>;
+var<workgroup> ssrc: array<u32, 2304>;
+var<workgroup> sstamp: array<u32, 2304>;
+
+fn g_load(which: u32, k: u32) -> u32 {
+    if which == 0u { return atomicLoad(&gma[k]); }
+    return atomicLoad(&gmb[k]);
+}
+
+fn g_store(which: u32, k: u32, v: u32) {
+    if which == 0u { atomicStore(&gma[k], v); } else { atomicStore(&gmb[k], v); }
+}
+
+// word wi of the region's row (nothing past its sides)
+fn g_word(which: u32, row: i32, wi: i32, side: u32) -> u32 {
+    if row < 0 || row >= i32(side) || wi < 0 || wi >= i32((side + 31u) / 32u) { return 0u; }
+    return g_load(which, u32(row) * GW + u32(wi));
+}
+
+// the region's row from pixel 32 wi + s on, 32 bits
+fn g_shift(which: u32, row: i32, wi: i32, s: i32, side: u32) -> u32 {
+    let q = wi + (s >> 5u);
+    let b = u32(s & 31);
+    let lo = g_word(which, row, q, side);
+    if b == 0u { return lo; }
+    return (lo >> b) | (g_word(which, row, q + 1, side) << (32u - b));
+}
+
+// the bits of the region's word (row, wi) inside window w (the region from box pixel o, `side` px a side)
+fn w_word(o: vec2<i32>, row: u32, wi: u32, side: u32, w: vec4<u32>) -> u32 {
+    let y = o.y + i32(row);
+    if y < i32(w.y) || y >= i32(w.w) { return 0u; }
+    let lo = max(i32(w.x) - o.x, i32(32u * wi));
+    let hi = min(min(i32(w.z) - o.x, i32(side)), i32(32u * wi + 32u));
+    if hi <= lo { return 0u; }
+    let a = u32(lo) - 32u * wi;
+    let b = u32(hi) - 32u * wi;
+    let upto = select((1u << b) - 1u, 0xffffffffu, b >= 32u);
+    return upto & ~((1u << a) - 1u);
+}
+
+// a step of the growth from half `src` of the region into the other, as dil_square (r px along x: kind 0, along y:
+// kind 1) and dil_cross (kind 2) take it: only the window's pixels hold anything
+fn grow_step(kind: u32, src: u32, r: i32, o: vec2<i32>, side: u32, w: vec4<u32>, li: u32) {
+    let nw = (side + 31u) / 32u;
+    for (var k = li; k < side * nw; k += 256u) {
+        let row = i32(k / nw);
+        let wi = i32(k % nw);
+        var v = g_word(src, row, wi, side);
+        if kind == 0u {
+            for (var s = 1; s <= r; s++) {
+                v |= g_shift(src, row, wi, s, side) | g_shift(src, row, wi, -s, side);
+            }
+        } else if kind == 1u {
+            for (var s = 1; s <= r; s++) {
+                v |= g_word(src, row - s, wi, side) | g_word(src, row + s, wi, side);
+            }
+        } else {
+            v |= g_shift(src, row, wi, 1, side) | g_shift(src, row, wi, -1, side) | g_word(src, row - 1, wi, side)
+                 | g_word(src, row + 1, wi, side);
+        }
+        g_store(1u - src, u32(row) * GW + u32(wi), v & w_word(o, u32(row), u32(wi), side, w));
+    }
+}
+
+// mask_init, dilate (a.x px of square, a.y steps of a cross) and spread (a.z steps) of one tile of a piece's grown
+// mask, over the tile and a.w px round it (the growth's and the spread's reach together): the tile's grown mask and
+// its colours' pixels into the entry's slot
+@compute @workgroup_size(16, 16)
+fn lay_grow(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let e = lay_entry(wg);
+    if e == NONE { return; }
+    let en = lent[e];
+    let pc = lp[en.x];
+    let g = u32(pc.info.x);
+    let w = pc.win;
+    let t0 = vec2<i32>(en.yz * 16u);
+    let nspread = u32(op.a.z);
+    let apron = op.a.w;
+    let o = t0 - apron;
+    let side = 16u + 2u * u32(apron);
+    let nw = (side + 31u) / 32u;
+    // a tile all the piece's own is all grown in its own colours; one that no step reaches from the piece's pixels
+    // (none in it or the tiles round it, when the growth reaches 16 px at most) is empty: their slots hold no words
+    if li == 0u {
+        let ntx = (fr.bbox.z + 15u) / 16u;
+        let nty = (fr.bbox.w + 15u) / 16u;
+        var f = MIXED;
+        if tuni[en.z * ntx + en.y] == g {
+            f = FULL;
+        } else if op.a.x + op.a.y <= 16 {
+            var near = false;
+            for (var ty = max(i32(en.z) - 1, 0); ty <= min(i32(en.z) + 1, i32(nty) - 1); ty++) {
+                for (var tx = max(i32(en.y) - 1, 0); tx <= min(i32(en.y) + 1, i32(ntx) - 1); tx++) {
+                    let bits = tpres[(u32(ty) * ntx + u32(tx)) * fr.misc2.w + g / 32u];
+                    near = near || ((bits >> (g % 32u)) & 1u) != 0u;
+                }
+            }
+            f = select(EMPTY, MIXED, near);
+        }
+        gflag[en.w] = f;
+        fastw = f;
+    }
+    if workgroupUniformLoad(&fastw) != MIXED { return; }
+    for (var k = li; k < side * nw; k += 256u) {
+        atomicStore(&gma[(k / nw) * GW + k % nw], 0u);
+    }
+    workgroupBarrier();
+    for (var k = li; k < side * side; k += 256u) {
+        let lx = k % side;
+        let ly = k / side;
+        let p = o + vec2<i32>(i32(lx), i32(ly));
+        if in_w(p, w) && pw[bix(p)] == g {
+            atomicOr(&gma[ly * GW + (lx >> 5u)], 1u << (lx & 31u));
+        }
+    }
+    workgroupBarrier();
+    var cur = 0u;
+    if op.a.x > 0 {
+        for (var axis = 0u; axis < 2u; axis++) {
+            grow_step(axis, cur, op.a.x, o, side, w, li);
+            cur = 1u - cur;
+            workgroupBarrier();
+        }
+    }
+    for (var s = 0; s < op.a.y; s++) {
+        grow_step(2u, cur, 1, o, side, w, li);
+        cur = 1u - cur;
+        workgroupBarrier();
+    }
+    // the colours start from the piece's own pixels and step out over its grown mask (the tile and nspread px round it)
+    let so = t0 - i32(nspread);
+    let sside = 16u + 2u * nspread;
+    let gofs = u32(apron) - nspread;
+    for (var k = li; k < sside * sside; k += 256u) {
+        let p = so + vec2<i32>(i32(k % sside), i32(k / sside));
+        let own = in_w(p, w) && pw[bix(p)] == g;
+        let j = (k / sside) * SMAX + k % sside;
+        ssrc[j] = select(NONE, bix(p), own);
+        sstamp[j] = select(NONE, 0u, own);
+    }
+    workgroupBarrier();
+    var dirs = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    for (var st = 0u; st < nspread; st++) {
+        for (var d = 0u; d < 4u; d++) {
+            let dxy = dirs[d];
+            let mark = 1u + 4u * st + d;
+            for (var k = li; k < sside * sside; k += 256u) {
+                let lx = k % sside;
+                let ly = k / sside;
+                let i = ly * SMAX + lx;
+                let gx = lx + gofs;
+                let gy = ly + gofs;
+                if ((g_load(cur, gy * GW + (gx >> 5u)) >> (gx & 31u)) & 1u) == 0u || sstamp[i] != NONE { continue; }
+                let sx = i32(lx) - dxy.x;
+                let sy = i32(ly) - dxy.y;
+                if sx < 0 || sy < 0 || sx >= i32(sside) || sy >= i32(sside) { continue; }
+                let j = u32(sy) * SMAX + u32(sx);
+                if sstamp[j] < mark {
+                    ssrc[i] = ssrc[j];
+                    sstamp[i] = mark;
+                }
+            }
+            workgroupBarrier();
+        }
+    }
+    if li < 16u {
+        gmask[en.w * 16u + li] = g_shift(cur, i32(li) + apron, 0, apron, side) & 0xffffu;
+    }
+    gsrc[en.w * 256u + li] = ssrc[(li / 16u + nspread) * SMAX + li % 16u + nspread];
+}
+
+const CMAX: u32 = 48u;       // the shadow's region, px a side at most
+var<workgroup> cba: array<f32, 2304>;
+var<workgroup> cbb: array<f32, 2304>;
+
+fn c_load(which: u32, k: u32) -> f32 {
+    if which == 0u { return cba[k]; }
+    return cbb[k];
+}
+
+fn c_store(which: u32, k: u32, v: f32) {
+    if which == 0u { cba[k] = v; } else { cbb[k] = v; }
+}
+
+// cast_mask of one tile's region (from box pixel co, `cside` px a side) into cba: piece pc's grown mask lifted and
+// shifted by `shift`, 1 where it lies (with `depth`: the depth it carries there), 0 elsewhere
+fn c_cast(pc: LayPiece, co: vec2<i32>, cside: u32, shift: vec2<i32>, depth: bool, li: u32) {
+    let w = pc.win;
+    let lift = pc.info.yz;
+    for (var k = li; k < cside * cside; k += 256u) {
+        let q = co + vec2<i32>(i32(k % cside), i32(k / cside)) - shift;
+        let s = q - lift;
+        var v = 0.0;
+        if in_w(q, w) && in_w(s, w) {
+            let slot = gslot(pc, s);
+            if grown_in(slot, s) {
+                if depth {
+                    v = carried_at(slot, s);
+                } else {
+                    v = 1.0;
+                }
+            }
+        }
+        cba[(k / cside) * CMAX + k % cside] = v;
+    }
+    workgroupBarrier();
+}
+
+// blur's box of r px each way down the columns, along the rows, twice, the window's edges held, over the region in
+// cba (the result in cba again)
+fn c_blur(co: vec2<i32>, cside: u32, r: i32, w: vec4<u32>, li: u32) {
+    if r > 0 {
+        for (var step = 0u; step < 4u; step++) {
+            let src = step % 2u;
+            for (var k = li; k < cside * cside; k += 256u) {
+                let lx = i32(k % cside);
+                let ly = i32(k / cside);
+                var sum = 0.0;
+                for (var j = -r; j <= r; j++) {
+                    var x = co.x + lx;
+                    var y = co.y + ly;
+                    if src == 0u {
+                        y = clamp(y + j, i32(w.y), i32(w.w) - 1);
+                    } else {
+                        x = clamp(x + j, i32(w.x), i32(w.z) - 1);
+                    }
+                    let sx = x - co.x;
+                    let sy = y - co.y;
+                    if sx >= 0 && sy >= 0 && sx < i32(cside) && sy < i32(cside) {
+                        sum += c_load(src, u32(sy) * CMAX + u32(sx));
+                    }
+                }
+                c_store(1u - src, u32(ly) * CMAX + u32(lx), sum / f32(2 * r + 1));
+            }
+            workgroupBarrier();
+        }
+    }
+}
+
+// cast_mask and blur of one tile of a piece's shadow (its grown mask shifted by its lift and the shadow's b.xy, boxed
+// b.z px each way twice, the window's edges held) over the tile and 2 b.z px round it: the tile into the entry's slot
+@compute @workgroup_size(16, 16)
+fn lay_cast(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let e = lay_entry(wg);
+    if e == NONE { return; }
+    let en = lent[e];
+    let pc = lp[en.x];
+    let w = pc.win;
+    let lift = pc.info.yz;
+    let shift = op.b.xy;
+    let r = op.b.z;
+    let t0 = vec2<i32>(en.yz * 16u);
+    let co = t0 - 2 * r;
+    let cside = 16u + 4u * u32(r);
+    // a region (the tile and 2 r px round it) whose pixels all cast exactly 1 (it, it moved by the shadow and that by
+    // the lift inside the window, the piece grown all over the last) or all 0 (the piece grown nowhere under it) boxes
+    // to that again: the slot holds no words
+    if li == 0u {
+        let rg = vec4<i32>(co, co + vec2<i32>(i32(cside)));
+        let qr = rg - vec4<i32>(shift, shift);
+        let sr = qr - vec4<i32>(lift, lift);
+        var some = false;
+        var whole = true;
+        for (var ty = sr.y >> 4u; ty <= (sr.w - 1) >> 4u; ty++) {
+            for (var tx = sr.x >> 4u; tx <= (sr.z - 1) >> 4u; tx++) {
+                var f = EMPTY;
+                if tx >= 0 && ty >= 0 {
+                    let slot = gslot(pc, vec2<i32>(tx, ty) * 16);
+                    if slot != NONE { f = gflag[slot]; }
+                }
+                some = some || f != EMPTY;
+                whole = whole && f == FULL;
+            }
+        }
+        let wi = vec4<i32>(w);
+        let within = all(rg.xy >= wi.xy) && all(rg.zw <= wi.zw) && all(qr.xy >= wi.xy) && all(qr.zw <= wi.zw)
+                     && all(sr.xy >= wi.xy) && all(sr.zw <= wi.zw);
+        var f = MIXED;
+        if !some {
+            f = EMPTY;
+        } else if whole && within {
+            f = FULL;
+        }
+        cflag[en.w] = f;
+        fastw = f;
+    }
+    // a region that casts nothing is done; one that casts all is too, but in a look that tucks the depth its caster
+    // carries is still boxed (into cdepth, as the shadow is boxed into cshadow)
+    let f = workgroupUniformLoad(&fastw);
+    let tuck = fr.misc3.x != 0u;
+    if f == EMPTY || (f == FULL && !tuck) { return; }
+    let at = (li / 16u + 2u * u32(r)) * CMAX + li % 16u + 2u * u32(r);
+    if f == MIXED {
+        c_cast(pc, co, cside, shift, false, li);
+        c_blur(co, cside, r, w, li);
+        cshadow[en.w * 256u + li] = cba[at];
+        workgroupBarrier();
+    }
+    if tuck {
+        c_cast(pc, co, cside, shift, true, li);
+        c_blur(co, cside, r, w, li);
+        cdepth[en.w * 256u + li] = cba[at];
+    }
+}
+
+// every piece laid on a tile of the box (win.x: tiles across, win.y: tiles), far to near: its shadow (f.x its alpha)
+// on what is under it, then the piece where its grown mask is once lifted, in its colours, on its paper. A piece
+// covers all laid before it, its own shadow too: the nearest piece over the pixel is found first (near to far), and
+// only the shadows of those nearer than it are laid on its colour (the same numbers as laying them all in turn). In a
+// look that tucks neither a piece nor its shadow lies on another piece's surface nearer than the depth they carry
+// (`tucks`: the nearest piece found is the nearest that lies there), and then the pieces before that one lay their
+// growth and shadow again, in turn, where what lies there is farther than the depth they carry (`piece` with f.z).
+@compute @workgroup_size(16, 16)
+fn lay_compose(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let t = wg.y * op.win.x + wg.x;
+    let n0 = llist[t];
+    let n1 = llist[t + 1u];
+    if n0 == n1 { return; }
+    let p = vec2<i32>(wg.xy * 16u) + vec2<i32>(i32(li % 16u), i32(li / 16u));
+    if p.x >= i32(fr.bbox.z) || p.y >= i32(fr.bbox.w) { return; }
+    let i = bix(p);
+    let items = op.win.y + 1u;
+    let tuck = fr.misc3.x != 0u;
+    var first = n0;
+    var top = NONE;
+    var src = 0u;
+    var zt = 0.0;
+    for (var n = n1; n > n0; n--) {
+        let pc = lp[llist[items + 2u * (n - 1u)]];
+        let q = p - pc.info.yz;
+        if in_w(p, pc.win) && in_w(q, pc.win) {
+            let slot = gslot(pc, q);
+            if grown_in(slot, q) {
+                if tuck {
+                    let z = carried_at(slot, q);
+                    if tucks(i, u32(pc.info.x), z) { continue; }
+                    zt = z;
+                }
+                src = grown_src(slot, q);
+                if src == NONE { src = bix(q); }
+                top = n - 1u;
+                first = n;
+                break;
+            }
+        }
+    }
+    var c: vec3<f32>;
+    if top == NONE {
+        c = pic[i].rgb;
+    } else {
+        let pc = lp[llist[items + 2u * top]];
+        c = flat(wsrc[src]) * paper(vec2<u32>(p), i32(pc.paper.x), i32(pc.paper.y));
+    }
+    for (var n = first; n < n1; n++) {
+        let pc = lp[llist[items + 2u * n]];
+        let cs = llist[items + 2u * n + 1u];
+        if cs != NONE && in_w(p, pc.win) {
+            let cf = cflag[cs];
+            if cf != EMPTY {
+                let s = select(cshadow[cs * 256u + li], 1.0, cf == FULL);
+                var a = keep(op.f.x * s);
+                if tuck && s > 0.0 && tucks(i, u32(pc.info.x), keep(cdepth[cs * 256u + li] / s)) {
+                    a = 0.0;
+                }
+                c = shade(c, a);
+            }
+        }
+    }
+    if tuck && top != NONE {
+        for (var n = n0; n < top; n++) {
+            let pc = lp[llist[items + 2u * n]];
+            let g = u32(pc.info.x);
+            if !in_w(p, pc.win) { continue; }
+            let cs = llist[items + 2u * n + 1u];
+            if cs != NONE {
+                let cf = cflag[cs];
+                if cf != EMPTY {
+                    let s = select(cshadow[cs * 256u + li], 1.0, cf == FULL);
+                    if s > 0.0 && zt > keep(cdepth[cs * 256u + li] / s) + fr.fl.z {
+                        c = shade(c, keep(op.f.x * s));
+                    }
+                }
+            }
+            let q = p - pc.info.yz;
+            if in_w(q, pc.win) && pw[i] != g {
+                let slot = gslot(pc, q);
+                if grown_in(slot, q) {
+                    let z = carried_at(slot, q);
+                    if zt > z + fr.fl.z && z > 0.0 {
+                        var s2 = grown_src(slot, q);
+                        if s2 == NONE { s2 = bix(q); }
+                        c = flat(wsrc[s2]) * paper(vec2<u32>(p), i32(pc.paper.x), i32(pc.paper.y));
+                        zt = z;
+                    }
                 }
             }
         }

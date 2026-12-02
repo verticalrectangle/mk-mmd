@@ -1,9 +1,9 @@
 """The cut-out paper look finished on the GPU (`mkr cutout`, mkr/mkr/src/cutout.rs) against the CPU look it ports
 (mkmmd.core.cutout through compose_look), on made-up passes: pieces of every kind of tone (flat, lit and in shadow,
 drawn from the textures, cel) overlapping at several depths, two materials in one piece, a piece cut off by the frame's
-edge and a sliver the scissors may cut away, under type; and which look jobs mkr finishes and which stay on the CPU
-(mkmmd.render.mkr.finishes). The parity test is skipped without the mkr binary or a GPU; run it as
-`mk gpu run -- pytest ...`."""
+edge and a sliver the scissors may cut away, under type; which look jobs mkr finishes and which stay on the CPU
+(mkmmd.render.mkr.finishes); and two frames of one look through mkmmd.render.mkr.draw (mkr copies the second: both
+written). The GPU tests are skipped without the mkr binary or a GPU; run them as `mk gpu run -- pytest ...`."""
 import json
 import subprocess
 
@@ -242,3 +242,118 @@ def test_mkr_finishes_the_cut_out_paper_and_leaves_the_rest_to_the_cpu(monkeypat
     monkeypatch.setenv("MK_MKR_LOOKS", "cpu")
     finish, because = MKR.finishes(jobs)
     assert finish == {} and because == {"MK_MKR_LOOKS=cpu": 9}
+
+
+def _still(folder, frames):
+    """The bake of a scene that does not move, two cards on a ground seen straight down by an orthographic camera under
+    one sun, whose one shot looks through a cut-out paper look: bake.json, lit.bin and bake.bin in `folder`."""
+    folder.mkdir(parents=True)
+    lit_bin, floats = bytearray(), []
+
+    def put(arr):
+        off = len(lit_bin)
+        lit_bin.extend(np.ascontiguousarray(arr).tobytes())
+        return off
+
+    def put_f(values):
+        floats.extend(float(v) for v in values)
+        return len(floats) - len(values)
+
+    def sock(identifier, kind, value=None, linked=False):
+        return {"identifier": identifier, "name": identifier, "type": kind, "enabled": True, "linked": linked,
+                "value": value}
+
+    def material(grey):
+        nodes = [{"name": "diffuse", "type": "BSDF_DIFFUSE", "inputs": [sock("Color", "RGBA", [grey, grey, grey, 1.0]),
+                  sock("Roughness", "VALUE", 0.0), sock("Normal", "VECTOR", [0.0, 0.0, 0.0])],
+                  "outputs": [sock("BSDF", "SHADER")]},
+                 {"name": "out", "type": "OUTPUT_MATERIAL", "props": {"is_active_output": True, "target": "ALL"},
+                  "inputs": [sock("Surface", "SHADER", linked=True)]}]
+        return {"settings": {"surface_render_method": "DITHERED"}, "anim": [], "keyed": [], "receives_shadow": True,
+                "tree": {"nodes": nodes, "links": [["diffuse", "BSDF", "out", "Surface"]]}}
+
+    matrix = put_f([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
+
+    def mesh(name, rects, y):
+        """Rectangles (x0, x1, z0, z1) at height y, facing up, of material `name`."""
+        pos, tri = [], []
+        for x0, x1, z0, z1 in rects:
+            b = len(pos)
+            pos += [(x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)]
+            tri += [b, b + 2, b + 1, b, b + 3, b + 2]
+        n = len(tri) // 3
+        return {"name": name, "kind": "static", "materials": [name], "vertices": len(pos),
+                "attributes": {"position": {"offset": put(np.float32(pos)), "comp": 3, "type": "f32"},
+                               "normal": {"offset": put(np.tile(np.float32([0, 1, 0]), (len(pos), 1))), "comp": 3,
+                                          "type": "f32"}},
+                "triangles": {"offset": put(np.uint32(tri)), "count": n}, "slots": [[0, 0, n]],
+                "matrix": {"offset": matrix, "frames": 1}}
+    meshes = [mesh("ground", [(-1.0, 1.0, -0.6, 0.6)], 0.0),
+              mesh("card", [(-0.6, -0.1, -0.3, 0.2), (0.2, 0.7, -0.1, 0.4)], 0.2)]
+    cam = put_f([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 0, 50, 0, 0] * frames)
+    clip = put_f([0.1, 20.0] * frames)
+    lens = put_f([0, 10, 2.8, 0, 0, 1, 2.6, 36] * frames)
+    sun = put_f([0.0, 6.0, 8.0, 0.0, -0.6, -0.8, 1, 0, 0, 0, 0.8, -0.6, 1, 1, 1, 3.0, 1.0, 1.0, 0.0, 0.0, 0.02, 1.0]
+                * frames)
+    lut_n, lo, hi = 33, -8.0, 2.0
+    v = np.minimum(np.exp2(lo + (hi - lo) * np.arange(lut_n) / (lut_n - 1)), 1.0)
+    b, g, r = np.meshgrid(v, v, v, indexing="ij")
+    np.stack([r, g, b], -1).astype("<f4").tofile(folder / "view_lut.bin")
+    vec = {"colors": {"background": "#F0E8D8", "line": "#202020"}, "tones": {"red": "#D03030", "blue": "#3050D0"},
+           "materials": [{"match": "ground", "tone": "blue"}, {"match": "card", "tone": "red"}]}
+    spec = SS.normalize({"name": "s", "style": "vector", "cutout": {"fps": 8}}, DAWN, vec)["vector"]
+    objects = [{"name": m["name"], "type": "MESH", "collections": ["Sets"], "props": [], "text": False, "soft": False,
+                "materials": m["materials"]} for m in meshes]
+    doc = {"version": 5, "fps": 30.0, "frame0": 1, "frames": frames, "outputs": [{"name": "o", "size": [96, 64]}],
+           "shots": [{"name": "s", "from": 1, "to": frames + 1, "cameras": {"o": "cam"}, "styles": {"o": {"vector": spec}}}],
+           "cameras": [{"name": "cam", "sensor": 36.0, "sensor_height": 24.0, "fit": "AUTO", "offset": cam,
+                        "clip_at": clip}],
+           "objects": objects, "medium": [],
+           "looks": {"tints": [], "lut": {"file": "view_lut.bin", "n": lut_n, "lo": lo, "hi": hi, "zero": [0.0] * 3}},
+           "lit": {"view": {"transform": "Standard", "dither": 0.0, "zero": [0.0, 0.0, 0.0],
+                            "lut": {"file": "view_lut.bin", "n": lut_n, "lo": lo, "hi": hi}},
+                   "eevee": {"shadow_ray_count": 1, "shadow_step_count": 6, "use_raytracing": False},
+                   "world": None, "materials": {"ground": material(0.8), "card": material(0.5)},
+                   "lights": [{"name": "sun", "type": "SUN", "shape": None, "use_shadow": True, "frames": frames,
+                               "offset": sun}],
+                   "cameras": {"cam": {"type": "ORTHO", "offset": lens}}, "meshes": meshes}}
+    (folder / "bake.json").write_text(json.dumps(doc))
+    (folder / "lit.bin").write_bytes(bytes(lit_bin))
+    np.float32(floats).tofile(folder / "bake.bin")
+    return folder, doc
+
+
+def test_two_frames_with_one_look_are_both_written(tmp_path, monkeypatch):
+    """Two frames of a still scene through a cut-out look within one cut of the scissors: mkr finishes the first and
+    copies its picture for the second (its report counts that one `linked`, not `finished`); mkmmd.render.mkr.draw
+    takes both as done and both files are written, the same bytes."""
+    try:
+        MKR.binary()
+    except MKR.EngineError as e:
+        pytest.skip(str(e))
+    frames = [1, 2]
+    bake, doc = _still(tmp_path / "s.bake", len(frames))
+    req = MKR.request(doc, {}, None, frames, outputs=["o"])
+    drawn = MKR.plan(bake, ["o"], frames, req)["outputs"]["o"]
+    out = tmp_path / "out"
+    out.mkdir()
+    mine, _ = MKR.split(req, drawn, out, "o")
+    ids = MKR.look_ids(mine, "o")
+    looks = MKR.compose_jobs(doc, np.fromfile(bake / "bake.bin", np.float32), "o", mine["looks"]["outputs"]["o"],
+                             [96, 64], 100, out, ids)
+    assert len(MKR.finishes(looks)[0]) == 2
+    counted, call = {}, MKR._call
+
+    def spy(*args, **kwargs):
+        rep = call(*args, **kwargs)
+        counted.update(rep.get("looks") or {})
+        return rep
+    monkeypatch.setattr(MKR, "_call", spy)
+    try:
+        MKR.draw(bake, "o", drawn["draw"], out, {"samples": 4, "percent": 100}, layers=mine, looks=looks)
+    except MKR.EngineError as e:
+        if any(s in str(e) for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU", "the adapter")):
+            pytest.skip(f"mkr has no GPU: {e}")
+        raise
+    a, b = (out / "00001.png").read_bytes(), (out / "00002.png").read_bytes()
+    assert a == b and (counted["finished"], counted["linked"]) == (1, 1)

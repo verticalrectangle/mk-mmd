@@ -87,6 +87,103 @@ pub fn load(bake_dir: &Path, rec: &ImageRec) -> Result<Pixels> {
     Ok(Pixels { width: w, height: h, format: wgpu::TextureFormat::Rgba16Float, levels })
 }
 
+/// FNV-1a, 64 bits: the names of kept images (the same on every build and machine).
+fn fnv(h: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(h, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+const KEPT_MAGIC: &[u8; 8] = b"mkrpx\x001\x00";
+const KEPT_DAYS: u64 = 30;
+
+fn format_code(f: wgpu::TextureFormat) -> Option<u32> {
+    match f {
+        wgpu::TextureFormat::Rgba8Unorm => Some(0),
+        wgpu::TextureFormat::Rgba8UnormSrgb => Some(1),
+        wgpu::TextureFormat::Rgba16Float => Some(2),
+        _ => None,
+    }
+}
+
+/// `load`, kept between runs in `dir` (gpu.rs cache_dir's `images`): a file's levels as `load` makes them, named by
+/// the file (its path, size and modification time), its colour space and the source of this file, so a changed image or
+/// a change to how mkr converts images takes a new name; an entry read is touched, and entries left untouched for
+/// KEPT_DAYS days are removed (`prune_kept`). A missing, short or foreign entry is made again.
+pub fn load_kept(bake_dir: &Path, rec: &ImageRec, dir: Option<&Path>) -> Result<Pixels> {
+    let path = if Path::new(&rec.file).is_absolute() { rec.file.clone().into() } else { bake_dir.join(&rec.file) };
+    let (Some(dir), false) = (dir, rec.missing) else { return load(bake_dir, rec) };
+    let Ok(meta) = std::fs::metadata(&path) else { return load(bake_dir, rec) };
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let abs = std::fs::canonicalize(&path).unwrap_or(path);
+    let mut h = fnv(0xcbf2_9ce4_8422_2325, include_str!("images.rs").as_bytes());
+    let (len, mtime) = (meta.len().to_le_bytes(), mtime.to_le_bytes());
+    let parts: [&[u8]; 4] = [abs.as_os_str().as_encoded_bytes(), &len, &mtime, rec.colorspace.as_bytes()];
+    for part in parts {
+        h = fnv(fnv(h, &(part.len() as u64).to_le_bytes()), part);
+    }
+    let kept = dir.join(format!("{h:016x}.px"));
+    if let Some(px) = read_kept(&kept) {
+        if let Ok(f) = std::fs::File::options().append(true).open(&kept) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+        return Ok(px);
+    }
+    let px = load(bake_dir, rec)?;
+    // kept through a file of its own: several mkr processes may keep one image at once (each whole, the last wins)
+    if let Some(code) = format_code(px.format) {
+        let mut data = Vec::with_capacity(24 + 8 * px.levels.len() + px.levels.iter().map(Vec::len).sum::<usize>());
+        data.extend_from_slice(KEPT_MAGIC);
+        for v in [px.width, px.height, code, px.levels.len() as u32] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        for l in &px.levels {
+            data.extend_from_slice(&(l.len() as u64).to_le_bytes());
+        }
+        for l in &px.levels {
+            data.extend_from_slice(l);
+        }
+        let tmp = kept.with_extension(format!("{}.part", std::process::id()));
+        if std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, &data)).and_then(|_| std::fs::rename(&tmp, &kept)).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    Ok(px)
+}
+
+fn read_kept(kept: &Path) -> Option<Pixels> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(kept).ok()?;
+    let mut head = [0u8; 24];
+    f.read_exact(&mut head).ok()?;
+    if &head[..8] != KEPT_MAGIC {
+        return None;
+    }
+    let word = |i: usize| u32::from_le_bytes(head[8 + 4 * i..12 + 4 * i].try_into().unwrap());
+    let (width, height, code, n) = (word(0), word(1), word(2), word(3) as usize);
+    let format = [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba16Float]
+        .get(code as usize).copied()?;
+    let mut sizes = vec![0u8; 8 * n];
+    f.read_exact(&mut sizes).ok()?;
+    let mut levels = Vec::with_capacity(n);
+    for s in sizes.chunks_exact(8) {
+        let mut l = vec![0u8; u64::from_le_bytes(s.try_into().unwrap()) as usize];
+        f.read_exact(&mut l).ok()?;
+        levels.push(l);
+    }
+    // nothing past the last level: a whole entry
+    (f.read(&mut [0u8; 1]).ok()? == 0).then_some(Pixels { width, height, format, levels })
+}
+
+/// Remove the kept images (`load_kept`) no run has read for KEPT_DAYS days.
+pub fn prune_kept(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(KEPT_DAYS * 86400);
+    for e in entries.flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn to_f16_bytes(v: &[f32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(v.len() * 2);
     for &x in v {

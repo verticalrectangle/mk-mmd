@@ -4230,7 +4230,9 @@ than that by more than `tuck`, and once every piece is laid each piece's growth 
 order, where a piece laid after it covered them and lies farther there (the hem's edge and shadow over the thigh laid
 after it). Every depth these compare is less its piece's `nearer`, on both sides, so a rule still says "count this
 piece as nearer" where the eye wants it against the true depths (a face over the fringe that hangs in front of it, a
-pick over the fingertips that hold it). mkr lays the pieces twice then (about twice the look's dispatches).
+pick over the fingertips that hold it). mkr's cut-out does both passes at once: each pixel walks the pieces over it, the
+second time only those laid before the one on top, about a quarter more of the cut-out's GPU time (stars_calling's café
+and theatre looks: 19.5 and 24 ms of GPU a look without, 24.7 and 30 with).
 
 The frame is composed with numpy (`compose_vector`) from Workbench passes rendered at twice the frame's size and boxed down, which
 antialiases the fills and the lines:
@@ -8550,11 +8552,21 @@ the same bytes, and of its 97489 files (frames, plates, figures, points) all but
 bytes; those 15 are specks of the original binary's own run (it draws them as the new one does when run again).
 
 `MKR_LOOK_TIMES=1` also times the id pass's numbers for the plan (`id.stats`), the hand-over (`pack`) and the cut-out's
-stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.pieces`, `lay.frame`), each its own compute
-pass; the plan's numbers are added up per 16 x 16 tile before the global counters (the same integers, without a frame's
-pixels contending for one address), and so are the pieces' boxes after the scissors' cut (`cut.warp`: 18.9 to 1.5 ms
-of GPU a café look, 11.8 to 0.9 on the theatre's). At start-up each image file is decoded once (Blender's copies of
-one image share its texture: stars_calling's 128 images are 93 files) and the files on all the CPU's threads at once.
+stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.grow`, `lay.cast`, `lay.compose`,
+`lay.frame`), each its own compute pass; the plan's numbers are added up per 16 x 16 tile before the global counters
+(the same integers, without a frame's pixels contending for one address), and so are the pieces' boxes after the
+scissors' cut (`cut.warp`: 18.9 to 1.5 ms of GPU a café look, 11.8 to 0.9 on the theatre's), which also notes which
+pieces each tile holds. The pieces are laid all at once (`cutout_gpu.rs` lay_tables): every piece's mask grown and its
+colours carried out a 16 x 16 tile at a time (`lay.grow`), then every piece's shadow a tile at a time (`lay.cast`), each
+in one dispatch for all pieces (a tile a piece fills, or that no step of its growth reaches, is done at once), then
+every pixel of the figure's box walks the pieces over its tile far to near (`lay.compose`); a plan whose growth or
+shadow reaches past what a tile's region holds is laid piece by piece (`lay.pieces`), and the figure's mask is grown a
+bit a pixel. The same bytes; the cut-out 29 to 19.5 ms of GPU a café look and 46 to 24 on the theatre's (with `tuck`:
+65 to 24.7 and 108 to 30). At start-up each image file is decoded once (Blender's copies of one image share its
+texture: stars_calling's 128 images are 93 files) and the files on all the CPU's threads at once, while the pipelines
+are made on threads of their own; a file's decoded levels are kept between runs in `$XDG_CACHE_HOME/mkr/images` (else
+`~/.cache/mkr/images`), named by the file's path, size and modification time, its colour space and how mkr converts
+images, and removed once no run has read them for 30 days.
 
 `[render] fast_look = true` (off by default; read by `mkmmd.render.mkr.fast_look`, in mkr's tunables as `look_fast` and
 so in every frame's key) draws the vector look's shade and texture passes the fast way (`looks_gpu.rs`
