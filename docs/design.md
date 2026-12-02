@@ -8513,6 +8513,14 @@ own: a job's passes are drawn while the cut-out of the job before is on the GPU 
 read back (`cutout_gpu.rs`: plan_hand, lay_hand, out_hand). With those, the z-fail volumes counted where a fragment
 passes "less or equal" (the complement of "greater": the same stencil, and the hardware's coarse depth drops what
 counts nothing) and Workbench's film a vec4 a pixel (it had two), stars_calling's whole cut (2741 frames and 1279
+plates: 4020 looks, 653 of them copies) took 846 to 852 s of mkr at `--preset final` (1835 s before the passes were
+handed over on the GPU, 1271 s after) and 348 s at draft (1011 to 1225 s, then 696 s). The pictures a compute pass reads
+straight after a sample's draws (the look's sample, `look_targets`; the layers' samples, `layers_gpu.rs` layer_targets)
+are textures of two layers and two mip levels of which only the first level is used: RADV never colour-compresses such a
+texture (DCC), and compressed, a block of a sample came out otherwise now and then (specks of 1 to 15 levels in a few
+pixels, in some frames and figure masks in a thousand; the original binary has them too). Two runs of the whole cut are
+the same bytes, and of its 97489 files (frames, plates, figures, points) all but 15 frames are the original binary's
+bytes; those 15 are specks of the original binary's own run (it draws them as the new one does when run again).
 
 `MKR_LOOK_TIMES=1` also times the id pass's numbers for the plan (`id.stats`), the hand-over (`pack`) and the cut-out's
 stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.pieces`, `lay.frame`), each its own compute
@@ -8534,6 +8542,11 @@ in place of 16 jittered samples: the paper's frayed edges, which the texture's a
 frames) a look's passes take 8 ms of GPU instead of 360 (the shade 4 ms instead of 333, its volumes 296), the cut-out
 50 ms, the looks 6.0 s of wall time instead of 45.4 (mkr 15.6 s instead of 52.8); against today's frames 0.27 levels
 mean |difference|, under 1 % of pixels off by more than 8 (along the paper's edges and in drawn eyes), and the same to
+the eye at three times their size. The street sample (120 frames and their plates): 10.9 s instead of 22.4 s. The
+whole cut (2741 frames, 4020 looks of which 653 copies, 4240 figure masks): 133 s of mkr instead of 846 to 852, a drawn
+look 6 ms of GPU for its passes and 20 ms for its cut-out (15 of them laying the pieces); between consecutive frames
+the share of pixels the fast look moves by more than 6 levels where today's stays within 1 is about that of the
+reverse (0.02 to 0.13 % on the café, the strings close to the lens, a fast pull-back and a two-shot's plate).
 
 ### Post
 
