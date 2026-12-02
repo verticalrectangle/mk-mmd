@@ -103,7 +103,7 @@ def compose_look(p, job, subject=True):
     if job["rings"] and RG.live(job["rings"], job["ring_t"]):
         live = {int(k): v for k, v in job["centres"].items()}
         flip, edges = RG.masks(RG.shapes(job["rings"], job["ring_t"], live, size), size, SS.VECTOR_SCALE)
-    img = SS.compose_vector(p, job["spec"], (job["table"][0], job["table"][1]), subject=subject, flip=flip,
+    img = SS.compose_vector(p, job["spec"], tuple(job["table"]), subject=subject, flip=flip,
                             edges_on=edges, t=job["t"])
     if "type" in p:
         a = np.clip(p["type"][..., 3:4], 0.0, 1.0)
@@ -111,10 +111,11 @@ def compose_look(p, job, subject=True):
     return img
 
 
-def gpu_finish(job):
+def gpu_finish(job, memo=None):
     """(record, None) when mkr can finish look job `job` (a compose_jobs record) on the GPU itself, as compose_look
     would compose it (mkr/mkr/src/cutout.rs: the record), else (None, why): a vector look cut out of paper, in a frame, a
-    plate or a bare frame with no ring live on it (the type laid over it is mkr's too). The rest stays here."""
+    plate or a bare frame with no ring live on it (the type laid over it is mkr's too). The rest stays here. `memo` (a
+    dict the caller keeps over its jobs) holds what jobs of one look and table share, made once."""
     if job["look"] != "vector":
         return None, "a silhouette look"
     spec = job["spec"]
@@ -128,23 +129,30 @@ def gpu_finish(job):
     if cut["seed"] * 104729 + 3 >= 1 << 64:         # cutout.compose's largest seed: mkr seeds numpy's streams in 64 bits
         return None, "a cutout seed past 64 bits"
     from ..core import cutout as CU
-    names = list(spec["tones"])
-    tones_of, groups_of = job["table"]
-    ids = [[0, -1]] + [[int(g), names.index(t)] for t, g in zip(tones_of[1:], groups_of[1:])]
-    tones = []
-    for name in names:                       # _vector_slots' slots and _vector_palette's colours, tone by tone
-        t = spec["tones"][name]
-        if t["kind"] == "drawn":
-            tones.append({"kind": "drawn", "cel": False, "colors": t["colors"], "at": t["at"], "grey": t["grey"]})
-        elif t["kind"] == "flat" or (t["kind"] == "cel" and t["shade"] is None):
-            tones.append({"kind": "flat", "cel": t["kind"] == "cel", "colors": [t["lit"]]})
-        else:
-            tones.append({"kind": "lit", "cel": t["kind"] == "cel", "colors": [t["lit"], t["shade"]]})
-    # _lit's test on the shade pass as look_passes reads it, for each of its bytes
-    lit = (np.arange(256).astype(np.float32) / 255.0) >= spec["shadow"] * SS.LIGHT_FULL
-    return {"files": job["files"], "step": CU.boil_step(cut, job["t"]), "background": spec["colors"]["background"],
-            "cutout": {k: cut[k] for k in ("rough", "grain", "lift", "seed", "rim", "shadow")},
-            "shade_level": int(np.argmax(lit)) if lit.any() else 256, "ids": ids, "tones": tones}, None
+    tones_of, groups_of, nearer = job["table"]
+    key = (id(spec), tuple(tones_of), tuple(groups_of), tuple(nearer))
+    shared = None if memo is None else memo.get(key)
+    if shared is None:
+        names = list(spec["tones"])
+        ids = [[0, -1]] + [[int(g), names.index(t)] for t, g in zip(tones_of[1:], groups_of[1:])]
+        tones = []
+        for name in names:                       # _vector_slots' slots and _vector_palette's colours, tone by tone
+            t = spec["tones"][name]
+            if t["kind"] == "drawn":
+                tones.append({"kind": "drawn", "cel": False, "colors": t["colors"], "at": t["at"], "grey": t["grey"]})
+            elif t["kind"] == "flat" or (t["kind"] == "cel" and t["shade"] is None):
+                tones.append({"kind": "flat", "cel": t["kind"] == "cel", "colors": [t["lit"]]})
+            else:
+                tones.append({"kind": "lit", "cel": t["kind"] == "cel", "colors": [t["lit"], t["shade"]]})
+        # _lit's test on the shade pass as look_passes reads it, for each of its bytes
+        lit = (np.arange(256).astype(np.float32) / 255.0) >= spec["shadow"] * SS.LIGHT_FULL
+        shared = {"background": spec["colors"]["background"],
+                  "cutout": {k: cut[k] for k in ("rough", "grain", "lift", "seed", "rim", "shadow")},
+                  "shade_level": int(np.argmax(lit)) if lit.any() else 256, "ids": ids, "tones": tones,
+                  **({"nearer": [float(v) for v in nearer]} if any(nearer) else {})}
+        if memo is not None:
+            memo[key] = shared
+    return {"files": job["files"], "step": CU.boil_step(cut, job["t"]), **shared}, None
 
 
 def finish_look(path, job):
@@ -173,7 +181,7 @@ def finish(path, buf, size, tex, spec, table, rings, t, centres):
     if live:
         fs = (size[0] / SS.VECTOR_SCALE, size[1] / SS.VECTOR_SCALE)
         flip, edges = RG.masks(RG.shapes(rings, t, centres, fs), fs, SS.VECTOR_SCALE)
-    img = SS.compose_vector(p, spec, (table[0], table[1]), flip=flip, edges_on=edges, t=t)
+    img = SS.compose_vector(p, spec, tuple(table), flip=flip, edges_on=edges, t=t)
     img8 = (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
     tmp = f"{path}.{os.getpid()}.part"
     with open(tmp, "wb") as fh:

@@ -447,7 +447,8 @@ def test_style_none_in_an_aspect_switches_an_inherited_vector_look_off_with_its_
 
 
 def test_the_material_table_takes_the_first_rule_and_ignores_blenders_suffix():
-    tones, groups = SS.vector_table(["skin", "face.001", "Yellow2", "hair", "Yellow2.001", "eye"], _vec())
+    tones, groups, nearer = SS.vector_table(["skin", "face.001", "Yellow2", "hair", "Yellow2.001", "eye"], _vec())
+    assert nearer == [0.0] * (max(groups) + 1)                                # no rule gives a piece `nearer`
     assert tones == [None, "white", "white", "dark", "white", "dark", "eyes"]   # hair: no rule, the default tone
     assert groups[1] == groups[2] == groups[6]                                 # one group: no line between them
     assert groups[3] == groups[5] != groups[1]                                 # no group: the material's own name
@@ -463,7 +464,7 @@ def test_a_rule_for_one_model_takes_only_that_models_materials():
     mats = ["hair", "face", "hair.001", "face.001"]
     assert SS.vector_table(mats, spec)[0] == [None, "white", "white", "white", "white"]   # not in the scene: nothing taken
     SS.scope_materials(spec, {"first": {"hair", "face"}, "second": {"hair.001", "face.001"}})
-    tones, groups = SS.vector_table(mats, spec)
+    tones, groups = SS.vector_table(mats, spec)[:2]
     assert tones == [None, "dark", "white", "eyes", "white"]
     assert groups[1] != groups[3] and groups[2] != groups[4]                 # a line where one model meets the other
     with pytest.raises(SS.StyleError, match="slug of the model"):

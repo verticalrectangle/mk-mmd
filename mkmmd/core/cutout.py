@@ -135,11 +135,12 @@ def _box(cover, margin):
             max(int(xs.min()) - margin, 0), min(int(xs.max()) + margin + 1, w))
 
 
-def compose(flat, pieces, depth, background, spec, t, dilate):
+def compose(flat, pieces, depth, background, spec, t, dilate, nearer=None):
     """The cut-out picture, float32 (H, W, 3), from the vector look's flat drawing `flat` (H, W, 3: every pixel its
     fill's colour, no lines), its pieces (H, W int: the line group of every pixel, 0 the background), the depth (H, W
     metres) and the background colour, at the clip second `t` (the scissors' boil). `dilate(mask, r)` grows a mask by
-    a disc (shotstyle.dilate_round)."""
+    a disc (shotstyle.dilate_round). The pieces are laid far to near by the median depth of each one's pixels, less its
+    `nearer` (per piece number, metres: shotstyle.vector_table's), so two pieces whose depths cross keep one order."""
     H, W = pieces.shape
     px = min(H, W) / 1080.0
     step = boil_step(spec, t)
@@ -184,7 +185,7 @@ def compose(flat, pieces, depth, background, spec, t, dilate):
         if spec["rim"]:
             pic[figure] = (np.asarray(spec["rim"]["color"], np.float32) * paper(0, 0, h, 0, w))[figure]
     ids = [int(g) for g in np.unique(P0) if g > 0]
-    far = {g: float(np.median(Z0[P0 == g])) for g in ids}
+    far = {g: float(np.median(Z0[P0 == g])) - (float(nearer[g]) if nearer is not None else 0.0) for g in ids}
     lift = spec["lift"] * px
     margin = int(math.ceil(2.0 * lift + (PIECE_SHADOW * (reach + 2.0 * sh["blur"] * px) if sh else 0.0))) + 2
     for g in sorted(ids, key=lambda g: (-far[g], g)):

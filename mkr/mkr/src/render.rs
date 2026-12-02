@@ -14,6 +14,7 @@ use wgpu::util::DeviceExt;
 
 use crate::bake::{Bake, LIGHT_FLOATS, LightRec};
 use crate::camera::{Cam, render_size};
+use crate::digest::Digest;
 use crate::dof::{self, DofPost, DofTargets, SceneDof};
 use crate::film::{self, Filter, Sample};
 use crate::gpu::Gpu;
@@ -274,6 +275,12 @@ pub(crate) struct Staged {
     pub(crate) cur: Pose,
     /// Per mesh: its world box over the frame's times (None: it deforms, no box is known without posing it).
     pub(crate) boxes: Vec<Option<(Vec3, Vec3)>>,
+    /// Per mesh: a digest of all its picture on this frame is made from (`crate::digest`): its shape's posing (the
+    /// joints of its armature, its shape keys and posing matrix, or a frame-by-frame shape's geometry), its mesh
+    /// record and its draws' (their triangles on this frame).
+    pub(crate) meshes: Vec<[u64; 2]>,
+    /// A digest of the materials' values on this frame (the driven node values the EEVEE passes read).
+    pub(crate) params: [u64; 2],
 }
 
 /// The geometry a bind group of `render_bgl` reads (bindings 4-10): posed vertices on the frame's time, the shutter's
@@ -469,7 +476,8 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 impl<'b> Renderer<'b> {
-    pub fn new(gpu: Gpu, bake: &'b Bake, params: Params) -> Result<Renderer<'b>> {
+    /// The scene ready to draw: `lit_frames` false makes it for looks and layers alone (no lit frame's pipelines).
+    pub fn new(gpu: Gpu, bake: &'b Bake, params: Params, lit_frames: bool) -> Result<Renderer<'b>> {
         let lit = bake.lit()?;
         let t0 = Instant::now();
         let mats = MaterialSet::compile(bake)?;
@@ -627,11 +635,23 @@ impl<'b> Renderer<'b> {
             gpu.queue.submit(Some(enc.finish()));
         }
 
-        // images, samplers, tables
-        let mut images = Vec::new();
-        for (name, rec) in &mats.images {
-            let px = crate::images::load(&bake.dir, rec).with_context(|| format!("image {name}"))?;
-            images.push(pipelines::upload_texture(&gpu, name, &px));
+        // images, samplers, tables: each file decoded once (Blender's copies of one image share its texture), the
+        // files on the CPU's threads at once, uploaded in order
+        let mut first: std::collections::HashMap<(bool, &str, &str), usize> = std::collections::HashMap::new();
+        let of: Vec<usize> = mats.images.iter().enumerate()
+            .map(|(i, (_, rec))| *first.entry((rec.missing, rec.file.as_str(), rec.colorspace.as_str())).or_insert(i)).collect();
+        let decoded: Vec<Option<Result<crate::images::Pixels>>> = {
+            use rayon::prelude::*;
+            mats.images.par_iter().enumerate()
+                .map(|(i, (name, rec))| (of[i] == i).then(|| crate::images::load(&bake.dir, rec).with_context(|| format!("image {name}"))))
+                .collect()
+        };
+        let mut images: Vec<wgpu::TextureView> = Vec::with_capacity(mats.images.len());
+        for (i, ((name, _), px)) in mats.images.iter().zip(decoded).enumerate() {
+            images.push(match px {
+                Some(px) => pipelines::upload_texture(&gpu, name, &px?),
+                None => images[of[i]].clone(),
+            });
         }
         if images.is_empty() {
             images.push(pipelines::upload_texture(&gpu, "none", &crate::images::magenta()));
@@ -647,7 +667,7 @@ impl<'b> Renderer<'b> {
         let layouts = pipelines::layouts(device, images.len() as u32);
         let t_compile = Instant::now();
         let threads = crate::gpu::compile_threads();
-        let pipes = pipelines::make(&gpu, &layouts, &mats, &used, params.shadow_mode, threads, lit.lights.len())?;
+        let pipes = pipelines::make(&gpu, &layouts, &mats, &used, params.shadow_mode, threads, lit.lights.len(), lit_frames)?;
         let compile_seconds = t_compile.elapsed().as_secs_f64();
         eprintln!("mkr: pipelines made ({:.1} s, {threads} threads)", t0.elapsed().as_secs_f64());
 
@@ -1092,6 +1112,9 @@ impl<'b> Renderer<'b> {
     /// Draw `jobs` of output `output` (size `size`), each into its own PNG.
     pub fn render(&mut self, output: &str, size: [u32; 2], jobs: &[Job], opts: &Options, writer: &mut Writer)
                   -> Result<Stats> {
+        if self.pipes.lit.is_none() {
+            bail!("lit frames asked of a renderer made for looks and layers alone");
+        }
         let [w, h] = render_size(size, opts.percent);
         if w == 0 || h == 0 {
             bail!("--percent {} leaves no pixels", opts.percent);
@@ -1209,8 +1232,9 @@ impl<'b> Renderer<'b> {
     }
 
     /// Upload the geometry frame-by-frame shapes show on bake frame `k` (and their posed vertices on `times`); the
-    /// draws' runs follow the frame's geometry.
-    fn load_by_frame(&mut self, k: usize, times: &[f64; 3], motion: bool, shown: &[bool]) -> Result<bool> {
+    /// draws' runs follow the frame's geometry. What a shape is loaded with goes into its digest in `shapes`.
+    fn load_by_frame(&mut self, k: usize, times: &[f64; 3], motion: bool, shown: &[bool], shapes: &mut [Digest])
+                     -> Result<bool> {
         let lit = self.bake.lit()?;
         let rays = self.params.shadow_mode == ShadowMode::Rays;
         let mut draws_changed = false;
@@ -1223,12 +1247,18 @@ impl<'b> Renderer<'b> {
             let r = &lit.meshes[rec];
             let fresh = |time: f64, data: bool| scene::by_frame_geom(self.bake, r, shape, k, time, data);
             let Some(cur) = fresh(times[1], true)? else { continue };
+            let digest = &mut shapes[si];
+            digest.pod(&[cur.geom as u64, cur.triangles_offset as u64]).pod(&cur.slots).pod(&cur.posed).pod(&cur.attrs);
             let queue = &self.gpu.queue;
             let at = shape.vertex_base as u64 * 32;
             queue.write_buffer(&self.posed[1], at, bytemuck::cast_slice(&cur.posed));
             for (ti, buf) in [(0usize, &self.posed[0]), (2, &self.posed[2])] {
                 let g = if motion { fresh(times[ti], false)?.map(|g| g.posed) } else { None };
-                queue.write_buffer(buf, at, bytemuck::cast_slice(g.as_ref().unwrap_or(&cur.posed)));
+                let up = g.as_ref().unwrap_or(&cur.posed);
+                if motion {
+                    digest.pod(&[ti as u64]).pod(up);
+                }
+                queue.write_buffer(buf, at, bytemuck::cast_slice(up));
             }
             if !cur.attrs.is_empty() {
                 queue.write_buffer(&self.attrs, shape.attr_base as u64 * 16, bytemuck::cast_slice(&cur.attrs));
@@ -1299,14 +1329,25 @@ impl<'b> Renderer<'b> {
                 *s = false;
             }
         }
-        self.load_by_frame(k, &times, motion, &shown)?;
+        // what each shape is posed from on this frame (its digest: `Staged::meshes`)
+        let mut shape_d: Vec<Digest> = vec![Digest::new(); self.geo.shapes.len()];
+        self.load_by_frame(k, &times, motion, &shown, &mut shape_d)?;
         let queue = &self.gpu.queue;
         for (ti, p) in poses.iter().enumerate() {
-            if let Some(p) = p {
-                queue.write_buffer(&self.joints[ti], 0, bytemuck::cast_slice(&p.joints));
-                if !p.morphs.is_empty() {
-                    queue.write_buffer(&self.morphs[ti], 0, bytemuck::cast_slice(&p.morphs));
-                }
+            let Some(p) = p else { continue };
+            queue.write_buffer(&self.joints[ti], 0, bytemuck::cast_slice(&p.joints));
+            if !p.morphs.is_empty() {
+                queue.write_buffer(&self.morphs[ti], 0, bytemuck::cast_slice(&p.morphs));
+            }
+            for (si, s) in self.geo.shapes.iter().enumerate() {
+                let ShapeKind::Deforming { armature, .. } = &s.kind else { continue };
+                let joints = armature.map_or(&[][..], |a| {
+                    let jb = 3 * p.joint_base[a] as usize;
+                    &p.joints[jb..jb + 3 * bake.doc.armatures[a].bones.len()]
+                });
+                let (first, count) = p.morph_runs[si];
+                shape_d[si].pod(&[ti as u64]).pod(&[p.shape_matrices[si]]).pod(joints)
+                    .pod(&p.morphs[first as usize..(first + count) as usize]);
             }
         }
         let cur = poses[1].as_ref().unwrap();
@@ -1346,6 +1387,14 @@ impl<'b> Renderer<'b> {
         if !params.is_empty() {
             queue.write_buffer(&self.params_buf, 0, bytemuck::cast_slice(&params));
         }
+        // a mesh's picture: its shape's posing, its own record and its draws' (their runs on this frame)
+        let mesh_d: Vec<[u64; 2]> = self.geo.meshes.iter().enumerate().map(|(mi, m)| {
+            let base = self.draw_base[mi] as usize;
+            let mut d = Digest::new();
+            d.pod(&shape_d[m.shape].finish()).pod(&meshes[mi..mi + 1]).pod(&self.draws[base..base + m.slots.len()]);
+            d.finish()
+        }).collect();
+        let params_d = Digest::new().pod(&params).finish();
 
         // posing the deforming shapes
         {
@@ -1389,7 +1438,7 @@ impl<'b> Renderer<'b> {
             })
             .collect();
         let cur = poses.swap_remove(1).unwrap();
-        Ok(Staged { shown, cur, boxes })
+        Ok(Staged { shown, cur, boxes, meshes: mesh_d, params: params_d })
     }
 
     /// The shadow rays' structures: rigid shapes' BLASes once, the others' on every frame, the TLAS of the shown meshes.
@@ -1559,7 +1608,7 @@ impl<'b> Renderer<'b> {
                 if d.tri_count == 0 {
                     continue;
                 }
-                if self.pipes.shadow[d.material as usize].is_some() {
+                if self.lit_pipes().shadow[d.material as usize].is_some() {
                     tested.push((d.material as usize, indirect(shape, d.first_tri, d.tri_count, di)));
                     continue;
                 }
@@ -1593,15 +1642,20 @@ impl<'b> Renderer<'b> {
         [solid, hashed]
     }
 
+    /// The lit frames' pipelines (`render` stops first when the renderer was made without them).
+    fn lit_pipes(&self) -> &pipelines::LitPipelines {
+        self.pipes.lit.as_ref().expect("a renderer made for lit frames")
+    }
+
     /// A multi-draw's pipeline.
     fn pipe(&self, p: Pipe) -> &wgpu::RenderPipeline {
         match p {
             Pipe::Depth(cull) => &self.pipes.depth[cull as usize],
             Pipe::Prepass(m) => self.pipes.prepass[m].as_ref().unwrap(),
-            Pipe::GBuffer(m) => self.pipes.gbuffer[m].as_ref().unwrap(),
-            Pipe::ShadowDepth => &self.pipes.shadow_depth,
-            Pipe::Shadow(m) => self.pipes.shadow[m].as_ref().unwrap(),
-            Pipe::ShadowHashed(m) => self.pipes.shadow_hashed[m].as_ref().unwrap(),
+            Pipe::GBuffer(m) => self.lit_pipes().gbuffer[m].as_ref().unwrap(),
+            Pipe::ShadowDepth => &self.lit_pipes().shadow_depth,
+            Pipe::Shadow(m) => self.lit_pipes().shadow[m].as_ref().unwrap(),
+            Pipe::ShadowHashed(m) => self.lit_pipes().shadow_hashed[m].as_ref().unwrap(),
         }
     }
 
@@ -1695,7 +1749,7 @@ impl<'b> Renderer<'b> {
         stamp(&mut enc, &mut marks, 0, &self.timers);
         let rays = self.params.shadow_mode == ShadowMode::Rays && self.params.shadows;
         let t_stage = Instant::now();
-        let Staged { shown, cur, boxes } = self.stage(&mut enc, output, k, times, timed.or(post).is_some(), rays, &job.hidden)?;
+        let Staged { shown, cur, boxes, .. } = self.stage(&mut enc, output, k, times, timed.or(post).is_some(), rays, &job.hidden)?;
         let stage_ms = t_stage.elapsed().as_secs_f64() * 1e3;
         stamp(&mut enc, &mut marks, 0, &self.timers);
         // the camera: shading on the frame's time, each sample's raster on its own
@@ -1839,7 +1893,7 @@ impl<'b> Renderer<'b> {
         solid.sort_by_key(|&di| (self.draws[di].material, di));
         for &di in &solid {
             let d = &self.draws[di];
-            if self.pipes.gbuffer[d.material as usize].is_none() {
+            if self.lit_pipes().gbuffer[d.material as usize].is_none() {
                 continue;
             }
             let shape = &self.geo.shapes[self.geo.meshes[d.mesh as usize].shape];
@@ -1863,9 +1917,9 @@ impl<'b> Renderer<'b> {
         let bg = self.render_bg.as_ref().unwrap();
         let (gw, gh) = (w.div_ceil(8), h.div_ceil(8));
         // many lights: each tile's culled first (the same picture)
-        let light_pipe = match &self.pipes.light_tiled {
+        let light_pipe = match &self.lit_pipes().light_tiled {
             Some(p) if lights.len() > pipelines::TILED_FROM => p,
-            _ => &self.pipes.light,
+            _ => &self.lit_pipes().light,
         };
         let mut submit_ms = 0.0;
         for si in 0..samples.len() {
@@ -2012,7 +2066,7 @@ impl<'b> Renderer<'b> {
                 for &(_, di) in &blended {
                     let d = &self.draws[di];
                     let mi = d.material as usize;
-                    let Some(pipe) = &self.pipes.blend[mi] else { continue };
+                    let Some(pipe) = &self.lit_pipes().blend[mi] else { continue };
                     let shape = &self.geo.shapes[self.geo.meshes[d.mesh as usize].shape];
                     let first = shape.index_base + d.first_tri * 3;
                     // a pipeline must be set before its immediates

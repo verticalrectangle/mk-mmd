@@ -164,6 +164,10 @@ pub struct Params {
     pub gi_bias: f32,
     pub gi_rough: f32,
     pub gi_bounce: f32,
+    /// The vector look's fast passes (`[render] fast_look`, docs/design.md: mkr's looks): its shade lit through a
+    /// shadow map of the look's light fitted to what the frame shows instead of stencil volumes, and its shade and
+    /// texture passes drawn with one sample at twice the frame's size instead of Workbench's 16.
+    pub look_fast: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -286,6 +290,7 @@ impl Default for Params {
             gi_bias: 1.0,
             gi_rough: 1.0,
             gi_bounce: 1.0,
+            look_fast: false,
         }
     }
 }

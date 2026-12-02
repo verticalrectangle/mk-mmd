@@ -252,8 +252,13 @@ def run(args):
             drawn = MKR.plan(bake, [o.name for o in outs], frames, req)
         except MKR.EngineError as e:
             raise UsageError(f"engine = \"mkr\": {e}") from None
-        # final frames at the preset's own samples: mkr's sampling for them (MKR.FINAL)
-        sampling = MKR.sampling(args.preset, proj.data.get("render"), args.samples)
+        # final frames at the preset's own samples: mkr's sampling for them (MKR.FINAL); [render] fast_look: the vector
+        # look's fast passes, in mkr's tunables and so in every frame's key
+        render = proj.data.get("render")
+        try:
+            sampling = MKR.fast_look(render, MKR.sampling(args.preset, render, args.samples), cfg["samples"])
+        except ValueError as e:
+            raise UsageError(str(e)) from None
         keys, about = frame_keys(bake, doc, req, drawn, outs, frames, cfg, sampling)
         for o in outs:
             d = frames_dir(proj, args.preset, o.name)

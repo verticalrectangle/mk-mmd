@@ -55,6 +55,20 @@ def sampling(preset, render=None, samples=None):
     return FINAL if preset == "final" and not samples and "samples" not in (render or {}) else None
 
 
+def fast_look(render, sampling, samples):
+    """`sampling` with the vector look's fast passes when the project's [render] table `render` says `fast_look =
+    true` (docs/design.md: mkr's looks): mkr's tunables gain `look_fast`, the samples the run's own (`samples`) unless
+    `sampling` has its own. Without the key `sampling` as it is (so are the frames' keys); a value other than true or
+    false is a ValueError."""
+    on = (render or {}).get("fast_look", False)
+    if not isinstance(on, bool):
+        raise ValueError(f"[render] fast_look = {on!r}: true or false")
+    if not on:
+        return sampling
+    return {"samples": sampling["samples"] if sampling else int(samples),
+            "params": dict((sampling or {}).get("params") or {}, look_fast=True)}
+
+
 class EngineError(RuntimeError):
     pass
 
@@ -167,15 +181,22 @@ def request(doc, demands, keep, frames, outputs=()):
     gets "looks" {output: job id}, a figure seen through one "look_names" {output: its names less what the look
     hides})."""
     recs = records(doc)
+    chosen = {}                                    # the names a list of patterns selects: one figure's on every frame
+
+    def select(patterns):
+        key = tuple(patterns or ())
+        if key not in chosen:
+            chosen[key] = SS.select(recs, key)
+        return list(chosen[key])
     items = {}
     for f, its in demands.items():
         out = []
         for it in its:
             it = dict(it)
             if it["kind"] == "figure":
-                it["names"] = SS.select(recs, it["objects"])
+                it["names"] = select(it["objects"])
             elif it["kind"] == "bare":
-                it["names"] = SS.select(recs, it["hide"])
+                it["names"] = select(it["hide"])
             out.append(it)
         items[str(int(f))] = out
     fs = sorted(int(f) for f in frames)
@@ -281,7 +302,7 @@ def look_jobs(doc, output, frames, items):
         jobs.append({"id": len(jobs), "role": role, "frame": int(frame), "shot": shot, "set": keys[sk],
                      "camera": camera, "look": name, **({"key": key} if key is not None else {})})
         return len(jobs) - 1
-    at = {}
+    at, hides = {}, {}                             # hides: what each look hides, sorted once per look
     for f in frames:
         name, kind, spec = look_at(doc, output, f)
         if kind in LOOK_KINDS:
@@ -296,7 +317,9 @@ def look_jobs(doc, output, frames, items):
             if kind not in LOOK_KINDS:
                 continue
             if it["kind"] == "figure":
-                hid = set(look_sort(doc, kind, spec)["hide"])
+                if (name, kind) not in hides:
+                    hides[name, kind] = set(look_sort(doc, kind, spec)["hide"])
+                hid = hides[name, kind]
                 it.setdefault("look_names", {})[output] = [n for n in it["names"] if n not in hid]
                 continue
             j = job(it["kind"], f, it["shot"], name, kind, spec, hidden=it.get("names") if it["kind"] == "bare" else (),
@@ -317,7 +340,7 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
     points = (doc.get("rings") or {}).get("points") or {}
     cams = {c["name"]: c for c in doc.get("cameras") or []}
     root = Path(frames_dir)
-    out = {}
+    out, tables = {}, {}                           # tables: a vector look's vector_table per look set, made once
     for jid in sorted(set(ids)):
         j = looks["jobs"][jid]
         st = looks["sets"][j["set"]]
@@ -344,8 +367,9 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
                        tints=[float(blob[tints[(t["object"], t["prop"])] + k]) for t in spec["tint"]],
                        hard=bool(st["hard"]))
         else:
-            mats = sorted(st["ids"], key=st["ids"].get)
-            tones, groups = SS.vector_table(mats, spec)
+            if (j["set"], name) not in tables:
+                tables[j["set"], name] = SS.vector_table(sorted(st["ids"], key=st["ids"].get), spec)
+            table = tables[j["set"], name]
             rings, centres, rt = [], {}, rec["t"]
             if rtab:
                 rt = (f - rtab["frame0"]) / rtab["fps"]
@@ -358,7 +382,7 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
                         o = points[str(r["index"])] + 3 * k
                         p = np.asarray(blob[o:o + 3], np.float64)
                         centres[r["index"]] = None if not np.isfinite(p).all() else PL.project(blob, cam, k, (w, h), p)
-            rec.update(spec=spec, table=[list(tones), list(groups)], rings=rings, centres=centres, ring_t=rt)
+            rec.update(spec=spec, table=[list(v) for v in table], rings=rings, centres=centres, ring_t=rt)
         out[jid] = rec
     return out
 
@@ -543,9 +567,9 @@ def finishes(looks):
     """({job id: mkr's finish record}, {why: jobs}) for `looks` ({job id: `compose_jobs` record}): the look jobs mkr
     finishes on the GPU itself (mkmmd.render.compose.gpu_finish: the cut-out paper), and why each other one is composed
     here. MK_MKR_LOOKS=cpu composes them all here (the reference the GPU's are checked against)."""
-    finish, because = {}, {}
+    finish, because, memo = {}, {}, {}
     for jid, job in looks.items():
-        rec, why = (None, "MK_MKR_LOOKS=cpu") if os.environ.get("MK_MKR_LOOKS") == "cpu" else CO.gpu_finish(job)
+        rec, why = (None, "MK_MKR_LOOKS=cpu") if os.environ.get("MK_MKR_LOOKS") == "cpu" else CO.gpu_finish(job, memo)
         if rec is None:
             because[why] = because.get(why, 0) + 1
         else:

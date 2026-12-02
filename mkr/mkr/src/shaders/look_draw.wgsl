@@ -33,6 +33,9 @@ struct VolCap {
 @group(1) @binding(2) var<storage, read> vol_edges: array<VolEdge>;
 @group(1) @binding(3) var<storage, read> vol_caps: array<VolCap>;
 @group(1) @binding(4) var look_normals: texture_2d<f32>;
+// the edges and caps the volume passes draw (vol_list_edges, vol_list_caps list them once a frame)
+@group(1) @binding(5) var<storage, read> vol_edge_list: array<u32>;
+@group(1) @binding(6) var<storage, read> vol_cap_list: array<u32>;
 
 struct LookOut {
     @builtin(position) @invariant pos: vec4<f32>,
@@ -142,8 +145,8 @@ fn vol_pos(mesh: u32, v: u32) -> vec3<f32> {
 
 // An edge: a quad along the light where one of its faces faces the light and the other does not (six vertices).
 @vertex
-fn vs_vol_edge(@builtin(vertex_index) vi: u32, @builtin(instance_index) ei: u32) -> @builtin(position) vec4<f32> {
-    let e = vol_edges[ei];
+fn vs_vol_edge(@builtin(vertex_index) vi: u32, @builtin(instance_index) li: u32) -> @builtin(position) vec4<f32> {
+    let e = vol_edges[vol_edge_list[li]];
     let mesh = e.m.x;
     let v0 = vol_pos(mesh, e.v.x);
     let v1 = vol_pos(mesh, e.v.y);
@@ -186,8 +189,8 @@ fn vs_vol_edge(@builtin(vertex_index) vi: u32, @builtin(instance_index) ei: u32)
 
 // A face: its front cap where it is and its back cap at the far end, both turned to face the light.
 @vertex
-fn vs_vol_cap(@builtin(vertex_index) vi: u32, @builtin(instance_index) ci: u32) -> @builtin(position) vec4<f32> {
-    let c = vol_caps[ci];
+fn vs_vol_cap(@builtin(vertex_index) vi: u32, @builtin(instance_index) li: u32) -> @builtin(position) vec4<f32> {
+    let c = vol_caps[vol_cap_list[li]];
     let v0 = vol_pos(c.v.w, c.v.x);
     let v1 = vol_pos(c.v.w, c.v.y);
     let v2 = vol_pos(c.v.w, c.v.z);
@@ -222,6 +225,72 @@ fn vs_vol_cap(@builtin(vertex_index) vi: u32, @builtin(instance_index) ci: u32) 
 
 @fragment
 fn fs_vol() {
+}
+
+// ------------------------------------------------------------------------------------- the volumes a frame draws
+// Once a frame, before its samples: the edges vs_vol_edge may draw a quad for and the caps of the meshes that cast on
+// it, listed (in any order: the volumes only count in the stencil, which wraps, so their order changes nothing). An
+// edge is left out only where both its faces are surely not degenerate and surely face the light the same way, with a
+// margin over what another compilation of the same arithmetic (world_pos's products fused or not) could make of them;
+// what vs_vol_edge would draw is always listed, so the stencil is the one every edge drawn would leave.
+@group(2) @binding(0) var<storage, read_write> vol_edges_out: array<u32>;
+@group(2) @binding(1) var<storage, read_write> vol_caps_out: array<u32>;
+@group(2) @binding(2) var<storage, read_write> vol_args: array<atomic<u32>>;   // two draws' (vertices, instances, 0, 0)
+@group(2) @binding(3) var<storage, read> vol_casts: array<u32>;                 // per mesh: 1 when it casts on the frame
+
+fn max_abs(v: vec3<f32>) -> f32 {
+    return max(max(abs(v.x), abs(v.y)), abs(v.z));
+}
+
+// what the cross product of a and b may be off by when their ends are off by `d` a coordinate and products by 1e-6
+fn cross_slack(a: vec3<f32>, b: vec3<f32>, d: f32) -> f32 {
+    return 2.0 * d * (length(a) + length(b)) + 4.0 * d * d + 1e-6 * length(a) * length(b);
+}
+
+@compute @workgroup_size(256)
+fn vol_list_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let ei = gid.x + gid.y * 16776960u;              // rows of 65535 workgroups of 256
+    if (ei >= imm.draw) {
+        return;
+    }
+    let e = vol_edges[ei];
+    let mesh = e.m.x;
+    if (vol_casts[mesh] == 0u) {
+        return;
+    }
+    let v0 = vol_pos(mesh, e.v.x);
+    let v1 = vol_pos(mesh, e.v.y);
+    let v2 = vol_pos(mesh, e.v.z);
+    let v3 = vol_pos(mesh, e.v.w);
+    let L = look_light.shadow.xyz;
+    let a = v2 - v1;
+    let b = v0 - v1;
+    let c = v3 - v1;
+    let n1 = cross(a, b);
+    let n2 = cross(c, a);
+    // a coordinate off by 8 units in the last place of the largest one, twice over in a difference
+    let d = 2.0 * 1e-6 * max(max(max_abs(v0), max_abs(v1)), max(max_abs(v2), max_abs(v3)));
+    let t1 = cross_slack(a, b, d);
+    let t2 = cross_slack(c, a, d);
+    let ln = length(L);
+    let s1 = dot(n1, L);
+    let s2 = dot(n2, L);
+    let m1 = t1 * ln + 1e-6 * length(n1) * ln;
+    let m2 = t2 * ln + 1e-6 * length(n2) * ln;
+    let solid = length(n1) > 6.4e-9 + t1 && length(n2) > 6.4e-9 + t2;
+    if (solid && ((s1 > m1 && s2 > m2) || (s1 < -m1 && s2 < -m2))) {
+        return;
+    }
+    vol_edges_out[atomicAdd(&vol_args[1], 1u)] = ei;
+}
+
+@compute @workgroup_size(256)
+fn vol_list_caps(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let ci = gid.x + gid.y * 16776960u;
+    if (ci >= imm.sample || vol_casts[vol_caps[ci].v.w] == 0u) {
+        return;
+    }
+    vol_caps_out[atomicAdd(&vol_args[5], 1u)] = ci;
 }
 
 // ----------------------------------------------------------------------------------------------- the studio light

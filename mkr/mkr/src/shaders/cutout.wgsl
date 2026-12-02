@@ -87,6 +87,8 @@ fn group_at(i: u32) -> u32 {
     return idinfo[id_at(i)].x;
 }
 
+
+
 fn is_lit(i: u32) -> bool {
     return lit[i] != 0u;
 }
@@ -199,36 +201,70 @@ fn bi(p: vec2<u32>) -> u32 {
 }
 
 // ------------------------------------------------------------------------------------------------ the lit mask
-@compute @workgroup_size(16, 16)
-fn lit_init(@builtin(global_invocation_id) id: vec3<u32>) {
-    let p = at(id);
-    if !inside(p) { return; }
-    let i = p.y * fr.size.x + p.x;
-    lit[i] = select(0u, 1u, byte_at(i, 0u) >= fr.misc.w);
+// The shade pass's lit pixels (the least lit byte or more), opened and closed: dilate_round(m, 2)'s octagon (|dx|,
+// |dy| <= 2, |dx| + |dy| <= 3) eroded, dilated, dilated, eroded, what lies outside the pass counting for nothing. Only
+// where the pieces' colours are read from (the box): a workgroup a tile of the passes (win.xy: the box's first), the
+// tile and the 8 px the four steps reach round it held a bit a pixel, a word a row (a row's ends wrong only as deep
+// as the steps reach, the tile itself exact).
+var<workgroup> lta: array<atomic<u32>, 32>;
+var<workgroup> ltb: array<atomic<u32>, 32>;
+
+fn lt_load(which: u32, row: u32) -> u32 {
+    if which == 0u { return atomicLoad(&lta[row]); }
+    return atomicLoad(&ltb[row]);
 }
 
-// dilate_round(m, 2) (a.x 0) or its erosion ~dilate_round(~m, 2) (a.x 1): the octagon |dx|, |dy| <= 2, |dx| + |dy| <= 3,
-// what lies outside the pass counting for nothing; from the first half into the second (a.y 0) or back
+fn lt_store(which: u32, row: u32, v: u32) {
+    if which == 0u { atomicStore(&lta[row], v); } else { atomicStore(&ltb[row], v); }
+}
+
+// the bits of the region's row `row` (from pass pixel o) inside the pass
+fn pass_bits(o: vec2<i32>, row: i32) -> u32 {
+    let y = o.y + row;
+    if y < 0 || y >= i32(fr.size.y) { return 0u; }
+    let lo = max(-o.x, 0);
+    let hi = min(i32(fr.size.x) - o.x, 32);
+    if hi <= lo { return 0u; }
+    let upto = select((1u << u32(hi)) - 1u, 0xffffffffu, hi >= 32);
+    return upto & ~((1u << u32(lo)) - 1u);
+}
+
 @compute @workgroup_size(16, 16)
-fn lit_morph(@builtin(global_invocation_id) id: vec3<u32>) {
-    let p = at(id);
-    if !inside(p) { return; }
-    let n = fr.misc2.z;
-    let src0 = select(0u, n, op.a.y != 0);
-    let dst0 = select(n, 0u, op.a.y != 0);
-    let erode = op.a.x != 0;
-    var hit = erode;
-    for (var dy = -2; dy <= 2; dy++) {
-        for (var dx = -2; dx <= 2; dx++) {
-            if abs(dx) + abs(dy) > 3 { continue; }
-            let x = i32(p.x) + dx;
-            let y = i32(p.y) + dy;
-            if x < 0 || y < 0 || x >= i32(fr.size.x) || y >= i32(fr.size.y) { continue; }
-            let v = lit[src0 + u32(y) * fr.size.x + u32(x)] != 0u;
-            if erode { hit = hit && v; } else { hit = hit || v; }
+fn lit_tile(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let t0 = vec2<i32>((wg.xy + op.win.xy) * 16u);
+    let o = t0 - 8;
+    if li < 32u { atomicStore(&lta[li], 0u); }
+    workgroupBarrier();
+    for (var k = li; k < 1024u; k += 256u) {
+        let p = o + vec2<i32>(i32(k % 32u), i32(k / 32u));
+        if p.x >= 0 && p.y >= 0 && p.x < i32(fr.size.x) && p.y < i32(fr.size.y)
+           && byte_at(u32(p.y) * fr.size.x + u32(p.x), 0u) >= fr.misc.w {
+            atomicOr(&lta[k / 32u], 1u << (k % 32u));
         }
     }
-    lit[dst0 + p.y * fr.size.x + p.x] = select(0u, 1u, hit);
+    workgroupBarrier();
+    for (var step = 0u; step < 4u; step++) {
+        if li < 32u {
+            // an erosion is the dilation of what is not lit, the pass's outside left out of both
+            let erode = step == 0u || step == 3u;
+            var v = 0u;
+            for (var dy = -2; dy <= 2; dy++) {
+                let row = i32(li) + dy;
+                if row < 0 || row >= 32 { continue; }
+                var m = lt_load(step % 2u, u32(row));
+                m = select(m, ~m, erode) & pass_bits(o, row);
+                v |= m | (m << 1u) | (m >> 1u);
+                if abs(dy) < 2 { v |= (m << 2u) | (m >> 2u); }
+            }
+            lt_store(1u - step % 2u, li, select(v, ~v, erode) & pass_bits(o, i32(li)));
+        }
+        workgroupBarrier();
+    }
+    let p = t0 + vec2<i32>(i32(li % 16u), i32(li / 16u));
+    let b = vec2<i32>(fr.bbox.xy);
+    if all(p >= b) && all(p < b + vec2<i32>(fr.bbox.zw)) {
+        lit[u32(p.y) * fr.size.x + u32(p.x)] = (lt_load(0u, li / 16u + 8u) >> (li % 16u + 8u)) & 1u;
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ the figure's box
@@ -242,26 +278,65 @@ fn paper_sheet(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // _warped: each box pixel takes the pass pixel the scissors' wander (noises 4, 5 for dy, 6, 7 for dx) puts there; the
-// box of each piece once cut
+// box of each piece once cut, gathered per tile (workgroup) first: a tile's own box of each group its pixels hold
+// (open addressing on the group, at most 256 of 512 slots), then once per tile and group into the global boxes (the
+// same integers as an atomic a pixel, without a piece's pixels contending for its four addresses)
+var<workgroup> wb_key: array<atomic<u32>, 512>;       // a group (0: a free slot)
+var<workgroup> wb_box: array<atomic<u32>, 2048>;      // per slot: x0, y0, x1, y1
+
+fn wb_slot(g: u32) -> u32 {
+    var s = (g * 2654435761u) >> 23u;
+    loop {
+        let r = atomicCompareExchangeWeak(&wb_key[s], 0u, g);
+        if r.exchanged || r.old_value == g {
+            return s;
+        }
+        if r.old_value != 0u {
+            s = (s + 1u) & 511u;
+        }
+    }
+    return s;
+}
+
 @compute @workgroup_size(16, 16)
-fn warp(@builtin(global_invocation_id) id: vec3<u32>) {
+fn warp(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    for (var s = li; s < 512u; s += 256u) {
+        atomicStore(&wb_key[s], 0u);
+        atomicStore(&wb_box[4u * s], NONE);
+        atomicStore(&wb_box[4u * s + 1u], NONE);
+        atomicStore(&wb_box[4u * s + 2u], 0u);
+        atomicStore(&wb_box[4u * s + 3u], 0u);
+    }
+    workgroupBarrier();
     let p = at(id);
-    if !inside(p) { return; }
-    let rough = fr.fl.x;
-    let dy = keep((keep(0.7 * fnoise(4u, p.y, p.x)) + keep(0.3 * fnoise(5u, p.y, p.x))) * rough);
-    let dx = keep((keep(0.7 * fnoise(6u, p.y, p.x)) + keep(0.3 * fnoise(7u, p.y, p.x))) * rough);
-    let yy = u32(clamp(round(f32(p.y) + dy), 0.0, f32(fr.bbox.w - 1u)));
-    let xx = u32(clamp(round(f32(p.x) + dx), 0.0, f32(fr.bbox.z - 1u)));
-    let s = (fr.bbox.y + yy) * fr.size.x + fr.bbox.x + xx;
-    let i = bi(p);
-    wsrc[i] = s;
-    let g = group_at(s);
-    pw[i] = g;
-    if g > 0u {
-        atomicMin(&bboxes[4u * g], p.x);
-        atomicMin(&bboxes[4u * g + 1u], p.y);
-        atomicMax(&bboxes[4u * g + 2u], p.x);
-        atomicMax(&bboxes[4u * g + 3u], p.y);
+    if inside(p) {
+        let rough = fr.fl.x;
+        let dy = keep((keep(0.7 * fnoise(4u, p.y, p.x)) + keep(0.3 * fnoise(5u, p.y, p.x))) * rough);
+        let dx = keep((keep(0.7 * fnoise(6u, p.y, p.x)) + keep(0.3 * fnoise(7u, p.y, p.x))) * rough);
+        let yy = u32(clamp(round(f32(p.y) + dy), 0.0, f32(fr.bbox.w - 1u)));
+        let xx = u32(clamp(round(f32(p.x) + dx), 0.0, f32(fr.bbox.z - 1u)));
+        let s = (fr.bbox.y + yy) * fr.size.x + fr.bbox.x + xx;
+        let i = bi(p);
+        wsrc[i] = s;
+        let g = group_at(s);
+        pw[i] = g;
+        if g > 0u {
+            let k = 4u * wb_slot(g);
+            atomicMin(&wb_box[k], p.x);
+            atomicMin(&wb_box[k + 1u], p.y);
+            atomicMax(&wb_box[k + 2u], p.x);
+            atomicMax(&wb_box[k + 3u], p.y);
+        }
+    }
+    workgroupBarrier();
+    for (var s = li; s < 512u; s += 256u) {
+        let g = atomicLoad(&wb_key[s]);
+        if g != 0u {
+            atomicMin(&bboxes[4u * g], atomicLoad(&wb_box[4u * s]));
+            atomicMin(&bboxes[4u * g + 1u], atomicLoad(&wb_box[4u * s + 1u]));
+            atomicMax(&bboxes[4u * g + 2u], atomicLoad(&wb_box[4u * s + 2u]));
+            atomicMax(&bboxes[4u * g + 3u], atomicLoad(&wb_box[4u * s + 3u]));
+        }
     }
 }
 

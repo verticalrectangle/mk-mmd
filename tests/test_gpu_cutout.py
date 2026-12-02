@@ -69,10 +69,10 @@ def _write_look(path, job, passes):
     path.write_bytes(bytes(buf))
 
 
-def _job(cutout, path, t=1.3, role="frame", look="vector", rings=()):
-    spec = SS.normalize({"name": "v", "style": "vector", "cutout": cutout}, DAWN, VEC)["vector"]
-    tones, groups = SS.vector_table(MATERIALS, spec)
-    return {"id": 0, "look": look, "role": role, "spec": spec, "table": [list(tones), list(groups)], "rings": list(rings),
+def _job(cutout, path, t=1.3, role="frame", look="vector", rings=(), vec=VEC, materials=MATERIALS):
+    spec = SS.normalize({"name": "v", "style": "vector", "cutout": cutout}, DAWN, vec)["vector"]
+    table = SS.vector_table(materials, spec)
+    return {"id": 0, "look": look, "role": role, "spec": spec, "table": [list(v) for v in table], "rings": list(rings),
             "ring_t": t, "t": t, "files": [str(path)], "centres": {}}
 
 
@@ -121,6 +121,56 @@ def test_the_gpu_cuts_the_paper_the_cpu_cuts(tmp_path, cutout, case):
     assert d.max() <= 1 and (d > 0).mean() < 1e-3, (int(d.max()), float((d > 0).mean()))
     if case == "figure":
         assert len(np.unique(cpu.reshape(-1, 3), axis=0)) > 1000              # paper, shadows, tones: a real picture
+
+
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+def test_a_piece_given_nearer_keeps_its_place_when_the_depths_cross(tmp_path, engine):
+    """A fringe over a face: two pieces whose median depths are millimetres apart cross as the figure moves, so they
+    swap places in the far-to-near order and the edge one grows over moves from picture to picture (the fringe a solid
+    mass over the eyes on one frame, apart on the next). A rule that gives the face `nearer` lays it last in both
+    pictures, as the picture where it is nearer by its depth alone lays it: on the CPU (mkmmd.core.cutout) and in mkr's
+    finish on the GPU, which gets the pieces' `nearer` in its record only when a rule gives one."""
+    exe = None
+    if engine == "gpu":
+        try:
+            exe = MKR.binary()
+        except MKR.EngineError as e:
+            pytest.skip(str(e))
+    h, w = 2 * H, 2 * W
+    ids = np.zeros((h, w), np.uint16)
+    ids[200:400, 300:700] = 1                                    # the hair, above
+    ids[400:600, 300:700] = 2                                    # the face under it: they meet along row 400
+    shade = np.full((h, w), 200, np.uint8)
+    tex = np.full((h, w, 3), 128, np.uint8)                      # the look has drawn and cel tones: mkr wants the pass
+
+    def picture(face, nearer):
+        """The frame with the face `face` m behind the hair (negative: in front), its rule giving `nearer` (or none)."""
+        rules = [{"match": "hair", "tone": "blue", "group": "hair"},
+                 {"match": "face", "tone": "red", "group": "face", **({"nearer": nearer} if nearer is not None else {})}]
+        depth = np.full((h, w), 50.0, np.float32)
+        depth[ids == 1], depth[ids == 2] = 3.0, 3.0 + face
+        name = f"{face}_{nearer}"
+        job = _job({"fps": 8}, tmp_path / f"{name}.png", vec=dict(VEC, materials=rules), materials=["hair", "face"])
+        assert job["table"][2] == [0.0, 0.0, nearer or 0.0]
+        passes = {"id": ids, "depth": depth, "shade": shade, "tex": tex}
+        if exe is None:
+            img = CO.compose_look(CO.look_passes(passes, "vector"), job)
+            return (np.clip(img, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+        _write_look(tmp_path / f"{name}.look", 0, passes)
+        rec, why = CO.gpu_finish(job)
+        assert why is None and ("nearer" in rec) == bool(nearer)
+        (tmp_path / f"{name}.json").write_text(json.dumps(rec))
+        r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / f"{name}.look"), "--finish",
+                            str(tmp_path / f"{name}.json")], capture_output=True, text=True, timeout=600)
+        if r.returncode != 0 and any(s in r.stderr for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
+                                                             "the adapter")):
+            pytest.skip(f"mkr has no GPU: {r.stderr.strip()[-200:]}")
+        assert r.returncode == 0, r.stderr[-2000:]
+        return np.asarray(Image.open(tmp_path / f"{name}.png").convert("RGB"))
+    behind, before = picture(0.002, None), picture(-0.002, None)          # 2 mm behind the hair, then 2 mm before it
+    assert (behind != before).any(2).sum() > 100                          # they swapped: the edge between them moved
+    assert (picture(0.002, 0.05) == before).all() and (picture(-0.002, 0.05) == before).all()
+    assert (picture(-0.002, 0.0) == before).all()                         # nearer = 0: as without it
 
 
 def test_mkr_finishes_the_cut_out_paper_and_leaves_the_rest_to_the_cpu(monkeypatch, tmp_path):

@@ -21,7 +21,7 @@ use mkr::frames::parse_spec;
 use mkr::gpu::Gpu;
 use mkr::info::{blocker, info};
 use mkr::layers::{Counts, Request};
-use mkr::looks_gpu::LookCounts;
+use mkr::looks_gpu::{LookCounts, LookState};
 use mkr::materials::Support;
 use mkr::output::Writer;
 use mkr::params::Params;
@@ -54,7 +54,11 @@ fn look_sum(mut a: LookCounts, b: LookCounts) -> LookCounts {
     a.vector += b.vector;
     a.seconds += b.seconds;
     a.finished += b.finished;
+    a.linked += b.linked;
     a.finish_seconds += b.finish_seconds;
+    for (k, v) in b.phases {
+        *a.phases.entry(k).or_default() += v;
+    }
     a
 }
 
@@ -151,7 +155,7 @@ fn run_cutout(look: PathBuf, finish: PathBuf) -> Result<serde_json::Value> {
     let gpu = Gpu::new()?;
     let mut kit = mkr::cutout_gpu::CutoutKit::new(&gpu)?;
     let t1 = Instant::now();
-    let (w, h, rgba) = kit.finish(&gpu, &mkr::cutout::Passes::of(&passes)?, &fin)?;
+    let (w, h, rgba) = kit.finish(&gpu, &mkr::cutout::Passes::of(&passes)?, &fin, &mut LookCounts::default())?;
     let seconds = t1.elapsed().as_secs_f64();
     let path = fin.files.first().context("the finish record names no file")?;
     mkr::output::write_image(path, w, h, 3, &mkr::output::Pixels::Rgbx(rgba).rows(w, h)?)?;
@@ -260,7 +264,8 @@ fn render(bake: PathBuf, output: String, frames: Option<String>, out: PathBuf, s
         }));
     }
     let gpu = Gpu::new()?;
-    let mut renderer = Renderer::new(gpu, &bake, params)?;
+    // a run of looks and layers alone makes none of the lit frames' pipelines
+    let mut renderer = Renderer::new(gpu, &bake, params, !jobs.is_empty())?;
     let adapter = renderer.adapter().to_string();
     let threads = threads.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(2).max(1));
     let mut writer = Writer::new(threads)?;
@@ -291,8 +296,8 @@ fn render(bake: PathBuf, output: String, frames: Option<String>, out: PathBuf, s
     let (mut draw_s, mut flat_s) = (0.0, 0.0);
     let mut stats: Option<Stats> = None;
     let mut looked: Option<LookCounts> = None;
-    // the cut-out paper finished on the GPU (cutout_gpu.rs), made at the first job that asks for it
-    let mut cut: Option<mkr::cutout_gpu::CutoutKit> = None;
+    // the looks' kits (the cut-out paper finished on the GPU among them) and the pictures they finished so far
+    let mut look_state = LookState::default();
     for chunk in ks.chunks(CHUNK) {
         let last = chunk[chunk.len() - 1];
         let j1 = jobs.partition_point(|j| j.k <= last);
@@ -316,7 +321,7 @@ fn render(bake: PathBuf, output: String, frames: Option<String>, out: PathBuf, s
         }
         let l1 = look_ids.partition_point(|&id| look_k(id) <= last);
         if let (true, Some((l, spool, limit))) = (l1 > l0, looks_req.as_ref()) {
-            let c = renderer.draw_looks(&output, size, percent, l, &look_ids[l0..l1], spool, *limit, &mut cut, &mut writer)?;
+            let c = renderer.draw_looks(&output, size, percent, l, &look_ids[l0..l1], spool, *limit, &mut look_state, &mut writer)?;
             looked = Some(match looked.take() { Some(a) => look_sum(a, c), None => c });
             l0 = l1;
         }

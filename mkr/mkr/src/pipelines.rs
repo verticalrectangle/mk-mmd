@@ -49,17 +49,24 @@ pub(crate) const CUBE_WGSL: &str = include_str!("shaders/cube.wgsl");
 
 /// Per material (None where it has no such pass), and the shared pipelines.
 pub struct Pipelines {
+    /// The alpha-tested materials' depth: lit frames, looks and layers.
     pub prepass: Vec<Option<wgpu::RenderPipeline>>,
+    /// Depth only, [no culling, back faces culled].
+    pub depth: [wgpu::RenderPipeline; 2],
+    /// Depth only for blended surfaces drawn without their back layers.
+    pub depth_blend: [wgpu::RenderPipeline; 2],
+    /// What lit frames alone draw with: none for a run of looks and layers only (`make`'s `lit`).
+    pub lit: Option<LitPipelines>,
+}
+
+/// The pipelines of the lit frames' G-buffer, blending, shadows and lighting.
+pub struct LitPipelines {
     pub gbuffer: Vec<Option<wgpu::RenderPipeline>>,
     pub blend: Vec<Option<wgpu::RenderPipeline>>,
     /// Shadow maps' casters whose shadow follows their opacity: where they are opaque (into the depth), and where they
     /// are partly transparent (into the colour layers: shadows.rs).
     pub shadow: Vec<Option<wgpu::RenderPipeline>>,
     pub shadow_hashed: Vec<Option<wgpu::RenderPipeline>>,
-    /// Depth only, [no culling, back faces culled].
-    pub depth: [wgpu::RenderPipeline; 2],
-    /// Depth only for blended surfaces drawn without their back layers.
-    pub depth_blend: [wgpu::RenderPipeline; 2],
     /// Shadow maps: casters that are opaque everywhere.
     pub shadow_depth: wgpu::RenderPipeline,
     /// The deferred lighting pass: every light on every pixel, and (scenes of more than TILED_FROM lights) the lights
@@ -351,8 +358,8 @@ pub fn material_module(mats: &MaterialSet, i: usize, mode: ShadowMode) -> String
     s
 }
 
-/// The shared module: depth-only passes, shadow maps' opaque casters.
-fn shared_module(mats: &MaterialSet) -> String {
+/// The shared module: depth-only passes, shadow maps' opaque casters (and the looks' fast shadow map, looks_gpu.rs).
+pub(crate) fn shared_module(mats: &MaterialSet) -> String {
     core(mats)
 }
 
@@ -563,9 +570,11 @@ impl Builder<'_> {
 }
 
 /// Every pipeline the frames need: the `used` materials' passes (compiled `threads` at a time) and the shared ones (the
-/// tiled lighting pass when the scene has more than TILED_FROM `lights`).
+/// tiled lighting pass when the scene has more than TILED_FROM `lights`). Without `lit` (a run of looks and layers
+/// alone) only the depth passes: the shared ones and the alpha-tested materials' prepasses, not one module more.
+#[allow(clippy::too_many_arguments)]
 pub fn make(gpu: &Gpu, layouts: &Layouts, mats: &MaterialSet, used: &[bool], mode: ShadowMode, threads: usize,
-            lights: usize) -> Result<Pipelines> {
+            lights: usize, lit: bool) -> Result<Pipelines> {
     let device = &gpu.device;
     let imm = std::mem::size_of::<Immediate>() as u32;
     let pipeline_layout = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
@@ -577,11 +586,9 @@ pub fn make(gpu: &Gpu, layouts: &Layouts, mats: &MaterialSet, used: &[bool], mod
         main: pipeline_layout("render", &[Some(&layouts.render)]),
         gbuffer: pipeline_layout("gbuffer", &[Some(&layouts.render), Some(&layouts.gbuffer)]),
     };
-    let light_layout = pipeline_layout("lighting", &[Some(&layouts.render), Some(&layouts.light)]);
 
     // the shared module and the lighting module first: their errors are the likeliest
     let shared = module(device, "shared", shared_module(mats))?;
-    let light_mod = module(device, "lighting", light_module(mats, mode))?;
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let gt = wgpu::CompareFunction::Greater;
     let ge = wgpu::CompareFunction::GreaterEqual;
@@ -590,25 +597,47 @@ pub fn make(gpu: &Gpu, layouts: &Layouts, mats: &MaterialSet, used: &[bool], mod
     let depth_blend = [false, true].map(|c| {
         b.render("depth blend", &b.main, &shared, "vs_depth", Some("fs_none"), &none_target, c, depth_state(DEPTH_FORMAT, true, ge))
     });
-    let shadow_depth = b.render("shadow depth", &b.main, &shared, "vs_shadow", Some("fs_shadow_depth"), &SHADOW_SOLID_TARGET,
-                                false, depth_state(SHADOW_FORMAT, true, gt));
-    let light_entry = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(entry),
-        layout: Some(&light_layout),
-        module: &light_mod,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: gpu.cache.as_ref(),
-    });
-    let light = light_entry("light_pass");
-    let light_tiled = (lights > TILED_FROM).then(|| light_entry("light_pass_tiled"));
+    let shared_lit = if lit {
+        let light_layout = pipeline_layout("lighting", &[Some(&layouts.render), Some(&layouts.light)]);
+        let light_mod = module(device, "lighting", light_module(mats, mode))?;
+        let shadow_depth = b.render("shadow depth", &b.main, &shared, "vs_shadow", Some("fs_shadow_depth"), &SHADOW_SOLID_TARGET,
+                                    false, depth_state(SHADOW_FORMAT, true, gt));
+        let light_entry = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&light_layout),
+            module: &light_mod,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: gpu.cache.as_ref(),
+        });
+        Some((shadow_depth, light_entry("light_pass"), (lights > TILED_FROM).then(|| light_entry("light_pass_tiled"))))
+    } else {
+        None
+    };
     if let Some(e) = pollster::block_on(scope.pop()) {
         bail!("the shared pipelines cannot be made: {e}");
     }
 
-    // the materials: one module each, their pipelines spread over threads (the driver compiles inside the calls)
+    // the materials: one module each (those with a pass to draw), their pipelines spread over threads (the driver
+    // compiles inside the calls)
     let n = mats.list.len();
-    let jobs: Vec<usize> = (0..n).filter(|&i| used[i]).collect();
+    let passes_of = |m: &crate::materials::Material| {
+        let mut passes = Vec::new();
+        if m.blended {
+            passes.extend(lit.then_some(Pass::Blend));
+        } else {
+            passes.extend(lit.then_some(Pass::GBuffer));
+            if m.transparent {
+                passes.push(Pass::Prepass);
+            }
+        }
+        if lit && m.casts_alpha_shadow() && mode == ShadowMode::Map {
+            passes.push(Pass::Shadow);
+            passes.push(Pass::ShadowHashed);
+        }
+        passes
+    };
+    let jobs: Vec<usize> = (0..n).filter(|&i| used[i] && !passes_of(&mats.list[i]).is_empty()).collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     type Made = (usize, Pass, wgpu::RenderPipeline);
     let made: Vec<Result<Vec<Made>>> = std::thread::scope(|sc| {
@@ -621,21 +650,8 @@ pub fn make(gpu: &Gpu, layouts: &Layouts, mats: &MaterialSet, used: &[bool], mod
                         let Some(&i) = jobs.get(j) else { break };
                         let m = &mats.list[i];
                         let module = module(device, &format!("material {} ({})", m.name, m.id), material_module(mats, i, mode))?;
-                        let mut passes = Vec::new();
-                        if m.blended {
-                            passes.push(Pass::Blend);
-                        } else {
-                            passes.push(Pass::GBuffer);
-                            if m.transparent {
-                                passes.push(Pass::Prepass);
-                            }
-                        }
-                        if m.casts_alpha_shadow() && mode == ShadowMode::Map {
-                            passes.push(Pass::Shadow);
-                            passes.push(Pass::ShadowHashed);
-                        }
                         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-                        for p in passes {
+                        for p in passes_of(m) {
                             done.push((i, p, b.material(mats, i, p, &module)));
                         }
                         if let Some(e) = pollster::block_on(scope.pop()) {
@@ -648,30 +664,25 @@ pub fn make(gpu: &Gpu, layouts: &Layouts, mats: &MaterialSet, used: &[bool], mod
             .collect();
         handles.into_iter().map(|h| h.join().expect("a pipeline thread panicked")).collect()
     });
-    let mut out = Pipelines {
-        prepass: (0..n).map(|_| None).collect(),
-        gbuffer: (0..n).map(|_| None).collect(),
-        blend: (0..n).map(|_| None).collect(),
-        shadow: (0..n).map(|_| None).collect(),
-        shadow_hashed: (0..n).map(|_| None).collect(),
-        depth,
-        depth_blend,
-        shadow_depth,
-        light,
-        light_tiled,
-    };
+    let none = || (0..n).map(|_| None).collect::<Vec<_>>();
+    let mut prepass = none();
+    let mut lit = shared_lit.map(|(shadow_depth, light, light_tiled)| LitPipelines {
+        gbuffer: none(), blend: none(), shadow: none(), shadow_hashed: none(), shadow_depth, light, light_tiled,
+    });
     for r in made {
         for (i, pass, p) in r? {
-            match pass {
-                Pass::Prepass => out.prepass[i] = Some(p),
-                Pass::GBuffer => out.gbuffer[i] = Some(p),
-                Pass::Blend => out.blend[i] = Some(p),
-                Pass::Shadow => out.shadow[i] = Some(p),
-                Pass::ShadowHashed => out.shadow_hashed[i] = Some(p),
-            }
+            let slot = match (pass, lit.as_mut()) {
+                (Pass::Prepass, _) => &mut prepass[i],
+                (Pass::GBuffer, Some(l)) => &mut l.gbuffer[i],
+                (Pass::Blend, Some(l)) => &mut l.blend[i],
+                (Pass::Shadow, Some(l)) => &mut l.shadow[i],
+                (Pass::ShadowHashed, Some(l)) => &mut l.shadow_hashed[i],
+                (_, None) => unreachable!("a lit pass made for a run without lit frames"),
+            };
+            *slot = Some(p);
         }
     }
-    Ok(out)
+    Ok(Pipelines { prepass, depth, depth_blend, lit })
 }
 
 pub fn upload_texture(gpu: &Gpu, name: &str, px: &crate::images::Pixels) -> wgpu::TextureView {

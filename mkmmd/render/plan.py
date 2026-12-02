@@ -125,7 +125,7 @@ def shot_look(doc, entry, output, span):
         for r in rings["rings"]:
             if str(r["index"]) in errors and r["at"] < t1 and r["until"] > t0:
                 return None, errors[str(r["index"])]
-    return {"shot": entry["name"], "output": output, "spec": spec, "table": [list(table[0]), list(table[1])],
+    return {"shot": entry["name"], "output": output, "spec": spec, "table": [list(v) for v in table],
             "draw": [n for n in sort["subject"] if objs[n]["baked"]], "ids": {m: i + 1 for i, m in enumerate(mats)},
             "light": list(spec["light"]), "tex": drawn}, None
 

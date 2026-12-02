@@ -12,6 +12,7 @@ Styles. A shot spec (aspect overrides already merged in) is normalised by `norma
 scene's shot table, with every colour resolved to display-space sRGB floats, so the render-time code needs neither the
 project nor its palette."""
 import fnmatch
+import math
 import re
 from typing import NamedTuple
 
@@ -314,10 +315,11 @@ def _tone(name, t, palette):
 
 def _material_rule(what, rule, tones):
     """One rule of a vector look's `materials` (`what` names it in messages and in the normalised rule's `where`). A rule
-    for one model's materials alone has an `asset` (and `only`, the materials it may take: `scope_materials` fills it)."""
-    known = {"match", "tone", "group", "asset"}
+    for one model's materials alone has an `asset` (and `only`, the materials it may take: `scope_materials` fills it);
+    a rule with `nearer` (metres) lays its piece that much nearer in a cut-out's far-to-near order (`vector_table`)."""
+    known = {"match", "tone", "group", "asset", "nearer"}
     if not isinstance(rule, dict) or set(rule) - known or not {"match", "tone"} <= set(rule):
-        raise StyleError(f"{what} = {rule!r}: expected {{match = [material name patterns], tone, group, asset}}")
+        raise StyleError(f"{what} = {rule!r}: expected {{match = [material name patterns], tone, group, asset, nearer}}")
     match = [rule["match"]] if isinstance(rule["match"], str) else rule["match"]
     if not isinstance(match, list) or not match or not all(isinstance(p, str) for p in match):
         raise StyleError(f"{what}: match = {rule['match']!r}: expected material name patterns")
@@ -326,6 +328,11 @@ def _material_rule(what, rule, tones):
     group = rule.get("group")
     out = {"match": list(match), "tone": str(rule["tone"]), "group": None if group is None else str(group),
            "where": what}
+    if "nearer" in rule:
+        v = rule["nearer"]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+            raise StyleError(f"{what}: nearer = {v!r}: metres nearer the camera (negative: farther)")
+        out["nearer"] = float(v)
     if "asset" in rule:
         if not isinstance(rule["asset"], str) or not rule["asset"]:
             raise StyleError(f"{what}: asset = {rule['asset']!r}: the slug of the model whose materials the rule is for")
@@ -668,12 +675,14 @@ def scope_materials(spec, owned):
 
 
 def vector_table(materials, spec):
-    """(tones, groups) per material id for `compose_vector`: id i + 1 is `materials[i]` (Blender material names, matched
-    by `vector_name`), id 0 is the background (tone None, group 0). A material takes the first rule whose patterns match
-    it (a rule with an `asset` only when the material is that model's: `scope_materials`), else the look's default tone;
-    its line group is the rule's `group`, else its own name, a model's own apart from another's of the same name: lines
-    are drawn where two groups meet."""
-    tones, groups, ids = [None], [0], {}
+    """(tones, groups, nearer) for `compose_vector`: the tone and group per material id, where id i + 1 is `materials[i]`
+    (Blender material names, matched by `vector_name`) and id 0 is the background (tone None, group 0). A material takes
+    the first rule whose patterns match it (a rule with an `asset` only when the material is that model's:
+    `scope_materials`), else the look's default tone; its line group is the rule's `group`, else its own name, a model's
+    own apart from another's of the same name: lines are drawn where two groups meet. `nearer` per group (index: the
+    group's number, 0 the background): the metres a cut-out lays that piece nearer than its depth says, given by any rule
+    a material of the group takes (the rules that give it must agree), else 0."""
+    tones, groups, ids, given = [None], [0], {}, {}
     for name in materials:
         base = vector_name(name)
         rule = next((r for r in spec["materials"] if any(fnmatch.fnmatchcase(base, p) for p in r["match"])
@@ -681,8 +690,17 @@ def vector_table(materials, spec):
         tones.append(rule["tone"] if rule else spec["default"])
         own = f"{rule['asset']}:" if rule and "asset" in rule else ""
         group = own + rule["group"] if rule and rule["group"] else "material:" + own + base
-        groups.append(ids.setdefault(group, len(ids) + 1))
-    return tones, groups
+        g = ids.setdefault(group, len(ids) + 1)
+        groups.append(g)
+        if rule and "nearer" in rule:
+            was = given.setdefault(g, (rule["nearer"], rule["where"]))
+            if was[0] != rule["nearer"]:
+                raise StyleError(f"piece {group!r}: nearer = {was[0]:g} ({was[1]}) and {rule['nearer']:g} "
+                                 f"({rule['where']}): the rules of one piece give it one `nearer`")
+    nearer = [0.0] * (len(ids) + 1)
+    for g, (v, _) in given.items():
+        nearer[g] = v
+    return tones, groups, nearer
 
 
 def dilate_round(m, r):
@@ -750,7 +768,7 @@ def _vector_slots(p, spec, table, scale, subject):
     so the drawing is worked out once and painted in as many palettes as the frame needs. `lit` is `_lit`'s mask (None
     when the figures are left out)."""
     import numpy as np
-    tones_of, groups_of = table
+    tones_of, groups_of = table[0], table[1]
     mid = p["id"]
     H, W = mid.shape
     keys = ["background", "line", "inner"]
@@ -809,8 +827,8 @@ def _vector_palette(look, keys):
 
 def compose_vector(p, spec, table, scale=VECTOR_SCALE, subject=True, flip=None, edges_on=(), t=None):
     """The finished vector frame, float32 RGB (h, w, 3) in display space, from the passes `p` (numpy arrays at `scale`
-    times the frame's size):
-      id      (H, W) int material ids (`vector_table`'s; 0 where nothing is)
+    times the frame's size) and `vector_table`'s (tones, groups, nearer) `table`:
+      id      (H, W) int material ids (the table's; 0 where nothing is)
       shade   (H, W) Workbench's studio light with cast shadows on plain white, linear (a share of LIGHT_FULL)
       depth   (H, W) metres from the camera (anything where nothing is)
       tex     (H, W, 3) the textures, flat, display space: only for drawn and cel tones
@@ -835,7 +853,8 @@ def compose_vector(p, spec, table, scale=VECTOR_SCALE, subject=True, flip=None, 
         if spec.get("cutout"):
             from . import cutout as CU
             pieces = np.asarray(table[1], np.int32)[p["id"]] if subject else np.zeros(slots.shape, np.int32)
-            out = CU.compose(out, pieces, p["depth"], spec["colors"]["background"], spec["cutout"], t, dilate_round)
+            out = CU.compose(out, pieces, p["depth"], spec["colors"]["background"], spec["cutout"], t, dilate_round,
+                             nearer=table[2])
     for mask, rgb in edges_on:
         out[mask] = rgb
     H, W = slots.shape

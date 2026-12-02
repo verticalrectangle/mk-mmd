@@ -21,7 +21,8 @@ struct EeAccumulate {
 }
 
 @group(0) @binding(0) var sample_tex: texture_2d<f32>;
-@group(0) @binding(1) var<storage, read_write> film: array<vec4<f32>>;     // per pixel two vec4: the sum, its weight
+// Workbench's: per pixel its sum (one vec4); EEVEE's: per pixel two vec4, the sum and its weight
+@group(0) @binding(1) var<storage, read_write> film: array<vec4<f32>>;
 
 var<immediate> wb: WbAccumulate;
 
@@ -55,7 +56,7 @@ fn wb_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
             sum = sum + log2(c + 0.5) * wts[i / 4u][i % 4u];
         }
     }
-    let i = 2u * (gid.y * wb.width + gid.x);
+    let i = gid.y * wb.width + gid.x;
     let s = rtz16v(sum);
     if (wb.first == 1u) {
         film[i] = s;
@@ -165,7 +166,7 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     var c = vec4<f32>(0.0);
     if (res.mode < 4u) {
         // Workbench: out of log2, into the half floats of its colour buffer
-        c = rtz16v(exp2(film_in[2u * i] / res.total) - 0.5);
+        c = rtz16v(exp2(film_in[i] / res.total) - 0.5);
     } else {
         let w = film_in[2u * i + 1u].x;
         if (w > 0.0) {

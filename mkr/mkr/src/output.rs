@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result};
 
@@ -39,6 +39,19 @@ pub fn write_image(path: &Path, w: u32, h: u32, channels: u32, data: &[u8]) -> R
         wr.finish()?;
     }
     std::fs::rename(&tmp, path).with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(())
+}
+
+/// `to` as a copy of the file `from` (on a file system that shares blocks, such as btrfs, a clone of its blocks), through
+/// a temporary file as write_image's; its folder is made.
+pub fn copy_file(from: &Path, to: &Path) -> Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot make {}", dir.display()))?;
+    }
+    let mut tmp = to.as_os_str().to_owned();
+    tmp.push(".part");
+    std::fs::copy(from, &tmp).with_context(|| format!("cannot copy {} to {}", from.display(), to.display()))?;
+    std::fs::rename(&tmp, to).with_context(|| format!("cannot write {}", to.display()))?;
     Ok(())
 }
 
@@ -118,6 +131,19 @@ pub struct Writer {
     pending: usize,
 }
 
+/// A picture queued for its file whose bytes other files take too (`Writer::push_shared`, `Writer::copy`).
+#[derive(Clone)]
+pub struct Shared(Arc<Mutex<Written>>);
+
+enum Written {
+    /// Being written: the files to copy it to once it is on disk.
+    Pending(Vec<PathBuf>),
+    /// On disk at this path.
+    Done(PathBuf),
+    /// Not written (the writers' first error says why).
+    Failed,
+}
+
 impl Writer {
     pub fn new(threads: usize) -> Result<Writer> {
         let pool = rayon::ThreadPoolBuilder::new()
@@ -126,6 +152,15 @@ impl Writer {
             .build()?;
         let (tx, rx) = mpsc::channel();
         Ok(Writer { pool, tx, rx, pending: 0 })
+    }
+
+    /// Wait while `limit` or more pictures are queued (bounding the memory they hold).
+    fn room(&mut self, limit: usize) -> Result<()> {
+        while self.pending >= limit {
+            self.rx.recv().context("the PNG writers stopped")??;
+            self.pending -= 1;
+        }
+        Ok(())
     }
 
     /// Queue a picture for `path` (laid out as its file's channels and encoded on the pool, write_image); blocks
@@ -139,10 +174,7 @@ impl Writer {
     /// `first` is there (a frame's negative layer and its screen layer, layers.rs).
     pub fn push_after(&mut self, first: Option<(PathBuf, Pixels)>, path: PathBuf, w: u32, h: u32, pixels: Pixels,
                       limit: usize) -> Result<()> {
-        while self.pending >= limit {
-            self.rx.recv().context("the PNG writers stopped")??;
-            self.pending -= 1;
-        }
+        self.room(limit)?;
         let tx = self.tx.clone();
         self.pending += 1;
         self.pool.spawn(move || {
@@ -152,6 +184,49 @@ impl Writer {
             };
             let first = first.map_or(Ok(()), |(p, px)| write(&p, px));
             let _ = tx.send(first.and_then(|()| write(&path, pixels)));
+        });
+        Ok(())
+    }
+
+    /// `push`, returning the picture's handle: `copy` gives other files its bytes, once it is on disk (encoded once).
+    pub fn push_shared(&mut self, path: PathBuf, w: u32, h: u32, pixels: Pixels, limit: usize) -> Result<Shared> {
+        self.room(limit)?;
+        let shared = Shared(Arc::new(Mutex::new(Written::Pending(Vec::new()))));
+        let state = shared.0.clone();
+        let tx = self.tx.clone();
+        self.pending += 1;
+        self.pool.spawn(move || {
+            let channels = pixels.channels();
+            let wrote = pixels.rows(w, h).and_then(|rows| write_image(&path, w, h, channels, &rows));
+            let now = if wrote.is_ok() { Written::Done(path.clone()) } else { Written::Failed };
+            let copies = match std::mem::replace(&mut *state.lock().unwrap_or_else(|e| e.into_inner()), now) {
+                Written::Pending(v) => v,
+                _ => Vec::new(),
+            };
+            let _ = tx.send(wrote.and_then(|()| copies.iter().try_for_each(|to| copy_file(&path, to))));
+        });
+        Ok(shared)
+    }
+
+    /// Give `to` the bytes of the picture `from` (`push_shared`): copied from its file once that is on disk. Nothing is
+    /// written when `from` could not be (its error is the writers' already).
+    pub fn copy(&mut self, from: &Shared, to: PathBuf, limit: usize) -> Result<()> {
+        let src = {
+            let mut st = from.0.lock().unwrap_or_else(|e| e.into_inner());
+            match &mut *st {
+                Written::Pending(v) => {
+                    v.push(to);
+                    return Ok(());
+                }
+                Written::Done(src) => src.clone(),
+                Written::Failed => return Ok(()),
+            }
+        };
+        self.room(limit)?;
+        let tx = self.tx.clone();
+        self.pending += 1;
+        self.pool.spawn(move || {
+            let _ = tx.send(copy_file(&src, &to));
         });
         Ok(())
     }
@@ -225,6 +300,34 @@ mod tests {
         w.push_after(Some((dir.join("negative/00002.png"), bad)), screen.clone(), 2, 2, rgba(2), 4).unwrap();
         assert!(w.finish().is_err());
         assert!(!screen.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_shared_picture_is_copied_to_later_files_once_on_disk() {
+        let dir = std::env::temp_dir().join(format!("mkr-png-shared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rgb = |v: u8| Pixels::Packed { channels: 3, data: vec![v; 3 * 2 * 3] };
+        let mut w = Writer::new(3).unwrap();
+        let a = w.push_shared(dir.join("00001.png"), 3, 2, rgb(7), 4).unwrap();
+        // copies asked for while it is queued, and after it is written
+        w.copy(&a, dir.join("00002.png"), 4).unwrap();
+        w.copy(&a, dir.join("plate/x/00003.png"), 4).unwrap();
+        w.finish().unwrap();
+        let mut w = Writer::new(3).unwrap();
+        w.copy(&a, dir.join("00004.png"), 4).unwrap();
+        w.finish().unwrap();
+        let first = std::fs::read(dir.join("00001.png")).unwrap();
+        for f in ["00002.png", "plate/x/00003.png", "00004.png"] {
+            assert_eq!(std::fs::read(dir.join(f)).unwrap(), first, "{f}");
+            assert!(!dir.join(format!("{f}.part")).exists());
+        }
+        // a picture that cannot be written gives its copies nothing
+        let mut w = Writer::new(2).unwrap();
+        let bad = w.push_shared(dir.join("00005.png"), 3, 2, Pixels::Packed { channels: 3, data: vec![0; 5] }, 4).unwrap();
+        w.copy(&bad, dir.join("00006.png"), 4).unwrap();
+        assert!(w.finish().is_err());
+        assert!(!dir.join("00006.png").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

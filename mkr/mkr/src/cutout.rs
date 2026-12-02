@@ -1,6 +1,7 @@
 //! The vector look's construction-paper cut-out finished in mkr (docs/design.md: mkr's looks; the look itself is
-//! mkmmd.core.cutout, which stays the reference): what the GPU stage (cutout_gpu.rs) needs from a job's passes and its
-//! `finish` record, worked out on the CPU exactly as numpy works it out there.
+//! mkmmd.core.cutout, which stays the reference): what the GPU stage (cutout_gpu.rs) needs from a job's `finish` record
+//! and from the numbers the GPU finds in its passes (PassStats: look_pack.wgsl), worked out exactly as numpy works it
+//! out there.
 //!
 //! `mk render` (mkmmd/render/mkr.py, mkmmd.render.compose.gpu_finish) gives a look job it can finish here a record in the
 //! request's looks (`outputs.<output>.finish.<job>`):
@@ -9,17 +10,18 @@
 //!    cutout: {rough, grain, lift, seed, rim: {color, width} | null, shadow: {color, offset, blur, alpha} | null},
 //!    shade_level: the least `shade` byte the look's light reaches (256: none),
 //!    ids: [[group, tone]] per material id (id 0 the background: [0, -1]),
-//!    tones: [{kind: flat | lit | drawn, cel, colors: [[r, g, b]], at: [brightness steps], grey}]}
+//!    tones: [{kind: flat | lit | drawn, cel, colors: [[r, g, b]], at: [brightness steps], grey}],
+//!    nearer: [metres] per group, when a rule gives a piece one (shotstyle.vector_table; none: all 0)}
 //!
 //! The random fields (the scissors' wander, the sheets' fibres, each piece's paper and lift) come from numpy's own
-//! generators by the same seeds and draws (nprng.rs); the pieces are laid far to near by the median depth of each.
+//! generators by the same seeds and draws (nprng.rs); the pieces are laid far to near by the median depth of each, less
+//! its `nearer`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use rayon::prelude::*;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::looks::PassData;
 use crate::nprng::Rng;
@@ -36,13 +38,13 @@ pub const KIND_FLAT: u32 = 0;
 pub const KIND_LIT: u32 = 1;
 pub const KIND_DRAWN: u32 = 2;
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Rim {
     pub color: [f64; 3],
     pub width: f64,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Shadow {
     pub color: [f64; 3],
     pub offset: [f64; 2],
@@ -50,7 +52,7 @@ pub struct Shadow {
     pub alpha: f64,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Spec {
     pub rough: f64,
     pub grain: f64,
@@ -60,7 +62,7 @@ pub struct Spec {
     pub shadow: Option<Shadow>,
 }
 
-#[derive(Deserialize, Debug, Clone)]
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Tone {
     pub kind: String,
     #[serde(default)]
@@ -76,8 +78,9 @@ fn one() -> f64 {
     1.0
 }
 
-/// A look job mkr finishes itself (the module docstring).
-#[derive(Deserialize, Debug, Clone)]
+/// A look job mkr finishes itself (the module docstring). Every field but `files` is what its picture is made from
+/// (looks_gpu.rs digests the record so).
+#[derive(Deserialize, Serialize, Debug, Clone)]
 pub struct Finish {
     pub files: Vec<PathBuf>,
     pub step: u64,
@@ -86,6 +89,9 @@ pub struct Finish {
     pub shade_level: u32,
     pub ids: Vec<[i64; 2]>,
     pub tones: Vec<Tone>,
+    /// Per group: the metres its piece is laid nearer than its median depth says (missing: 0).
+    #[serde(default)]
+    pub nearer: Vec<f64>,
 }
 
 /// A vector job's passes at twice the frame's size (looks.rs), top row first.
@@ -129,14 +135,6 @@ impl<'a> Passes<'a> {
             tex: sized("tex", 3)?,
             typ,
         })
-    }
-
-    fn id_at(&self, i: usize) -> usize {
-        u16::from_le_bytes([self.id[2 * i], self.id[2 * i + 1]]) as usize
-    }
-
-    fn depth_at(&self, i: usize) -> f32 {
-        f32::from_le_bytes([self.depth[4 * i], self.depth[4 * i + 1], self.depth[4 * i + 2], self.depth[4 * i + 3]])
     }
 }
 
@@ -190,16 +188,22 @@ pub fn fibres(rows: usize, cols: usize, px: f64, seed: u64) -> [Noise; 4] {
     [a, b, c, d]
 }
 
-/// The median of `v` as np.median takes it from float32 values (the two middle ones' mean in float32).
-fn median(v: &mut [f32]) -> f32 {
-    let n = v.len();
-    let (_, hi, _) = v.select_nth_unstable_by(n / 2, f32::total_cmp);
-    let hi = *hi;
+/// The median of a group's depths as np.median takes it from float32 values, given its `n` values' middle ones: `hi`
+/// at rank n / 2 and `lo` at rank n / 2 - 1 (the two middle ones' mean in float32 for an even n).
+pub fn median_of(n: usize, hi: f32, lo: f32) -> f32 {
     if n % 2 == 1 {
         return hi;
     }
-    let lo = v[..n / 2].iter().copied().fold(f32::NEG_INFINITY, f32::max);
     (lo + hi) / 2.0
+}
+
+/// What a frame's plan needs of its passes (found on the GPU: cutout_gpu.rs, look_pack.wgsl): the largest material
+/// id they hold, the figure's box (rows y0, y1 and columns x0, x1, inclusive, of the pixels of a group other than 0)
+/// and each such group's median depth with the group.
+pub struct PassStats {
+    pub top: u32,
+    pub bbox: Option<[usize; 4]>,
+    pub medians: Vec<(f32, u32)>,
 }
 
 /// A dilation by shotstyle.dilate_round's disc of radius `r`: a square of `square` px, then `steps` steps of a cross.
@@ -365,40 +369,10 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn new(p: &Passes, fin: &Finish, groups: &[[u32; 2]]) -> Result<Plan> {
-        let (w, h) = (p.w, p.h);
+    pub fn new(w: usize, h: usize, stats: &PassStats, fin: &Finish, groups: &[[u32; 2]]) -> Result<Plan> {
         let px = w.min(h) as f64 / 1080.0;
         let s = &fin.cutout;
-        let ngroups = groups.iter().map(|g| g[0] as usize).max().unwrap_or(0) + 1;
-        // the figure's box, its groups and their depths, a band of rows at a time; and the largest id the passes hold
-        let bands: Vec<([usize; 4], Vec<Vec<f32>>, usize)> = (0..h).collect::<Vec<_>>().par_chunks(32).map(|rows| {
-            let mut b = [usize::MAX, 0, usize::MAX, 0];
-            let mut depths = vec![Vec::new(); ngroups];
-            let mut top = 0;
-            for &y in rows {
-                for x in 0..w {
-                    let i = y * w + x;
-                    let id = p.id_at(i);
-                    top = top.max(id);
-                    let g = groups.get(id).map_or(0, |g| g[0] as usize);
-                    if g == 0 {
-                        continue;
-                    }
-                    b = [b[0].min(y), b[1].max(y), b[2].min(x), b[3].max(x)];
-                    depths[g].push(p.depth_at(i));
-                }
-            }
-            (b, depths, top)
-        }).collect();
-        let (mut y0, mut y1, mut x0, mut x1, mut top) = (usize::MAX, 0, usize::MAX, 0, 0);
-        let mut depths: Vec<Vec<f32>> = vec![Vec::new(); ngroups];
-        for (b, d, t) in bands {
-            (y0, y1, x0, x1) = (y0.min(b[0]), y1.max(b[1]), x0.min(b[2]), x1.max(b[3]));
-            top = top.max(t);
-            for (all, v) in depths.iter_mut().zip(d) {
-                all.extend(v);
-            }
-        }
+        let top = stats.top as usize;
         // the CPU look indexes its tables with the ids and stops at one they do not hold
         if top >= groups.len() {
             bail!("the passes hold material id {top}, and the finish record's tables hold {} (ids 0 to {})",
@@ -412,9 +386,9 @@ impl Plan {
             figure: None, figure_cast: None, pieces: Vec::new(), grow: None, spread_steps: 0, piece_cast: None, margin: 0,
         };
         let tex_seed = seeded(104729, 3)?;
-        if depths.iter().all(|v| v.is_empty()) {
+        let Some([y0, y1, x0, x1]) = stats.bbox else {
             return Ok(plan);
-        }
+        };
         let rim = s.rim.as_ref().map_or(0.0, |r| r.width * px);
         let reach = s.shadow.as_ref().map_or(0.0, |sh| (sh.offset[0].abs() + sh.offset[1].abs()) * h as f64 + 3.0 * sh.blur * px);
         if !reach.is_finite() {
@@ -443,9 +417,9 @@ impl Plan {
             plan.figure = if rim > 0.5 { Round::of(rim) } else { None };
             plan.figure_cast = s.shadow.as_ref().map(|sh| Cast::new(sh, h, px, 1.0, sh.alpha));
         }
-        // far to near by the median depth of each piece's own pixels, then by group
-        let mut far: Vec<(f64, u32)> = depths.par_iter_mut().enumerate().filter(|(_, v)| !v.is_empty())
-            .map(|(g, v)| (median(v) as f64, g as u32)).collect();
+        // far to near by the median depth of each piece's own pixels less its `nearer`, then by group
+        let mut far: Vec<(f64, u32)> = stats.medians.iter()
+            .map(|&(m, g)| (m as f64 - fin.nearer.get(g as usize).copied().unwrap_or(0.0), g)).collect();
         far.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
         let lift = s.lift * px;
         for &(_, g) in &far {
@@ -485,9 +459,9 @@ mod tests {
 
     #[test]
     fn medians_as_numpy() {
-        assert_eq!(median(&mut [3.0, 1.0, 2.0]), 2.0);
-        assert_eq!(median(&mut [4.0, 1.0, 3.0, 2.0]), 2.5);
-        assert_eq!(median(&mut [1.0]), 1.0);
+        assert_eq!(median_of(3, 2.0, 1.0), 2.0);
+        assert_eq!(median_of(4, 3.0, 2.0), 2.5);
+        assert_eq!(median_of(1, 1.0, f32::NAN), 1.0);
     }
 
     #[test]

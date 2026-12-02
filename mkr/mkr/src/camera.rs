@@ -96,6 +96,22 @@ pub fn affine(c: &[f32]) -> Mat4 {
 }
 
 impl Cam {
+    /// Everything the camera is, into `d` (`crate::digest`): two cameras of one digest draw the same pictures.
+    pub fn digest(&self, d: &mut crate::digest::Digest) {
+        let Cam { world, lens, shift, near, far, sensor, sensor_height, fit, ortho, dof } = *self;
+        let fit = match fit {
+            Fit::Auto => 0.0,
+            Fit::Horizontal => 1.0,
+            Fit::Vertical => 2.0,
+        };
+        d.pod(&[world]).pod(&[lens, shift.x, shift.y, near, far, sensor, sensor_height, fit]);
+        d.pod(&[ortho.is_some() as u32 as f32, ortho.unwrap_or(0.0)]);
+        match dof {
+            Some(Dof { focus_distance, fstop, blades, rotation, ratio }) => d.pod(&[1.0, focus_distance, fstop, blades, rotation, ratio]),
+            None => d.pod(&[0.0f32]),
+        };
+    }
+
     /// The camera `rec` on bake frame `k` (`lit`: its v5 lens record, for orthographic cameras and depth of field).
     pub fn at(bake: &Bake, rec: &CameraRec, lit: Option<&LitCamera>, k: usize) -> Result<Cam> {
         let c = bake.f(rec.offset + 15 * k, 15)?;

@@ -2,7 +2,9 @@
 import json
 
 import numpy as np
+import pytest
 
+from mkmmd.render import mkr as MKR
 from mkmmd.render import reuse as RU
 
 N, FRAME0 = 12, 100
@@ -87,3 +89,22 @@ def test_a_spans_look_is_its_own_frames(tmp_path):
                  {"view_lut_1.bin": b"dark", "view_lut_0.bin": b"night"})
     assert changed(one, two) == [108, 109]                          # another span: its frames; the first's look renamed
     assert len(changed(one, looked("own", [span(102, 104, "view_lut_0.bin")], dark, own=b"own2"))) == N   # every frame's
+
+
+def test_the_fast_look_reaches_mkr_and_every_frames_key(tmp_path):
+    """[render] fast_look (mkmmd.render.mkr.fast_look, read as mk render reads it): off, mkr's sampling and so every
+    frame's key are what they were; on, mkr's tunables say `look_fast` at the run's samples (final's own 36 at final)
+    and no frame keeps its key, so frames drawn one way are never taken for the other's."""
+    final = MKR.sampling("final")
+    assert MKR.fast_look(None, final, 64) is final and MKR.fast_look({"fast_look": False}, None, 16) is None
+    assert MKR.fast_look({"fast_look": True}, final, 64) == {"samples": 36, "params": dict(final["params"], look_fast=True)}
+    assert "look_fast" not in final["params"]
+    fast = MKR.fast_look({"fast_look": True}, None, 16)
+    assert fast == {"samples": 16, "params": {"look_fast": True}}
+    with pytest.raises(ValueError):
+        MKR.fast_look({"fast_look": 1}, None, 16)
+    sig = RU.signature(bake(tmp_path / "a", np.arange(REST + 4, dtype=np.float32)))
+
+    def drawn(s):                                                   # mkmmd.cli.render.frame_keys' settings
+        return RU.keys(sig, FRAME0, range(FRAME0, FRAME0 + N), {"samples": 16, "params": s and s["params"]}, lambda f: None)
+    assert not set(drawn(None).items()) & set(drawn(fast).items())

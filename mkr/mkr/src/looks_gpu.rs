@@ -34,19 +34,22 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
 
 use crate::camera::{Cam, render_size};
-use crate::cutout::Passes;
-use crate::cutout_gpu::CutoutKit;
+use crate::cutout::{Finish, Palette, Passes};
+use crate::cutout_gpu::{CutoutKit, Laid, Planned};
+use crate::digest::Digest;
 use crate::film::{self, Sample, TAP_COUNT};
 use crate::looks::{Class, Kind, LookJob, LookSet, OutputLooks, PassData, Role, casts_shadow, wait_for_room,
                    workbench_material, write_passes};
 use crate::lut::ViewLut;
-use crate::output::{Pixels, Writer};
+use crate::output::{Pixels, Shared, Writer};
 use crate::pipelines::{self, COLOR_FORMAT, DEPTH_FORMAT, Immediate};
-use crate::render::{Renderer, SampleGpu, mat, sized, storage};
+use crate::render::{Renderer, SampleGpu, Staged, mat, sized, storage};
 use crate::scene::ShapeKind;
 
 const LOOK_DRAW_WGSL: &str = include_str!("shaders/look_draw.wgsl");
 const LOOK_FILM_WGSL: &str = include_str!("shaders/look_film.wgsl");
+const LOOK_FAST_WGSL: &str = include_str!("shaders/look_fast.wgsl");
+const LOOK_SHADOW_WGSL: &str = include_str!("shaders/look_shadow.wgsl");
 const STENCIL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const DEPTHV_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -55,6 +58,16 @@ const OPAQUE_TEX: f32 = 254.5 / 255.0;
 /// The vector look's passes are drawn at this many times the frame's size (mkmmd.core.shotstyle.VECTOR_SCALE), and so
 /// is a matte.
 const SCALE: u32 = 2;
+/// The fast look's shadow map (`look_fast`): its texels across (each axis its own power-of-two extent of metres over
+/// the receivers a frame shows: up to 2 m across, texels of 0.25 mm at most), the metres it reaches round the
+/// receivers and toward the light (any caster of the subject lies within that), and its lookup's normal offset and
+/// depth bias in texels.
+const FAST_MAP: u32 = 8192;
+const FAST_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const FAST_MARGIN: f32 = 0.01;
+const FAST_REACH: f32 = 100.0;
+const FAST_NORMAL_OFFSET: f32 = 1.0;
+const FAST_DEPTH_BIAS: f32 = 1.0;
 
 // ================================================================================================ Workbench's samples
 /// One of Workbench's antialiasing samples: where its point sits from the pixel centre (pixels, x right, y down) and
@@ -256,6 +269,16 @@ struct ResolveGpu {
     zero: [f32; 4],
 }
 
+/// look_fast.wgsl's `Fast`.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct FastGpu {
+    vp_inv: [[f32; 4]; 4],
+    axes: [[f32; 4]; 3],
+    size: [u32; 4],
+    tune: [f32; 4],
+}
+
 /// The film resolves (look_film.wgsl `resolve`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -278,7 +301,8 @@ struct Targets {
     normals: wgpu::TextureView,
     id: wgpu::Texture,
     depthv: wgpu::Texture,
-    _film: wgpu::Buffer,
+    /// Workbench's film (one vec4 a pixel; the fast shade's one sample, look_fast.wgsl)
+    film: wgpu::Buffer,
     pixels: wgpu::Buffer,
     readback: wgpu::Buffer,
     acc_bg: wgpu::BindGroup,
@@ -313,6 +337,22 @@ pub(crate) struct LookKit {
     light_buf: wgpu::Buffer,
     edges: wgpu::Buffer,
     caps: wgpu::Buffer,
+    /// The volumes a frame draws, listed on the GPU once a frame (look_draw.wgsl vol_list_edges, vol_list_caps): the
+    /// pipelines and their own layouts, the lists, the two draws' indirect records, the meshes that cast on the frame
+    /// and the bind groups over them.
+    list_edges: wgpu::ComputePipeline,
+    list_caps: wgpu::ComputePipeline,
+    list_draw_bgl: wgpu::BindGroupLayout,
+    list_bgl: wgpu::BindGroupLayout,
+    edge_list: wgpu::Buffer,
+    cap_list: wgpu::Buffer,
+    vol_args: wgpu::Buffer,
+    casts: wgpu::Buffer,
+    list_bgs: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
+    /// The volumes uploaded: (the meshes whose triangles stay the same and that cast in any look drawn so far, every
+    /// such mesh shown or not: a look's own are picked a frame by `casts`; their edge and cap records), the
+    /// frame-by-frame shapes' after them.
+    vol_static: Option<(Vec<usize>, u32, u32)>,
     wb_acc: wgpu::ComputePipeline,
     ee_acc: wgpu::ComputePipeline,
     acc_bgl: wgpu::BindGroupLayout,
@@ -326,6 +366,33 @@ pub(crate) struct LookKit {
     volumes: BTreeMap<usize, (usize, Vec<[u32; 4]>, Vec<[u32; 3]>)>,
     /// The screen type's kit (layers_gpu.rs), made for the first silhouette frame with knock-out type on screen.
     screen: Option<crate::layers_gpu::LayerKit>,
+    /// GPU timestamps of the parts (MKR_LOOK_TIMES=1).
+    times: Option<LookTimes>,
+    /// The fast passes' kit (`look_fast`).
+    fast: Option<FastKit>,
+}
+
+/// The vector look's fast passes (`look_fast`, look_fast.wgsl, look_shadow.wgsl): the shadow map's pipeline (the
+/// drawing core's, the map's window bound beside the scene) and the map; the compute pipelines that fit its window,
+/// light the shade and take a pass's one sample through the film (`film_bgl`: a texture pass's); the records they
+/// share, the film's kernel (`weights`: the 16 samples' weights summed, and `total`, theirs all).
+struct FastKit {
+    shadow: wgpu::RenderPipeline,
+    shadow_bg: wgpu::BindGroup,
+    map: wgpu::TextureView,
+    cmp: wgpu::Sampler,
+    fit: wgpu::ComputePipeline,
+    window: wgpu::ComputePipeline,
+    light: wgpu::ComputePipeline,
+    shade_film: wgpu::ComputePipeline,
+    tex_film: wgpu::ComputePipeline,
+    bgl: wgpu::BindGroupLayout,
+    film_bgl: wgpu::BindGroupLayout,
+    rec: wgpu::Buffer,
+    fit_buf: wgpu::Buffer,
+    win: wgpu::Buffer,
+    weights: wgpu::Buffer,
+    total: f32,
 }
 
 /// The pipelines of one shader module with the looks' layout (the scene's group and the looks' own).
@@ -458,6 +525,134 @@ pub struct LookCounts {
     /// that took (the passes drawn not counted).
     pub finished: usize,
     pub finish_seconds: f64,
+    /// Jobs to finish whose whole input was an earlier job's (`job_digest`): not drawn, their file a copy of its.
+    pub linked: usize,
+    /// Wall seconds by phase over every job: `stage` (posing the frame), each pass by name (drawn, read back and
+    /// laid out), the cut-out's `finish_plan` (its CPU plan) and `finish_gpu`, `write` (waiting on the writers).
+    pub phases: BTreeMap<String, f64>,
+}
+
+/// What the looks keep from one chunk of jobs to the next (main.rs draws them a chunk at a time): the passes' kit (made
+/// for every look of the output), the cut-out's (made at the first job that asks for it), and the picture each job
+/// finished so far was, by its input's digest.
+#[derive(Default)]
+pub struct LookState {
+    kit: Option<LookKit>,
+    cut: Option<CutoutKit>,
+    drawn: std::collections::HashMap<[u64; 2], Shared>,
+}
+
+impl LookCounts {
+    pub(crate) fn time(&mut self, phase: &str, t: std::time::Instant) {
+        *self.phases.entry(phase.to_string()).or_default() += t.elapsed().as_secs_f64();
+    }
+}
+
+/// GPU timestamps of the looks' parts (`MKR_LOOK_TIMES=1` on an adapter that has them): marks written into an encoder
+/// between its parts, the time from each mark to the next summed under the part the mark began; and the volumes the
+/// shade passes listed (`n.vol_edges`, `n.vol_caps`: edge and cap records drawn by each sample, summed over the jobs).
+pub(crate) struct LookTimes {
+    set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    marks: Vec<&'static str>,
+    period: f64,
+    pub(crate) ms: BTreeMap<String, f64>,
+    args: wgpu::Buffer,
+    args_copied: bool,
+    pub(crate) counts: BTreeMap<String, f64>,
+}
+
+impl LookTimes {
+    const CAP: u32 = 256;
+
+    pub(crate) fn new(gpu: &crate::gpu::Gpu) -> Option<LookTimes> {
+        if std::env::var("MKR_LOOK_TIMES").ok().as_deref() != Some("1") || !gpu.timestamps {
+            return None;
+        }
+        let d = &gpu.device;
+        let read = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        Some(LookTimes {
+            set: d.create_query_set(&wgpu::QuerySetDescriptor { label: Some("look times"), ty: wgpu::QueryType::Timestamp, count: Self::CAP }),
+            resolve: sized(d, "look times", Self::CAP as u64 * 8, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: sized(d, "look times read", Self::CAP as u64 * 8, read),
+            marks: Vec::new(),
+            period: gpu.timestamp_period as f64,
+            ms: BTreeMap::new(),
+            args: sized(d, "look volume draws read", 32, read),
+            args_copied: false,
+            counts: BTreeMap::new(),
+        })
+    }
+
+    /// The part `name` begins here ("" ends the last one).
+    pub(crate) fn mark(&mut self, enc: &mut wgpu::CommandEncoder, name: &'static str) {
+        if (self.marks.len() as u32) < Self::CAP {
+            enc.write_timestamp(&self.set, self.marks.len() as u32);
+            self.marks.push(name);
+        }
+    }
+
+    /// Copy the volume draws' indirect records (`vol_args`, once listed) out with the encoder.
+    fn count_args(&mut self, enc: &mut wgpu::CommandEncoder, vol_args: &wgpu::Buffer) {
+        enc.copy_buffer_to_buffer(vol_args, 0, &self.args, 0, 32);
+        self.args_copied = true;
+    }
+
+    /// End the encoder's marks and have them copied out with it.
+    pub(crate) fn resolve(&mut self, enc: &mut wgpu::CommandEncoder) {
+        self.mark(enc, "");
+        let n = self.marks.len() as u32;
+        enc.resolve_query_set(&self.set, 0..n, &self.resolve, 0);
+        enc.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, n as u64 * 8);
+    }
+
+    /// After the encoder's work is done: sum its parts.
+    pub(crate) fn collect(&mut self, gpu: &crate::gpu::Gpu) -> Result<()> {
+        let n = self.marks.len();
+        let slice = self.read.slice(..n as u64 * 8);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let args = self.args_copied.then(|| {
+            let a = self.args.slice(..);
+            a.map_async(wgpu::MapMode::Read, |_| {});
+            a
+        });
+        gpu.wait()?;
+        {
+            let data = slice.get_mapped_range().map_err(|e| anyhow::anyhow!("look times: {e:?}"))?;
+            let ts: &[u64] = bytemuck::cast_slice(&data);
+            for i in 0..n.saturating_sub(1) {
+                let dt = ts[i + 1].saturating_sub(ts[i]) as f64 * self.period / 1e6;
+                *self.ms.entry(format!("gpu_ms.{}", self.marks[i])).or_default() += dt;
+            }
+        }
+        self.read.unmap();
+        if let Some(a) = args {
+            {
+                let data = a.get_mapped_range().map_err(|e| anyhow::anyhow!("look volume draws: {e:?}"))?;
+                let v: &[u32] = bytemuck::cast_slice(&data);
+                *self.counts.entry("n.vol_edges".into()).or_default() += v[1] as f64;
+                *self.counts.entry("n.vol_caps".into()).or_default() += v[5] as f64;
+            }
+            self.args.unmap();
+            self.args_copied = false;
+        }
+        self.marks.clear();
+        Ok(())
+    }
+}
+
+fn mark(times: &mut Option<LookTimes>, enc: &mut wgpu::CommandEncoder, name: &'static str) {
+    if let Some(t) = times.as_mut() {
+        t.mark(enc, name);
+    }
+}
+
+/// Resolve the encoder's marks into it (before it is submitted and waited for by a readback).
+fn resolve_marks(times: &mut Option<LookTimes>, enc: &mut wgpu::CommandEncoder) {
+    if let Some(t) = times.as_mut() {
+        t.resolve(enc);
+    }
 }
 
 /// The draws (indices into the renderer's draws) of the meshes a class of a look holds that show on the frame.
@@ -476,10 +671,11 @@ impl Draws {
 impl Renderer<'_> {
     /// Draw the passes of look jobs `ids` of `output` (a `size` frame at `percent`) and write them into `spool`, waiting
     /// while `limit` pass files are there (looks.rs); a job the looks list under `finish` is finished here instead, its
-    /// cut-out paper on the GPU (`cut`, made when first needed) and its frame queued on `writer`.
+    /// cut-out paper on the GPU and its frame queued on `writer`, unless an earlier job's whole input was its own
+    /// (`job_digest`): its file is then a copy of that job's, not drawn again. `state` goes from one call to the next.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_looks(&mut self, output: &str, size: [u32; 2], percent: u32, looks: &OutputLooks, ids: &[usize],
-                      spool: &Path, limit: usize, cut: &mut Option<CutoutKit>, writer: &mut Writer) -> Result<LookCounts> {
+                      spool: &Path, limit: usize, state: &mut LookState, writer: &mut Writer) -> Result<LookCounts> {
         let t0 = std::time::Instant::now();
         let [w, h] = render_size(size, percent);
         if w == 0 || h == 0 {
@@ -489,32 +685,100 @@ impl Renderer<'_> {
         if ids.is_empty() {
             return Ok(counts);
         }
-        let sets: Vec<&LookSet> = ids.iter().map(|&i| looks.job(i).map(|j| looks.set_of(j))).collect::<Result<_>>()?;
-        let mut kit = self.look_kit(&sets)?;
+        if state.kit.is_none() {
+            let sets: Vec<&LookSet> = looks.sets.iter().collect();
+            state.kit = Some(self.look_kit(&sets)?);
+        }
+        let LookState { kit, cut, drawn } = state;
+        let kit = kit.as_mut().context("no look kit")?;
         let (wb, total) = workbench_samples();
-        let ee_max = sets.iter().map(|s| s.samples as usize).max().unwrap_or(16);
+        let ee_max = looks.sets.iter().map(|s| s.samples as usize).max().unwrap_or(16);
         self.render_bind_group(wb.len().max(ee_max).max(1));
         let mut order: Vec<usize> = ids.to_vec();
         order.sort_by_key(|&i| looks.jobs[i].frame);
+        // finished jobs in flight on the GPU, so that a job's passes are drawn while the cut-out of the one before is
+        // still to come (cutout_gpu.rs plan_hand, lay_hand, out_hand): one planned (its cut submitted) and one laid
+        // (its frame to read back)
+        let mut planned: Option<(Flight, Planned)> = None;
+        let mut laid: Option<(Flight, Laid)> = None;
         for id in order {
             let job = looks.job(id)?;
             let set = looks.set_of(job);
-            let passes = self.look_job(&mut kit, output, job, set, &wb, total, w, h)?;
-            if let Some(fin) = looks.finish.get(&id) {
-                let t = std::time::Instant::now();
-                if cut.is_none() {
+            let fin = looks.finish.get(&id);
+            let t = std::time::Instant::now();
+            let k = self.bake.k(job.frame).with_context(|| format!("frame {} is outside the clip", job.frame))?;
+            let kf = k as f64;
+            let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") });
+            let rays = !self.blas.iter().flatten().any(|b| b.built);
+            let staged = self.stage(&mut enc, output, k, [kf, kf, kf], false, rays, &[])?;
+            self.gpu.queue.submit(Some(enc.finish()));
+            let cam = self.camera_at(&job.camera, kf)?;
+            let key = fin.map(|f| self.job_digest(&staged, &cam, job, set, f, w, h)).transpose()?;
+            let path = fin.map(|f| f.files.first().cloned().with_context(|| format!("look job {id}: no file to finish"))).transpose()?;
+            counts.time("stage", t);
+            // an earlier job's whole input: its picture's bytes, once it is on disk
+            let mut linked = false;
+            if let (Some(key), Some(path)) = (key, &path) {
+                if let Some(src) = drawn.get(&key) {
+                    writer.copy(src, path.clone(), 4)?;
+                    linked = true;
+                } else if let Some(f) = [planned.as_mut().map(|p| &mut p.0), laid.as_mut().map(|l| &mut l.0)].into_iter()
+                    .flatten().find(|f| f.key == key) {
+                    f.extra.push(path.clone());
+                    linked = true;
+                }
+            }
+            if linked {
+                counts.linked += 1;
+            } else {
+                if fin.is_some() && cut.is_none() {
                     *cut = Some(CutoutKit::new(&self.gpu)?);
                 }
-                let ck = cut.as_mut().context("no cut-out kit")?;
-                let (fw, fh, rgba) = ck.finish(&self.gpu, &Passes::of(&passes)?, fin)
-                    .with_context(|| format!("look job {id} (frame {}) in its cut-out paper", job.frame))?;
-                let path = fin.files.first().with_context(|| format!("look job {id}: no file to finish"))?;
-                writer.push(path.clone(), fw, fh, Pixels::Rgbx(rgba), 4)?;
-                counts.finished += 1;
-                counts.finish_seconds += t.elapsed().as_secs_f64();
-            } else {
-                wait_for_room(spool, limit)?;
-                write_passes(spool, id, &passes)?;
+                // a job the cut-out finishes here has its passes handed over on the GPU, none read back; any other is
+                // drawn once the jobs in flight are done
+                let handed = fin.is_some() && set.kind == Kind::Vector && job.role != Role::Matte;
+                if !handed {
+                    land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, &mut counts)?;
+                }
+                let hand = match (fin, cut.as_mut()) {
+                    (Some(f), Some(ck)) if handed => Some((ck, f)),
+                    _ => None,
+                };
+                let (passes, pal) = self.look_job(kit, output, job, set, &staged, &cam, &wb, total, w, h, hand, &mut counts)?;
+                match (fin, key, path) {
+                    (Some(fin), Some(key), Some(path)) => {
+                        let t = std::time::Instant::now();
+                        let ck = cut.as_mut().context("no cut-out kit")?;
+                        let flight = Flight { id, frame: job.frame, key, path, extra: Vec::new() };
+                        match pal {
+                            Some((pal, ids_at)) => {
+                                let slot = ck.slot();
+                                // the job before laid, the one before it landed: this one's passes drawn meanwhile
+                                if let Some((f, l)) = laid.take() {
+                                    let done = crate::cutout_gpu::out_hand(&self.gpu, l, &mut counts).with_context(|| f.what())?;
+                                    land(f, done, writer, drawn, &mut counts)?;
+                                }
+                                if let Some((f, p)) = planned.take() {
+                                    let l = ck.lay_hand(&self.gpu, p, &mut counts).with_context(|| f.what())?;
+                                    laid = Some((f, l));
+                                }
+                                let p = ck.plan_hand(&self.gpu, fin, pal, slot, Some(ids_at), &mut counts).with_context(|| flight.what())?;
+                                planned = Some((flight, p));
+                            }
+                            None => {
+                                let done = ck.finish(&self.gpu, &Passes::of(&passes)?, fin, &mut counts).with_context(|| flight.what())?;
+                                land(flight, done, writer, drawn, &mut counts)?;
+                            }
+                        }
+                        counts.finish_seconds += t.elapsed().as_secs_f64();
+                    }
+                    _ => {
+                        let t = std::time::Instant::now();
+                        wait_for_room(spool, limit)?;
+                        write_passes(spool, id, &passes)?;
+                        counts.time("spool", t);
+                    }
+                }
             }
             match job.role {
                 Role::Frame => counts.frames += 1,
@@ -526,24 +790,32 @@ impl Renderer<'_> {
                 Kind::Vector => counts.vector += 1,
             }
         }
+        let t = std::time::Instant::now();
+        land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, &mut counts)?;
+        counts.finish_seconds += t.elapsed().as_secs_f64();
         counts.seconds = (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         counts.finish_seconds = (counts.finish_seconds * 100.0).round() / 100.0;
+        for t in [kit.times.as_mut(), cut.as_mut().and_then(|c| c.times.as_mut())].into_iter().flatten() {
+            for (k, v) in std::mem::take(&mut t.ms) {
+                *counts.phases.entry(k).or_default() += v / 1000.0;
+            }
+            for (k, v) in std::mem::take(&mut t.counts) {
+                *counts.phases.entry(k).or_default() += v;
+            }
+        }
         Ok(counts)
     }
 
-    /// One job's passes (module docstring).
+    /// One job's passes (module docstring) on the frame `staged` posed, through `cam`: read back, or with `hand` (the
+    /// cut-out's kit and the job's finish record) handed to the cut-out where they are, its palette returned instead.
     #[allow(clippy::too_many_arguments)]
-    fn look_job(&mut self, kit: &mut LookKit, output: &str, job: &LookJob, set: &LookSet, wb: &[WbSample], total: f32,
-                w: u32, h: u32) -> Result<Vec<PassData>> {
+    fn look_job(&mut self, kit: &mut LookKit, output: &str, job: &LookJob, set: &LookSet, staged: &Staged, cam: &Cam,
+                wb: &[WbSample], total: f32, w: u32, h: u32, hand: Option<(&mut CutoutKit, &Finish)>, counts: &mut LookCounts)
+                -> Result<(Vec<PassData>, Option<(Palette, wgpu::SubmissionIndex)>)> {
         let k = self.bake.k(job.frame).with_context(|| format!("frame {} is outside the clip", job.frame))?;
-        let kf = k as f64;
-        let seed = (job.frame as u32).wrapping_mul(0x9e37_79b9);
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") });
-        let rays = !self.blas.iter().flatten().any(|b| b.built);
-        let staged = self.stage(&mut enc, output, k, [kf, kf, kf], false, rays, &[])?;
-        self.gpu.queue.submit(Some(enc.finish()));
-        let cam = self.camera_at(&job.camera, kf)?;
+        let seed = frame_seed(job.frame);
         let draws = self.look_draws(set, &staged.shown);
+        let cam = *cam;
         let mut out = Vec::new();
         match set.kind {
             Kind::Silhouette => {
@@ -582,25 +854,68 @@ impl Renderer<'_> {
             Kind::Vector => {
                 let (vw, vh) = (w * SCALE, h * SCALE);
                 let subject = draws.of(&[Class::Subject]);
+                let typ = draws.of(&[Class::Type]);
+                if let Some((ck, fin)) = hand {
+                    let pal = ck.begin(&self.gpu, fin, vw as usize, vh as usize, set.tex, !typ.is_empty())?;
+                    let t = std::time::Instant::now();
+                    self.write_look_draws(kit, set, Some(&staged.shown))?;
+                    let (mut enc, ti) = self.id_encode(kit, &cam, vw, vh, seed, &subject)?;
+                    let (idv, dv) = (kit.targets[ti].id.create_view(&Default::default()), kit.targets[ti].depthv.create_view(&Default::default()));
+                    mark(&mut kit.times, &mut enc, "id.stats");
+                    ck.hand_ids(&self.gpu.device, &mut enc, &idv, &dv);
+                    let ids_at = self.submit_pass(kit, enc)?;
+                    counts.time("id", t);
+                    let t = std::time::Instant::now();
+                    let (mut enc, ti) = self.shade_encode(kit, &cam, vw, vh, wb, total, seed, set, &subject, &staged.shown)?;
+                    // the shade pass may have made its targets anew (its volumes grew): the views of these
+                    let (idv, dv) = (kit.targets[ti].id.create_view(&Default::default()), kit.targets[ti].depthv.create_view(&Default::default()));
+                    mark(&mut kit.times, &mut enc, "pack");
+                    ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, false, &idv, &dv);
+                    self.submit_pass(kit, enc)?;
+                    counts.time("shade", t);
+                    if set.tex {
+                        let t = std::time::Instant::now();
+                        let (mut enc, ti) = self.wb_encode(kit, &cam, vw, vh, wb, total, seed, Mode::Tex, &subject, "tex")?;
+                        mark(&mut kit.times, &mut enc, "pack");
+                        ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, true, &idv, &dv);
+                        self.submit_pass(kit, enc)?;
+                        counts.time("tex", t);
+                    }
+                    if !typ.is_empty() {
+                        let t = std::time::Instant::now();
+                        let (mut enc, ti) = self.ee_encode(kit, &cam, w, h, set.samples, seed, &subject, &typ, Mode::Rgba, "type")?;
+                        ck.hand_type(&mut enc, &kit.targets[ti].pixels, (w * h) as u64);
+                        self.submit_pass(kit, enc)?;
+                        counts.time("type", t);
+                    }
+                    return Ok((out, Some((pal, ids_at))));
+                }
+                let t = std::time::Instant::now();
                 self.write_look_draws(kit, set, Some(&staged.shown))?;
                 let (ids, depth) = self.id_pass(kit, &cam, vw, vh, seed, &subject)?;
                 out.push(ids);
                 out.push(depth);
+                counts.time("id", t);
+                let t = std::time::Instant::now();
                 out.push(self.shade_pass(kit, &cam, vw, vh, wb, total, seed, set, &subject, &staged.shown)?);
+                counts.time("shade", t);
                 if set.tex {
+                    let t = std::time::Instant::now();
                     out.push(self.wb_pass(kit, &cam, vw, vh, wb, total, seed, Mode::Tex, &subject, "tex")?);
+                    counts.time("tex", t);
                 }
                 if job.role == Role::Matte {
                     // a matte's figure: the subject's coverage at twice the frame's size, as a silhouette's
                     out.push(self.wb_pass(kit, &cam, vw, vh, wb, total, seed, Mode::Coverage, &subject, "matte")?);
                 }
-                let typ = draws.of(&[Class::Type]);
                 if !typ.is_empty() {
+                    let t = std::time::Instant::now();
                     out.push(self.ee_pass(kit, &cam, w, h, set.samples, seed, &subject, &typ, Mode::Rgba, "type")?);
+                    counts.time("type", t);
                 }
             }
         }
-        Ok(out)
+        Ok((out, None))
     }
 
     /// Per class of the look, the draws of its meshes shown on the frame (camera-visible, with triangles).
@@ -740,6 +1055,47 @@ impl Renderer<'_> {
     #[allow(clippy::too_many_arguments)]
     fn wb_pass(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32, mode: Mode,
                draws: &[usize], name: &'static str) -> Result<PassData> {
+        let (enc, ti) = self.wb_encode(kit, cam, w, h, wb, total, seed, mode, draws, name)?;
+        let px = self.read_back(kit, enc, ti)?;
+        Ok(match mode {
+            Mode::Coverage => PassData { name, shape: vec![h as usize, w as usize], kind: "u8", bytes: px.iter().map(|p| *p as u8).collect() },
+            Mode::Tex => PassData {
+                name,
+                shape: vec![h as usize, w as usize, 3],
+                kind: "u8",
+                bytes: px.iter().flat_map(|p| [*p as u8, (*p >> 8) as u8, (*p >> 16) as u8]).collect(),
+            },
+            _ => PassData { name, shape: vec![h as usize, w as usize, 4], kind: "u8", bytes: px.iter().flat_map(|p| p.to_le_bytes()).collect() },
+        })
+    }
+
+    /// The resolve of the pass recorded in `enc` (targets `ti`), submitted and read back, its timestamps summed.
+    fn read_back(&self, kit: &mut LookKit, mut enc: wgpu::CommandEncoder, ti: usize) -> Result<Vec<u32>> {
+        resolve_marks(&mut kit.times, &mut enc);
+        let px = self.read_pixels(kit, enc, ti)?;
+        if let Some(t) = kit.times.as_mut() {
+            t.collect(&self.gpu)?;
+        }
+        Ok(px)
+    }
+
+    /// Submit a pass recorded in `enc` (handed to the cut-out on the GPU: nothing is read back but its timestamps).
+    fn submit_pass(&self, kit: &mut LookKit, mut enc: wgpu::CommandEncoder) -> Result<wgpu::SubmissionIndex> {
+        resolve_marks(&mut kit.times, &mut enc);
+        let index = self.gpu.queue.submit(Some(enc.finish()));
+        if let Some(t) = kit.times.as_mut() {
+            t.collect(&self.gpu)?;
+        }
+        Ok(index)
+    }
+
+    /// A Workbench pass recorded and resolved into targets' pixels: (the encoder, the targets).
+    #[allow(clippy::too_many_arguments)]
+    fn wb_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32, mode: Mode,
+                 draws: &[usize], name: &'static str) -> Result<(wgpu::CommandEncoder, usize)> {
+        if mode == Mode::Tex && kit.fast.is_some() {
+            return self.tex_encode_fast(kit, cam, w, h, seed, draws);
+        }
         let ti = self.look_targets(kit, w, h);
         let jitter: Vec<Vec2> = wb.iter().map(|s| s.jitter).collect();
         self.look_frame(cam, w, h, &jitter, seed);
@@ -753,6 +1109,7 @@ impl Renderer<'_> {
             (draws.to_vec(), Vec::new())
         };
         for (si, s) in wb.iter().enumerate() {
+            mark(&mut kit.times, &mut enc, if mode == Mode::Tex { "tex.draw" } else { "wb.draw" });
             {
                 let mut pass = colour_pass(&mut enc, &t.color, Some(&t.depth), true);
                 pass.set_bind_group(0, bg, &[]);
@@ -769,26 +1126,43 @@ impl Renderer<'_> {
                     }
                 }
             }
+            mark(&mut kit.times, &mut enc, if mode == Mode::Tex { "tex.acc" } else { "wb.acc" });
             wb_accumulate(kit, &mut enc, ti, s, si == 0);
         }
+        mark(&mut kit.times, &mut enc, "resolve");
         self.resolve_into(kit, &mut enc, ti, mode, total);
-        let px = self.read_pixels(kit, enc, ti)?;
-        Ok(match mode {
-            Mode::Coverage => PassData { name, shape: vec![h as usize, w as usize], kind: "u8", bytes: px.iter().map(|p| *p as u8).collect() },
-            Mode::Tex => PassData {
-                name,
-                shape: vec![h as usize, w as usize, 3],
-                kind: "u8",
-                bytes: px.iter().flat_map(|p| [*p as u8, (*p >> 8) as u8, (*p >> 16) as u8]).collect(),
-            },
-            _ => PassData { name, shape: vec![h as usize, w as usize, 4], kind: "u8", bytes: px.iter().flat_map(|p| p.to_le_bytes()).collect() },
-        })
+        Ok((enc, ti))
     }
 
     /// The vector look's material ids and depth: one unjittered sample, opaque materials first, those under half
     /// opaque into the depth alone (they only hide what is behind them).
     fn id_pass(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize])
                -> Result<(PassData, PassData)> {
+        let (mut enc, ti) = self.id_encode(kit, cam, w, h, seed, draws)?;
+        resolve_marks(&mut kit.times, &mut enc);
+        let ids = self.read_texture(kit, enc, ti, true)?;
+        if let Some(t) = kit.times.as_mut() {
+            t.collect(&self.gpu)?;
+        }
+        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look depth") });
+        enc.insert_debug_marker("depth readback");
+        let depth = self.read_texture(kit, enc, ti, false)?;
+        let n = (w * h) as usize;
+        let mut id16 = Vec::with_capacity(n * 2);
+        for v in &ids {
+            if *v > u16::MAX as u32 {
+                bail!("material id {v} beyond 65535");
+            }
+            id16.extend_from_slice(&(*v as u16).to_le_bytes());
+        }
+        let dbytes: Vec<u8> = depth.iter().flat_map(|v| v.to_le_bytes()).collect();
+        Ok((PassData { name: "id", shape: vec![h as usize, w as usize], kind: "u16", bytes: id16 },
+            PassData { name: "depth", shape: vec![h as usize, w as usize], kind: "f32", bytes: dbytes }))
+    }
+
+    /// The id pass recorded into the targets' id and planar depth: (the encoder, the targets).
+    fn id_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize])
+                 -> Result<(wgpu::CommandEncoder, usize)> {
         let ti = self.look_targets(kit, w, h);
         self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
         self.write_look_light(kit, cam, &LookSet { kind: Kind::Vector, hide: vec![], subject: vec![], hard: vec![],
@@ -799,6 +1173,7 @@ impl Renderer<'_> {
         let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         let (opaque, faint): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| self.tex_alpha(di) >= 0.5);
+        mark(&mut kit.times, &mut enc, "id.draw");
         {
             let idv = t.id.create_view(&Default::default());
             let dv = t.depthv.create_view(&Default::default());
@@ -831,27 +1206,25 @@ impl Renderer<'_> {
                 self.look_draw(&mut pass, di, 0);
             }
         }
-        let ids = self.read_texture(kit, enc, ti, true)?;
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look depth") });
-        enc.insert_debug_marker("depth readback");
-        let depth = self.read_texture(kit, enc, ti, false)?;
-        let n = (w * h) as usize;
-        let mut id16 = Vec::with_capacity(n * 2);
-        for v in &ids {
-            if *v > u16::MAX as u32 {
-                bail!("material id {v} beyond 65535");
-            }
-            id16.extend_from_slice(&(*v as u16).to_le_bytes());
-        }
-        let dbytes: Vec<u8> = depth.iter().flat_map(|v| v.to_le_bytes()).collect();
-        Ok((PassData { name: "id", shape: vec![h as usize, w as usize], kind: "u16", bytes: id16 },
-            PassData { name: "depth", shape: vec![h as usize, w as usize], kind: "f32", bytes: dbytes }))
+        Ok((enc, ti))
     }
 
     /// Workbench's studio light on white times its shadow factor, nothing inside the look's light's shadow volumes.
     #[allow(clippy::too_many_arguments)]
     fn shade_pass(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32,
                   set: &LookSet, draws: &[usize], shown: &[bool]) -> Result<PassData> {
+        let (enc, ti) = self.shade_encode(kit, cam, w, h, wb, total, seed, set, draws, shown)?;
+        let px = self.read_back(kit, enc, ti)?;
+        Ok(PassData { name: "shade", shape: vec![h as usize, w as usize], kind: "u8", bytes: px.iter().map(|p| *p as u8).collect() })
+    }
+
+    /// The shade pass recorded and resolved into targets' pixels: (the encoder, the targets).
+    #[allow(clippy::too_many_arguments)]
+    fn shade_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32,
+                    set: &LookSet, draws: &[usize], shown: &[bool]) -> Result<(wgpu::CommandEncoder, usize)> {
+        if kit.fast.is_some() {
+            return self.shade_encode_fast(kit, cam, w, h, seed, set, draws);
+        }
         let ti = self.look_targets(kit, w, h);
         let jitter: Vec<Vec2> = wb.iter().map(|s| s.jitter).collect();
         self.look_frame(cam, w, h, &jitter, seed);
@@ -865,9 +1238,50 @@ impl Renderer<'_> {
         let fwd = glam::Vec3::new(-v.x_axis.z, -v.y_axis.z, -v.z_axis.z);
         let fail = fwd.x * lt[0] + fwd.y * lt[1] + fwd.z * lt[2] > 0.0;
         let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look shade") });
-        let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
+        if ne + nc > 0 {
+            // the volumes this frame draws: listed once, drawn by every sample
+            if kit.list_bgs.is_none() {
+                let device = &self.gpu.device;
+                fn e(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding, resource } }
+                let scene = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("look volume lists' scene"),
+                    layout: &kit.list_draw_bgl,
+                    entries: &[e(1, kit.light_buf.as_entire_binding()), e(2, kit.edges.as_entire_binding()), e(3, kit.caps.as_entire_binding())],
+                });
+                let lists = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("look volume lists"),
+                    layout: &kit.list_bgl,
+                    entries: &[e(0, kit.edge_list.as_entire_binding()), e(1, kit.cap_list.as_entire_binding()),
+                               e(2, kit.vol_args.as_entire_binding()), e(3, kit.casts.as_entire_binding())],
+                });
+                kit.list_bgs = Some((scene, lists));
+            }
+            self.gpu.queue.write_buffer(&kit.vol_args, 0, bytemuck::cast_slice(&[6u32, 0, 0, 0, 6, 0, 0, 0]));
+            mark(&mut kit.times, &mut enc, "shade.list");
+            let (scene, lists) = kit.list_bgs.as_ref().context("no volume lists")?;
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look volume lists"), timestamp_writes: None });
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_bind_group(1, scene, &[]);
+            pass.set_bind_group(2, lists, &[]);
+            let imm = Immediate { draw: ne, sample: if fail { nc } else { 0 } };
+            for (pipe, count) in [(&kit.list_edges, ne), (&kit.list_caps, imm.sample)] {
+                let groups = count.div_ceil(256);
+                if groups == 0 {
+                    continue;
+                }
+                pass.set_pipeline(pipe);
+                pass.set_immediates(0, bytemuck::bytes_of(&imm));
+                pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
+            }
+            drop(pass);
+            if let Some(t) = kit.times.as_mut() {
+                t.count_args(&mut enc, &kit.vol_args);
+            }
+        }
+        let t = &kit.targets[ti];
         for (si, s) in wb.iter().enumerate() {
+            mark(&mut kit.times, &mut enc, "shade.normals");
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("look normals"),
@@ -891,29 +1305,39 @@ impl Renderer<'_> {
                 }
             }
             if ne + nc > 0 {
-                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("look volumes"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &t.stencil,
-                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                        stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                pass.set_bind_group(0, bg, &[]);
-                pass.set_bind_group(1, &t.draw_bg, &[]);
                 let imm = Immediate { draw: 0, sample: si as u32 };
-                let pipes: Vec<(&wgpu::RenderPipeline, u32)> =
-                    if fail { vec![(&kit.vol_fail[0], ne), (&kit.vol_fail[1], nc)] } else { vec![(&kit.vol_pass, ne)] };
-                for (pipe, count) in pipes {
-                    pass.set_pipeline(pipe);
-                    pass.set_immediates(0, bytemuck::bytes_of(&imm));
-                    pass.draw(0..6, 0..count);
+                let pipes: Vec<(&wgpu::RenderPipeline, u64, &'static str)> = if fail {
+                    vec![(&kit.vol_fail[0], 0, "shade.volumes.edges"), (&kit.vol_fail[1], 16, "shade.volumes.caps")]
+                } else {
+                    vec![(&kit.vol_pass, 0, "shade.volumes.edges")]
+                };
+                // timed, each part in a pass of its own (the stencil carried over), else all in one
+                let parts: Vec<Vec<(&wgpu::RenderPipeline, u64, &'static str)>> =
+                    if kit.times.is_some() { pipes.into_iter().map(|p| vec![p]).collect() } else { vec![pipes] };
+                for part in parts {
+                    mark(&mut kit.times, &mut enc, part[0].2);
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("look volumes"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &t.stencil,
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                            stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.set_bind_group(1, &t.draw_bg, &[]);
+                    for (pipe, at, _) in part {
+                        pass.set_pipeline(pipe);
+                        pass.set_immediates(0, bytemuck::bytes_of(&imm));
+                        pass.draw_indirect(&kit.vol_args, at);
+                    }
                 }
             }
+            mark(&mut kit.times, &mut enc, "shade.light");
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("look light"),
@@ -937,17 +1361,200 @@ impl Renderer<'_> {
                     pass.draw(0..3, 0..1);
                 }
             }
+            mark(&mut kit.times, &mut enc, "shade.acc");
             wb_accumulate(kit, &mut enc, ti, s, si == 0);
         }
+        mark(&mut kit.times, &mut enc, "resolve");
         self.resolve_into(kit, &mut enc, ti, Mode::Shade, total);
-        let px = self.read_pixels(kit, enc, ti)?;
-        Ok(PassData { name: "shade", shape: vec![h as usize, w as usize], kind: "u8", bytes: px.iter().map(|p| *p as u8).collect() })
+        Ok((enc, ti))
+    }
+
+    /// The fast shade pass (`look_fast`, look_fast.wgsl): one unjittered sample's normals (the id pass's raster, whose
+    /// planar depth places each pixel in the world), the shadow map of the look's light fitted to the receivers they
+    /// show, and the light through it straight into the targets' pixels: (the encoder, the targets).
+    #[allow(clippy::too_many_arguments)]
+    fn shade_encode_fast(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, set: &LookSet, draws: &[usize])
+                         -> Result<(wgpu::CommandEncoder, usize)> {
+        let ti = self.look_targets(kit, w, h);
+        self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
+        self.write_look_light(kit, cam, set);
+        let cull = self.workbench_cull() as usize;
+        let lit = self.bake.lit()?;
+        // the subject's meshes that cast, as the volumes take them
+        let casting: Vec<usize> = draws.iter().copied()
+            .filter(|&di| casts_shadow(self.bake, lit.meshes[self.draws[di].mesh as usize].record_name())).collect();
+        // the light's space: its direction of travel (write_look_light's, glTF world) and two axes across it
+        let l = glam::Vec3::new(-set.light[0], -set.light[1], -set.light[2]).normalize_or(glam::Vec3::NEG_Y);
+        let x = l.any_orthonormal_vector();
+        let y = l.cross(x);
+        let vp = cam.projection(w as f32, h as f32, Vec2::ZERO) * cam.view();
+        let rec = FastGpu {
+            vp_inv: mat(&vp.as_dmat4().inverse().as_mat4()),
+            axes: [x.extend(0.0).to_array(), y.extend(0.0).to_array(), l.extend(0.0).to_array()],
+            size: [w, h, FAST_MAP, 0],
+            tune: [FAST_MARGIN, FAST_REACH, FAST_NORMAL_OFFSET, FAST_DEPTH_BIAS],
+        };
+        let fast = kit.fast.as_ref().context("no fast look kit")?;
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&fast.rec, 0, bytemuck::bytes_of(&rec));
+        queue.write_buffer(&fast.fit_buf, 0, bytemuck::cast_slice(&[u32::MAX, 0, u32::MAX, 0, u32::MAX, 0, 0, 0]));
+        let device = &self.gpu.device;
+        let t = &kit.targets[ti];
+        let depthv = t.depthv.create_view(&Default::default());
+        fn e(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding, resource } }
+        let fbg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("look fast"),
+            layout: &fast.bgl,
+            entries: &[e(2, t.pixels.as_entire_binding()), e(3, wgpu::BindingResource::TextureView(&t.normals)),
+                       e(4, wgpu::BindingResource::TextureView(&depthv)), e(5, kit.light_buf.as_entire_binding()),
+                       e(6, fast.rec.as_entire_binding()), e(7, fast.fit_buf.as_entire_binding()), e(8, fast.win.as_entire_binding()),
+                       e(9, wgpu::BindingResource::TextureView(&fast.map)), e(10, wgpu::BindingResource::Sampler(&fast.cmp)),
+                       e(11, t.film.as_entire_binding()), e(12, fast.weights.as_entire_binding())],
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look shade fast") });
+        let bg = self.render_bg.as_ref().context("no render bind group")?;
+        mark(&mut kit.times, &mut enc, "shade.normals");
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("look normals"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &t.normals, depth_slice: None, resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.stencil,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Store }),
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_bind_group(1, &t.draw_bg_pre, &[]);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_pipeline(&kit.normals[cull]);
+            for &di in draws {
+                self.look_draw(&mut pass, di, 0);
+            }
+        }
+        mark(&mut kit.times, &mut enc, "shade.fit");
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look shadow fit"), timestamp_writes: None });
+            pass.set_bind_group(0, &fbg, &[]);
+            pass.set_pipeline(&fast.fit);
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            pass.set_pipeline(&fast.window);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        mark(&mut kit.times, &mut enc, "shade.map");
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("look shadow map"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &fast.map,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_bind_group(1, &fast.shadow_bg, &[]);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_pipeline(&fast.shadow);
+            for &di in &casting {
+                self.look_draw(&mut pass, di, 0);
+            }
+        }
+        mark(&mut kit.times, &mut enc, "shade.light");
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look fast light"), timestamp_writes: None });
+            pass.set_bind_group(0, &fbg, &[]);
+            pass.set_pipeline(&fast.light);
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        mark(&mut kit.times, &mut enc, "shade.film");
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look fast shade film"), timestamp_writes: None });
+            pass.set_bind_group(0, &fbg, &[]);
+            pass.set_pipeline(&fast.shade_film);
+            pass.set_immediates(0, bytemuck::bytes_of(&resolve_rec(kit, w, h, Mode::Shade, fast.total)));
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        Ok((enc, ti))
+    }
+
+    /// The fast texture pass (`look_fast`): one unjittered sample of the texture colour through the film (the 16
+    /// samples' kernels summed) and the Standard view into the targets' pixels: (the encoder, the targets).
+    #[allow(clippy::too_many_arguments)]
+    fn tex_encode_fast(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize])
+                       -> Result<(wgpu::CommandEncoder, usize)> {
+        let ti = self.look_targets(kit, w, h);
+        self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
+        let cull = self.workbench_cull() as usize;
+        let fast = kit.fast.as_ref().context("no fast look kit")?;
+        let device = &self.gpu.device;
+        let t = &kit.targets[ti];
+        let bg = self.render_bg.as_ref().context("no render bind group")?;
+        let (opaque, blended): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| self.tex_alpha(di) >= OPAQUE_TEX);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look tex fast") });
+        mark(&mut kit.times, &mut enc, "tex.draw");
+        {
+            let mut pass = colour_pass(&mut enc, &t.color, Some(&t.depth), true);
+            pass.set_bind_group(0, bg, &[]);
+            pass.set_bind_group(1, &t.draw_bg, &[]);
+            pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_pipeline(&kit.tex[cull]);
+            for &di in &opaque {
+                self.look_draw(&mut pass, di, 0);
+            }
+            if !blended.is_empty() {
+                pass.set_pipeline(&kit.tex_blend[cull]);
+                for &di in &blended {
+                    self.look_draw(&mut pass, di, 0);
+                }
+            }
+        }
+        mark(&mut kit.times, &mut enc, "tex.film");
+        fn e(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding, resource } }
+        let fbg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("look fast tex film"),
+            layout: &fast.film_bgl,
+            entries: &[e(0, wgpu::BindingResource::TextureView(&t.color)), e(1, kit.lut_buf.as_entire_binding()),
+                       e(2, t.pixels.as_entire_binding()), e(12, fast.weights.as_entire_binding())],
+        });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look fast tex film"), timestamp_writes: None });
+            pass.set_pipeline(&fast.tex_film);
+            pass.set_bind_group(0, &fbg, &[]);
+            pass.set_immediates(0, bytemuck::bytes_of(&resolve_rec(kit, w, h, Mode::Tex, fast.total)));
+            pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        Ok((enc, ti))
     }
 
     /// An EEVEE pass (type, knock, soft) of `draws` held out by `holdout`: the look's samples, EEVEE's film filter.
     #[allow(clippy::too_many_arguments)]
     fn ee_pass(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, samples: u32, seed: u32, holdout: &[usize],
                draws: &[usize], mode: Mode, name: &'static str) -> Result<PassData> {
+        let (enc, ti) = self.ee_encode(kit, cam, w, h, samples, seed, holdout, draws, mode, name)?;
+        let px = self.read_back(kit, enc, ti)?;
+        Ok(match mode {
+            Mode::Soft => PassData {
+                name,
+                shape: vec![h as usize, w as usize, 2],
+                kind: "u8",
+                bytes: px.iter().flat_map(|p| [*p as u8, (*p >> 8) as u8]).collect(),
+            },
+            _ => PassData { name, shape: vec![h as usize, w as usize, 4], kind: "u8", bytes: px.iter().flat_map(|p| p.to_le_bytes()).collect() },
+        })
+    }
+
+    /// An EEVEE pass recorded and resolved into targets' pixels: (the encoder, the targets).
+    #[allow(clippy::too_many_arguments)]
+    fn ee_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, samples: u32, seed: u32, holdout: &[usize],
+                 draws: &[usize], mode: Mode, name: &'static str) -> Result<(wgpu::CommandEncoder, usize)> {
         let ti = self.look_targets(kit, w, h);
         let smp: Vec<Sample> = film::samples(samples.max(1), &self.filter, self.params.jitter, None);
         let jitter: Vec<Vec2> = smp.iter().map(|s| s.jitter).collect();
@@ -971,6 +1578,7 @@ impl Renderer<'_> {
         }
         blended.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         for (si, s) in smp.iter().enumerate() {
+            mark(&mut kit.times, &mut enc, "ee.draw");
             {
                 let mut pass = depth_pass(&mut enc, &t.depth);
                 pass.set_bind_group(0, bg, &[]);
@@ -1010,19 +1618,12 @@ impl Renderer<'_> {
                     self.look_draw(&mut pass, di, si);
                 }
             }
+            mark(&mut kit.times, &mut enc, "ee.acc");
             ee_accumulate(kit, &mut enc, ti, s, si == 0);
         }
+        mark(&mut kit.times, &mut enc, "resolve");
         self.resolve_into(kit, &mut enc, ti, mode, 1.0);
-        let px = self.read_pixels(kit, enc, ti)?;
-        Ok(match mode {
-            Mode::Soft => PassData {
-                name,
-                shape: vec![h as usize, w as usize, 2],
-                kind: "u8",
-                bytes: px.iter().flat_map(|p| [*p as u8, (*p >> 8) as u8]).collect(),
-            },
-            _ => PassData { name, shape: vec![h as usize, w as usize, 4], kind: "u8", bytes: px.iter().flat_map(|p| p.to_le_bytes()).collect() },
-        })
+        Ok((enc, ti))
     }
 
     /// Draw `di` of the scene's draws with sample `si` (the draw index rides as the instance).
@@ -1047,20 +1648,82 @@ impl Renderer<'_> {
         self.bake.raw.get("workbench").and_then(|w| w.get("cull")).and_then(|c| c.as_bool()).unwrap_or(false)
     }
 
-    /// Upload the shadow volumes of the look's casting subject meshes shown on the frame: (edge instances, caps).
+    /// The shadow volumes of the look's casting subject meshes (look_draw.wgsl lists the ones a frame draws): the edges
+    /// and caps of every casting mesh whose triangles stay the same, uploaded once per look set, then those of the
+    /// frame-by-frame shapes shown on this frame; and which meshes cast on it. Returns (edge records, cap records).
     fn upload_volumes(&self, kit: &mut LookKit, set: &LookSet, shown: &[bool]) -> Result<(u32, u32)> {
         let lit = self.bake.lit()?;
+        let n = self.geo.meshes.len();
+        let casting: Vec<bool> = self.geo.meshes.iter().enumerate().map(|(mi, m)| {
+            let rec = lit.meshes[mi].record_name();
+            m.visible.camera && set.class_of(rec) == Some(Class::Subject) && casts_shadow(self.bake, rec)
+        }).collect();
+        let by_frame: Vec<bool> = self.geo.meshes.iter().map(|m| matches!(self.geo.shapes[m.shape].kind, ShapeKind::ByFrame { .. })).collect();
+        let had: &[usize] = kit.vol_static.as_ref().map_or(&[], |v| &v.0);
+        let fixed: Vec<usize> = (0..n).filter(|&mi| !by_frame[mi] && (casting[mi] || had.binary_search(&mi).is_ok())).collect();
+        let mut fixed_recs = match &kit.vol_static {
+            Some((meshes, ..)) if *meshes == fixed => None,
+            _ => Some(self.volume_records(kit, &fixed)?),
+        };
+        let now: Vec<usize> = (0..n).filter(|&mi| casting[mi] && by_frame[mi] && shown.get(mi).copied().unwrap_or(false)).collect();
+        let (te, tc) = self.volume_records(kit, &now)?;
+        let (se, sc) = match (&fixed_recs, &kit.vol_static) {
+            (Some((e, c)), _) => (e.len(), c.len()),
+            (None, Some((_, e, c))) => (*e as usize, *c as usize),
+            (None, None) => (0, 0),
+        };
+        let (ne, nc) = (se + te.len(), sc + tc.len());
+        let device = &self.gpu.device;
+        let need_e = (ne.max(1) * std::mem::size_of::<VolEdgeGpu>()) as u64;
+        let need_c = (nc.max(1) * 16) as u64;
+        if kit.edges.size() < need_e || kit.caps.size() < need_c {
+            let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+            let (be, bc) = (need_e.max(kit.edges.size()).next_power_of_two(), need_c.max(kit.caps.size()).next_power_of_two());
+            kit.edges = sized(device, "look edges", be, usage);
+            kit.caps = sized(device, "look caps", bc, usage);
+            kit.edge_list = sized(device, "look edge list", be / 8, wgpu::BufferUsages::STORAGE);
+            kit.cap_list = sized(device, "look cap list", bc / 4, wgpu::BufferUsages::STORAGE);
+            kit.list_bgs = None;
+            let sizes: Vec<(u32, u32)> = kit.targets.iter().map(|t| (t.w, t.h)).collect();
+            kit.targets.clear();
+            for (w, h) in sizes {
+                self.look_targets(kit, w, h);
+            }
+            if fixed_recs.is_none() {
+                fixed_recs = Some(self.volume_records(kit, &fixed)?);
+            }
+        }
+        let queue = &self.gpu.queue;
+        if let Some((e, c)) = &fixed_recs {
+            if !e.is_empty() {
+                queue.write_buffer(&kit.edges, 0, bytemuck::cast_slice(e));
+            }
+            if !c.is_empty() {
+                queue.write_buffer(&kit.caps, 0, bytemuck::cast_slice(c));
+            }
+            kit.vol_static = Some((fixed.clone(), e.len() as u32, c.len() as u32));
+        }
+        if !te.is_empty() {
+            queue.write_buffer(&kit.edges, (se * std::mem::size_of::<VolEdgeGpu>()) as u64, bytemuck::cast_slice(&te));
+        }
+        if !tc.is_empty() {
+            queue.write_buffer(&kit.caps, (sc * 16) as u64, bytemuck::cast_slice(&tc));
+        }
+        let casts: Vec<u32> = (0..n).map(|mi| (casting[mi] && shown.get(mi).copied().unwrap_or(false)) as u32).collect();
+        if !casts.is_empty() {
+            queue.write_buffer(&kit.casts, 0, bytemuck::cast_slice(&casts));
+        }
+        Ok((ne as u32, nc as u32))
+    }
+
+    /// The volume records of meshes `of`: each edge (twice where it joins two faces, the second copies after all the
+    /// first) and each face, its shape's volumes made once (a frame-by-frame shape's for the geometry loaded now).
+    fn volume_records(&self, kit: &mut LookKit, of: &[usize]) -> Result<(Vec<VolEdgeGpu>, Vec<[u32; 4]>)> {
         let mut edges: Vec<VolEdgeGpu> = Vec::new();
         let mut twice: Vec<VolEdgeGpu> = Vec::new();
         let mut caps: Vec<[u32; 4]> = Vec::new();
-        for (mi, m) in self.geo.meshes.iter().enumerate() {
-            if !shown.get(mi).copied().unwrap_or(false) || !m.visible.camera {
-                continue;
-            }
-            let rec = lit.meshes[mi].record_name();
-            if set.class_of(rec) != Some(Class::Subject) || !casts_shadow(self.bake, rec) {
-                continue;
-            }
+        for &mi in of {
+            let m = &self.geo.meshes[mi];
             let shape = &self.geo.shapes[m.shape];
             let key = match shape.kind {
                 ShapeKind::ByFrame { .. } => self.loaded_tris[m.shape].unwrap_or(usize::MAX),
@@ -1085,31 +1748,7 @@ impl Renderer<'_> {
             }
         }
         edges.extend(twice);
-        let device = &self.gpu.device;
-        let need_e = (edges.len().max(1) * std::mem::size_of::<VolEdgeGpu>()) as u64;
-        let need_c = (caps.len().max(1) * 16) as u64;
-        if kit.edges.size() < need_e || kit.caps.size() < need_c {
-            let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-            if kit.edges.size() < need_e {
-                kit.edges = sized(device, "look edges", need_e.next_power_of_two(), usage);
-            }
-            if kit.caps.size() < need_c {
-                kit.caps = sized(device, "look caps", need_c.next_power_of_two(), usage);
-            }
-            let sizes: Vec<(u32, u32)> = kit.targets.iter().map(|t| (t.w, t.h)).collect();
-            kit.targets.clear();
-            for (w, h) in sizes {
-                self.look_targets(kit, w, h);
-            }
-        }
-        let queue = &self.gpu.queue;
-        if !edges.is_empty() {
-            queue.write_buffer(&kit.edges, 0, bytemuck::cast_slice(&edges));
-        }
-        if !caps.is_empty() {
-            queue.write_buffer(&kit.caps, 0, bytemuck::cast_slice(&caps));
-        }
-        Ok((edges.len() as u32, caps.len() as u32))
+        Ok((edges, caps))
     }
 
     /// The triangles (vertex indices of its shape) mesh `mi` draws on this frame: its shape's, or for a frame-by-frame
@@ -1150,18 +1789,7 @@ impl Renderer<'_> {
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("look resolve"), timestamp_writes: None });
         pass.set_pipeline(&kit.resolve);
         pass.set_bind_group(0, &t.res_bg, &[]);
-        let r = ResolveGpu {
-            width: t.w,
-            height: t.h,
-            mode: mode as u32,
-            lut_n: kit.lut.n as u32,
-            lo: kit.lut.lo,
-            hi: kit.lut.hi,
-            total,
-            pad: 0.0,
-            zero: [kit.lut.zero[0], kit.lut.zero[1], kit.lut.zero[2], 0.0],
-        };
-        pass.set_immediates(0, bytemuck::bytes_of(&r));
+        pass.set_immediates(0, bytemuck::bytes_of(&resolve_rec(kit, t.w, t.h, mode, total)));
         pass.dispatch_workgroups(t.w.div_ceil(8), t.h.div_ceil(8), 1);
     }
 
@@ -1261,10 +1889,11 @@ impl Renderer<'_> {
             bail!("the look shaders do not compile: {e}");
         }
         let vis = wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT;
+        let v = wgpu::ShaderStages::VERTEX;
         let draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("looks"),
             entries: &[storage_entry(0, true, vis), storage_entry(1, true, vis), storage_entry(2, true, vis), storage_entry(3, true, vis),
-                       texture_entry(4, wgpu::ShaderStages::FRAGMENT)],
+                       texture_entry(4, wgpu::ShaderStages::FRAGMENT), storage_entry(5, true, v), storage_entry(6, true, v)],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("looks"),
@@ -1293,14 +1922,18 @@ impl Renderer<'_> {
             targets: vec![target(COLOR_FORMAT, None, all)], cull, depth: depth_state(STENCIL_FORMAT, true, gt, nost.clone()) }));
         use wgpu::StencilOperation as Op;
         let always = wgpu::CompareFunction::Always;
-        // the light runs away from the camera: counted where the volumes lie behind what is drawn (with caps)
-        let fail = stencil(face(always, Op::DecrementWrap, Op::Keep), face(always, Op::IncrementWrap, Op::Keep), true);
+        // the light runs away from the camera: counted where the volumes lie behind what is drawn (with caps). Written
+        // as the complement of the depth test, counting where a fragment passes "less or equal" (exactly where it would
+        // fail "greater"): the same stencil, and a fragment that counts nothing fails the test, so the hardware's coarse
+        // depth can drop it before it is rasterized fully
+        let le = wgpu::CompareFunction::LessEqual;
+        let fail = stencil(face(always, Op::Keep, Op::DecrementWrap), face(always, Op::Keep, Op::IncrementWrap), true);
         // else where they lie in front of it
         let pass_ = stencil(face(always, Op::Keep, Op::IncrementWrap), face(always, Op::Keep, Op::DecrementWrap), true);
-        let vol = |label: &str, vs: &str, st: wgpu::StencilState| mk.pipe(label, PipeDesc { vs, fs: Some("fs_vol"), targets: vec![],
-            cull: false, depth: depth_state(STENCIL_FORMAT, false, gt, st) });
-        let vol_fail = [vol("look volume edges", "vs_vol_edge", fail.clone()), vol("look volume caps", "vs_vol_cap", fail)];
-        let vol_pass = vol("look volume edges", "vs_vol_edge", pass_);
+        let vol = |label: &str, vs: &str, cmp: wgpu::CompareFunction, st: wgpu::StencilState| mk.pipe(label, PipeDesc { vs,
+            fs: Some("fs_vol"), targets: vec![], cull: false, depth: depth_state(STENCIL_FORMAT, false, cmp, st) });
+        let vol_fail = [vol("look volume edges", "vs_vol_edge", le, fail.clone()), vol("look volume caps", "vs_vol_cap", le, fail)];
+        let vol_pass = vol("look volume edges", "vs_vol_edge", gt, pass_);
         let light = [wgpu::CompareFunction::Equal, wgpu::CompareFunction::NotEqual].map(|cmp| {
             mk.pipe("look light", PipeDesc { vs: "vs_screen", fs: Some("fs_look_light"), targets: vec![target(COLOR_FORMAT, None, all)],
                 cull: false, depth: depth_state(STENCIL_FORMAT, false, always,
@@ -1336,6 +1969,30 @@ impl Renderer<'_> {
         if let Some(e) = pollster::block_on(scope.pop()) {
             bail!("the look pipelines cannot be made: {e}");
         }
+        // the volumes' lists, from the drawing module's own compute entry points
+        let c = wgpu::ShaderStages::COMPUTE;
+        let list_draw_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("look volume lists' scene"),
+            entries: &[storage_entry(1, true, c), storage_entry(2, true, c), storage_entry(3, true, c)],
+        });
+        let list_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("look volume lists"),
+            entries: &[storage_entry(0, false, c), storage_entry(1, false, c), storage_entry(2, false, c), storage_entry(3, true, c)],
+        });
+        let list_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("look volume lists"),
+            bind_group_layouts: &[Some(&self.render_bgl), Some(&list_draw_bgl), Some(&list_bgl)],
+            immediate_size: std::mem::size_of::<Immediate>() as u32,
+        });
+        let list = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&list_layout),
+            module: &mk.module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: self.gpu.cache.as_ref(),
+        });
+        let (list_edges, list_caps) = (list("vol_list_edges"), list("vol_list_caps"));
         // the films
         let film_module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("look film"),
             source: wgpu::ShaderSource::Wgsl(LOOK_FILM_WGSL.into()) });
@@ -1367,9 +2024,114 @@ impl Renderer<'_> {
         let light_buf = sized(device, "look light", std::mem::size_of::<LookLightGpu>() as u64, usage);
         let edges = sized(device, "look edges", 1 << 16, usage);
         let caps = sized(device, "look caps", 1 << 16, usage);
+        let edge_list = sized(device, "look edge list", 1 << 14, wgpu::BufferUsages::STORAGE);
+        let cap_list = sized(device, "look cap list", 1 << 14, wgpu::BufferUsages::STORAGE);
+        let vol_args = sized(device, "look volume draws", 32, usage | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_SRC);
+        let casts = sized(device, "look casting meshes", (self.geo.meshes.len().max(1) * 4) as u64, usage);
+        let fast = if self.params.look_fast { Some(self.fast_kit()?) } else { None };
         Ok(LookKit { flat, id, id_depth, normals, vol_fail, vol_pass, light, tex, tex_blend, emissive, draw_bgl, draws_buf,
-                     light_buf, edges, caps, wb_acc, ee_acc, acc_bgl, resolve, res_bgl, lut, lut_buf, targets: Vec::new(),
-                     volumes: BTreeMap::new(), screen: None })
+                     light_buf, edges, caps, list_edges, list_caps, list_draw_bgl, list_bgl, edge_list, cap_list, vol_args,
+                     casts, list_bgs: None, vol_static: None, wb_acc, ee_acc, acc_bgl, resolve, res_bgl, lut, lut_buf,
+                     targets: Vec::new(), volumes: BTreeMap::new(), screen: None, times: LookTimes::new(&self.gpu), fast })
+    }
+
+    /// The fast passes' kit (`look_fast`): the shadow map's pipeline on the drawing core and its map; the compute
+    /// pipelines of look_fast.wgsl (appended to the films' module, whose resolve steps it shares).
+    fn fast_kit(&self) -> Result<FastKit> {
+        let device = &self.gpu.device;
+        let cache = self.gpu.cache.as_ref();
+        let module = pipelines::module(device, "look shadow", format!("{}\n{LOOK_SHADOW_WGSL}", pipelines::shared_module(&self.mats)))?;
+        let v = wgpu::ShaderStages::VERTEX;
+        let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("look shadow"), entries: &[storage_entry(0, true, v)] });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("look shadow"),
+            bind_group_layouts: &[Some(&self.render_bgl), Some(&shadow_bgl)],
+            immediate_size: std::mem::size_of::<Immediate>() as u32,
+        });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("look shadow"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_look_shadow"), compilation_options: Default::default(), buffers: &[] },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: depth_state(FAST_MAP_FORMAT, true, wgpu::CompareFunction::Less, wgpu::StencilState::default()),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache,
+        });
+        let c = wgpu::ShaderStages::COMPUTE;
+        let module = pipelines::module(device, "look fast", format!("{LOOK_FILM_WGSL}\n{LOOK_FAST_WGSL}"))?;
+        let depth_tex = wgpu::BindGroupLayoutEntry {
+            binding: 9,
+            visibility: c,
+            ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+            count: None,
+        };
+        let cmp_entry = wgpu::BindGroupLayoutEntry { binding: 10, visibility: c, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None };
+        let ro = |b: u32| storage_entry(b, true, c);
+        let rw = |b: u32| storage_entry(b, false, c);
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("look fast"),
+            entries: &[rw(2), texture_entry(3, c), texture_entry(4, c), ro(5), ro(6), rw(7), rw(8), depth_tex, cmp_entry, rw(11), ro(12)],
+        });
+        let film_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("look fast film"),
+            entries: &[texture_entry(0, c), ro(1), rw(2), ro(12)],
+        });
+        let fit = compute(device, &module, &bgl, "fast_fit", 0, cache);
+        let window = compute(device, &module, &bgl, "fast_window", 0, cache);
+        let light = compute(device, &module, &bgl, "fast_light", 0, cache);
+        let resolve_size = std::mem::size_of::<ResolveGpu>() as u32;
+        let shade_film = compute(device, &module, &bgl, "fast_shade_film", resolve_size, cache);
+        let tex_film = compute(device, &module, &film_bgl, "fast_tex_film", resolve_size, cache);
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            bail!("the fast look's pipelines cannot be made: {e}");
+        }
+        let map = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("look shadow map"),
+            size: wgpu::Extent3d { width: FAST_MAP, height: FAST_MAP, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FAST_MAP_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&Default::default());
+        let cmp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("look shadow compare"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let rec = sized(device, "look fast", std::mem::size_of::<FastGpu>() as u64, usage);
+        let fit_buf = sized(device, "look fast fit", 32, usage);
+        let win = sized(device, "look shadow window", 64, wgpu::BufferUsages::STORAGE);
+        let shadow_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("look shadow"),
+            layout: &shadow_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: win.as_entire_binding() }],
+        });
+        // the film's kernel: each neighbour's weight summed over Workbench's 16 samples (MKR_FAST_KERNEL=centre: the
+        // sample alone, for comparison)
+        let (wb, total) = workbench_samples();
+        let mut w = [0.0f32; 12];
+        let total = if std::env::var("MKR_FAST_KERNEL").ok().as_deref() == Some("centre") {
+            w[4] = 1.0;
+            1.0
+        } else {
+            for s in &wb {
+                for (k, v) in s.weights.iter().enumerate() {
+                    w[k] += v;
+                }
+            }
+            total
+        };
+        let weights = storage(device, "look fast film kernel", bytemuck::cast_slice(&w), wgpu::BufferUsages::empty());
+        Ok(FastKit { shadow, shadow_bg, map, cmp, fit, window, light, shade_film, tex_film, bgl, film_bgl, rec, fit_buf, win,
+                     weights, total })
     }
 
     /// The index of the kit's targets at `w` x `h`, made when there are none of that size.
@@ -1391,12 +2153,31 @@ impl Renderer<'_> {
             })
         };
         let rt = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let color = tex("look sample", COLOR_FORMAT, rt | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
+        // The sample's picture, which a compute pass reads straight after each sample's draws, is made as two layers of
+        // two mip levels of which only the first level of the first layer is used: RADV never colour-compresses such a
+        // texture (DCC; radv_use_dcc_for_image_early), and compressed, a 64-byte block of a texture pass's sample came
+        // out otherwise now and then (the same few places of a frame, one drawing in some tens).
+        let color = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("look sample"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 2 },
+            mip_level_count: 2,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: rt | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            mip_level_count: Some(1),
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
         let depth = tex("look depth", DEPTH_FORMAT, rt).create_view(&Default::default());
         let stencil = tex("look stencil", STENCIL_FORMAT, rt).create_view(&Default::default());
         let normals = tex("look normals", COLOR_FORMAT, rt | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
-        let id = tex("look ids", ID_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
-        let depthv = tex("look planar depth", DEPTHV_FORMAT, rt | wgpu::TextureUsages::COPY_SRC);
+        // read back for the spool, or handed to the cut-out where they are (cutout_gpu.rs: bound as textures)
+        let id = tex("look ids", ID_FORMAT, rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
+        let depthv = tex("look planar depth", DEPTHV_FORMAT, rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING);
         let n = (w * h) as u64;
         let film = sized(device, "look film", n * 32, wgpu::BufferUsages::STORAGE);
         let pixels = sized(device, "look pixels", n * 4, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
@@ -1417,15 +2198,101 @@ impl Renderer<'_> {
             label: Some(label),
             layout: &kit.draw_bgl,
             entries: &[e(0, kit.draws_buf.as_entire_binding()), e(1, kit.light_buf.as_entire_binding()), e(2, kit.edges.as_entire_binding()),
-                       e(3, kit.caps.as_entire_binding()), e(4, wgpu::BindingResource::TextureView(nview))],
+                       e(3, kit.caps.as_entire_binding()), e(4, wgpu::BindingResource::TextureView(nview)),
+                       e(5, kit.edge_list.as_entire_binding()), e(6, kit.cap_list.as_entire_binding())],
         });
         let draw_bg = group("looks", &normals);
         // the normals pass draws into the normals: its group holds the sample picture there instead (unread)
         let draw_bg_pre = group("looks' normals pass", &color);
-        kit.targets.push(Targets { w, h, color, depth, stencil, normals, id, depthv, _film: film, pixels, readback, acc_bg, res_bg,
+        kit.targets.push(Targets { w, h, color, depth, stencil, normals, id, depthv, film, pixels, readback, acc_bg, res_bg,
                                    draw_bg, draw_bg_pre });
         kit.targets.len() - 1
     }
+
+    /// The digest of everything a finished look job's picture is made from (`crate::digest`): each mesh of its look the
+    /// camera sees, whether the frame shows it and if so its posing, records and draws (`Staged::meshes`); the camera;
+    /// the job's look and role; the picture's size; its finish record but for its files; and when the look has objects
+    /// an EEVEE pass draws (type, soft, knock: the only passes whose shaders read them), the materials' values and the
+    /// frame's random seed. Two jobs of one digest finish as the same bytes.
+    #[allow(clippy::too_many_arguments)]
+    fn job_digest(&self, staged: &Staged, cam: &Cam, job: &LookJob, set: &LookSet, fin: &Finish, w: u32, h: u32)
+                  -> Result<[u64; 2]> {
+        let lit = self.bake.lit()?;
+        let mut d = Digest::new();
+        for (mi, m) in self.geo.meshes.iter().enumerate() {
+            if !m.visible.camera || set.class_of(lit.meshes[mi].record_name()).is_none() {
+                continue;
+            }
+            let shown = staged.shown.get(mi).copied().unwrap_or(false);
+            d.pod(&[mi as u64, shown as u64]);
+            if shown {
+                d.pod(&staged.meshes[mi]);
+            }
+        }
+        cam.digest(&mut d);
+        d.pod(&[job.set as u64, job.role as u64, w as u64, h as u64]);
+        let mut rec = fin.clone();
+        rec.files.clear();
+        d.pod(&serde_json::to_vec(&rec)?);
+        if !(set.kind_type.is_empty() && set.soft.is_empty() && set.knock.is_empty()) {
+            d.pod(&staged.params).u64(frame_seed(job.frame) as u64);
+        }
+        Ok(d.finish())
+    }
+}
+
+/// A finished job in flight (draw_looks): its input's digest, its file and the files of later jobs whose whole input was
+/// its own (they take its bytes once it lands).
+struct Flight {
+    id: usize,
+    frame: i64,
+    key: [u64; 2],
+    path: PathBuf,
+    extra: Vec<PathBuf>,
+}
+
+impl Flight {
+    fn what(&self) -> String {
+        format!("look job {} (frame {}) in its cut-out paper", self.id, self.frame)
+    }
+}
+
+/// Queue a finished job's frame (`done`: width, height, RGBA rows) for its file, and copies of it for the files of the
+/// jobs that share its input; later jobs of that input find it in `drawn`.
+fn land(f: Flight, done: (u32, u32, Vec<u8>), writer: &mut Writer, drawn: &mut std::collections::HashMap<[u64; 2], Shared>,
+        counts: &mut LookCounts) -> Result<()> {
+    let t = std::time::Instant::now();
+    let (fw, fh, rgba) = done;
+    let shared = writer.push_shared(f.path, fw, fh, Pixels::Rgbx(rgba), 4)?;
+    for to in f.extra {
+        writer.copy(&shared, to, 4)?;
+    }
+    drawn.insert(f.key, shared);
+    counts.time("write", t);
+    counts.finished += 1;
+    Ok(())
+}
+
+/// Land the jobs in flight, the laid one first.
+fn land_all(gpu: &crate::gpu::Gpu, cut: &mut Option<CutoutKit>, planned: &mut Option<(Flight, Planned)>,
+            laid: &mut Option<(Flight, Laid)>, writer: &mut Writer, drawn: &mut std::collections::HashMap<[u64; 2], Shared>,
+            counts: &mut LookCounts) -> Result<()> {
+    if let Some((f, l)) = laid.take() {
+        let done = crate::cutout_gpu::out_hand(gpu, l, counts).with_context(|| f.what())?;
+        land(f, done, writer, drawn, counts)?;
+    }
+    if let Some((f, p)) = planned.take() {
+        let ck = cut.as_mut().context("no cut-out kit")?;
+        let l = ck.lay_hand(gpu, p, counts).with_context(|| f.what())?;
+        let done = crate::cutout_gpu::out_hand(gpu, l, counts).with_context(|| f.what())?;
+        land(f, done, writer, drawn, counts)?;
+    }
+    Ok(())
+}
+
+/// A frame's random seed (the frame record's `frame_seed`: hashed alpha and the materials' random numbers read it).
+fn frame_seed(frame: i64) -> u32 {
+    (frame as u32).wrapping_mul(0x9e37_79b9)
 }
 
 /// The edges and faces of a mesh's triangles for its shadow volumes, as Workbench extrudes a mesh that is not closed:
@@ -1499,6 +2366,22 @@ fn depth_pass<'e>(enc: &'e mut wgpu::CommandEncoder, depth: &wgpu::TextureView) 
         occlusion_query_set: None,
         multiview_mask: None,
     })
+}
+
+/// The film resolve's record (look_film.wgsl `Resolve`): a `w` x `h` picture in `mode`, the samples' weights `total`
+/// (Workbench's), the kit's Standard view.
+fn resolve_rec(kit: &LookKit, w: u32, h: u32, mode: Mode, total: f32) -> ResolveGpu {
+    ResolveGpu {
+        width: w,
+        height: h,
+        mode: mode as u32,
+        lut_n: kit.lut.n as u32,
+        lo: kit.lut.lo,
+        hi: kit.lut.hi,
+        total,
+        pad: 0.0,
+        zero: [kit.lut.zero[0], kit.lut.zero[1], kit.lut.zero[2], 0.0],
+    }
 }
 
 /// Add Workbench sample `s`'s picture into targets `ti`'s film (in log2, half floats rounded toward zero).

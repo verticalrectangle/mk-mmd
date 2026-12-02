@@ -741,11 +741,11 @@ impl Renderer<'_> {
                 draws: &s.draws_buf,
             }));
         }
-        let tex = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, layers: u32| {
+        let tex = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, layers: u32, mips: u32| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: layers },
-                mip_level_count: 1,
+                mip_level_count: mips,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
@@ -754,23 +754,30 @@ impl Renderer<'_> {
             })
         };
         let count = most.clamp(1, LAYERS) as u32;
+        // The samples, which a compute film reads straight after their draws, are made as at least two layers of two
+        // mip levels of which only the first level is used: RADV never colour-compresses such a texture (DCC;
+        // radv_use_dcc_for_image_early), and compressed, a block of a sample came out otherwise now and then (a figure
+        // mask's few pixels a sample short, one file in some thousands).
         let pictures = tex("layer samples", COLOR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                           count);
+                           count.max(2), 2);
         let layers = (0..count)
             .map(|i| pictures.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("layer sample"),
                 dimension: Some(wgpu::TextureViewDimension::D2),
                 base_array_layer: i,
                 array_layer_count: Some(1),
+                mip_level_count: Some(1),
                 ..Default::default()
             }))
             .collect();
         let all = pictures.create_view(&wgpu::TextureViewDescriptor {
             label: Some("layer samples"),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
+            array_layer_count: Some(count),
+            mip_level_count: Some(1),
             ..Default::default()
         });
-        let depth = tex("layer depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, 1).create_view(&Default::default());
+        let depth = tex("layer depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, 1, 1).create_view(&Default::default());
         let n = (w * h) as u64;
         // the sums between batches only when a pass has more samples than the layers
         let film = sized(device, "layer film", if most > LAYERS { n * 32 } else { 16 }, wgpu::BufferUsages::STORAGE);

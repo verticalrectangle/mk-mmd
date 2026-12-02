@@ -4124,7 +4124,7 @@ and may give `colors`, `tones` and `lines` (laid over the project's, key by key:
 |---|---|
 | `colors` | `{background, line, inner}`: the background, the outline round the figures and the inner lines (palette slot, `#hex`, `"a:b:t"` or `[r, g, b]`; defaults `base`, `text`, and `inner` the line's colour) |
 | `tones` | `{name = tone}`. A tone is a colour (flat), `{lit, shade}` (the second where the look's light does not reach: the far side and cast shadows; no `shade` is flat), `{colors = [n colours], at = [n - 1 brightness steps], grey}`: drawn, each texel takes the colour of its brightness band (sRGB luma), and the last colour only texels greyer than `grey` (saturation, default 1: all), so a bright tinted iris stays in the band below the white highlights; or `{texture = true, shade}`: cel, the texture's own colour (a material without an image: its viewport colour) and that colour multiplied by `shade` where the light does not reach (no `shade`: the texture under flat light). Default `{fill = {lit = "text", shade = "subtle"}}` |
-| `materials` | `[{match, tone, group, asset}]`, in order: a material takes the first rule whose `match` (material name patterns, fnmatch, Blender's `.001` suffix ignored) fits it, else the tone `fill` (or the first tone). Lines are drawn where two `group`s meet; a material without one is its own group, so skin and the shirt get a line between them, and a face and its eyes that share a group do not. A rule with `asset = "<slug>"` is for that model's materials alone: it takes a material only on the meshes of the cast members of that asset, and its groups are that model's own (a line where it meets another figure). Two models built on one body share their material names, so in a scene with both, the rules of the second (in its own file, with tones named for it) carry its `asset`, and the first's go on taking everything else. `mk q BLEND --list materials` names a scene's materials with the name a rule matches; the build logs a WARNING for a rule that names no material in the finished scene |
+| `materials` | `[{match, tone, group, asset, nearer}]`, in order: a material takes the first rule whose `match` (material name patterns, fnmatch, Blender's `.001` suffix ignored) fits it, else the tone `fill` (or the first tone). Lines are drawn where two `group`s meet; a material without one is its own group, so skin and the shirt get a line between them, and a face and its eyes that share a group do not. A rule with `asset = "<slug>"` is for that model's materials alone: it takes a material only on the meshes of the cast members of that asset, and its groups are that model's own (a line where it meets another figure). Two models built on one body share their material names, so in a scene with both, the rules of the second (in its own file, with tones named for it) carry its `asset`, and the first's go on taking everything else. `mk q BLEND --list materials` names a scene's materials with the name a rule matches; the build logs a WARNING for a rule that names no material in the finished scene. `nearer` (metres) moves the rule's piece in a cut-out's order (below) |
 | `lines` | `{outline, inner}`: line widths in px at 1080 on the frame's short side (default 5 and 2) |
 | `shadow` | the share of the light's full strength below which a two-tone surface takes its `shade` colour (default 0.3); cast shadows always do |
 | `light` | `[x, y, z]` toward the light that casts the shadows, in the world (default `[0.45, -0.35, 0.82]`: above, in front, from the figure's left) |
@@ -4180,12 +4180,30 @@ the look's fills out of construction paper (`mkmmd/core/cutout.py`, numpy only; 
 looks](#mkrs-looks)): no lines; every line group a piece of
 coloured paper with a mottle and fibres of its own (`grain` 0..1, 0.6), its edge cut by a wandering pair of scissors
 (`rough` px at 1080, 1.6) again `fps` times a second (8; 0: one cut, a stop-motion boil otherwise), grown a little and set
-off its place by up to `lift` px (3), laid far to near (by depth), each casting a soft shadow on the pieces under it. The
-figure stands on a white paper `rim` (`{color, width}`, white, 10 px at 1080; `false`: none) and casts a drop `shadow`
+off its place by up to `lift` px (3), laid far to near (by the median depth of each piece's pixels, `nearer` below), each
+casting a soft shadow on the pieces under it. The figure stands on a white paper `rim` (`{color, width}`, white, 10 px at
+1080; `false`: none) and casts a drop `shadow`
 (`{color, offset, blur, alpha}`: black, `[0.005, 0.008]` frame heights, 5 px, 0.35; `false`: none) on the background,
 the look's `background` colour as paper. Flat or two-tone tones read as paper colours; a drawn or cel tone keeps its
 picture on the piece. Rings flip a cut-out to its `opposite` palette as they flip a vector look. A construction-paper flash:
 `[[medium]] {from, to, style = "vector", colors = { background = "gold" }, cutout = true}`.
+
+The piece laid later grows over the edge of the one under it, so two pieces whose depths are a few millimetres apart
+trade places as a figure moves: a fringe just in front of a face whose piece also holds the hands and arms is a solid
+mass over the eyes on one frame (the hair laid last, grown over the gaps between its locks) and separate locks with the
+eyes whole on the next. `nearer = <metres>` on a `[[vector.materials]]` rule lays its piece (the rule's `group`, else the
+material's own) that much nearer in the order than its median depth says (negative: farther), and changes nothing else:
+a piece takes it from any rule one of its materials takes, and the rules that give it must agree (a build that bakes two
+values for one piece stops the render). Without it (default 0) the look is drawn as before. A rule given only for this
+can take a material of the piece no other model has, with the tone and group its own rule gives it:
+
+```toml
+[[vector.materials]]          # her face (the piece of her skin, eyes and mouth) always laid over her hair
+match = "body_skin"           # her model's alone: a project's rules come before the included files'
+tone = "skin"
+group = "face"
+nearer = 0.05
+```
 
 The frame is composed with numpy (`compose_vector`) from Workbench passes rendered at twice the frame's size and boxed down, which
 antialiases the fills and the lines:
@@ -8445,12 +8463,14 @@ sketches 0.002 levels. A silhouette frame costs about 0.3 s of wall time with ei
 A vector look cut out of paper (`cutout`) is finished in mkr itself, on the GPU, straight after its passes are drawn
 (`mkr/mkr/src/cutout.rs`, `cutout_gpu.rs`, `shaders/cutout.wgsl`): `mk render` gives each such job a record in the
 request's looks (`finish`: mkmmd.render.compose.gpu_finish, the job's file, its boil step, the lit threshold as a shade
-byte, the piece and tone of every material id, the tones' colours and steps) and mkr writes the frame's PNG itself.
+byte, the piece and tone of every material id, the tones' colours and steps, each piece's `nearer` when a rule gives one)
+and mkr writes the frame's PNG itself.
 mkmmd.core.cutout stays the reference and the GPU follows it step for step: the same random fields, from numpy's own
 generator ported bit for bit (`nprng.rs`: SeedSequence and PCG64; the scissors' wander, both sheets' fibres, each
 piece's paper and lift), the lit mask opened and closed, the drawn tones' brightness steps as numpy takes them in
 float64 (a table per step of the least blue byte per red and green), the pieces far to near by the median depth of
-each, each grown by dilate_round's square and cross steps, its colours carried out by `_spread`'s own sub-steps, lifted,
+each less its `nearer`, each grown by dilate_round's square and cross steps, its colours carried out by `_spread`'s own
+sub-steps, lifted,
 its shadow cast and boxed in its own window with the window's edges held, then the rim, the drop shadow, the papers'
 grain, the box down to the frame in numpy's order and the type laid over it. Every float step is numpy's float32 one, a
 product kept apart from the sum it goes into (the driver would fuse them into one fma, and a scissors' cut that falls
@@ -8467,6 +8487,53 @@ window) the GPU's frames are the CPU's to within one level: 0.000006 to 0.000008
 came out otherwise on that run (drawn again, the frame matched; the CPU's frames show the same now and then). A final
 theatre frame's look went from 3.1 s (1:1), 4.2 s (9:16) and 4.7 s (16:9) of wall time with four workers composing to
 0.4 to 0.6 s, its passes included; the cut-out itself takes 0.07 to 0.15 s.
+
+A job mkr finishes itself keeps its passes on the GPU: compute passes (`shaders/look_pack.wgsl`) lay the id, shade,
+texture and type passes out in the bytes a pass file holds (ids u16, shade one byte, texture three, type RGBA) where
+the cut-out reads them, and find what its plan needs of them: the largest id, the figure's box and each piece's median
+depth, exactly as np.median takes it (the two middle depths found by four rounds of radix selection on the depth's
+bits in f32::total_cmp's order, their float32 mean for an even count). Only those numbers and the finished frame are
+read back; nothing is composed or scanned on the CPU (`mkr cutout` hands a pass file's passes over the same way). The
+look's shadow volumes are uploaded once per look (every casting mesh's edges and caps; a frame-by-frame shape's each
+frame), and once a frame a compute pass lists the edges that can be a silhouette and the caps of the meshes that cast
+on it, which every sample draws indirectly: the stencil wraps, so the order changes nothing, and an edge is left out
+only where both faces surely face the light the same way (a margin over another compilation's rounding). The report's
+`looks.phases` gives the wall seconds of each phase (`stage`, `id`, `shade`, `tex`, `type`, `finish_plan`,
+`finish_gpu`, `write`); `MKR_LOOK_TIMES=1` adds each part's GPU time (`gpu_ms.*`: on stars_calling's café shot, 120
+final frames, the shadow volumes are 304 ms of a frame's 500). That shot went from 113 to 70 s, its 120 frames the same
+bytes as before.
+
+A job mkr finishes itself whose whole input is an earlier job's of the run is not drawn: its file is a copy of that
+job's bytes once they land (`job_digest`: each mesh of its look the camera sees, whether the frame shows it and if so
+its posing, records and draws; the camera; the job's look and role; the picture's size; its finish record but for its
+files; with type, soft or knock-out objects in the look also the materials' values and the frame's random seed). The
+report's `looks.linked` counts the copies: a held pose drawn again through a camera that stands still, a plate shot
+frozen over its frames. The jobs it finishes are pipelined two deep, each job's passes handed over in a slot of their
+own: a job's passes are drawn while the cut-out of the job before is on the GPU and the frame of the one before that is
+read back (`cutout_gpu.rs`: plan_hand, lay_hand, out_hand). With those, the z-fail volumes counted where a fragment
+passes "less or equal" (the complement of "greater": the same stencil, and the hardware's coarse depth drops what
+counts nothing) and Workbench's film a vec4 a pixel (it had two), stars_calling's whole cut (2741 frames and 1279
+
+`MKR_LOOK_TIMES=1` also times the id pass's numbers for the plan (`id.stats`), the hand-over (`pack`) and the cut-out's
+stages (`cut.lit`, `cut.sheet`, `cut.warp`, `cut.pic`, `lay.figure`, `lay.pieces`, `lay.frame`), each its own compute
+pass; the plan's numbers are added up per 16 x 16 tile before the global counters (the same integers, without a frame's
+pixels contending for one address), and so are the pieces' boxes after the scissors' cut (`cut.warp`: 18.9 to 1.5 ms
+of GPU a café look, 11.8 to 0.9 on the theatre's). At start-up each image file is decoded once (Blender's copies of
+one image share its texture: stars_calling's 128 images are 93 files) and the files on all the CPU's threads at once.
+
+`[render] fast_look = true` (off by default; read by `mkmmd.render.mkr.fast_look`, in mkr's tunables as `look_fast` and
+so in every frame's key) draws the vector look's shade and texture passes the fast way (`looks_gpu.rs`
+shade_encode_fast, tex_encode_fast; `shaders/look_fast.wgsl`, `look_shadow.wgsl`): one unjittered sample at twice the
+frame's size (the id pass's raster, whose planar depth places each pixel in the world), the look's light's shadow from
+a depth map along it instead of the stencil volumes (8192 texels across each axis's power-of-two extent of metres
+over the receivers the sample shows, its origin on the texel grid so the texels hold still in the world; reaching 100 m
+toward the light; looked up a texel along the normal and a texel toward the light, filtered over 2 x 2 texels), and
+each pass's sample through Workbench's film with the 16 samples' 3 x 3 weights summed (their jitters' average kernel)
+in place of 16 jittered samples: the paper's frayed edges, which the texture's antialiasing gives the drawn tones, stay
+(one sample without the kernel cut them clean and doubled the difference). On stars_calling's café shot (120 final
+frames) a look's passes take 8 ms of GPU instead of 360 (the shade 4 ms instead of 333, its volumes 296), the cut-out
+50 ms, the looks 6.0 s of wall time instead of 45.4 (mkr 15.6 s instead of 52.8); against today's frames 0.27 levels
+mean |difference|, under 1 % of pixels off by more than 8 (along the paper's edges and in drawn eyes), and the same to
 
 ### Post
 
