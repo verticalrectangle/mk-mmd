@@ -318,7 +318,7 @@ def record(stamp, key, reads, out, skip, result, project):
     doc = {"version": VERSION, "key": key, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "data": _digest(data),
            "tables": tables(data, reads["tables"] if "tables" in reads else [ALL]), "by": reads.get("by"),
            "derived": derived(project, reads.get("derived") or [], values)[0], "files": files, "dirs": dirs,
-           "made": made(out), "result": result}
+           "made": made(out), "result": result, "members": members(data)}
     if reads.get("camera"):                        # what the shots stage read, for a camera made again (`cameras`)
         doc["camera"] = dict(reads["camera"], shot=data.get("shot"), cut_frames=_digest(cut_frames(values.get("cut"))))
     if reads.get("look"):                          # what the shots stage found of the cast, for a look made again
@@ -420,6 +420,71 @@ def cameras(stamp, key, out, project):
         return None
     return {"shots": names, "samples": cam["samples"], "reach": cam.get("reach"), "result": _report(doc["result"], extra),
             "doc": doc}
+
+MEMBER_TABLES = ("pose", "perform", "sim", "move", "motion", "folds", "cloth")   # [<table>.<cast name>]
+MEMBER_LISTS = ("stepped",)                    # [[<table>]] entries, each of one `cast`
+
+
+def members(data):
+    """The hash of each cast member's part of the member tables of mk.toml's `data`: {table: {member: hash}} for
+    MEMBER_TABLES, {table: [[cast, hash] per entry]} for MEMBER_LISTS; None for a table not of that form."""
+    out = {}
+    for t in MEMBER_TABLES:
+        v = data.get(t)
+        out[t] = {k: _digest(x) for k, x in v.items()} if isinstance(v, dict) else None if t in data else {}
+    for t in MEMBER_LISTS:
+        v = data.get(t)
+        ok = isinstance(v, list) and all(isinstance(e, dict) and isinstance(e.get("cast"), str) for e in v)
+        out[t] = [[e["cast"], _digest(e)] for e in v] if ok else None if t in data else []
+    return out
+
+
+def changed_members(old, new, names):
+    """The cast members whose parts of the tables `names` differ between two `members` records; None when a change
+    cannot be put to members (a table not of that form, an entry added to or removed from a list)."""
+    who = set()
+    for t in names:
+        a, b = (old or {}).get(t), new.get(t)
+        if a is None or b is None:
+            return None
+        if t in MEMBER_LISTS:
+            if len(a) != len(b):
+                return None
+            for x, y in zip(a, b):
+                if x != y:
+                    who.update((x[0], y[0]))
+        else:
+            who.update(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+    return who
+
+
+def member(stamp, key, out, project):
+    """When a build of `project` would differ from the last one only in one cast member's parts of the member tables
+    (MEMBER_TABLES, MEMBER_LISTS): {member: its name, tables: the changed ones}, else None. That is when the stamp
+    holds (`check`) for everything but those tables, every change in them is that member's (`changed_members`: a
+    `[pose.<m>]`, `[perform.<m>]`, `[sim.<m>]` ... table, a `[[stepped]]` entry whose `cast` is it before and after),
+    it is a `[[cast]]` of the project, and the cut's plan gives the same. The stages then run whole and the bake is made
+    for what that member reaches (mkmmd.blender.build.partial)."""
+    doc = _load(stamp, key, out)
+    if not doc or ALL in doc["tables"] or "members" not in doc:
+        return None
+    data = project.get("data") or {}
+    now = tables(data, doc["tables"])
+    changed = [n for n in now if now[n] != doc["tables"][n]]
+    if not changed or any(n not in MEMBER_TABLES + MEMBER_LISTS for n in changed):
+        return None
+    who = changed_members(doc["members"], members(data), changed)
+    casts = {c.get("name") for c in data.get("cast") or [] if isinstance(c, dict)}
+    if who is None or len(who) != 1 or not who <= casts:
+        return None
+    held, _ = _inputs(doc)
+    if not held:
+        return None
+    hashes, _ = derived(project, doc["derived"])
+    if hashes != doc["derived"] or None in hashes.values():
+        return None
+    return {"member": next(iter(who)), "tables": changed}
+
 
 LOOK_TABLES = ("vector", "medium", "shot")    # a look's tables, when the shots stage alone reads them (`looks`)
 
@@ -528,6 +593,22 @@ def camera_free(expr, cameras):
         if isinstance(node, ast.Attribute) and (node.attr.startswith("_") or node.attr in _LEADS and id(node) not in named):
             return False
     return True
+
+def named_objects(expr):
+    """The names of the objects an expression of mk's namespace reads, when it reaches objects only as
+    `….objects["name"]` or `obj("name")` and nothing else of the scene (`camera_free`'s test); else None."""
+    if not camera_free(expr, ()):
+        return None
+    names = set()
+    for node in ast.walk(ast.parse(expr, mode="eval")):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "objects" \
+                and isinstance(node.slice, ast.Constant):
+            names.add(node.slice.value)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "obj" and node.args \
+                and isinstance(node.args[0], ast.Constant):
+            names.add(node.args[0].value)
+    return names
+
 
 
 def carry(doc, reads):

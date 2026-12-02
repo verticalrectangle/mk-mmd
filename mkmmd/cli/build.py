@@ -116,6 +116,10 @@ def run(args):
             return 0
         redo = None if args.force else BS.cameras(stamp, key, out, proj.to_job())
         relook = None if args.force or redo is not None else BS.looks(stamp, key, out, proj.to_job())
+        alone = None if args.force or redo is not None or relook is not None else \
+            BS.member(stamp, key, out, proj.to_job())
+        if alone is not None:              # every stage runs, the bake for what that member reaches (build/partial.py)
+            job["member"] = alone["member"]
         BS.forget(stamp)
         if redo is not None:
             res = _cameras(proj, out, dict(job, shots=redo["shots"], samples=redo["samples"], reach=redo["reach"]),
@@ -146,6 +150,8 @@ def run(args):
     _record(proj, peak)
     res["memory"] = {"peak_gb": round(peak / 1e9, 1), **memory}
     res["seconds"] = round(time.time() - t0, 1)
+    if job.get("member"):
+        res["member"] = {"name": job["member"], **((res.get("stages") or {}).get("bake") or {}).get("partial", {})}
     reads = res.pop("reads", None)
     if stamp is not None and reads is not None:
         changed = BS.record(stamp, key, reads, out, [cache, str(CFG.cache_dir() / "jobs")], res, proj.to_job())

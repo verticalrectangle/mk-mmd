@@ -257,3 +257,35 @@ def test_an_expression_that_may_read_a_camera_is_told():
              "bpy.data.objects['hole'].constraints[0].target.location", "not valid python ("]
     assert [e for e in free if not BS.camera_free(e, cams)] == []
     assert [e for e in reads if BS.camera_free(e, cams)] == []
+
+
+def test_a_change_to_one_cast_members_tables_alone_is_told_apart_from_everything_else(tmp_path):
+    model, code, out, cache, reads, stamp = _project(tmp_path)
+    reads["tables"] = ["scene", "cast", "pose", "perform", "stepped", "sim"]
+    base = copy.deepcopy(P)
+    base["data"].update(cast=[{"name": "rin"}, {"name": "mio"}],
+                        pose={"rin": {"hands": {"L": {"grip": "guitar:neck"}}}, "mio": {"sit": "chair"}},
+                        perform={"rin": {"blink": True}},
+                        stepped=[{"cast": "rin", "from": 0.0, "to": 2.0, "on": [0.5]},
+                                 {"cast": "mio", "from": 0.0, "to": 2.0}],
+                        sim={"mio": {"families": ["hair"]}})
+    BS.record(stamp, "k", reads, out, [cache], {"ok": 1}, base)
+
+    def who(change):
+        p = copy.deepcopy(base)
+        change(p["data"])
+        got = BS.member(stamp, "k", out, p)
+        return got and got["member"]
+    pole = {"cast": "rin", "point": [0.45, -0.15, 0.85]}
+    assert who(lambda d: d["pose"]["rin"]["hands"]["L"].update(pole=pole)) == "rin"
+    assert who(lambda d: d["stepped"][0]["on"].append(1.5)) == "rin"
+    assert who(lambda d: d["sim"]["mio"].update(families=["hair", "skirt"])) == "mio"
+    assert who(lambda d: d["perform"].update(mio={"blink": False})) == "mio"            # a member's table added
+    assert who(lambda d: (d["pose"]["rin"].update(sit="chair"), d["perform"]["rin"].update(blink=False))) == "rin"
+    assert not who(lambda d: None)                                                     # nothing changed
+    assert not who(lambda d: (d["pose"]["rin"].update(sit="chair"), d["pose"]["mio"].update(sit="floor")))   # two
+    assert not who(lambda d: d["stepped"][1].update(cast="rin"))                       # a window moved to another
+    assert not who(lambda d: d["stepped"].append({"cast": "rin", "from": 3.0, "to": 4.0}))   # an entry added
+    assert not who(lambda d: d["pose"].update(ghost={"sit": "chair"}))                 # not a member of the cast
+    assert not who(lambda d: (d["pose"]["rin"].update(sit="chair"), d["scene"].update(end=91)))   # another table too
+    assert not who(lambda d: d["sim"].update(floor=False))                             # a key of no member

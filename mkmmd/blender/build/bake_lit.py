@@ -1613,6 +1613,8 @@ class Lit:
         self.t_sample = 0.0
         self.t_parts = dict.fromkeys(("records", "tracks", "instances", "by_frame", "screen", "points", "truth"), 0.0)
         self.docs = None
+        self.live = None          # a bake of one cast member's change (build/partial.py): the objects `sample` reads;
+        #                           the others' values, the points not marked live and the truth frames are filled after
         log(f"bake: lit: {len(self.tracks)} meshes, {len(self.flex)} by frame, {len(self.lights)} lights, "
             f"{len(self.chans)} animated node values, view LUT in {self.t_lut:.1f}s")
 
@@ -1750,7 +1752,8 @@ class Lit:
         W = b["m"].reshape(-1, 4, 4)
         self.shown_arr[:, k] = b["always"] | ~b["h"][b["watch"]]
         for o, rows in self.lights:
-            rows[k] = self._light_row(o, self.shown[o.name][k])
+            if self.live is None or o.name in self.live:
+                rows[k] = self._light_row(o, self.shown[o.name][k])
         for c in self.cams:
             self.cam_rows[c][k] = self._camera_row(bpy.data.objects[c])
         for *_, s, io, vals in self.chans:
@@ -1770,13 +1773,13 @@ class Lit:
             self._instances(k, dg)
         t = self._tick("instances", t)
         for fx in self.flex:
-            if self.shown[fx.ob.name][k]:
+            if self.shown[fx.ob.name][k] and (self.live is None or fx.ob.name in self.live):
                 fx.add(k, dg, meshes)
         t = self._tick("by_frame", t)
         if self.screen:
             self._screen(k)
         t = self._tick("screen", t)
-        due = [p for p in self.points.values() if k in p["shots"]]
+        due = [p for p in self.points.values() if k in p["shots"] and (self.live is None or p.get("live"))]
         if due:
             ns = _namespace(None)                         # as mk render's point layer evaluates them
             ns["frame"] = self.frame0 + k
@@ -1786,7 +1789,7 @@ class Lit:
                 except Exception as e:  # noqa: BLE001 - a failing expression is the project's: recorded with its frames
                     p["errors"].setdefault(str(e), []).append(self.frame0 + k)
         t = self._tick("points", t)
-        if k in self.check_k or k in self.fit_k:
+        if self.live is None and (k in self.check_k or k in self.fit_k):
             self._truth(k, dg)
         self._tick("truth", t)
         self.t_sample += time.time() - t0
@@ -1803,9 +1806,12 @@ class Lit:
                      "at": {name: order[name] for name in self.node_objects},
                      "tracks": np.array([order[t_.ob.name] for t_ in self.tracks], int),
                      "track_watch": np.array([pos[t_.ob.name] for t_ in self.tracks], int),
-                     "keyed": [t_ for t_ in self.tracks if t_.kb is not None],
-                     "attrs": [h for h in self.tracks + self.flex if h.oattr is not None]}
+                     "keyed": [t_ for t_ in self.tracks if t_.kb is not None and self._live(t_)],
+                     "attrs": [h for h in self.tracks + self.flex if h.oattr is not None and self._live(h)]}
         return self.bulk
+
+    def _live(self, h):
+        return self.live is None or h.ob.name in self.live
 
     def _tick(self, part, t):
         """Add the time since `t` to `part` of the frames' sampling; now."""

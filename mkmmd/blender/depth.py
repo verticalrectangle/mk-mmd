@@ -93,7 +93,8 @@ class Depth:
     def least(self, cam, size):
         """The depth (m) of the nearest geometry the camera object `cam` sees on the current frame, for a picture of
         `size` (w, h) pixels; through a fisheye, its distance (inf: none; None for a camera that is neither a perspective
-        one nor a fisheye mk projects)."""
+        one nor a fisheye mk projects). `who` is then the name of the object it is the depth of (None for none)."""
+        self.who = None
         cd = cam.data
         to_cam = np.linalg.inv(np.array(cam.matrix_world.normalized(), float))
         M = to_cam @ self.M
@@ -102,17 +103,24 @@ class Depth:
                 lens = FEB.lens(cam, size)
             except FE.FisheyeError:
                 return None
-            return CL.least_distance_of(self.lo, self.hi, M, self.gets, CL.Cone(lens.reach()))
-        if cd.type != "PERSP":
+            d, at = CL.least_distance_of(self.lo, self.hi, M, self.gets, CL.Cone(lens.reach()), who=True)
+        elif cd.type != "PERSP":
             return None
-        sensor = cd.sensor_height if cd.sensor_fit == "VERTICAL" else cd.sensor_width
-        view = CL.View(cd.lens, sensor, size, (cd.shift_x, cd.shift_y), cd.sensor_fit)
-        return CL.least_depth_of(self.lo, self.hi, M, self.gets, view)
+        else:
+            sensor = cd.sensor_height if cd.sensor_fit == "VERTICAL" else cd.sensor_width
+            view = CL.View(cd.lens, sensor, size, (cd.shift_x, cd.shift_y), cd.sensor_fit)
+            d, at = CL.least_depth_of(self.lo, self.hi, M, self.gets, view, who=True)
+        self.who = self.names[at] if at >= 0 else None
+        return d
 
     def near(self, cam, size):
         """The clip_start `cam` wants on the current frame for a picture of `size` (None: leave it as it is)."""
-        d = self.least(cam, size)
-        return None if d is None else min(CL.near(d), 0.5 * cam.data.clip_end)
+        return near_of(self.least(cam, size), cam)
+
+
+def near_of(d, cam):
+    """The clip_start a least depth `d` (Depth.least) makes for the camera object `cam` (None: leave it as it is)."""
+    return None if d is None else min(CL.near(d), 0.5 * cam.data.clip_end)
 
 
 def _none():

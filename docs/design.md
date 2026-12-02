@@ -792,6 +792,35 @@ loop reads their values on every frame), or a reflection names an object no look
 was a mesh when the shots stage ran cannot be told on the finished scene). `tests/test_build_look.py`: a rule's
 `nearer`, a key of every shot's `cutout`, a tone's colour, each the bytes of a whole build.
 
+A change to one cast member's tables alone builds every stage and bakes for what that member reaches
+(`mkmmd/blender/build/partial.py`). The stamp keeps a hash of each member's part of the member tables (`[pose.<m>]`,
+`[perform.<m>]`, `[sim.<m>]`, `[move.<m>]`, `[motion.<m>]`, `[folds.<m>]`, `[cloth.<m>]`, and each `[[stepped]]`
+entry with its `cast`: `buildstamp.members`); when the stamp holds for everything but those tables and every change in
+them is one `[[cast]]` member's (an entry of `[[stepped]]` keeps its place and its `cast`), `mk build` gives the build
+that member's name (`buildstamp.member`; a change it cannot put to one member is a whole build). Every bake keeps a
+frames record in the project's cache (`.mk/cache/bake_frames/`): what its frame loop read of each object on every frame
+(matrices, visibility, shape-key values, the attributes materials read off an object, lights, the layers' points), its
+clip search on each camera's frame (the least depth and the object it is of), where the search saw each object, and a
+fingerprint of everything each object's evaluation reads (its transform, parent, constraints, modifiers and the files
+a Mesh Cache reads, keys, drivers, NLA strips and their clocks, custom properties but mmd_tools' per-run `mmd_bind`
+names, its data's geometry, shape keys and keys). The rules of dependence: an object is live when it is the member's
+(her root and everything under it, her armature, meshes and arm goals), when its fingerprint is not the record's
+(whatever the build made otherwise: a yarn tied to her hand, a prop she holds, her marionette's strings, another
+member whose sim she collides with), or when it hangs on a live object (parented to it, a constraint, modifier,
+driver or curve aimed at it), followed through. The bake walks the frames with only the live objects, the cameras,
+their focus objects and the objects the layers' live points name evaluated, takes the other objects' readings from the
+record and their bones and frame-by-frame geometries from the last bake.bin and lit.bin, and runs everything after the
+loop as a whole bake does, on the whole scene: the capture, the glTF export, bake.bin and lit.bin, the self-check, and
+the frames the self-check and the bend fit read Blender's meshes on. A camera's clip search keeps the last least depth
+when it was of an object that is not live (the least of the kept one and of what is evaluated), takes what is
+evaluated when the last was of a live object and nothing evaluated is beyond it, and searches every other frame of it
+again on the whole scene. It bakes whole when it cannot be sure: a modifier that reads more than its pointers name or
+the frames before (physics, geometry nodes, particles), instancing, a driver on a data block of another kind, an
+animated material or world, screen type, point rings, a layer point whose expression reaches the scene otherwise than
+by object names, no record or one of another bake or code, an armature whose joints the last bake did not keep, or
+more than four fifths of the scene live. `tests/test_build_member.py`: a key of her pose, then her stepped window, each
+the bytes of a whole build; two members changed, a whole build.
+
 ### Stages
 
 Stages run in this order and each reads its own sections; a stage sees what the earlier ones made (a target that names a cast

@@ -81,6 +81,7 @@ from .. import scope as SCOPE
 from .. import styles as ST
 from . import BuildError
 from . import bake_lit as BL
+from . import partial as PT
 
 AXES = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]])
 FLEX_TYPES = ("CURVE", "SURFACE", "FONT", "META")           # evaluated into a mesh on every frame
@@ -414,6 +415,8 @@ def _mesh_arrays(ob, me):
 def bake(ctx, out_dir):
     sc = bpy.context.scene
     t0 = time.time()
+    prints = PT.fingerprints(sc)                   # for the frames record, and a partial bake's live objects
+    t_prints = time.time() - t0
     n = int(round(ctx.duration * ctx.fps))
     frames = [ctx.frame0 + k for k in range(n)]
     wins = FRZ.windows(sc)
@@ -467,7 +470,19 @@ def bake(ctx, out_dir):
     shutil.rmtree(part, ignore_errors=True)
     os.makedirs(part)
     lit = BL.Lit(sc, n, cams, part, ctx.log, ctx=ctx, outputs=outputs, last=out_dir)
-    if clip is not None:                           # its frames before the clip's, in their order
+    st = {"n": n, "meshes": meshes, "node_arr": node_arr, "shown_arr": shown_arr, "vis_names": vis_names,
+          "vis_arr": vis_arr, "morphs": morphs, "tints": tints, "tint_vals": tint_vals, "lit": lit, "flex": flex,
+          "joints": joints, "bone_names": {a.name: [b.name for b in a.pose.bones] for a in arms},
+          "point_rings": point_rings, "cams": cams, "clip": clip}
+    plan = PT.plan(ctx, sc, out_dir, prints, lit, clip, st)   # one cast member's change: only what it reaches
+    live = kept = None
+    arms_live, keyed_live, flex_live, tints_live = arms, keyed, flex, list(enumerate(tints))
+    if plan is not None:
+        live, kept, lit.live = plan.live, plan.kept, plan.live
+        arms_live, keyed_live = [a for a in arms if a.name in live], [o for o in keyed if o.name in live]
+        flex_live = [fx for fx in flex if fx.ob.name in live]
+        tints_live = [(i, ht) for i, ht in enumerate(tints) if ht[0] in live]
+    elif clip is not None:                         # its frames before the clip's, in their order
         clip.run(sc, [f for f in clip.live if f < frames[0]])
     loop = dict.fromkeys(("frame_set", "transforms", "by_frame", "lit", "rings_tints", "clip"), 0.0)   # s, all frames
     t_setup = time.time() - t0
@@ -475,12 +490,19 @@ def bake(ctx, out_dir):
     mesh_at = np.array([order[o.name] for o in meshes], int)
     vis_at = np.array([order[name] for name in vis_names], int)
     all_m, all_h = np.empty(16 * len(bpy.data.objects), np.float32), np.empty(len(bpy.data.objects), bool)
+    stack = contextlib.ExitStack()
+    t_rest = 0.0
     try:
+        if plan is not None:
+            stack.enter_context(SCOPE.only(plan.scope))
+            for f in sorted(f for f in (clip.live if clip is not None else ()) if f < frames[0]):
+                FRZ.frame_set(sc, f, wins)
+                clip.frame(f, kept, live)
         for k, f in enumerate(frames):
             ta = time.perf_counter()
             FRZ.frame_set(sc, f, wins)
             tb = time.perf_counter()
-            for a in arms:
+            for a in arms_live:
                 W = np.array(a.matrix_world)
                 T = W @ pose_matrices(a, bufs[a.name]) @ rest[a.name] @ np.linalg.inv(W)
                 joints[a.name][k] = affine(gl(T))
@@ -489,7 +511,7 @@ def bake(ctx, out_dir):
             node_arr[:, k] = all_m.reshape(-1, 4, 4)[mesh_at].transpose(0, 2, 1)
             shown_arr[:, k] = ~all_h[mesh_at]
             vis_arr[:, k] = ~all_h[vis_at]
-            for o in keyed:
+            for o in keyed_live:
                 o.data.shape_keys.key_blocks.foreach_get("value", kbuf[o.name])
                 morphs[o.name][k] = kbuf[o.name][1:]
             for c in cams:
@@ -501,7 +523,7 @@ def bake(ctx, out_dir):
             evaluated = BL.Meshes()                # each by-frame object's evaluated mesh, made once for both passes
             tc = time.perf_counter()
             try:
-                for fx in flex:
+                for fx in flex_live:
                     fx.add(k, dg, evaluated)
                 td = time.perf_counter()
                 lit.sample(k, dg, evaluated)
@@ -516,7 +538,7 @@ def bake(ctx, out_dir):
                             centres[r["index"]][k] = AXES[:3, :3] @ np.array(ST.ring_point(r, f))
                         except RuntimeError as e:
                             ring_errors[r["index"]] = str(e)
-            for i, (holder, prop) in enumerate(tints):
+            for i, (holder, prop) in tints_live:
                 tint_vals[i, k] = tint_value(holder, prop)
             tf = time.perf_counter()
             loop["frame_set"] += tb - ta
@@ -525,13 +547,25 @@ def bake(ctx, out_dir):
             loop["lit"] += te - td
             loop["rings_tints"] += tf - te
             if clip is not None:                   # the clip stage's depth search on the frame the bake stands on
-                clip.frame(f)
+                clip.frame(f, kept, live)
                 loop["clip"] += time.perf_counter() - tf
+        if plan is not None:
+            for f in sorted(f for f in (clip.live if clip is not None else ()) if f > frames[-1]):
+                FRZ.frame_set(sc, f, wins)
+                clip.frame(f, kept, live)
+            stack.close()                          # the whole scene again: the self-check's frames, the clip's redone
+            tr = time.time()
+            plan.why["truth_frames"], plan.why["clip_redone"] = plan.walk_rest(sc, wins, lit, clip)
+            t_rest = time.time() - tr
     finally:
+        stack.close()
         FRZ.release()
         lit.restore()                              # the render settings and screen type it changed for the loop
+    if plan is not None:
+        plan.fill(st)
     if clip is not None:                           # its frames after the clip's; keyed, the .blend saved with them
-        clip.run(sc, [f for f in clip.live if f > frames[-1]])
+        if plan is None:
+            clip.run(sc, [f for f in clip.live if f > frames[-1]])
         _clipped(ctx, clip)
         keyed = {bpy.data.objects[c].data.name for c in clip.got}
         for c in cams:                             # what each camera's clip_start is on the frames, keyed now
@@ -556,6 +590,7 @@ def bake(ctx, out_dir):
     wb_nodes = {m: _workbench_texture(bpy.data.materials[m]) for m in mat_names}   # before plain_materials relinks
 
     sc.frame_set(ctx.frame0)                       # the export frame: each node's matrix on it is nodes[...][0]
+    st["node_objects"] = dict(lit.node_objects)    # all the loop read: capture keeps those the materials use
     lit.capture()                                  # the node graphs as they are, before plain_materials relinks them
     plain_materials(keep)
     bpy.ops.object.select_all(action="DESELECT")
@@ -682,6 +717,7 @@ def bake(ctx, out_dir):
         json.dump(doc, fh, ensure_ascii=False)
     shutil.rmtree(out_dir, ignore_errors=True)
     os.replace(part, out_dir)
+    t_record = PT.save(ctx, out_dir, prints, st, time.time())
     report = {"out": out_dir, "frames": n, "meshes": len(index["nodes"]), "by_frame": len(index["by_frame"]),
               "armatures": len(index["armatures"]), "cameras": len(cams),
               "glb_mb": round(os.path.getsize(os.path.join(out_dir, "scene.glb")) / 1e6, 1),
@@ -693,6 +729,9 @@ def bake(ctx, out_dir):
     worst = {k: v for k, v in report["lit"]["check_mm"].items() if v > BL.CHECK_MM}
     if worst:
         ctx.log(f"WARNING bake: lit meshes rebuilt from the bake miss Blender's by more than {BL.CHECK_MM} mm: {worst}")
+    report["record_seconds"] = {"fingerprints": round(t_prints, 2), "save": t_record}
+    if plan is not None:
+        report["partial"] = dict(plan.why, rest_seconds=round(t_rest, 1))
     ctx.log("bake", report)
     return report
 
@@ -776,7 +815,17 @@ def run(ctx):
     blend = bpy.data.filepath
     if not blend:
         raise BuildError("bake: the scene is not saved (the bake goes beside the .blend)")
-    return bake(ctx, os.path.splitext(blend)[0] + ".bake")
+    out = os.path.splitext(blend)[0] + ".bake"
+    try:
+        return bake(ctx, out)
+    except PT.Refused as e:                        # the readings a partial bake keeps could not all be had
+        ctx.log(f"bake: whole after all, not for {ctx.member} alone: {e}")
+        ctx.member = None
+        if ctx.clip is not None:                   # the clip search made again on the whole scene
+            from . import clip as CL
+            ctx.clip = CL.Clip(ctx, bpy.context.scene)
+            ctx.clip_reach = ctx.clip.reach
+        return bake(ctx, out)
 
 
 def recamera(ctx, out_dir, cams):

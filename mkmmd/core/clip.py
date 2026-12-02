@@ -182,19 +182,23 @@ def _arrays(items):
             np.array([m for _, m, _ in items], float).reshape(-1, 4, 4), [p for _, _, p in items])
 
 
-def least_depth_of(lo, hi, M, pieces, view):
+def least_depth_of(lo, hi, M, pieces, view, who=False):
     """`least_depth` of objects given as arrays: their boxes lo, hi (k, 3), frames to the camera's axes M (k, 4, 4) and
-    pieces [k callables] (as an item's)."""
+    pieces [k callables] (as an item's). `who`: (that depth, the index of the object it is the depth of, -1 for none).
+    The depth is the least over every triangle (a box for an object without pieces) of every object, whatever objects
+    are given beside it: of a set of objects, the least of the least of each part."""
     if not len(lo):
-        return np.inf
+        return (np.inf, -1) if who else np.inf
     b0 = corner_bounds(lo, hi, M, view)
-    best = np.inf
+    best, at = np.inf, -1
     for i in np.argsort(b0, kind="stable"):
         if b0[i] >= best:
             break
         got = pieces[i]()
         if got is None:
-            best = min(best, float(box_depth(lo[i], hi[i], M[i], view)[0]))
+            d = float(box_depth(lo[i], hi[i], M[i], view)[0])
+            if d < best:
+                best, at = d, int(i)
             continue
         piece, V = got
         clo, chi = piece.boxes(V)
@@ -210,8 +214,10 @@ def least_depth_of(lo, hi, M, pieces, view):
                 n += len(take[-1])
                 k += 1
             T = V[piece.F[np.concatenate(take)]] @ R.T + t
-            best = min(best, float(tri_depth(T, view).min()))
-    return best
+            d = float(tri_depth(T, view).min())
+            if d < best:
+                best, at = d, int(i)
+    return (best, at) if who else best
 
 
 def near(depth):
@@ -289,18 +295,19 @@ def least_distance(items, cone):
     return least_distance_of(*_arrays(items), cone)
 
 
-def least_distance_of(lo, hi, M, pieces, cone):
-    """`least_distance` of objects given as arrays (as `least_depth_of`)."""
+def least_distance_of(lo, hi, M, pieces, cone, who=False):
+    """`least_distance` of objects given as arrays (as `least_depth_of`, `who` too)."""
     if not len(lo):
-        return np.inf
+        return (np.inf, -1) if who else np.inf
     b0 = sphere_bounds(lo, hi, M, cone)
-    best = np.inf
+    best, at = np.inf, -1
     for i in np.argsort(b0, kind="stable"):
         if b0[i] >= best:
             break
         got = pieces[i]()
         if got is None:
-            best = min(best, float(b0[i]))
+            if float(b0[i]) < best:
+                best, at = float(b0[i]), int(i)
             continue
         piece, V = got
         clo, chi = piece.boxes(V)
@@ -316,5 +323,7 @@ def least_distance_of(lo, hi, M, pieces, cone):
                 n += len(take[-1])
                 k += 1
             T = V[piece.F[np.concatenate(take)]] @ R.T + t
-            best = min(best, float(tri_distance(T, cone).min()))
-    return best
+            d = float(tri_distance(T, cone).min())
+            if d < best:
+                best, at = d, int(i)
+    return (best, at) if who else best

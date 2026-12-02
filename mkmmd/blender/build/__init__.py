@@ -102,6 +102,7 @@ class Ctx:
         self.shot_samples = None                 # what the shots stage read of the scene (shots.Sampler)
         self.look_owned = None                   # the cast's materials as the shots stage found them (shots._owned)
         self.clip_reach = None                   # where the objects the clip search saw were (clip.Reach)
+        self.member = job["args"].get("member")   # the cast member whose tables alone changed: its bake (partial.py)
         self.camera_states = self.camera_facts = None   # for a camera made again on the built scene (recamera.py)
         self.start_file = bpy.data.filepath      # the file the job's Blender started from (a probe starts from it too)
         self.log_lines = []
