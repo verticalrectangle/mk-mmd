@@ -100,7 +100,7 @@ def test_a_bokeh_passes_behind_her_but_for_its_largest_lights_and_swells_on_a_hi
     assert on.sum() > 1.3 * before.sum() and np.array_equal(runner(pl).frame(F0 + 29, img), before)
 
 
-def test_the_gpu_leaves_the_haze_to_the_cpu():
-    for kind in HZ.KINDS:
+def test_the_gpu_leaves_a_fog_and_a_bokeh_to_the_cpu():
+    for kind in ("fog", "bokeh"):
         r = runner(plan(entry(kind)))
         assert PG.ops(r, r.fxs[0], F0 + 3) is None
