@@ -115,13 +115,9 @@ def _styles(ctx, spec, outs, name, later):
     return styles
 
 
-def _scope(ctx, looks):
-    """Give the vector looks' rules that are for one model (`asset`) that model's materials (shotstyle.scope_materials),
-    in place: `looks` holds {aspect: {kind: spec}} tables. Two models built on one body share their material names; a
-    cast member's materials are the ones on the meshes its armature deforms."""
-    specs = [norm["vector"] for styles in looks for norm in styles.values() if norm and "vector" in norm]
-    if not any("asset" in r for s in specs for r in s["materials"]):
-        return
+def _owned(ctx):
+    """{asset: the sorted names of the Blender materials on the meshes its cast members' armatures deform} (`_scope`):
+    taken when the stage runs, and kept for a look made again on the built scene (`relook`)."""
     owned = {}
     for member in ctx.data.get("cast") or []:
         arm = bpy.data.objects.get(CN.armature_name(member))
@@ -130,8 +126,18 @@ def _scope(ctx, looks):
         names = owned.setdefault(member["asset"], set())
         for ob in S.model_meshes(arm):
             names.update(s.material.name for s in ob.material_slots if s.material is not None)
+    return {k: sorted(v) for k, v in owned.items()}
+
+
+def _scope(ctx, looks):
+    """Give the vector looks' rules that are for one model (`asset`) that model's materials (shotstyle.scope_materials),
+    in place: `looks` holds {aspect: {kind: spec}} tables. Two models built on one body share their material names; a
+    cast member's materials are the ones on the meshes its armature deforms, as the stage found them (`ctx.look_owned`)."""
+    specs = [norm["vector"] for styles in looks for norm in styles.values() if norm and "vector" in norm]
+    if not any("asset" in r for s in specs for r in s["materials"]):
+        return
     for s in specs:
-        SS.scope_materials(s, owned)
+        SS.scope_materials(s, ctx.look_owned)
 
 
 def _later(later, who, norm):
@@ -246,11 +252,38 @@ def run(ctx):
     shots = ctx.data.get("shot", [])
     if not shots:
         return {}
+    ctx.look_owned = _owned(ctx)                   # kept beside the build's stamp too (a look made again: `relook`)
     with SCOPE.only(_reads(ctx, shots)):           # the cameras sample their mounts and targets on every frame
         sampler = Sampler(ctx)
         report = _run(ctx, shots, sampler)
         sampler.fill(range(ctx.start, ctx.end + 1))
     ctx.shot_samples = sampler                     # kept beside the build's stamp (build.camera_record)
+    return report
+
+
+class Refused(LookupError):
+    """A look made again (`relook`) that the built scene cannot answer as a build would."""
+
+
+def relook(ctx, owned):
+    """On the built scene, every shot's and [[medium]] window's look made again from today's tables (`[vector]`, the
+    shots' look keys, `[[medium]]`), every camera kept as it is: the shot table, the windows, the markers and the scene
+    camera as the stage leaves them, the rings and freezes checked and written again as it writes them. `owned` is
+    what the build's stage found of the cast's materials (`_owned`: the stages after it may add materials). Their
+    patterns and rules are checked on this scene, the finished one, when `ctx.before_save` runs. Raises Refused for a
+    reflection on an object no look of the built scene had (whether it was a mesh when the stage ran cannot be told
+    here). Answers the stage's report."""
+    sc = bpy.context.scene
+    old = json.loads(sc.get("mk_shots", "[]"))
+    glass = {norm["reflection"]["object"] for e in old for norm in (e.get("styles") or {}).values()
+             if "reflection" in norm}
+    ctx.look_owned = owned
+    report = _run(ctx, ctx.data.get("shot", []), None, only=set(), old=old, looks=True)
+    for e in json.loads(sc["mk_shots"]):
+        for norm in (e.get("styles") or {}).values():
+            if "reflection" in norm and norm["reflection"]["object"] not in glass:
+                raise Refused(f"shot {e['name']!r}: a reflection on {norm['reflection']['object']!r}, which no look "
+                              f"of the built scene had")
     return report
 
 
@@ -310,9 +343,10 @@ def _reads(ctx, shots):
     return reads
 
 
-def _run(ctx, shots, S, only=None, old=None):
+def _run(ctx, shots, S, only=None, old=None, looks=False):
     """The stage, reading the scene through the Sampler `S`. With `only` (shot names) and `old` (the scene's shot table):
-    `replay`'s, the other shots' cameras and looks as `old` has them."""
+    `replay`'s, the other shots' cameras and looks as `old` has them; with `looks` too (`relook`'s) every look, the
+    windows', the rings' and the freezes' made again."""
     try:
         plan = ctx.cut_plan()
     except TR.TransitionError as e:
@@ -328,7 +362,7 @@ def _run(ctx, shots, S, only=None, old=None):
             raise BuildError(str(e)) from None
     table, report, later, fisheyes = [], {}, [], {}
     olds = {e["name"]: e for e in old or []}
-    if only is None:
+    if only is None or looks:
         ctx.before_save.append(lambda: _check_looks(ctx, later))
     for m in list(sc.timeline_markers):
         sc.timeline_markers.remove(m)
@@ -362,7 +396,7 @@ def _run(ctx, shots, S, only=None, old=None):
             cams[asp], moved = _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes)
             if moved:
                 moves[asp] = moved
-        styles = _styles(ctx, spec, outs, name, later) if only is None else olds[name].get("styles") or {}
+        styles = _styles(ctx, spec, outs, name, later) if only is None or looks else olds[name].get("styles") or {}
         entry = {"name": name, "from": f_from, "to": f_to, "cameras": cams, "keyed": [int(frames[0]), int(frames[-1])]}
         if plate:
             entry["plate"] = True                                    # not in the cut: no marker, rendered where wanted
@@ -383,7 +417,7 @@ def _run(ctx, shots, S, only=None, old=None):
         if lenses:
             report[name]["fisheye"] = lenses                         # per output: fov, projection, fill, lens_mm
         ctx.log("shot", name, f_from, f_to, "(plate)" if plate else "")
-    if only is None:
+    if only is None or looks:
         _scope(ctx, [e["styles"] for e in table if e.get("styles")])
     sc["mk_shots"] = json.dumps(table)
     first = min((e for e in table if not e.get("plate")) or table, key=lambda s: s["from"])
@@ -399,7 +433,7 @@ def _run(ctx, shots, S, only=None, old=None):
         for norm in w["styles"].values():
             _later(later, f"medium {w['index']}", norm)
     _fisheye_media(table, media, fisheyes)
-    if only is not None:                         # the looks of the windows, their rings and the freezes are as built
+    if only is not None and not looks:           # the looks of the windows, their rings and the freezes are as built
         return report
     _scope(ctx, [w["styles"] for w in media])
     sc["mk_medium"] = json.dumps(media)                          # mk render / mk look draw these frames in their look

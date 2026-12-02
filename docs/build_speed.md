@@ -81,6 +81,15 @@ the 13 skinned meshes' Armature modifiers are a quarter of that CPU (`--python` 
   the same, bake.json the same but for mmd_tools' per-run node names, all 228 camera curves, the markers, the scene
   camera and the shot table the same. With the reach a full build now keeps (where the clip search saw each object),
   the search evaluates only the objects that can come into the camera's view: 1.2 s instead of 3.9 on that shot.
+- A change to a look alone (a `[[vector.materials]]` rule's `match`, `group` or `nearer`, a tone's colour, a key of a
+  shot's `cutout`, `[[medium]]`) is made on the saved scene too (docs/design.md: Building; `relook.py`): every look
+  normalised again, bake.json's shot table, windows and screen samples written, the scene saved. Nothing else of the
+  bake follows from a look (a vector look's material ids, groups and `nearer` are made at render time). On the bench
+  copy of Stars Calling (`FastBuild6`, the machine shared, load 9-27): production's two `nearer` rules added 41.6 s
+  wall / 29.5 s CPU, `lift = 2.5` in all 25 shots' `cutout` 23.4 s / 25.9 s, a tone's colour 43.8 s / 25.7 s; the op
+  inside Blender 6.9-8.1 s of it (shots 0.4-0.6, bake.json 1.2-3.5, save 2.9-6.4), the rest starting Blender and
+  opening the 600 MB scene (6.4 s at load 6). A whole build of the same change: 595 s wall / 1,453 s CPU at load 8-9
+  (1,573 s wall at load 14-49).
 - The bake's two frame-by-frame passes (bake.bin's geometry and the lit section's) read one evaluated mesh an object a
   frame (`bake_lit.Meshes`). Measured on the saved scene (43 such objects, every 40th frame, load 2-8): Blender making
   them was 0.9 ms a frame of it, bake.bin's pass 6.5 ms, the lit section's 44 ms: the lit capture (`_geom`: corner
@@ -119,8 +128,9 @@ keying, perform, pose, stepped, yarn, sets. Step 6 below is the way to make a ch
    to one shot or one light does not redo the rest (`--until` and `--skip` do it by hand today). Status: a build with
    nothing changed is skipped whole (its job, every file it read, the code it ran and what it made, stamped); a change
    to a table no stage reads builds nothing; a change to some shots' cameras alone is made on the saved scene from what
-   the shots stage read (the stamp notes which stage read each table). Next: one cast member's change (a pose, a
-   perform or a sim key): the stamp notes which stage read which member's entries, a checkpoint of the scene after the
+   the shots stage read (the stamp notes which stage read each table), and so is a change to a look alone. Next: one
+   cast member's change (a pose, a perform or a sim key; the design below): the stamp notes which stage read which
+   member's entries, a checkpoint of the scene after the
    stages before the first that reads them, that member's stages run again on it, its solve, its rows of the bake; the
    lit meshes' capture, the glTF export and the self-check kept per mesh (its data, skin, shape keys and fit frames)
    when the mesh did not change; the rules of what one member's change reaches written and checked (a collider within
@@ -131,3 +141,45 @@ keying, perform, pose, stepped, yarn, sets. Step 6 below is the way to make a ch
 8. **No Blender in the build for MMD models.** The rig, the physics and the shape keys evaluated in Rust from the PMX and
    VMD files, with parity tests against Blender's evaluation as mkr has against its frames. The largest gain and the
    largest job. Status: later.
+
+## One cast member changed: the design (2026-12-02, not built yet)
+
+A pose, perform or sim key of one member is a whole build today: 595 s wall, 1,453 s CPU on the bench copy of Stars
+Calling with every solve cached (FastBuild4's f3, load 8-9). Its stages: bake 288 (the loop's frame changes 73, the clip
+search 31, the lit meshes' capture 60, glTF export 26, the self-check 13, by-frame meshes 19, the lit section's frames
+34, transforms 11), sim 77, perform 49, stepped 44, pose 43, yarn 34, sets 23, marionette 13, cast 10, the rest ~10.
+The aim is under 60 s plus the member's own solve. The parts, in the order they must land:
+
+1. **Which member's entries each stage read.** The stamp's table tracker notes top-level tables per stage
+   (`buildstamp.Tables.by`). The member tables (`[pose.<m>]`, `[perform.<m>]`, `[[move.<m>]]`, `[[motion.<m>]]`, a
+   `[[stepped]]`, `[[sim]]`, `[[yarn]]` or `[[marionette]]` entry's `cast`) need the same one level down, and a stage's
+   per-member work must say whom it works for (`RD.member(name)` around its loop body): almost every stage iterates
+   `ctx.data["cast"]` whole, so a tracker that only watched the entries would find every stage reading every member.
+   A read outside a member's scope counts as a read for all of them.
+2. **The rules of dependence**, each a reason the change reaches another member or a shared thing, written in
+   docs/design.md (Building) and checked from what the build kept, a whole build where one cannot tell: a collider of
+   the member within another's solver reach (the sim's colliders-within-reach list, kept per solve); a gaze target, a
+   grip goal or an `at = { cast = ... }` naming the member (targets.py's reads, kept per stage and member); a grip on a
+   prop another member holds or wears; a thread, cord or yarn between two members (both are replayed, or a whole
+   build); a camera reading the member (the shots stage's Sampler: the points and mounts it kept name their cast; those
+   cameras are made again as recamera does, from samples read again on the replayed member); a light, layer point or
+   ring centre whose expression may read the member (`buildstamp.camera_free`'s test with the member's objects).
+3. **Replay on the saved scene.** The member's armature and meshes are removed and appended again from the cast cache
+   (`.mk/cache/cast/`: ~1 s a model), and its stages run for it alone in build order (pose, motion, perform, sim,
+   stepped, marionette, yarn: about 1/13 of each stage, 15-20 s, plus its solve when its key changed it); the shared
+   stages between them (shots, lights, text, keys) are not run again but for what rule 2 sends. A checkpoint of the
+   scene before the cast stage (after scene, sets, props, vehicles: 27 s) is the fallback when the removal cannot be
+   made clean (a prop worn by the member: wear.py parents it).
+4. **The member's rows of the bake** (as `bake.recamera` writes a camera's): its armature's bones and morphs on every
+   frame, read with only it evaluated (`SCOPE.only`: ~3 ms a frame instead of 24, 3101 frames ~10 s), its by-frame
+   meshes, the lit section's tracks of its objects, the clip ranges of the cameras its body can come into (the clip
+   Reach the build keeps says which), the shown/visibility rows of its objects.
+5. **The capture, the export and the self-check kept per mesh.** A key per mesh of what the capture reads (its data's
+   vertices, corners, attributes, shape keys, materials and their node graphs, its modifiers' settings, its skin): a
+   mesh whose key is the build's keeps its part of lit.bin and its check. scene.glb is exported at frame0
+   (`export_current_frame`): its nodes hold every object's and joint's transform there, so its key adds those; a key
+   that leaves the member's frame0 alone keeps it whole, any other writes it again (26 s; per-node patching of the GLB's
+   JSON chunk is the next step). This also speeds every whole build after the first (60 + 26 + 13 s of the bake's 288).
+
+Estimated: open 6.5 s + replay 15-20 s + its rows 10-15 s + the clip re-search of the cameras it enters (≤ 31 s,
+typically a few) + save 3 s: 35-75 s, plus its solve.

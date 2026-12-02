@@ -848,3 +848,41 @@ def recamera(ctx, out_dir, cams):
     os.replace(part, out_dir)
     return {"out": out_dir, "cameras": list(cams), "frames_seconds": round(t_frames, 2),
             "seconds": round(time.time() - t0, 2)}
+
+
+class Unanswered(LookupError):
+    """A look made again on the built scene (build.relook) that changes what only the bake's loop can write."""
+
+
+def relook(ctx, out_dir):
+    """Write what the bake holds of the looks (made again on the built scene: build.relook) as a bake of the scene as it
+    now stands writes it: bake.json's shot table and windows (every look normalised), the screen pass's samples per
+    look; everything else is as it is. Raises Unanswered, the bake untouched, when the looks reach what the bake's frame
+    loop reads (the silhouettes' tint holders: their values on every frame) or the shot table, the cut, the rings or
+    the freezes are not what the bake holds. bake.json is written beside and put in its place."""
+    t0 = time.time()
+    sc = bpy.context.scene
+    path = os.path.join(out_dir, "bake.json")
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    if doc.get("version") != 5 or doc["frame0"] != ctx.frame0 or doc["frames"] != int(round(ctx.duration * ctx.fps)):
+        raise Unanswered("the bake beside the scene is not of its frames")
+    table = _table(sc)
+    strip = [{k: v for k, v in e.items() if k != "styles"} for e in table]
+    if strip != [{k: v for k, v in e.items() if k != "styles"} for e in doc["shots"]] \
+            or _cut(sc, ctx, doc["outputs"]) != doc["cut"]:
+        raise Unanswered("the shot table but its looks is not the one the bake holds")
+    if [[t["object"], t["prop"]] for t in doc["looks"]["tints"]] != [list(p) for p in tint_holders(sc)]:
+        raise Unanswered("a silhouette's tint layers follow other properties than the bake holds (their values on "
+                         "every frame)")
+    if (json.loads(sc.get("mk_rings") or "{}") or None) != doc["rings"]["table"] or FRZ.windows(sc) != doc["freezes"]:
+        raise Unanswered("the rings or the freezes are not the ones the bake holds")
+    doc["shots"], doc["medium"] = table, json.loads(sc.get("mk_medium") or "[]")
+    screen = doc["lit"].get("screen")
+    if screen:
+        screen["pass"]["samples"]["looks"] = BL.look_samples(sc)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+    return {"out": out_dir, "seconds": round(time.time() - t0, 2)}

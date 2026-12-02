@@ -775,6 +775,23 @@ those cameras (a `[[key]]` on it), or something else reads a shot camera: a targ
 one or the scene's camera, a layer's point or a ring's centre whose expression may read one (`buildstamp.camera_free`),
 screen type or type placed per shot.
 
+A change to a look alone is made on the saved scene too (`mkmmd/blender/build/relook.py`, the `build_look` op): when
+the stamp holds for everything but `[vector]` (its tones, colours, material rules: `match`, `group`, `nearer`, ...),
+`[[medium]]` and `[[shot]]` entries that differ only in a look's keys (`style`, `colors`, `tones`, `materials`,
+`lines`, `sketch`, `cutout`, `hide`, `keep`, `accent`, `tint`, `knockout`, `grow`, `samples`, `reflection`:
+`mkmmd.core.shotspec.LOOK`), each read by the shots stage alone, and the cut's plan gives the same, `mk build` opens the
+saved scene and normalises every shot's and window's look again from today's tables (`shots.relook`, every camera
+kept; a model's rules, `asset`, take the materials the build's shots stage found on that model's meshes, kept in the
+stamp, as the stages after shots may add others), checks their patterns on the scene, writes bake.json's shot table,
+windows and the screen pass's samples per look in its place, and saves the scene (`mk look` draws from the scene's
+shot table, and a later camera change keeps the looks the scene holds: the bake alone would leave it stale). Nothing
+else of the bake follows from a look: a vector look's material ids, groups and `nearer` are made at render time from
+the shot table. It builds whole instead when another table changed too, the project breathes (its probe normalises
+the looks in the other palette), a silhouette's `tint` layers follow other properties than the bake holds (the bake's
+loop reads their values on every frame), or a reflection names an object no look of the built scene had (whether it
+was a mesh when the shots stage ran cannot be told on the finished scene). `tests/test_build_look.py`: a rule's
+`nearer`, a key of every shot's `cutout`, a tone's colour, each the bytes of a whole build.
+
 ### Stages
 
 Stages run in this order and each reads its own sections; a stage sees what the earlier ones made (a target that names a cast

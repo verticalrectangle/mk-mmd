@@ -100,6 +100,7 @@ class Ctx:
         self.probe_ready = job["args"].get("probe_ready")   # a probe mk build ran first: {folder, blend, stages, seconds}
         self.clip = None                         # the clip stage's work when it is left to the bake's loop (clip.py)
         self.shot_samples = None                 # what the shots stage read of the scene (shots.Sampler)
+        self.look_owned = None                   # the cast's materials as the shots stage found them (shots._owned)
         self.clip_reach = None                   # where the objects the clip search saw were (clip.Reach)
         self.camera_states = self.camera_facts = None   # for a camera made again on the built scene (recamera.py)
         self.start_file = bpy.data.filepath      # the file the job's Blender started from (a probe starts from it too)
@@ -446,6 +447,8 @@ def build(args):
         importlib.import_module(f"{__name__}.breathe").save_probe(ctx)
     reads = RD.collect(sorted({f for files in _FILES.values() for f in files}))
     reads["camera"] = RC.record(ctx, args.get("samples"))
+    if ctx.look_owned is not None and "save" in stages:       # for a look made again on the saved scene (relook.py)
+        reads["look"] = {"owned": ctx.look_owned}
     return {"stages": report, "log": ctx.log_lines, "frames": [ctx.start, ctx.end], "frame0": ctx.frame0,
             "reads": reads}
 
@@ -455,3 +458,10 @@ def build_camera(args):
     """Some shots' cameras made again on the scene the last build saved (recamera.py)."""
     from . import recamera
     return recamera.run(args)
+
+
+@op("build_look")
+def build_look(args):
+    """The looks made again on the scene the last build saved (relook.py)."""
+    from . import relook
+    return relook.run(args)

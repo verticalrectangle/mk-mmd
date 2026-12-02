@@ -1453,6 +1453,23 @@ class _Inst:
         self.oattr = _ObjectAttrs.of([s.material for s in bpy.data.objects[of].material_slots], n)
 
 
+def look_samples(sc):
+    """{shot name or "medium <i>": {output: n}}: the samples each look of the shot table and of the [[medium]] windows
+    asks of the screen pass (a spec's `samples`)."""
+    samples = {}
+    for e in json.loads(sc.get("mk_shots", "[]")):
+        for out, look in (e.get("styles") or {}).items():
+            for spec in (look or {}).values():
+                if isinstance(spec, dict) and spec.get("samples"):
+                    samples.setdefault(e["name"], {})[out] = int(spec["samples"])
+    for w in json.loads(sc.get("mk_medium") or "[]"):
+        for out, look in (w.get("styles") or {}).items():
+            for spec in (look or {}).values():
+                if isinstance(spec, dict) and spec.get("samples"):
+                    samples.setdefault(f"medium {w['index']}", {})[out] = int(spec["samples"])
+    return samples
+
+
 def point_shots(dem, frame0, n):
     """{key: (expression, {k: shot})}: the points the cut's layers ask for (mkmmd.core.transition.demands) on the clip's
     frames (k counted from frame0), with the shot cutting on each, in the order the demands first ask for them."""
@@ -1669,17 +1686,7 @@ class Lit:
         lut.astype("<f4").tofile(os.path.join(self.part, "screen_lut.bin"))
         M = np.eye(4)
         M[2, 3] = 10.0                                     # at z = 10 looking down -z, +y up (Blender's axes)
-        samples = {}
-        for e in json.loads(sc.get("mk_shots", "[]")):
-            for out, look in (e.get("styles") or {}).items():
-                for spec in (look or {}).values():
-                    if isinstance(spec, dict) and spec.get("samples"):
-                        samples.setdefault(e["name"], {})[out] = int(spec["samples"])
-        for w in json.loads(sc.get("mk_medium") or "[]"):
-            for out, look in (w.get("styles") or {}).items():
-                for spec in (look or {}).values():
-                    if isinstance(spec, dict) and spec.get("samples"):
-                        samples.setdefault(f"medium {w['index']}", {})[out] = int(spec["samples"])
+        samples = look_samples(sc)
         return {"lut": {"file": "screen_lut.bin", "n": LUT_N, "lo": LUT_LO, "hi": LUT_HI}, "zero": zero.tolist(),
                 "floor": floor.tolist(), "view": {"transform": "Standard", "look": "None", "exposure": 0.0, "gamma": 1.0,
                                                   "curve": False, "display": sc.display_settings.display_device},

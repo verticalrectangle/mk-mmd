@@ -217,6 +217,35 @@ def test_a_change_to_some_shots_cameras_alone_is_told_apart_from_everything_else
     assert BS.cameras(stamp, "k", out, dict(base, data=dict(base["data"], shot=lens))) is None
 
 
+def test_a_change_to_a_look_alone_is_told_apart_from_everything_else(tmp_path):
+    out, stamp, base, reads, cache = _camera_project(tmp_path)
+    reads.update(tables=reads["tables"] + ["vector", "medium", "look"], look={"owned": {"rin": ["skin"]}},
+                 by=dict(reads["by"], vector=["shots"], medium=["shots"], look=["", "lights"]))
+    BS.record(stamp, "k", reads, out, [cache], {"stages": {"shots": {}}}, base)
+
+    def redo(change):
+        p = copy.deepcopy(base)
+        change(p["data"])
+        got = BS.looks(stamp, "k", out, p)
+        return got and (got["tables"], got["owned"])
+    rule = {"match": ["skin"], "tone": "fill", "nearer": 0.25}
+    assert redo(lambda d: d.update(vector={"materials": [rule]})) == (["vector"], {"rin": ["skin"]})
+    assert redo(lambda d: d["shot"][0].update(style="vector", cutout={"lift": 2.5})) == (["shot"], {"rin": ["skin"]})
+    assert redo(lambda d: d["shot"][1]["aspect"]["t"].update(style="silhouette"))
+    assert redo(lambda d: d.update(medium=[{"from": 1.0, "to": 2.0, "style": "vector"}]))
+    assert not redo(lambda d: None)                                          # nothing changed: the stamp holds
+    assert not redo(lambda d: d["shot"][0].update(style="vector", lens=40))  # a camera too
+    assert not redo(lambda d: d.update(vector={"materials": [rule]}, cast=[1]))   # another table too
+    assert not redo(lambda d: d.update(look={"palette": "rose-pine-dawn"}))   # the palette: the lights read it
+    assert not redo(lambda d: d["shot"].append({"name": "c", "from": 4.0, "to": 5.0, "style": "vector"}))
+    reads["by"]["vector"] = ["shots", "yarn"]                                # another stage read [vector]
+    BS.record(stamp, "k", reads, out, [cache], {"ok": 1}, base)
+    assert not redo(lambda d: d.update(vector={"materials": [rule]}))
+    reads["by"]["vector"] = ["shots"]
+    del reads["look"]                                                       # a build that kept nothing of the cast
+    BS.record(stamp, "k", reads, out, [cache], {"ok": 1}, base)
+    assert not redo(lambda d: d.update(vector={"materials": [rule]}))
+
 def test_an_expression_that_may_read_a_camera_is_told():
     cams = ["a@16x9", "a@16x9.001"]
     free = ["(lambda o: o.matrix_world @ Vector(o.data.splines[0].points[0].co[:3]))(bpy.data.objects['red_thread']"

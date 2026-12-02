@@ -62,7 +62,9 @@ Solvers (secondary motion, grips) run outside Blender and are cached in <project
 inputs, so a rebuild after a small change is quick. A build whose job, files read and code are all as they were, and
 whose .blend and bake are untouched, is not run again: it answers the last build's report with "unchanged" (--force
 builds anyway). A change to some shots' cameras alone (a lens, a move, a cut's time) is made on the saved scene: those
-cameras, their clip ranges and their rows of the bake, the report's "cameras" says which. Prints the per-stage report
+cameras, their clip ranges and their rows of the bake, the report's "cameras" says which. So is a change to a look
+alone ([vector], [[medium]], a shot's look keys: style, cutout, ...): the looks and bake.json's records of them, the
+report's "looks" says which tables. Prints the per-stage report
 and the build log as JSON; WARNING lines in the log are worth reading (a hand short of its goal, a prop over its form
 limit, a pattern matching nothing).
 
@@ -113,10 +115,16 @@ def run(args):
             emit(last)
             return 0
         redo = None if args.force else BS.cameras(stamp, key, out, proj.to_job())
+        relook = None if args.force or redo is not None else BS.looks(stamp, key, out, proj.to_job())
         BS.forget(stamp)
         if redo is not None:
             res = _cameras(proj, out, dict(job, shots=redo["shots"], samples=redo["samples"], reach=redo["reach"]),
                            stamp, key, redo, t0)
+            if res is not None:
+                emit(res)
+                return 0
+        if relook is not None:
+            res = _looks(proj, out, dict(job, owned=relook["owned"]), stamp, key, relook, t0)
             if res is not None:
                 emit(res)
                 return 0
@@ -162,6 +170,7 @@ def _cameras(proj, out, job, stamp, key, redo, t0):
         print(f"mk build: {got['refused']}; building it whole", file=sys.stderr)
         return None
     res = redo["result"]
+    res.pop("looks", None)
     (res.setdefault("stages", {}).setdefault("shots", {})).update(got["stages"]["shots"])
     res["cameras"] = {"shots": redo["shots"], "made": got["cameras"], "seconds": got["seconds"],
                       **{k: got["stages"][k] for k in ("clip", "bake") if k in got["stages"]}}
@@ -171,6 +180,35 @@ def _cameras(proj, out, job, stamp, key, redo, t0):
                         [job["cache"], str(CFG.cache_dir() / "jobs")], res, proj.to_job())
     if changed:
         res["stamp"] = f"not kept: {changed} changed while the cameras were made"
+    return res
+
+
+def _looks(proj, out, job, stamp, key, redo, t0):
+    """The looks (mkmmd.core.buildstamp.looks: only tables of a look changed) made again on the scene the last build
+    saved (mkmmd.blender.build.relook, given the build's `job` with what its shots stage found of the cast's
+    materials), its stamp kept for the new mk.toml: the last build's report with the shots stage's made again and
+    `looks`. None when that cannot be done: the build then runs whole."""
+    try:
+        got = bridge.run("build_look", job, blend=out, project=proj, timeout=3600)
+    except bridge.BlenderError as e:
+        print(f"mk build: the looks could not be made again on the saved scene ({e}); building it whole",
+              file=sys.stderr)
+        return None
+    if "refused" in got:
+        print(f"mk build: {got['refused']}; building it whole", file=sys.stderr)
+        return None
+    res = redo["result"]
+    res.pop("cameras", None)
+    res.setdefault("stages", {})["shots"] = dict(got["stages"]["shots"],
+                                                 seconds=(res["stages"].get("shots") or {}).get("seconds"))
+    res["looks"] = {"tables": redo["tables"], "seconds": got["seconds"],
+                    **({"bake": got["stages"]["bake"]} if "bake" in got["stages"] else {})}
+    res["log"] = got["log"]
+    res["seconds"] = round(time.time() - t0, 1)
+    changed = BS.record(stamp, key, BS.carry(redo["doc"], got["reads"]), out,
+                        [job["cache"], str(CFG.cache_dir() / "jobs")], res, proj.to_job())
+    if changed:
+        res["stamp"] = f"not kept: {changed} changed while the looks were made"
     return res
 
 

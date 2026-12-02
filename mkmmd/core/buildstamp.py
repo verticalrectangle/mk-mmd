@@ -321,6 +321,8 @@ def record(stamp, key, reads, out, skip, result, project):
            "made": made(out), "result": result}
     if reads.get("camera"):                        # what the shots stage read, for a camera made again (`cameras`)
         doc["camera"] = dict(reads["camera"], shot=data.get("shot"), cut_frames=_digest(cut_frames(values.get("cut"))))
+    if reads.get("look"):                          # what the shots stage found of the cast, for a look made again
+        doc["look"] = reads["look"]
     _write(stamp, doc)
     return None
 
@@ -419,12 +421,51 @@ def cameras(stamp, key, out, project):
     return {"shots": names, "samples": cam["samples"], "reach": cam.get("reach"), "result": _report(doc["result"], extra),
             "doc": doc}
 
+LOOK_TABLES = ("vector", "medium", "shot")    # a look's tables, when the shots stage alone reads them (`looks`)
+
+
+def looks(stamp, key, out, project):
+    """When a build of `project` would differ from the last one only in looks: {tables: the changed ones, owned: what
+    the last build's shots stage found of the cast's materials, result: its report (`_report`'s), doc: the stamp}, else
+    None. That is when the stamp holds (`check`) for everything but LOOK_TABLES that only the shots stage read, of
+    which `[[shot]]` entries differ only in a look's keys (mkmmd.core.shotspec.LOOK, in the shot or in an output's
+    table), the cut's plan gives the same, the project does not breathe (its probe's palette normalises the looks
+    too) and the build kept what its shots stage found (`look`: mkmmd.blender.build.relook)."""
+    from . import shotspec as SP
+    doc = _load(stamp, key, out)
+    if not doc or (doc.get("look") or {}).get("owned") is None or ALL in doc["tables"] \
+            or not isinstance(doc.get("by"), dict):
+        return None
+    data = project.get("data") or {}
+    if (data.get("look") or {}).get("breathe"):
+        return None
+    now = tables(data, doc["tables"])
+    changed = [n for n in now if now[n] != doc["tables"][n]]
+    if not changed or any(n not in LOOK_TABLES or doc["by"].get(n) != ["shots"] for n in changed):
+        return None
+    if "shot" in changed and _only_keys(((doc.get("camera") or {}).get("shot")), data.get("shot"), SP.LOOK) is None:
+        return None
+    held, _ = _inputs(doc)
+    if not held:
+        return None
+    hashes, extra = derived(project, doc["derived"])
+    if hashes != doc["derived"]:
+        return None
+    return {"tables": changed, "owned": doc["look"]["owned"], "result": _report(doc["result"], extra), "doc": doc}
+
+
 
 def camera_shots(old, new):
     """The names of the `[[shot]]` entries of `new` that differ from those of `old` only in what makes their cameras
     (mkmmd.core.shotspec.CAMERA, in the shot or in its `aspect` tables); None when anything else differs: an entry
     added, removed, renamed or moved, a look, a plate, a fisheye."""
     from . import shotspec as SP
+    return _only_keys(old, new, SP.CAMERA)
+
+
+def _only_keys(old, new, keys):
+    """The names of the `[[shot]]` entries of `new` that differ from those of `old` only in `keys` (in the shot or in
+    its `aspect` tables); None when anything else differs: an entry added, removed, renamed or moved, another key."""
     if not isinstance(old, list) or not isinstance(new, list) or len(old) != len(new):
         return None
     names = []
@@ -432,7 +473,7 @@ def camera_shots(old, new):
         if not (isinstance(a, dict) and isinstance(b, dict)) or a.get("name") != b.get("name"):
             return None
         if a != b:
-            if not _camera_only(a, b, SP.CAMERA):
+            if not _camera_only(a, b, keys):
                 return None
             names.append(b["name"])
     return names
@@ -490,9 +531,9 @@ def camera_free(expr, cameras):
 
 
 def carry(doc, reads):
-    """What a build that made some cameras again on the last build's scene read (`reads`, its Blender's) with what that
-    build read (its stamp `doc`, as `cameras` found it): files, folders, code, the tables and their readers, what it
-    derived, its kept readings (`camera`). For `record`."""
+    """What a build that made some cameras or the looks again on the last build's scene read (`reads`, its Blender's)
+    with what that build read (its stamp `doc`, as `cameras` or `looks` found it): files, folders, code, the tables and
+    their readers, what it derived, its kept readings (`camera`, `look`). For `record`."""
     by = {k: set(v) for k, v in (doc.get("by") or {}).items()}
     for k, v in (reads.get("by") or {}).items():
         by.setdefault(k, set()).update(v)
@@ -502,7 +543,7 @@ def carry(doc, reads):
             "code": reads.get("code") or [], "tables": sorted(set(doc["tables"]) | set(reads.get("tables") or [])),
             "by": {k: sorted(v) for k, v in sorted(by.items())},
             "derived": sorted(set(doc["derived"]) | set(reads.get("derived") or [])),
-            "camera": {k: v for k, v in doc["camera"].items() if k != "shot"}}
+            "camera": {k: v for k, v in (doc.get("camera") or {}).items() if k != "shot"}, "look": doc.get("look")}
 
 
 def _write(stamp, doc):
