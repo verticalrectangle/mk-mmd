@@ -255,12 +255,19 @@ pub fn median_of(n: usize, hi: f32, lo: f32) -> f32 {
 
 /// What a frame's plan needs of its passes (found on the GPU: cutout_gpu.rs, look_pack.wgsl): the largest material
 /// id they hold, the figure's box (rows y0, y1 and columns x0, x1, inclusive, of the pixels of a group other than 0)
-/// and each such group's median depth with the group.
+/// and each such group's median depth with the group, and its pixels (`counts`, as `medians`).
 pub struct PassStats {
     pub top: u32,
     pub bbox: Option<[usize; 4]>,
     pub medians: Vec<(f32, u32)>,
+    pub counts: Vec<u32>,
 }
+
+/// A piece as the cut-out laid it (looks_gpu.rs `OrderLog`, when the request asks): its group, its median depth (m),
+/// its `nearer` (m), its pixels in the passes (at twice the frame's size) and its cut's box in the frame (x0, y0, x1,
+/// y1, inclusive frame pixels; none: nothing was cut).
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Laying(pub u32, pub f32, pub f64, pub u32, pub Option<[u32; 4]>);
 
 /// A dilation by shotstyle.dilate_round's disc of radius `r`: a square of `square` px, then `steps` steps of a cross.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -390,12 +397,16 @@ impl Palette {
     }
 }
 
-/// One piece of paper as the GPU lays it: its group, where its paper is cut from the sheet and how far it is lifted.
+/// One piece of paper as the GPU lays it: its group, where its paper is cut from the sheet and how far it is lifted; and
+/// what put it in its place in the order (its median depth, its `nearer`) and its pixels in the passes.
 #[derive(Clone, Copy, Debug)]
 pub struct Piece {
     pub group: u32,
     pub paper: [u32; 2],
     pub lift: [i32; 2],
+    pub median: f32,
+    pub nearer: f64,
+    pub count: u32,
 }
 
 /// Everything about a frame of the cut-out the CPU works out (cutout.compose's numbers, its order and its fields).
@@ -475,11 +486,11 @@ impl Plan {
             plan.figure_cast = s.shadow.as_ref().map(|sh| Cast::new(sh, h, px, 1.0, sh.alpha));
         }
         // far to near by the median depth of each piece's own pixels less its `nearer`, then by group
-        let mut far: Vec<(f64, u32)> = stats.medians.iter()
-            .map(|&(m, g)| (m as f64 - fin.nearer.get(g as usize).copied().unwrap_or(0.0), g)).collect();
+        let mut far: Vec<(f64, u32, usize)> = stats.medians.iter().enumerate()
+            .map(|(i, &(m, g))| (m as f64 - fin.nearer.get(g as usize).copied().unwrap_or(0.0), g, i)).collect();
         far.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
         let lift = s.lift * px;
-        for &(_, g) in &far {
+        for &(_, g, i) in &far {
             let off = if lift >= 0.5 {
                 let turn = Rng::new(&[s.seed, g as u64, 31]).uniform(0.0, 2.0 * std::f64::consts::PI);
                 // `lift` is at most 40 px at 1080 (cutout.normalize): a few hundred pixels at the most
@@ -487,7 +498,9 @@ impl Plan {
             } else {
                 [0, 0]
             };
-            plan.pieces.push(Piece { group: g, paper: paper(g as u64), lift: off });
+            plan.pieces.push(Piece { group: g, paper: paper(g as u64), lift: off, median: stats.medians[i].0,
+                                     nearer: fin.nearer.get(g as usize).copied().unwrap_or(0.0),
+                                     count: stats.counts.get(i).copied().unwrap_or(0) });
         }
         if lift >= 0.5 {
             plan.grow = Round::of(lift);
@@ -529,5 +542,21 @@ mod tests {
         assert_eq!(n.ys[3].0, 1);
         assert!((n.ys[3].1 - 0.104).abs() < 1e-6);
         assert_eq!(n.at(0, 0), n.grid[0]);
+    }
+
+    #[test]
+    fn pieces_carry_what_laid_them() {
+        // piece 2 lies 3 mm behind piece 1 by its median and 4 mm nearer by its rule: laid after it, as numpy lays them
+        let fin: Finish = serde_json::from_value(serde_json::json!({
+            "files": [], "step": 0, "background": [1.0, 1.0, 1.0],
+            "cutout": {"rough": 0.0, "grain": 0.0, "lift": 0.0, "seed": 3, "rim": null, "shadow": null},
+            "shade_level": 256, "ids": [[0, -1], [1, 0], [2, 0], [3, 0]],
+            "tones": [{"kind": "flat", "colors": [[0.0, 0.0, 0.0]]}], "nearer": [0.0, 0.0, 0.004, 0.0]})).unwrap();
+        let stats = PassStats { top: 3, bbox: Some([10, 20, 10, 20]), medians: vec![(2.0, 1), (2.003, 2), (5.0, 3)],
+                                counts: vec![100, 30, 7] };
+        let ids = [[0, u32::MAX], [1, 0], [2, 0], [3, 0]];
+        let plan = Plan::new(64, 64, &stats, &fin, &ids, &mut Streams::default()).unwrap();
+        let got: Vec<_> = plan.pieces.iter().map(|p| (p.group, p.median, p.nearer, p.count)).collect();
+        assert_eq!(got, vec![(3, 5.0, 0.0, 7), (1, 2.0, 0.0, 100), (2, 2.003, 0.004, 30)]);
     }
 }

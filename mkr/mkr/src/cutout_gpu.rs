@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::cutout::{Finish, Noise, PAD, Palette, PassStats, Passes, Plan, Round, SCALE, Streams, fibres, unit};
+use crate::cutout::{Finish, Laying, Noise, PAD, Palette, PassStats, Passes, Piece, Plan, Round, SCALE, Streams, fibres, unit};
 use crate::gpu::Gpu;
 
 const WGSL: &str = include_str!("shaders/cutout.wgsl");
@@ -352,12 +352,30 @@ pub struct Planned {
     boxes: Option<(wgpu::Buffer, wgpu::SubmissionIndex, usize)>,
 }
 
-/// A job's cut-out laid (`lay_hand`): its frame to read back once its submission is done (`out_hand`).
+/// A job's cut-out laid (`lay_hand`): its frame to read back once its submission is done (`out_hand`), and its pieces as
+/// laid with their cut's boxes (in the figure's box at `at`, the passes' pixels), for `order`.
 pub struct Laid {
     read: wgpu::Buffer,
     index: wgpu::SubmissionIndex,
     fw: usize,
     fh: usize,
+    pieces: Vec<Piece>,
+    boxes: Vec<u32>,
+    at: [u32; 2],
+}
+
+impl Laid {
+    /// The pieces far to near as they were laid (cutout.rs `Laying`), each with its cut's box in the frame's pixels.
+    pub fn order(&self) -> Vec<Laying> {
+        let s = SCALE as u32;
+        self.pieces.iter().map(|pc| {
+            let g = pc.group as usize;
+            let b = self.boxes.get(4 * g..4 * g + 4).filter(|b| b[0] <= b[2]);
+            let [x, y] = self.at;
+            Laying(pc.group, pc.median, pc.nearer, pc.count,
+                   b.map(|b| [(x + b[0]) / s, (y + b[1]) / s, (x + b[2]) / s, (y + b[3]) / s]))
+        }).collect()
+    }
 }
 
 fn layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -698,15 +716,16 @@ impl CutoutKit {
         let v = map_read_from(gpu, &hand.stats_read, 4 * n as u64, index)?;
         let s: &[u32] = bytemuck::cast_slice(&v);
         let unkey = |k: u32| f32::from_bits(if k & 0x8000_0000 != 0 { k ^ 0x8000_0000 } else { !k });
-        let mut medians = Vec::new();
+        let (mut medians, mut groups) = (Vec::new(), Vec::new());
         for g in 1..hand.ngroups {
             let count = s[8 + 4 * g] as usize;
             if count > 0 {
                 medians.push((crate::cutout::median_of(count, unkey(s[9 + 4 * g]), unkey(s[10 + 4 * g])), g as u32));
+                groups.push(count as u32);
             }
         }
         let bbox = (!medians.is_empty()).then(|| [s[1] as usize, s[2] as usize, s[3] as usize, s[4] as usize]);
-        Ok(PassStats { top: s[0], bbox, medians })
+        Ok(PassStats { top: s[0], bbox, medians, counts: groups })
     }
 
     /// The finished frame of a job (`fin`) from a pass file's passes (`mkr cutout`): handed to the GPU as the render's
@@ -1122,7 +1141,8 @@ impl CutoutKit {
             t.collect(gpu)?;
         }
         counts.time("finish_gpu", t_gpu);
-        Ok(Laid { read, index, fw, fh })
+        let at = plan.bbox.map_or([0, 0], |b| [b[0] as u32, b[1] as u32]);
+        Ok(Laid { read, index, fw, fh, pieces: plan.pieces, boxes, at })
     }
 }
 

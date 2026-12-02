@@ -368,8 +368,9 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
                        hard=bool(st["hard"]))
         else:
             if (j["set"], name) not in tables:
-                tables[j["set"], name] = SS.vector_table(sorted(st["ids"], key=st["ids"].get), spec)
-            table = tables[j["set"], name]
+                mats = sorted(st["ids"], key=st["ids"].get)
+                tables[j["set"], name] = (SS.vector_table(mats, spec), mats)
+            table, mats = tables[j["set"], name]
             rings, centres, rt = [], {}, rec["t"]
             if rtab:
                 rt = (f - rtab["frame0"]) / rtab["fps"]
@@ -382,7 +383,8 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
                         o = points[str(r["index"])] + 3 * k
                         p = np.asarray(blob[o:o + 3], np.float64)
                         centres[r["index"]] = None if not np.isfinite(p).all() else PL.project(blob, cam, k, (w, h), p)
-            rec.update(spec=spec, table=[list(v) for v in table], rings=rings, centres=centres, ring_t=rt)
+            rec.update(spec=spec, table=[list(v) for v in table], rings=rings, centres=centres, ring_t=rt,
+                       materials=mats)
         out[jid] = rec
     return out
 
@@ -540,23 +542,84 @@ def draw(bake, output, frames, out_dir, cfg, layers=None, timeout=3600 * 12, ext
         return _call(argv, timeout, None if empty(layers) else layers, params=params)
     finish, because = finishes(looks)
     composer = Composer({j: rec for j, rec in looks.items() if int(j) not in finish})
+    fresh = Path(out_dir) / f".order-{os.getpid()}.jsonl"           # the pieces' order of what mkr finishes (ORDER)
     try:
-        outs = layers["looks"]["outputs"]
-        mine = dict(outs[output], finish={str(j): rec for j, rec in finish.items()})
-        layers = dict(layers, looks=dict(layers["looks"], spool=composer.spool, limit=composer.limit,
-                                         outputs=dict(outs, **{output: mine})))
-        rep = _call(argv, timeout, layers, composer, params=params)
+        try:
+            outs = layers["looks"]["outputs"]
+            mine = dict(outs[output], finish={str(j): rec for j, rec in finish.items()})
+            if finish:
+                Path(out_dir).mkdir(parents=True, exist_ok=True)
+                mine["order"] = str(fresh)
+            layers = dict(layers, looks=dict(layers["looks"], spool=composer.spool, limit=composer.limit,
+                                             outputs=dict(outs, **{output: mine})))
+            rep = _call(argv, timeout, layers, composer, params=params)
+        finally:
+            stats = composer.close()
+        if composer.errors:
+            raise EngineError(f"composing mkr's look passes: {composer.errors[0]}")
+        drawn = rep.get("looks") or {}
+        done = drawn.get("finished", 0) + drawn.get("linked", 0)       # linked: a copy of an earlier job's picture
+        if done != len(finish):
+            raise EngineError(f"mkr finished {done} of the {len(finish)} look jobs it was to finish")
+        keep_order(out_dir, fresh, looks)
     finally:
-        stats = composer.close()
-    if composer.errors:
-        raise EngineError(f"composing mkr's look passes: {composer.errors[0]}")
-    drawn = rep.get("looks") or {}
-    done = drawn.get("finished", 0) + drawn.get("linked", 0)       # linked: a copy of an earlier job's picture
-    if done != len(finish):
-        raise EngineError(f"mkr finished {done} of the {len(finish)} look jobs it was to finish")
+        fresh.unlink(missing_ok=True)
     rep["looks"] = dict(stats, gpu={"finished": len(finish), "seconds": drawn.get("finish_seconds", 0.0)},
                         cpu_because=because, mkr=drawn)
     return rep
+
+
+ORDER = "order.json"
+
+
+def order_key(materials, groups):
+    """The name of a look table's pieces in ORDER: a digest of its materials and their groups."""
+    import hashlib
+    return hashlib.sha1(json.dumps([list(materials), list(groups)]).encode("utf-8")).hexdigest()[:12]
+
+
+def keep_order(frames_dir, fresh, looks):
+    """Keep the order mkr laid the cut-out pieces of the pictures it finished in (`fresh`: its OrderLog, one JSON line a
+    job: mkr/mkr/src/looks_gpu.rs) in frames_dir/ORDER beside the frames, so a frame a later render keeps keeps its
+    order: {"pieces": {key: {group: [material names]}}, "files": {path under frames_dir: {"frame", "shot", "look",
+    "pieces": key, "order": [[group, median depth m, nearer m, pixels at twice the frame's size, [x0, y0, x1, y1] frame
+    pixels | null], ...] far to near}}}. Every file of `looks` ({job id: `compose_jobs` record}) this run wrote loses
+    its old record; those mkr finished get their new one (a picture composed here has none)."""
+    root = Path(frames_dir)
+    doc = load_order(root)
+    for rec in looks.values():
+        for f in rec["files"]:
+            doc["files"].pop(os.path.relpath(f, root), None)
+    if fresh.exists():
+        with open(fresh, encoding="utf-8") as fh:
+            for line in fh:
+                r = json.loads(line)
+                job = looks.get(r["job"]) or looks.get(str(r["job"]))
+                if job is None or not r.get("file"):
+                    continue
+                groups = job["table"][1]
+                key = order_key(job["materials"], groups)
+                if key not in doc["pieces"]:
+                    names = {}
+                    for m, g in zip(job["materials"], groups[1:]):
+                        names.setdefault(str(g), []).append(m)
+                    doc["pieces"][key] = names
+                doc["files"][os.path.relpath(r["file"], root)] = {"frame": r["frame"], "shot": r["shot"],
+                                                                  "look": r["look"], "pieces": key, "order": r["pieces"]}
+    used = {r["pieces"] for r in doc["files"].values()}
+    doc["pieces"] = {k: v for k, v in doc["pieces"].items() if k in used}
+    tmp = root / (ORDER + ".part")
+    tmp.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp, root / ORDER)
+
+
+def load_order(frames_dir):
+    """A frames folder's ORDER (`keep_order`); none yet: empty."""
+    try:
+        doc = json.loads((Path(frames_dir) / ORDER).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"pieces": {}, "files": {}}
+    return {"pieces": doc.get("pieces") or {}, "files": doc.get("files") or {}}
 
 
 def finishes(looks):

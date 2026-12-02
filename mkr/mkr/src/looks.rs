@@ -158,6 +158,8 @@ pub struct OutputLooks {
     pub frames: BTreeMap<i64, usize>,
     /// The jobs mkr finishes itself (cutout.rs): job -> its record.
     pub finish: BTreeMap<usize, crate::cutout::Finish>,
+    /// Where to write the order the finished jobs' pieces are laid in (looks_gpu.rs `OrderLog`); none: not asked.
+    pub order: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -177,6 +179,8 @@ struct RawOutput {
     frames: BTreeMap<String, usize>,
     #[serde(default)]
     finish: BTreeMap<String, crate::cutout::Finish>,
+    #[serde(default)]
+    order: Option<PathBuf>,
 }
 
 impl LookRequest {
@@ -210,7 +214,7 @@ impl LookRequest {
                     }
                     finish.insert(j, rec);
                 }
-                outputs.insert(name.clone(), OutputLooks { sets: raw.sets, jobs: raw.jobs, frames, finish });
+                outputs.insert(name.clone(), OutputLooks { sets: raw.sets, jobs: raw.jobs, frames, finish, order: raw.order });
             }
         }
         Ok(LookRequest { spool, limit, outputs })

@@ -545,6 +545,7 @@ pub struct LookState {
     kit: Option<LookKit>,
     cut: Option<CutoutKit>,
     drawn: std::collections::HashMap<[u64; 2], Shared>,
+    order: Option<OrderLog>,
 }
 
 impl LookCounts {
@@ -694,7 +695,10 @@ impl Renderer<'_> {
             let sets: Vec<&LookSet> = looks.sets.iter().collect();
             state.kit = Some(self.look_kit(&sets)?);
         }
-        let LookState { kit, cut, drawn } = state;
+        let LookState { kit, cut, drawn, order: log } = state;
+        if let (Some(path), None) = (&looks.order, log.as_ref()) {
+            *log = Some(OrderLog::create(path)?);
+        }
         let kit = kit.as_mut().context("no look kit")?;
         let (wb, total) = workbench_samples();
         let ee_max = looks.sets.iter().map(|s| s.samples as usize).max().unwrap_or(16);
@@ -719,6 +723,9 @@ impl Renderer<'_> {
             self.gpu.queue.submit(Some(enc.finish()));
             let cam = self.camera_at(&job.camera, kf)?;
             let key = fin.map(|f| self.job_digest(&staged, &cam, job, set, f, w, h)).transpose()?;
+            if let (Some(g), Some(key)) = (log.as_mut(), key) {
+                g.pending.push((id, key));
+            }
             let path = fin.map(|f| f.files.first().cloned().with_context(|| format!("look job {id}: no file to finish"))).transpose()?;
             counts.time("stage", t);
             // an earlier job's whole input: its picture's bytes, once it is on disk
@@ -743,7 +750,7 @@ impl Renderer<'_> {
                 // drawn once the jobs in flight are done
                 let handed = fin.is_some() && set.kind == Kind::Vector && job.role != Role::Matte;
                 if !handed {
-                    land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, &mut counts)?;
+                    land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, log, &mut counts)?;
                 }
                 let hand = match (fin, cut.as_mut()) {
                     (Some(f), Some(ck)) if handed => Some((ck, f)),
@@ -765,6 +772,7 @@ impl Renderer<'_> {
                                 }
                                 if let Some((f, p)) = planned.take() {
                                     let l = ck.lay_hand(&self.gpu, p, &mut counts).with_context(|| f.what())?;
+                                    OrderLog::note(log, &f, &l);
                                     laid = Some((f, l));
                                 }
                                 let p = ck.plan_hand(&self.gpu, fin, pal, slot, Some(ids_at), &mut counts).with_context(|| flight.what())?;
@@ -796,8 +804,11 @@ impl Renderer<'_> {
             }
         }
         let t = std::time::Instant::now();
-        land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, &mut counts)?;
+        land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, log, &mut counts)?;
         counts.finish_seconds += t.elapsed().as_secs_f64();
+        if let Some(g) = log.as_mut() {
+            g.write(looks)?;
+        }
         counts.seconds = (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0;
         counts.finish_seconds = (counts.finish_seconds * 100.0).round() / 100.0;
         for t in [kit.times.as_mut(), cut.as_mut().and_then(|c| c.times.as_mut())].into_iter().flatten() {
@@ -2286,10 +2297,50 @@ fn land(f: Flight, done: (u32, u32, Vec<u8>), writer: &mut Writer, drawn: &mut s
     Ok(())
 }
 
+/// The order the finished jobs' pieces were laid in, when the request's looks ask for it (`order`: a file): one JSON line
+/// a job, {job, frame, shot, look, file, pieces: [[group, median depth m, nearer m, pixels at twice the frame's size,
+/// [x0, y0, x1, y1] frame pixels | null], ...] far to near} (cutout.rs `Laying`). A job whose whole input was an earlier
+/// job's (`job_digest`) has that job's order. Pictures are the same with it and without it.
+struct OrderLog {
+    out: std::io::BufWriter<std::fs::File>,
+    by_key: std::collections::HashMap<[u64; 2], Vec<crate::cutout::Laying>>,
+    /// Finished jobs to write, with their input's digest.
+    pending: Vec<(usize, [u64; 2])>,
+}
+
+impl OrderLog {
+    fn create(path: &Path) -> Result<OrderLog> {
+        let f = std::fs::File::create(path).with_context(|| format!("the looks' order file {}", path.display()))?;
+        Ok(OrderLog { out: std::io::BufWriter::new(f), by_key: Default::default(), pending: Vec::new() })
+    }
+
+    /// A job laid: its pieces' order, by its input's digest.
+    fn note(log: &mut Option<OrderLog>, f: &Flight, l: &Laid) {
+        if let Some(g) = log {
+            g.by_key.insert(f.key, l.order());
+        }
+    }
+
+    /// Write the jobs noted so far whose order is known: every one once the jobs in flight have landed, but a job
+    /// finished from passes read back (`CutoutKit::finish`), whose order nobody keeps.
+    fn write(&mut self, looks: &OutputLooks) -> Result<()> {
+        use std::io::Write;
+        for (id, key) in std::mem::take(&mut self.pending) {
+            let Some(pieces) = self.by_key.get(&key) else { continue };
+            let job = looks.job(id)?;
+            let file = looks.finish.get(&id).and_then(|f| f.files.first());
+            serde_json::to_writer(&mut self.out, &serde_json::json!({
+                "job": id, "frame": job.frame, "shot": job.shot, "look": job.look, "file": file, "pieces": pieces}))?;
+            self.out.write_all(b"\n")?;
+        }
+        self.out.flush().context("the looks' order file")
+    }
+}
+
 /// Land the jobs in flight, the laid one first.
 fn land_all(gpu: &crate::gpu::Gpu, cut: &mut Option<CutoutKit>, planned: &mut Option<(Flight, Planned)>,
             laid: &mut Option<(Flight, Laid)>, writer: &mut Writer, drawn: &mut std::collections::HashMap<[u64; 2], Shared>,
-            counts: &mut LookCounts) -> Result<()> {
+            log: &mut Option<OrderLog>, counts: &mut LookCounts) -> Result<()> {
     if let Some((f, l)) = laid.take() {
         let done = crate::cutout_gpu::out_hand(gpu, l, counts).with_context(|| f.what())?;
         land(f, done, writer, drawn, counts)?;
@@ -2297,6 +2348,7 @@ fn land_all(gpu: &crate::gpu::Gpu, cut: &mut Option<CutoutKit>, planned: &mut Op
     if let Some((f, p)) = planned.take() {
         let ck = cut.as_mut().context("no cut-out kit")?;
         let l = ck.lay_hand(gpu, p, counts).with_context(|| f.what())?;
+        OrderLog::note(log, &f, &l);
         let done = crate::cutout_gpu::out_hand(gpu, l, counts).with_context(|| f.what())?;
         land(f, done, writer, drawn, counts)?;
     }

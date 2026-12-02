@@ -367,7 +367,7 @@ def judge(check, value):
 
 def load():
     """Import the metric modules (they register themselves in METRICS)."""
-    from . import camera, form, hands, image, motion, play, props, ribbons, skin  # noqa: F401
+    from . import camera, form, hands, image, motion, order, play, props, ribbons, skin, strands  # noqa: F401
 
 
 def run(checks, ctx, frames_override=None, keep_sample=False):
