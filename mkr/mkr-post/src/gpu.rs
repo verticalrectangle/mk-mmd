@@ -123,12 +123,12 @@ impl Gpu {
         })
     }
 
-    /// A storage buffer holding `data`.
+    /// A storage buffer holding `data` (a copy's source too: an entry's `rect` keeps the picture it was given).
     pub fn storage_init(&self, label: &str, data: &[u8]) -> wgpu::Buffer {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents: data,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         })
     }
 

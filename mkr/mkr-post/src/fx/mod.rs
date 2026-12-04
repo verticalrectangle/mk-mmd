@@ -668,7 +668,7 @@ pub fn stage(device: &wgpu::Device, inputs: Vec<(Input, Arc<Decoded>)>) -> HashM
             let b = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("input"),
                 contents: d.bytes(),
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
             });
             if clip {
                 let mut kept = STAGED_CLIPS.lock().unwrap();
