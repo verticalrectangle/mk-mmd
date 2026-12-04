@@ -675,6 +675,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mkr-rig"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mkr-shade"
 version = "0.1.0"
 dependencies = [
