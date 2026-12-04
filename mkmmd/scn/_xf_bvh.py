@@ -103,6 +103,11 @@ class BVHTree:
             if corners.size and (corners.min() < 0 or corners.max() >= len(V)):
                 raise ValueError("BVHTree.FromPolygons: a polygon's vertex index out of range")
             corners = np.ascontiguousarray(corners, np.uint32)
+        return cls._new(V, corners, offsets, epsilon)
+
+    @classmethod
+    def _new(cls, V, corners, offsets, epsilon):
+        """The tree of float64 (n, 3) `V` and uint32 `corners` (`offsets` uint32, None: every polygon a triangle)."""
         if corners.size and int(corners.max()) >= len(V):
             raise ValueError("BVHTree.FromPolygons: a polygon's vertex index out of range")
         t = object.__new__(cls)
@@ -288,6 +293,26 @@ def _loop(rows):
             out["location"][i], out["normal"][i], out["index"][i], out["distance"][i] = loc, nor, idx, d
     out["hit"] = out["index"] >= 0
     return out
+
+
+def polygons_tree(vertices, corners, offsets, epsilon=0.0):
+    """`BVHTree.FromPolygons(vertices, polygons)` of polygons given flat, on either backend: `corners` every polygon's
+    vertex indices in turn, `offsets` (n + 1) where each polygon's start (the last: their count). Natively the arrays go
+    to the tree as they are; in Blender the polygon lists are built from them for mathutils."""
+    V = np.ascontiguousarray(np.asarray(vertices, np.float64)).reshape(-1, 3)
+    corners, offsets = np.asarray(corners, np.int64).ravel(), np.asarray(offsets, np.int64).ravel()
+    try:
+        from mathutils.bvhtree import BVHTree as Blender
+    except ImportError:
+        Blender = None
+    if Blender is not None:
+        c, o = corners.tolist(), offsets.tolist()
+        return Blender.FromPolygons(V.tolist(), [c[a:b] for a, b in zip(o[:-1], o[1:])], epsilon=epsilon)
+    if corners.size and corners.min() < 0:
+        raise ValueError("BVHTree.FromPolygons: a polygon's vertex index out of range")
+    tri = bool((np.diff(offsets) == 3).all())                  # FromPolygons' own rule: all triangles, no offsets
+    return BVHTree._new(V, np.ascontiguousarray(corners, np.uint32), None if tri else offsets.astype(np.uint32),
+                        epsilon)
 
 
 def ray_cast_many(tree, origins, directions, distance=None):

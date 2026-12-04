@@ -100,6 +100,13 @@ class Own:
             setattr(self, k, b)
         self._defaults(sc, slice(n, n + count))
 
+    def bap_w(self):
+        """`bap`, writable: a curve `write_keys_many` wrote holds a read-only view of the new key's defaults until
+        one of its keys' back, amplitude or period is set."""
+        if not self.bap.flags.writeable:
+            self.bap = self.bap.copy()
+        return self.bap
+
     def take(self, idx):
         for k in Own.__slots__:
             setattr(self, k, getattr(self, k)[idx])
@@ -221,7 +228,7 @@ class KeyPoints:
             if col is None:
                 getattr(o, k)[...] = a.reshape(n, 2)
             else:
-                o.bap[:, col] = a
+                o.bap_w()[:, col] = a
         elif attr in ENUM_ATTRS:
             k, enum = ENUM_ATTRS[attr]
             a = np.asarray(seq).reshape(-1)
@@ -291,7 +298,7 @@ class Keyframe(Struct):
                                      f"not {a.shape[0] if a.ndim else 0}")
                 getattr(o, k)[self._i] = a.astype(np.float32)
             else:
-                o.bap[self._i, col] = scalar("Keyframe", name, p, v)
+                o.bap_w()[self._i, col] = scalar("Keyframe", name, p, v)
             return
         if name in ENUM_ATTRS:
             k, enum = ENUM_ATTRS[name]
@@ -508,7 +515,7 @@ def write_keys_many(sc, items):
         H[:, 2:4] = t["handle_right"]
         H[:, 0] += sh
         H[:, 2] += sh
-    bap = rig.fill_rows(np.empty((N, 3)), (t["back"], t["amplitude"], t["period"]))
+    bap = np.broadcast_to(np.array((t["back"], t["amplitude"], t["period"]), np.float64), (N, 3))
     ease = np.full(N, C["easing"][t["easing"]], np.uint8)
     sc._changed(*recs, keys=True)
     live = [i for i, n in enumerate(lens) if n]

@@ -934,17 +934,16 @@ def test_sim_twins_bit_for_bit():
     assert mixed >= 3
 
 
-def test_recalc_handles_init_and_fill_rows():
-    """`recalc_handles_many(init=)` from uninitialised handles is the call on handles filled with `init`; `fill_rows`
-    sets every row."""
+def test_recalc_handles_init():
+    """`recalc_handles_many(init=)` from uninitialised handles is the call on handles filled with `init`."""
     rng = np.random.default_rng(3)
     lens = rng.integers(1, 40, 200)
     ks = np.concatenate([[0], np.cumsum(lens)]).astype(np.uint64)
     fr = np.concatenate([np.cumsum(rng.uniform(0.5, 3, n)) for n in lens]).astype(np.float32).astype(np.float64)
     va = rng.standard_normal(len(fr)).astype(np.float32).astype(np.float64)
     init = (-1.0, 0.0, 1.0, 0.0)
-    a = rig.fill_rows(np.empty((len(fr), 4)), init)
-    assert (a == np.array(init)).all()
+    a = np.empty((len(fr), 4))
+    a[:] = init
     rig.recalc_handles_many(ks, fr, va, "AUTO_CLAMPED", "AUTO_CLAMPED", a)
     b = rig.recalc_handles_many(ks, fr, va, "AUTO_CLAMPED", "AUTO_CLAMPED", np.full((len(fr), 4), np.nan), init=init)
     assert np.array_equal(a, b)

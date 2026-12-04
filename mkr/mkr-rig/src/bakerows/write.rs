@@ -1011,7 +1011,11 @@ pub fn write_with<F: Frames>(
         stores: Mutex::new(makers.iter().map(|_| byframe::Store::new(n)).collect()),
     };
     // each frame evaluated as far as it shows (`shown`): the evaluator's frames; a truth dump's are whole
-    let cuts = frames.shown_cuts(plan)?;
+    let mut cuts = frames.shown_cuts(plan)?;
+    if plan.rows_only {                            // a plan of cameras alone: the rest of each frame as far as the search needs
+        let full = sref.map(|s| s.live.keys().copied().collect()).unwrap_or_default();
+        cuts = cuts.map(|c| c.lean(scene, plan, full));
+    }
     let cuts = cuts.as_ref();
     {
         let blocks: Vec<Mutex<&mut [f64]>> = scratch.chunks_mut(chunk).map(Mutex::new).collect();
@@ -1548,7 +1552,8 @@ pub fn write_with<F: Frames>(
         list.retain(|e| e.get("name").and_then(J::as_str) != Some(name.as_str()));
     }
     let t4 = Instant::now();
-    let lit_written = write_lit(&mut doc, src, &part, &made_by_name(plan, &made))?;
+    // a plan of cameras alone writes its rows and bake.json: the static files and lit.bin are the source's
+    let lit_written = !plan.rows_only && write_lit(&mut doc, src, &part, &made_by_name(plan, &made))?;
     report.lit_s = t4.elapsed().as_secs_f64();
     report.marks = marks.len();
     doc.set("per_frame", J::Arr(marks));
@@ -1556,7 +1561,9 @@ pub fn write_with<F: Frames>(
     drop(bin);
     report.write_s = t1.elapsed().as_secs_f64();
     let t2 = Instant::now();
-    copy_static(src, &part, lit_written)?;
+    if !plan.rows_only {
+        copy_static(src, &part, lit_written)?;
+    }
     std::fs::rename(&part, out)?;
     report.copy_s = t2.elapsed().as_secs_f64();
     Ok((report, clip))

@@ -389,6 +389,14 @@ def _rig_lib():
 
 needs_rig = pytest.mark.skipif(not _rig_lib(), reason="libmkr_rig.so not built (MK_RIG_LIB)")
 
+@needs_rig
+@pytest.mark.parametrize("indent", [1, 3])
+def test_indented_json_is_pythons_byte_for_byte(indent):
+    from mkmmd.native.model_json import dumps_indented
+    x = {"a\"b\\": ["é\n", {}, [], [[{}]], {"k": "\\\\\"", "": 1.5e-7, "c,{[:": [-1, True]}], "z": None, "e": ""}
+    assert dumps_indented(x, indent).tobytes() == json.dumps(x, ensure_ascii=False, indent=indent).encode("utf-8")
+
+
 
 @needs_rig
 def test_keys_written_and_read_back(sc, tmp_path):

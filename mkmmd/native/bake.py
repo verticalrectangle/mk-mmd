@@ -1040,11 +1040,10 @@ class _BendFits:
         return out
 
 
-def _put_bend(blob, f, src, corner, tri_loops, d, attrs):
+def _bend_tables(f, src, corner, tri_loops, d):
     """A fit in the mesh's own indexing (`f`: vertex, ref, other per fan; edge_fan, edge_far per fan edge; fan,
     alpha, beta per corner) composed with the bake's vertices (`src`, `corner`, `tri_loops`) as
-    bake_lit.Lit._capture_track does, written as Lit.finish writes it: attributes `fan`, `bend` into `attrs`; the
-    bend record."""
+    bake_lit.Lit._capture_track does: what `_put_bend` writes."""
     cv = d["corner_vert"].astype(np.int64)
     fo = d["face_offsets"].astype(np.int64)
     start, tot = fo[:-1], np.diff(fo)
@@ -1066,11 +1065,18 @@ def _put_bend(blob, f, src, corner, tri_loops, d, attrs):
                                                    1)[np.argsort(fan, kind="stable")].ravel()),
               "edges": (csr(np.asarray(f["edge_fan"], np.int64), nfan), anyv[np.asarray(f["edge_far"], np.int64)]),
               "faces": (csr(tri_face, nface), np.argsort(tri_face, kind="stable"))}
-    attrs["fan"] = {"offset": blob.put(per[:, 0].astype(np.int64), "u32"), "comp": 1, "type": "u32"}
-    attrs["bend"] = {"offset": blob.put(per[:, 1:], "f32"), "comp": 2, "type": "f32"}
-    rec = {"fans": nfan, **{k: blob.put(anyv[np.asarray(f[v], np.int64)], "u32")
-                            for k, v in (("center", "vertex"), ("ref", "ref"), ("other", "other"))}}
-    for k, (offs, items) in tables.items():
+    return {"fan": per[:, 0].astype(np.int64), "bend": per[:, 1:], "fans": nfan,
+            **{k: anyv[np.asarray(f[v], np.int64)] for k, v in (("center", "vertex"), ("ref", "ref"), ("other", "other"))},
+            "tables": tables}
+
+
+def _put_bend(blob, t, attrs):
+    """A fit composed (`_bend_tables`) written as Lit.finish writes it: attributes `fan`, `bend` into `attrs`; the
+    bend record."""
+    attrs["fan"] = {"offset": blob.put(t["fan"], "u32"), "comp": 1, "type": "u32"}
+    attrs["bend"] = {"offset": blob.put(t["bend"], "f32"), "comp": 2, "type": "f32"}
+    rec = {"fans": t["fans"], **{k: blob.put(t[k], "u32") for k in ("center", "ref", "other")}}
+    for k, (offs, items) in t["tables"].items():
         rec[k] = {"count": len(offs) - 1, "offsets": blob.put(offs, "u32"), "items": blob.put(items, "u32"),
                   "size": len(items)}
     return rec
@@ -1418,17 +1424,22 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
         return {nm: {"normal_deg": f["check"]["normal_deg"]} for nm, f in fits().items()
                 if "error" not in f and f.get("check")}
 
+    bend_maps, bend_done = {}, {}   # a candidate's maps (before the walk); its fit composed (beside the walk)
+
     def bend_of(nm, nv, attrs, maps):
         """The mesh's bend record (writing its arrays): the native fit's (`maps()`: the bake's src, corner and
         tri_loops and the mesh dump), else the borrowed bake's. A candidate before the walk composes none: a mesh
-        the fit was asked for is taken as fitted (a failed fit is borrowed or refused after the walk)."""
+        the fit was asked for is taken as fitted (a failed fit is borrowed or refused after the walk); its maps are
+        kept for `compose_bends`."""
         if isinstance(blob, _NullBlob) and bf is not None and nm in bf.names:
             report["native"].setdefault("bend fit (v)", []).append(nm)
+            bend_maps[nm] = maps
             return None
         f = fits().get(nm) if bf is not None and nm in bf.names else None
         if f is not None and "error" not in f:
             report["native"].setdefault("bend fit (v)", []).append(nm)
-            return _put_bend(blob, f, *maps(), attrs)
+            t = bend_done.pop(nm, None)
+            return _put_bend(blob, _bend_tables(f, *maps()) if t is None else t, attrs)
         brw.take("(v) bend fit", nm + (f": {f['error']}" if f else ""))
         if nm not in b_lit or b_lit[nm].get("bend") is None or b_lit[nm]["vertices"] != nv:
             raise AssembleError(f"lit mesh {nm!r}: no bend fit to borrow")
@@ -1876,7 +1887,22 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     if rows:
         t = time.perf_counter()
         walk_dirs = {k: v for k, v in {**mesh_dirs, **eval_dirs}.items() if k not in wt_recs}  # world type: copied
-        report["rows"] = _rows(scene_dir, S, blob_dir, out_dir, walk_dirs, remap, rig_bin, clip)
+
+        def compose_bends():
+            got = fits()
+            for nm, maps in bend_maps.items():
+                f = got.get(nm)
+                if f is not None and "error" not in f:
+                    bend_done[nm] = _bend_tables(f, *maps())
+        if bend_maps:   # the fits composed with the candidates' maps on a thread while the walk (a process) runs
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(1) as pool:
+                side = pool.submit(compose_bends)
+                report["rows"] = _rows(scene_dir, S, blob_dir, out_dir, walk_dirs, remap, rig_bin, clip)
+            side.result()
+            bend_maps.clear()
+        else:
+            report["rows"] = _rows(scene_dir, S, blob_dir, out_dir, walk_dirs, remap, rig_bin, clip)
         if clip:
             report["clip"] = str(out_dir.parent / "clip.json")
         times["rows"] = time.perf_counter() - t
@@ -2185,4 +2211,7 @@ def _rows(scene_dir, S, static, out_dir, mesh_dirs, remap, rig_bin, clip=False):
         said = r.stderr.strip() or r.stdout.strip()
         raise (AssembleRefusal if "implemented" in said else AssembleError)(f"mkr-rig bake failed: {said}")
     shutil.rmtree(work, ignore_errors=True)
+    with open(Path(out_dir).parent / "walk.json", "w", encoding="utf-8") as fh:   # a camera-only bake walks again
+        json.dump({"meshes": {nm: os.path.abspath(d) for nm, d in mesh_dirs.items()}, "bones": doc,
+                   "remap": [list(r) for r in remap]}, fh, ensure_ascii=False)
     return r.stdout

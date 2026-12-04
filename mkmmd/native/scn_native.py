@@ -864,16 +864,16 @@ class Scene(scn.Scene):
         fc._rec["discrete"] = fc._rec["integer"] = False if isf or seg.any() else None
 
     def key_many(self, writes):
-        """`key` for many curves (the contract: those `key` calls in order). In one pass when every write replaces
-        the keys of a distinct object curve: the curves made per action at once (`fcurves.new_many`), all keys
-        written with one handle computation (`write_keys_many`: the bits of FCurve.update per curve); otherwise
-        `key` call by call."""
+        """`key` for many curves (the contract: those `key` calls in order). In one pass when every write is to a
+        distinct object curve: the curves made per action at once (`fcurves.new_many`), a merging write's old keys
+        outside its range kept (`key`'s merge), all keys written with one handle computation (`write_keys_many`: the
+        bits of FCurve.update per curve); otherwise `key` call by call."""
         writes = list(writes)
         seen, fast = set(), True
         for w in writes:
             opt = w[5] if len(w) > 5 else {}
             k = (id(w[0]), w[1], w[2])
-            if _is_strip(w[0]) or not opt.get("replace", True) or k in seen:
+            if _is_strip(w[0]) or k in seen:
                 fast = False
                 break
             seen.add(k)
@@ -894,9 +894,19 @@ class Scene(scn.Scene):
                 self._new_fc.add(id(fc._rec))
         batch = []
         for fc, w in zip(fcs, writes):
-            interp = (w[5] if len(w) > 5 else {}).get("interp", "BEZIER")
-            batch.append((fc, np.asarray(w[3], float).ravel(), np.asarray(w[4], float).ravel(),
-                          scn.INTERP[interp], "AUTO_CLAMPED" if interp == "BEZIER" else None))
+            opt = w[5] if len(w) > 5 else {}
+            interp = opt.get("interp", "BEZIER")
+            frames, values = np.asarray(w[3], float).ravel(), np.asarray(w[4], float).ravel()
+            if not opt.get("replace", True) and len(fc.keyframe_points):    # `key`'s merge: the old keys outside
+                old = np.empty(2 * len(fc.keyframe_points))                  # the new frames' range stay
+                fc.keyframe_points.foreach_get("co", old)
+                of, ov = old[0::2], old[1::2]
+                keep = (of < frames.min() - 1e-6) | (of > frames.max() + 1e-6)
+                frames = np.concatenate([of[keep], frames])
+                values = np.concatenate([ov[keep], values])
+                order = np.argsort(frames, kind="stable")
+                frames, values = frames[order], values[order]
+            batch.append((fc, frames, values, scn.INTERP[interp], "AUTO_CLAMPED" if interp == "BEZIER" else None))
         self.m.write_keys_many(batch)
         for fc, w in zip(fcs, writes):
             ext = (w[5] if len(w) > 5 else {}).get("extrapolation")

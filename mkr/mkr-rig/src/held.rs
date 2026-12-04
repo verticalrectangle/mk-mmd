@@ -276,7 +276,11 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
     }
     // `hold_all`'s fast path: a curve without Bezier segments, read once and written once.
     if windows.len() > 1 && !s.cur.iter().any(|k| k.interp == BEZIER) {
-        s.work.clone_from(&s.cur);
+        // The windows' keys are written into `work` with the original keys after them taken from `cur[p..]` as
+        // they are reached, not copied for every window ([`View`]); `flat` once that order is lost.
+        s.work.clear();
+        let mut p = 0;
+        let mut flat = false;
         s.spans.clear();
         let mut original: Option<Curve> = None;
         let mut fast = true;
@@ -296,10 +300,22 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
                 }
                 None => fill_zero(&mut s.values, s.at.len()),
             }
-            held(&mut s.work, &mut s.spare, w, &s.values);
-            s.spans.push(moved(&s.work, w));
+            if !flat {
+                flat = !held_view(&mut s.work, &s.cur, &mut p, w, &s.values);
+                if flat {
+                    s.work.extend_from_slice(&s.cur[p..]);
+                    p = s.cur.len();
+                }
+            }
+            if flat {
+                held(&mut s.work, &mut s.spare, w, &s.values);
+                s.spans.push(moved(&s.work, w));
+            } else {
+                s.spans.push(View { out: &s.work, rest: &s.cur[p..] }.moved(w));
+            }
         }
         if fast {
+            s.work.extend_from_slice(&s.cur[p..]);
             std::mem::swap(&mut s.cur, &mut s.work);
             after_write(&mut s.cur, setting, &mut s.update)?;
             return Ok(());
@@ -333,8 +349,11 @@ fn after_write(keys: &mut Vec<KeyRow>, setting: Option<&Setting>, u: &mut Update
     }
     u.frames.clear();
     u.frames.extend(keys.iter().map(|k| k.co[0] as f64));
-    let kept = handles::normalise_keys(&u.frames)?;
-    if kept.len() != keys.len() || kept.iter().enumerate().any(|(i, k)| k.from != i || k.frame != u.frames[i]) {
+    // Keys in order and at least the merge gap apart are left as they are: no call needed.
+    let plain = u.frames.iter().all(|f| f.is_finite())
+        && u.frames.windows(2).all(|w| w[1] - w[0] >= handles::MERGE_GAP);
+    let kept = if plain { Vec::new() } else { handles::normalise_keys(&u.frames)? };
+    if !plain && (kept.len() != keys.len() || kept.iter().enumerate().any(|(i, k)| k.from != i || k.frame != u.frames[i])) {
         u.rows.clear();
         for k in &kept {
             let mut r = keys[k.from];
@@ -467,6 +486,80 @@ fn held(cur: &mut Vec<KeyRow>, spare: &mut Vec<KeyRow>, w: &Window, values: &[f6
     }
     spare.extend_from_slice(&cur[b..]);
     std::mem::swap(cur, spare);
+}
+
+/// The fast path's curve while its windows are written: `out`, then `rest` (original keys not reached yet). Kept
+/// sorted by frame as a whole, so a search of the whole is a search of one part: the same index `partition_point`
+/// gives on the two joined.
+struct View<'a> {
+    out: &'a [KeyRow],
+    rest: &'a [KeyRow],
+}
+
+impl View<'_> {
+    fn part(&self, pred: impl Fn(&KeyRow) -> bool) -> usize {
+        match self.out.last() {
+            Some(k) if !pred(k) => self.out.partition_point(pred),
+            _ => self.out.len() + self.rest.partition_point(pred),
+        }
+    }
+
+    fn get(&self, i: usize) -> &KeyRow {
+        if i < self.out.len() {
+            &self.out[i]
+        } else {
+            &self.rest[i - self.out.len()]
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.out.len() + self.rest.len()
+    }
+
+    /// [`moved`] on the two joined.
+    fn moved(&self, w: &Window) -> (f64, f64) {
+        let x = |i: usize| self.get(i).co[0] as f64;
+        let a = self.part(|k| (k.co[0] as f64) < w.steps[0] - 0.5 - SLACK);
+        let c = self.part(|k| (k.co[0] as f64) < w.to - 0.5 + SLACK);
+        let lo = if a >= 1 { x(a - 1) } else { f64::NEG_INFINITY };
+        let hi = if c < self.len() { x(c) } else { f64::INFINITY };
+        (lo, hi)
+    }
+}
+
+/// [`held`] on `out` then `cur[*p..]` (sorted by frame as a whole), the result left the same way. `false`, with
+/// nothing changed, when it would not be: a window ending within `out`, or keys out of order once written (the
+/// caller joins the two and goes on with [`held`]).
+fn held_view(out: &mut Vec<KeyRow>, cur: &[KeyRow], p: &mut usize, w: &Window, values: &[f64]) -> bool {
+    let first = w.steps[0] - 0.5;
+    let close = w.to - 0.5;
+    let n = w.steps.len();
+    let frame = |i: usize| if i < n { w.steps[i] - 0.5 } else { close };
+    let rest = &cur[*p..];
+    let v = View { out, rest };
+    let a = v.part(|k| (k.co[0] as f64) < first - SLACK);
+    let b = v.part(|k| (k.co[0] as f64) <= close + SLACK);
+    let n0 = out.len();
+    if b < n0 {
+        return false;
+    }
+    let tail = if b > 0 { v.get(b - 1).interp } else { LINEAR };
+    let before = if a >= 1 { Some(v.get(a - 1).co[0]) } else { None };
+    let after = rest.get(b - n0).map(|k| k.co[0]);
+    let (lo, hi) = (frame(0) as f32, frame(n) as f32);
+    if before.is_some_and(|f| f > lo) || after.is_some_and(|f| f < hi) {
+        return false;
+    }
+    if a <= n0 {
+        out.truncate(a);
+    } else {
+        out.extend_from_slice(&rest[..a - n0]);
+    }
+    for (i, &v) in values.iter().enumerate() {
+        out.push(KeyRow::new([frame(i) as f32, v as f32], if i < n { CONSTANT } else { tail }));
+    }
+    *p += b - n0;
+    true
 }
 
 /// `_moved`: from the key before window `w`'s first key to the key after its closing one (half-open).

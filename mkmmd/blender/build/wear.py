@@ -24,7 +24,7 @@ import numpy as np
 
 from ...scn import current
 from ...scn import xf
-from ...scn.xf import BVHTree, Matrix, Vector
+from ...scn.xf import Matrix, Vector
 
 from ...core import cable as CB
 from ...core import exact as EX
@@ -84,7 +84,8 @@ def wearer_surface(m):
     from .moves import _tops
     sc = current()
     inv = np.array(sc.world(arm).inverted())
-    verts, polys, owners, n0 = [], [], [], 0             # owners: (first face, geometry, group names, its first vertex)
+    verts, corners, sizes, owners, n0, nf = [], [], [], [], 0, 0    # owners: (first face, geometry, group names,
+                                                                     # its first vertex)
     for o in S.model_meshes(arm):
         geo = sc.geometry(o, cache=True)
         names = list(geo.group_names)
@@ -94,17 +95,20 @@ def wearer_surface(m):
         verts.append(EX.mm(geo.vertices.astype(np.float64), M[:3, :3].T) + M[:3, 3])
         if len(geo.loop_start):
             keep = np.flatnonzero(~np.logical_and.reduceat(skip[geo.loops], geo.loop_start))
-            starts, sizes = geo.loop_start[keep].astype(np.int64), geo.loop_total[keep].astype(np.int64)
-            ends = np.cumsum(sizes)
-            at = np.repeat(starts - (ends - sizes), sizes) + np.arange(int(ends[-1]) if len(ends) else 0)
-            flat = (geo.loops[at].astype(np.int64) + n0).tolist()
-            owners.append((len(polys), geo, names, n0))
-            polys.extend(flat[e - s:e] for s, e in zip(sizes.tolist(), ends.tolist()))
+            starts, size = geo.loop_start[keep].astype(np.int64), geo.loop_total[keep].astype(np.int64)
+            ends = np.cumsum(size)
+            at = np.repeat(starts - (ends - size), size) + np.arange(int(ends[-1]) if len(ends) else 0)
+            owners.append((nf, geo, names, n0))
+            corners.append(geo.loops[at].astype(np.int64) + n0)
+            sizes.append(size)
+            nf += len(keep)
         n0 += len(geo.vertices)
-    if not polys:
+    if not nf:
         raise BuildError(f"{arm.name}: no surface to lay a strap on (no mesh faces on her trunk)")
     V = np.concatenate(verts)
-    tree = BVHTree.FromPolygons(V if xf.NATIVE else V.tolist(), polys)
+    corners = np.concatenate(corners)
+    offsets = np.concatenate([[0], np.cumsum(np.concatenate(sizes))])
+    tree = xf.polygons_tree(V, corners, offsets)       # each face's corners: corners[offsets[f]:offsets[f + 1]]
 
     def many(points, directions, far):
         """`surface` of many rays at once: (distance, facing, face) arrays (face -1: none), one call to the tree."""
@@ -124,10 +128,10 @@ def wearer_surface(m):
 
     def skin(face):
         _f, geo, names, base = owners[int(np.searchsorted(first, face, side="right")) - 1]
-        corners = [i - base for i in polys[face]]
+        corners_f = (corners[offsets[face]:offsets[face + 1]] - base).tolist()
         start, group, weight = geo.deform
         w = {}
-        for i in corners:
+        for i in corners_f:
             for e in range(start[i], start[i + 1]):
                 g = int(group[e])
                 if g < len(names) and names[g] in bones:

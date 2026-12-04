@@ -726,14 +726,34 @@ impl<'a> Searcher<'a> {
         frames: &F,
         outputs: &[(String, Option<[f64; 2]>)],
     ) -> Result<Searcher<'a>> {
+        Searcher::new_for(scene, inputs, meshes, frames, outputs, None)
+    }
+
+    /// [`Searcher::new`] for the cameras `only` alone (all when `None`): their live frames, searched as the whole
+    /// search searches them (the meshes chunked on the first frame any camera is live, as there).
+    pub fn new_for<F: Frames>(
+        scene: &'a Scene,
+        inputs: &Inputs,
+        meshes: &'a Meshes,
+        frames: &F,
+        outputs: &[(String, Option<[f64; 2]>)],
+        only: Option<&[String]>,
+    ) -> Result<Searcher<'a>> {
         let t = Instant::now();
-        let live = walk::live(&shots(scene, outputs)?);
-        let mut s = Searcher::build(scene, inputs, meshes, frames, live)?;
+        let mut live = walk::live(&shots(scene, outputs)?);
+        let first = live.iter().find(|(_, c)| !c.is_empty()).map(|(&f, _)| f);
+        if let Some(only) = only {
+            for c in live.values_mut() {
+                c.retain(|l| only.contains(&l.camera));
+            }
+            live.retain(|_, c| !c.is_empty());
+        }
+        let mut s = Searcher::build(scene, inputs, meshes, frames, live, first)?;
         s.build_s = t.elapsed().as_secs_f64();
         Ok(s)
     }
 
-    fn build<F: Frames>(scene: &'a Scene, inputs: &Inputs, meshes: &'a Meshes, frames: &F, live: BTreeMap<i64, Vec<Live>>) -> Result<Self> {
+    fn build<F: Frames>(scene: &'a Scene, inputs: &Inputs, meshes: &'a Meshes, frames: &F, live: BTreeMap<i64, Vec<Live>>, first: Option<i64>) -> Result<Self> {
         let anim = inputs.anim.ok_or_else(|| anyhow!("clip: the search needs the property store (anim)"))?;
         let mut things = Vec::new();
         for o in listed(scene)? {
@@ -757,7 +777,6 @@ impl<'a> Searcher<'a> {
                 cams.insert(c.camera.clone(), cam_spec(scene, anim, frames, &c.camera)?);
             }
         }
-        let first = live.iter().find(|(_, c)| !c.is_empty()).map(|(&f, _)| f);
         let mut first_frame = frames.new_frame();
         if let Some(f) = first {
             frames.frame(&mut frames.state(), f as f64, &mut first_frame)?;
@@ -1196,7 +1215,7 @@ pub fn search<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames
 /// What the search draws on `frame` (`Depth.frame`), in its order: each entry's object, box in its own frame and
 /// (vertex, triangle) counts (None: a solid box, a curve's mesh as an instance). For a proof against Blender's.
 pub fn drawn_on<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, frame: i64) -> Result<Vec<(String, DVec3, DVec3, Option<[usize; 2]>)>> {
-    let s = Searcher::build(scene, inputs, meshes, frames, BTreeMap::new())?;
+    let s = Searcher::build(scene, inputs, meshes, frames, BTreeMap::new(), None)?;
     let mut fr = frames.new_frame();
     frames.frame(&mut frames.state(), frame as f64, &mut fr)?;
     let l = s.local();

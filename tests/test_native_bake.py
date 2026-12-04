@@ -302,3 +302,37 @@ def test_a_ribbons_constants_are_read_off_its_node_group_part():
         "inputs": {"Tail": "Socket_7", "Grow": "Socket_9", "Thick": "Socket_4"}, "modifier": "Ribbon"}
     with pytest.raises(NB.AssembleError, match="no part holds its node group"):
         NB._ribbon(o, {})
+
+
+def test_a_camera_alone_written_into_the_bake_is_a_whole_bake(built, tmp_path):
+    """The camera-only bake (mkmmd.native.camerabake: a camera's rows walked alone into a copy of the bake) of a scene
+    whose camera moved and changed its lens is the whole bake of that scene, to the bit."""
+    from mkmmd import bakediff as D
+    from mkmmd.native import bake as NB
+    from mkmmd.native import camerabake as CB
+    scene = tmp_path / "scene"
+    shutil.copytree(built["scene"], scene)
+    doc = json.loads((scene / "scene.json").read_text())
+    cam = next(o for o in doc["objects"] if o["name"] == "Cam")
+    cam["location"] = [0.5, -7.0, 2.25]
+    cam["matrix_world"][3], cam["matrix_world"][7], cam["matrix_world"][11] = cam["location"]
+    data = next(c for c in doc["cameras"] if c["name"] == cam["data"])
+    data["props"]["lens"] = 50.0
+    (scene / "scene.json").write_text(json.dumps(doc))
+    whole = tmp_path / "whole" / "out.bake"
+    whole.parent.mkdir()
+    NB.assemble(scene, [built["part"]], whole, project=built["tmp"] / "proj", borrow=built["borrow"], bend=False)
+    short = tmp_path / "short" / "out.bake"
+    short.parent.mkdir()
+    shutil.copytree(built["out"], short)
+    shutil.copy(built["out"].parent / "walk.json", short.parent / "walk.json")
+    before = (short / "bake.bin").read_bytes()
+    rep, keys = CB.write(str(short), str(scene), ["Cam"])
+    assert rep["cameras"] == ["Cam"] and keys == []
+    assert (short / "bake.bin").read_bytes() != before
+    got = D.diff(str(short), str(whole), ["0"])
+    bad = [e for e in got["arrays"] if e["status"] not in ("equal", "within") + D.CLASSES
+           and not e["key"].endswith("_lut.bin")]   # the fixture's borrowed LUTs are no LUTs: compared as bytes
+    assert not bad and got["json_differences"] == 0, bad[:5]
+    for f in ("looks_lut.bin", "view_lut.bin"):
+        assert (short / f).read_bytes() == (whole / f).read_bytes()

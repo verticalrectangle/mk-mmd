@@ -79,9 +79,11 @@ def _keyed(values):
     return np.where(near)[0]
 
 
-def _key(id_data, path, frames, values, interp="LINEAR"):
+def _key(writes, id_data, path, frames, values, interp="LINEAR"):
+    """Add the `sc.key_many` write of a string's curve (keys only where `_keyed` needs them) to `writes`; their count."""
     idx = _keyed(values)
-    K.set_fcurve(id_data, path, 0, np.asarray(frames, float)[idx], np.asarray(values, float)[idx], interp=interp)
+    writes.append((id_data, path, 0, np.asarray(frames, float)[idx], np.asarray(values, float)[idx],
+                   {"interp": interp}))
     return len(idx)
 
 
@@ -123,6 +125,7 @@ def play(ctx, name, m, side, prop, strokes, keep, sigma, entry, neck):
     root_inv = np.array(sc.world(prop.root).inverted())
     report, nkeys = {}, 0
     for s, ob in sorted(objs.items()):
+        writes = []
         M = EX.mm(root_inv, np.array(sc.world(ob)))                  # the string's own space -> the prop's frame (rigid)
         R, o = M[:3, :3], M[:3, 3]
         g = sc.geometry(ob)
@@ -136,17 +139,18 @@ def play(ctx, name, m, side, prop, strokes, keep, sigma, entry, neck):
         d = shown[s]
         for fret, v in sorted(d["press"].items()):
             sc.shape_key(ob, f"press_{fret}", basis + EX.mm(CS.press_offsets(neck, s, P, fret, press), Rinv.T), SLIDER)
-            nkeys += _key(ob.data.shape_keys, f'key_blocks["press_{fret}"].value', frames, v)
+            nkeys += _key(writes, ob.data.shape_keys, f'key_blocks["press_{fret}"].value', frames, v)
         for fret in sorted(set(int(f) for f in d["fret"][d["amp"] > 0])):
             sc.shape_key(ob, f"ring_{fret}", basis + EX.mm(CS.ring_offsets(neck, s, P, CS.fret_u(neck, s, fret), REF),
                                                            Rinv.T),
                          SLIDER)
             v = np.where((d["fret"] == fret) & (d["amp"] > 0), d["amp"] / REF, 0.0)
-            nkeys += _key(ob.data.shape_keys, f'key_blocks["ring_{fret}"].value', frames, v)
+            nkeys += _key(writes, ob.data.shape_keys, f'key_blocks["ring_{fret}"].value', frames, v)
         for key, v, interp in (("mk_amp", d["amp"], "LINEAR"), ("mk_u0", np.where(d["amp"] > 0, d["u0"], 0.0), "CONSTANT"),
                                ("mk_phase", np.where(d["amp"] > 0, d["phase"], 0.0), "CONSTANT")):
             ob[key] = 0.0
-            nkeys += _key(ob, f'["{key}"]', frames, v, interp)
+            nkeys += _key(writes, ob, f'["{key}"]', frames, v, interp)
+        sc.key_many(writes)                                          # the string's curves in one write
         for mat in {sl.material for sl in ob.material_slots if sl.material is not None}:
             ext.ring_material(sc, mat, NODE, RIM, RIM_GAIN)
         mine = [r for r in rung if r[2] == s]

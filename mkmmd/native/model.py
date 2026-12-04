@@ -17,8 +17,10 @@ import functools
 import gc
 import json
 import os
+import queue
 import shutil
 import sys
+import threading
 import time
 
 import numpy as np
@@ -332,34 +334,41 @@ class Scene:
         self._wrote = None
         t1 = time.perf_counter()
         recs = [F[i] for i in order]
+        keys = None                    # the key arrays' writer (`_write_keys`): finished after scene.json
         if same:
             out["fcurves"] = F
             n, m = self._keys["key_frame"].shape[0], self._keys["key_ext_f32"].shape[0]
             for k in ARRAYS:
                 _copy(os.path.join(self.path, doc["arrays"][k]["file"]), os.path.join(path, doc["arrays"][k]["file"]))
         elif kept is not None:
-            out["fcurves"], n, m = self._write_keys(path, recs, kept, self._wrote_n, self._wrote_m)
+            out["fcurves"], n, m, keys = self._write_keys(path, recs, kept, self._wrote_n, self._wrote_m)
         else:
-            out["fcurves"], n, m = self._write_keys(path, recs)
-        arrays = {k: dict(v) for k, v in doc["arrays"].items()}
-        for k in ("key_frame", "key_value", "key_interp"):
-            arrays[k]["shape"] = [n]
-        arrays["key_ext_f32"]["shape"] = [m, 7]
-        arrays["key_ext_u8"]["shape"] = [m, 3]
-        out["arrays"] = arrays
-        t2 = time.perf_counter()
-        with open(os.path.join(path, "scene.json"), "wb") as f, _no_gc():
-            if indent is None:  # one string: json.dump's chunked writes take 4 times as long
-                f.write(json.dumps(out, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8"))
-            else:  # the C encoder's text re-indented: the same bytes in half the time of Python's indenting encoder
-                from .model_json import dumps_indented
-                f.write(dumps_indented(out, indent))
-        t3 = time.perf_counter()
+            out["fcurves"], n, m, keys = self._write_keys(path, recs)
+        try:
+            arrays = {k: dict(v) for k, v in doc["arrays"].items()}
+            for k in ("key_frame", "key_value", "key_interp"):
+                arrays[k]["shape"] = [n]
+            arrays["key_ext_f32"]["shape"] = [m, 7]
+            arrays["key_ext_u8"]["shape"] = [m, 3]
+            out["arrays"] = arrays
+            t2 = time.perf_counter()
+            with open(os.path.join(path, "scene.json"), "wb") as f, _no_gc():
+                if indent is None:  # one string: json.dump's chunked writes take 4 times as long
+                    f.write(json.dumps(out, ensure_ascii=False, allow_nan=False,
+                                       separators=(",", ":")).encode("utf-8"))
+                else:  # the C encoder's text re-indented: the same bytes in half the time of Python's indenting
+                    from .model_json import dumps_indented
+                    f.write(dumps_indented(out, indent))
+            t3 = time.perf_counter()
+        finally:
+            if keys is not None:
+                keys.finish()
+        t4 = time.perf_counter()
         self._wrote_n, self._wrote_m = n, m
         self._wrote = {"path": os.path.realpath(path), "gen": self.generation,
                        "at": {id(r): (r, w["keys"], w["ext"]) for r, w in zip(recs, out["fcurves"])}}
         return {"keys": n, "ext": m, "curves": len(order), "appended": kept is not None,
-                "seconds": {"prepare": t1 - t0, "keys": t2 - t1, "json": t3 - t2}}
+                "seconds": {"prepare": t1 - t0, "keys": t2 - t1, "json": t3 - t2, "keys_wait": t4 - t3}}
 
     def _kept_since_write(self, path):
         """When the last `write` was to `path` and its key files are as it left them: {id(F-curve record): (it,
@@ -386,10 +395,12 @@ class Scene:
     def _write_keys(self, path, recs, kept=None, n0=0, m0=0):
         """Streams the key arrays: curves not written in runs straight from the maps (one write a contiguous run),
         written ones a run of them at once from their own arrays. `kept` (`_kept_since_write`): the files there are
-        appended to (`n0` keys and `m0` handle rows in them), a curve in `kept` keeps its place."""
+        appended to (`n0` keys and `m0` handle rows in them), a curve in `kept` keeps its place. The writes are a
+        `_KeyWriter`'s, beside the caller: (records, keys, handle rows, the writer to `finish`)."""
         K = self._keys
-        files = {k: open(os.path.join(path, self._doc["arrays"][k]["file"]), "ab" if kept is not None else "wb")
-                 for k in ARRAYS}
+        w = _KeyWriter({k: os.path.join(path, self._doc["arrays"][k]["file"]) for k in ARRAYS},
+                       "ab" if kept is not None else "wb")
+        put = w.put
         out = []
         n, m = n0, m0
         run = [0, 0]  # the pending run of keys [start, end) in the source
@@ -399,26 +410,26 @@ class Scene:
         def flush_keys():
             if run[1] > run[0]:
                 for k in ("key_frame", "key_value", "key_interp"):
-                    files[k].write(np.ascontiguousarray(K[k][run[0]:run[1]]).data)
+                    put(k, np.ascontiguousarray(K[k][run[0]:run[1]]).data)
             run[0] = run[1] = 0
 
         def flush_ext():
             if xrun[1] > xrun[0]:
-                files["key_ext_f32"].write(np.ascontiguousarray(K["key_ext_f32"][xrun[0]:xrun[1]]).data)
-                files["key_ext_u8"].write(np.ascontiguousarray(K["key_ext_u8"][xrun[0]:xrun[1]]).data)
+                put("key_ext_f32", np.ascontiguousarray(K["key_ext_f32"][xrun[0]:xrun[1]]).data)
+                put("key_ext_u8", np.ascontiguousarray(K["key_ext_u8"][xrun[0]:xrun[1]]).data)
             xrun[0] = xrun[1] = 0
 
         def flush_own():
             if own:
                 co = np.concatenate([o.co for o in own])
-                files["key_frame"].write(co[:, 0].astype(np.float32).data)
-                files["key_value"].write(co[:, 1].astype(np.float32).data)
-                files["key_interp"].write(np.concatenate([o.ip for o in own]).astype(np.uint8, copy=False).data)
+                put("key_frame", co[:, 0].astype(np.float32).data)
+                put("key_value", co[:, 1].astype(np.float32).data)
+                put("key_interp", np.concatenate([o.ip for o in own]).astype(np.uint8, copy=False).data)
                 own.clear()
             if xown:
                 cat = lambda k: np.concatenate([getattr(o, k) for o in xown])  # noqa: E731
-                files["key_ext_f32"].write(np.concatenate([cat("hl"), cat("hr"), cat("bap")], 1).astype(np.float32).data)
-                files["key_ext_u8"].write(np.stack([cat("hlt"), cat("hrt"), cat("ease")], 1).astype(np.uint8).data)
+                put("key_ext_f32", np.concatenate([cat("hl"), cat("hr"), cat("bap")], 1).astype(np.float32).data)
+                put("key_ext_u8", np.stack([cat("hlt"), cat("hrt"), cat("ease")], 1).astype(np.uint8).data)
                 xown.clear()
 
         try:
@@ -458,10 +469,10 @@ class Scene:
             flush_keys()
             flush_ext()
             flush_own()
-        finally:
-            for f in files.values():
-                f.close()
-        return out, n, m
+        except BaseException:
+            w.finish(raising=False)
+            raise
+        return out, n, m, w
     # --- changes -------------------------------------------------------------------------------------------------
     @property
     def generation(self):
@@ -1641,6 +1652,41 @@ def _no_gc():
     finally:
         if on:
             gc.enable()
+
+
+class _KeyWriter:
+    """The key arrays' files written on a thread of their own, in the order the buffers are put, while the caller
+    goes on (scene.json is encoded meanwhile: a file write releases the GIL). `finish` waits for the writes, closes
+    the files and raises the first write's error."""
+
+    def __init__(self, paths, mode):
+        self.files = {k: open(p, mode) for k, p in paths.items()}
+        self.q = queue.SimpleQueue()
+        self.error = None
+        self.t = threading.Thread(target=self._run, name="mk-scene-keys", daemon=True)
+        self.t.start()
+
+    def put(self, k, buf):
+        self.q.put((k, buf))
+
+    def _run(self):
+        while (job := self.q.get()) is not None:
+            if self.error is None:
+                try:
+                    self.files[job[0]].write(job[1])
+                except BaseException as e:     # kept for `finish`; the queue is still drained
+                    self.error = e
+
+    def finish(self, raising=True):
+        self.q.put(None)
+        self.t.join()
+        for f in self.files.values():
+            try:
+                f.close()
+            except OSError as e:
+                self.error = self.error or e
+        if raising and self.error is not None:
+            raise self.error
 
 
 FICLONE = 0x40049409  # linux/fs.h: _IOW(0x94, 9, int)

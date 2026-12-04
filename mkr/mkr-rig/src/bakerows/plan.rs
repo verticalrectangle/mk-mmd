@@ -54,6 +54,9 @@ pub struct Plan {
     /// The freezes (bake.json `freezes`): Blender frames `[f0, f1)` that hold the world on `f0`
     /// ([`Frozen`](super::Frozen)).
     pub freezes: Vec<[f64; 2]>,
+    /// The plan of cameras alone ([`Plan::only_cameras`]): a bake written from it holds bake.bin and bake.json, the
+    /// rows of its cameras, and the frames are evaluated as far as those cameras and the clip search need.
+    pub rows_only: bool,
 }
 
 /// `joints/NAME`: `gl(W P B⁻¹ W⁻¹)` per bone.
@@ -583,6 +586,26 @@ fn literal(s: &str) -> Option<(&str, &str)> {
 }
 
 impl Plan {
+    /// This plan for the shot cameras `names` alone: their `cameras/`, `camera_clip/` and `lit.cameras/` rows (the
+    /// freezes kept: they hold the world the cameras are read in); nothing else is walked, so a bake written from it
+    /// takes every other row from its source bake.
+    pub fn only_cameras(mut self, names: &[String]) -> Plan {
+        self.cameras.retain(|c| names.contains(&c.name));
+        self.lit_cameras.retain(|c| names.contains(&c.name));
+        self.armatures.clear();
+        self.nodes.clear();
+        self.by_frame.clear();
+        self.tints.clear();
+        self.shows.clear();
+        self.lit_meshes.clear();
+        self.points.clear();
+        self.lights.clear();
+        self.sockets.clear();
+        self.lit_objects.clear();
+        self.rows_only = true;
+        self
+    }
+
     /// The plan of an existing bake (`dir`: a `.bake` folder): every per-frame record bake.json names, each found in
     /// the scene by its name (a mesh's shape keys by its data's: the key datablock's user). `anim`: the property store
     /// the slots of a [`Frames`](super::Frames) come from; without it an animated property is [`Src::Unfed`].

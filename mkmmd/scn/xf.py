@@ -23,7 +23,7 @@ each form and the cases behind it."""
 import numpy as np
 
 from mkmmd.scn import _xf32
-from mkmmd.scn._xf_bvh import find_n_many, find_nearest_many, ray_cast_many  # BVH/KD array forms, either backend
+from mkmmd.scn._xf_bvh import find_n_many, find_nearest_many, polygons_tree, ray_cast_many  # BVH/KD forms, either backend
 
 try:
     import mathutils as _mathutils

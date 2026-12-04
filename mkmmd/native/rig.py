@@ -78,7 +78,6 @@ _SIG = {
     "mkr_rig_normalise_keys": [_P, _SZ, _P, _P, _P],
     "mkr_rig_recalc_handles": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P],
     "mkr_rig_recalc_handles_init": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _P],
-    "mkr_rig_fill_rows": [_P, _SZ, _P, _SZ],
     "mkr_rig_curve_bounds": [_P, _P, _SZ, _P, _SZ, _P, _SZ, C.c_uint8],
     "mkr_rig_curve_mesh_counts": [_P, _P, _SZ, _P, _P],
     "mkr_rig_curve_mesh": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ, _P],
@@ -787,17 +786,6 @@ def recalc_handles_many(key_start, frames, values, left_types, right_types, hand
         t = np.ascontiguousarray(init, dtype=np.float64).reshape(4)
         _check(lib().mkr_rig_recalc_handles_init(*args, t.ctypes.data, handles.ctypes.data))
     return handles
-
-
-def fill_rows(a, row) -> np.ndarray:
-    """Every row of the C-contiguous array `a` (along its first axis) set to `row` (cast to `a`'s type) on all cores;
-    returns `a`."""
-    if not (isinstance(a, np.ndarray) and a.flags.c_contiguous and a.flags.writeable):
-        raise RigError("fill_rows: a must be a writeable C-contiguous array")
-    r = np.ascontiguousarray(np.broadcast_to(np.asarray(row, dtype=a.dtype), a.shape[1:]))
-    if a.size:
-        _check(lib().mkr_rig_fill_rows(a.ctypes.data, a.shape[0], r.ctypes.data, r.nbytes))
-    return a
 
 
 def recalc_handles(frames, values, left_types, right_types, smoothing="CONT_ACCEL", extrapolation="CONSTANT",

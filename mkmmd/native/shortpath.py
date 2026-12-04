@@ -12,9 +12,11 @@ left to the rule (`Build._short`).
 The path starts from what the last build kept after `save` (the scene, the context, the scene's hand-over: the stamp's
 keep), so the build goes on as a build that ran every stage would: `cameras` makes the cameras of the changed shots
 again from what the shots stage read (shots.replay, the markers, the shot table, the scene camera with them), `looks`
-every shot's and window's look (shots.relook, every camera kept). Cameras: then clip, save and bake run as in a whole
-build (`build.run`). Looks: bake.json's records of the looks are written (bake.relook), the save runs, and every shot
-camera's clip keys come from the last search (`clip.json`) as the bake keys them. The scene file and the bake are
+every shot's and window's look (shots.relook, every camera kept). Cameras: then clip and save run as in a whole build
+(`build.run`), and the bake holds the remade cameras' rows and clip search alone (mkmmd.native.camerabake). Looks:
+bake.json's records of the looks are written (bake.relook), and the save writes the scene file once, every shot
+camera's clip keys put on after its move to frame0 from the last search (`clip.json`) as the bake keys them. The
+scene file and the bake are
 those of a whole build of the same mk.toml, to the bit (`mk build --native --verify-stamps`). A path that cannot be
 made (a camera reads what the shots stage never read, a look the built scene cannot answer) builds by the stamp's
 rule instead, saying why."""
@@ -80,14 +82,19 @@ def run(stamp, job, project=None):
             stamp.go(project, f"{kind} not made on the saved scene: {e}")
             return None
         made = round(time.time() - t, 2)
-        if kind == "cameras":
-            after, kept = [s for s in ("clip", "save", "bake") if s in stamp.stages], ()
+        if kind == "cameras":                     # the bake: their rows alone (camerabake), its trace kept
+            after, kept = [s for s in ("clip", "save") if s in stamp.stages], [s for s in ("bake",) if s in stamp.stages]
         else:                                      # the bake's records of the looks are written: the bake stands
             after, kept = ["save"], [s for s in ("clip", "bake") if s in stamp.stages]
+            if baked is not None:                  # the clip keys go on after the save's goto, before its one write
+                ctx.on_frame0 = [lambda: _clip_keys(ctx)]
         stamp.resume(stamp.stages.index(after[0]), _why(kind, got), kept)
         report, failed = NB.run(ctx, after, stamp=stamp)
+        if kind == "cameras" and kept and failed is None:
+            rep, failed = _camera_bake(ctx, cams, stamp)
+            report.update(rep)
         if kind == "looks" and baked is not None and failed is None:
-            report["bake"] = _clip_keys(ctx, baked)
+            report["bake"] = baked
         if failed is None:
             stamp.note(ctx)
     finally:
@@ -105,6 +112,24 @@ def run(stamp, job, project=None):
     return res
 
 
+def _camera_bake(ctx, cams, stamp):
+    """The camera path's bake: the remade cameras' rows written into the last bake and their clip_start keyed
+    (mkmmd.native.camerabake), the scene file saved with those keys; the whole bake stage when that cannot be made.
+    ({"bake": its report}, None or the failure as `build.run` gives it)."""
+    from . import camerabake as CB
+    t0, c0 = time.perf_counter(), NB._cpu()
+    with contextlib.redirect_stdout(sys.stderr):  # the log's lines: stdout is the report's
+        try:
+            rep = CB.run(ctx, cams)
+        except CB.Refused as e:
+            ctx.log(f"bake: the cameras' rows alone could not be written ({e}): the whole bake")
+            return NB.run(ctx, ["bake"], stamp=stamp)
+        ctx.cpu["bake"] = NB._cpu() - c0
+        rep["seconds"] = round(time.perf_counter() - t0, 2)
+        ctx.log("bake", "the cameras' rows", rep)
+    return {"bake": rep}, None
+
+
 def _relook_bake(ctx):
     """The look path's bake: bake.json's records of the looks written again (mkmmd.blender.build.bake.relook: its shot
     table, windows and the screen pass's samples per look; raises Unanswered when a look reaches what only the bake's
@@ -116,9 +141,10 @@ def _relook_bake(ctx):
     return BK.relook(ctx, bake)
 
 
-def _clip_keys(ctx, rep):
-    """After the save, every shot camera's clip_start keyed from the last bake's clip search (`<out folder>/clip.json`:
-    the cameras did not change) and the scene file saved again, as the bake stage does (`build._bake`)."""
+def _clip_keys(ctx):
+    """Every shot camera's clip_start keyed from the last bake's clip search (`<out folder>/clip.json`: the cameras did
+    not change), as the bake stage keys them on the scene the save left on frame0 (`build._bake`); the save writes the
+    scene file once, with them."""
     out = ctx.path(ctx.out)
     with open(os.path.join(os.path.dirname(NB.bake_path(out)), "clip.json"), encoding="utf-8") as fh:
         keys = json.load(fh)["keys"]
@@ -126,8 +152,6 @@ def _clip_keys(ctx, rep):
     for k in keys:
         coll, name = k["owner"]
         sc.key(getattr(sc, coll)[name], k["path"], k["index"], k["frames"], k["values"], interp=k["interp"])
-    sc.save(NB.scene_path(out))
-    return rep
 
 
 def _looks_check(f, SH):

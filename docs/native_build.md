@@ -98,13 +98,26 @@ look alone, is made on the build the last native build kept after `save`, by Ble
 plan, which `reads.derived` marks and the rule makes again, what the shots stage read in `<stamp>/shots.json`, what
 reads a shot camera on the finished scene by `recamera.facts`, the cast's materials as the shots stage found them),
 every other read of every stage as it was. Cameras: the changed shots' cameras made again (`shots.replay`), then
-clip, save and bake run as in a whole build; looks: every look normalised again (`shots.relook`), bake.json's records
-of the looks written (`bake.relook`), the save, then the cameras' clip keys from the last search's `clip.json` and the
-scene file saved again (the bake's rows stand). Each condition under which Blender's path builds whole has the stamp's
+clip and save run as in a whole build, and the bake holds them by a camera-only bake (`mkmmd/native/camerabake.py`):
+`mkr-rig bake --cameras A,B --clip` walks the plan of those cameras alone (`Plan::only_cameras`: their `cameras/`,
+`camera_clip/` and `lit.cameras/` rows; each frame evaluated only as far as those cameras and their focus need, but
+the frames the cameras are live on, which the clip search draws as the whole walk does: `ShownCuts::lean`) and searches
+their clip ranges on their live frames alone (`Searcher::new_for`), on the walk inputs the last whole bake kept
+(`walk.json` beside the bake). Their rows go into a reflink copy of the bake at the bake's own offsets, with their
+records and bake.json's cut and shot table made as the assembler makes them; every other byte is the last bake's.
+clip.json takes their keys and what the search saw on their frames (its report made again over every camera's keys;
+clip.reach.npz, the objects' reach over the live frames, stays), every shot camera's `clip_start` is keyed from it
+and the scene file saved. Without `walk.json`, with other shot cameras than the bake's, or when a camera's lit row is
+laid out otherwise, the whole bake runs (the log says why). Looks: every look normalised again (`shots.relook`), bake.json's records
+of the looks written (`bake.relook`), then the save, which writes the scene file once: every shot camera's clip keys
+from the last search's `clip.json` go on after its move to frame0 (`ctx.on_frame0`), where the bake would key them
+(the bake's rows stand). Each condition under which Blender's path builds whole has the stamp's
 rule decide instead (the report's `stamps.short` says why); the keeps after shots are dropped (they hold the old
 cameras or looks). The report's `stamps.short`, `cameras` or `looks` say which path ran; `--verify-stamps` compares
-it with a whole build. Measured on the bench (loaded machine): a lens, 26 s wall (replay 3, save 6.5, bake 11); a
-tone's colour, 17 s wall / 10 CPU-s (relook 1.6, save 5.5, bake.json 1), against the stages from shots on.
+it with a whole build. Measured on the bench (loaded machine): a lens, 19 s wall (replay 2.5, save 3.7, the
+camera-only bake 4.4: its walk 1.7, the splice 1.4, keys and save 0.9; the stamp's restore and checks the rest); a
+tone's colour, 14 CPU-s (relook 2.7, the one save, bake.json 1.8; the save is a whole write of the scene file, 4 to
+13 s wall with the machine's load), against the stages from shots on.
 
 **Blender's backend bakes through the same assembler.** `mk build` in Blender writes its bake with the native bake
 too (`mkmmd/blender/build/bake_native.py`, `--baker native`, the CLI's default): Blender captures the built scene as
@@ -419,8 +432,11 @@ way with `"evaluated": true`. `meshcache::Mesh::read` reads it.
   the dump's order; unchanged arrays are reflinked, changed ones streamed in runs (written curves a run at once).
   Written again into the folder it last wrote (the bake's save after the clip keys), the curves not changed since keep
   their place in the key files and only the others are appended (the format places a curve's keys by its `keys` and
-  `ext`). Lossless: a small scene byte for byte, the bench record for record and key for key. The hand-over's
-  computed corner normals are kept in the process by a digest of their inputs: a mesh saved again costs none.
+  `ext`). The key files are written on a thread of their own while `scene.json` is encoded (`_KeyWriter`; the write
+  waits for it before it returns); `scene.json` indented as the dump writes it is the C encoder's compact text with
+  the newlines and indents put in by `mkr-rig`'s `cabi_json` in one pass (`model_json.py`). Lossless: a small scene
+  byte for byte, the bench record for record and key for key. The hand-over's computed corner normals are kept in
+  the process by a digest of their inputs: a mesh saved again costs none.
 - **Handles**: `sc.objects`, `meshes`, `armatures`, ... are `bpy.data`'s (Blender's order: by name, case-folded;
   `[name]`, `[i]`, `get`, `in`, `new`, `remove`); `scene.objects` in Blender's collection-walk order; the same record
   is the same handle (`is` holds). Names a handle class defines answer first (parents, children, data, constraints,
@@ -479,7 +495,9 @@ way with `"evaluated": true`. `meshcache::Mesh::read` reads it.
   recorded cases bit for bit); the save rewrites every object child's `matrix_local` from the stored worlds by Blender's
   rule.
 - **`key`**: sorted and normalised as `FCurve.update`, Bezier handles recalculated (`rig.recalc_handles`), the dump's
-  `discrete`/`integer` on a new curve; `key_many` in one pass. **`curve`**: `rig.curve_eval`. **`drive`**,
+  `discrete`/`integer` on a new curve; `key_many` in one pass (merging writes too, `key`'s merge per curve). The
+  keying helpers (`blender/keys.py`: a bone's rotation or location curves, `key_vec`, `key_morph`) and the stages'
+  per-hand and per-string loops write through `key_many`. **`curve`**: `rig.curve_eval`. **`drive`**,
   **`make`** (Blender's purge of a name before), **`remove`**, **`geometry`**, **`save`** (the scene file and the
   hand-over).
 - **`mesh`**: a made mesh from its vertices; a scene mesh through `rig.Scene.skin` and its mesh dump.
@@ -548,8 +566,9 @@ library and the `mkr-rig` binary beside it are one build.
   lists what it leaves as saved; `s.outputs` marks what IK moves.
 - **F-curves without a scene**: `rig.curve_eval`, `rig.curves_eval` (many curves in parallel); `rig.normalise_keys`,
   `rig.recalc_handles(_many)` (`FCurve.update()`); `rig.hold`, `rig.windows`, `rig.clock` (the stepped stage);
-  `rig.recalc_handles_many(init=)` (new keys' handles set on the computing threads) and `rig.fill_rows` (a new
-  array's rows on all cores: `write_keys_many`); `rig.world_frames`, `rig.sim_quats`, `rig.sim_far` (the sim stage);
+  `rig.recalc_handles_many(init=)` (new keys' handles set on the computing threads: `write_keys_many`, whose new keys'
+  back, amplitude and period are one read-only row until written); `rig.world_frames`, `rig.sim_quats`, `rig.sim_far`
+  (the sim stage);
   `rig.Scene.settle_scan` (each slot's last frame with value 0).
 - **Meshes**: `sc.skin(object, mesh_dir)` → `evaluate(frames, positions=, world=, bound_box=, corner_normals=)` in
   one parallel pass, `bvh(frame)`; `sc.skin_points` (the Armature modifier on loose points); `rig.Bvh` with
@@ -884,7 +903,9 @@ frames (`[max, p99, p99.9]` degrees, `lit.check`'s `normal_deg`). A fit is kept 
 `FIT_CODE` (the fit's, the normals' and the skin's version, bumped by whoever changes what they compute: a rebuilt
 binary reuses the store), the part's key, the skin's settings and the rows it read on each fit frame (not the frame numbers), with
 `last/<name>` as the prior of the next fit: a build whose members did not move fits nothing (0.6 CPU s on the bench,
-most of its wall the scene file's read, hidden beside the walk).
+most of its wall the scene file's read, hidden beside the walk). The assembler composes each fit with the bake's
+vertices (`_bend_tables`: the fan, bend and table arrays) on a thread while the walk runs; membership only writes
+them into lit.bin.
 
 The tables are a fit, not Blender's bits: `bakediff` shows them "over", and the self-check is the measure. Proof:
 Rust against numpy on Blender's own inputs: the same fans and edges everywhere but rounding-step ties (two candidate
@@ -910,7 +931,8 @@ What each needed:
   native build hits Blender's cached solves only when every one of those is Blender's bits, so every operation on the
   way is mathutils' float32 (`xf`) and the samples off IK the evaluator's own 32-bit results; one ulp anywhere moves the
   key. Project A's 33 grip solves all hit natively. `_grip_pole` scores elbow turns with `armtwist.twists_many`, all
-  goals at once, the same numbers to the bit.
+  goals at once, the same numbers to the bit. The strap's surface tree comes from flat corner and offset arrays
+  (`xf.polygons_tree`: natively the arrays as they are, in Blender mathutils on lists made from them).
 - **motion**: each VMD becomes actions through a `motion` part (mmd_tools' import, `near_rest`, `follow_legs`,
   `mask_action` in the maker); strips are `sc.make("strip")` and handle writes; influence keys MOVING_HOLD as
   `insert` leaves them.
@@ -970,12 +992,14 @@ key at `to − 0.5`; the window's keys are CONSTANT but the closing one, which t
 key at or before it; AUTO_CLAMPED handles, easing AUTO; old keys inside the window go; every key's back, amplitude and
 period become 0. Several windows on a curve with no Bezier key read every window off the curve as it was; otherwise
 one window after another. After each write Blender's update runs (`handles`: keys normalised, handles recalculated
-with the curve's extrapolation and auto smoothing). `held_counts` then `hold_batch` write straight into the scene
-file's key columns, nothing allocated per key. Proof (`tests/blender/held_cases.py` runs the stage's own `hold_all` in
-Blender; constant, linear, Bezier and mixed curves, every handle type, integer and boolean curves, windows on, between,
-over and past keys, strip clocks): counts, frames, interpolation, handle types, easing exact; values within 4.3e-6 of
-the range, handles within 7.6e-6; 61 synthetic cases (CONT_ACCEL with mixed handle types, none of the build's kind)
-refused.
+with the curve's extrapolation and auto smoothing; keys already in order and the merge gap apart are left as they are
+without the normalising). Several windows read off the curve as it was are written in one pass, each old key copied
+once. `held_counts` then `hold_batch` write straight into the scene file's key columns, nothing allocated per key; on
+the bench half of the time is the handles' CONT_ACCEL solve. Proof (`tests/blender/held_cases.py` runs the stage's
+own `hold_all` in Blender; constant, linear, Bezier and mixed curves, every handle type, integer and boolean curves,
+windows on, between, over and past keys, strip clocks): counts, frames, interpolation, handle types, easing exact;
+values within 4.3e-6 of the range, handles within 7.6e-6; 61 synthetic cases (CONT_ACCEL with mixed handle types, none
+of the build's kind) refused.
 
 ## Exactness: what is Blender's to the bit, and what is not
 
@@ -1164,8 +1188,9 @@ native numbers on a loaded one.
 | the bake's rows, the bench's 2741 frames | 0.71 s, layout and write 0.42 s | | wall, 12 cores, other jobs running |
 | `mkr-rig bake --clip` (one walk), the bench | 4.1 s wall, 19 CPU s: frame evaluations 6.3, the clip's searches 5.1 (its skins 1.75, curves 0.9), by-frame meshes 3.2, rows 0.8; the write after the walk 0.18 s (0.54 before its rows were gathered on every thread) | the clip search alone 25.7 s on top of its frame changes | load 7-8 |
 | one camera's clip search, 600 objects of 2 M triangles | 0.6-1.2 ms (fisheye 1.3-1.9 ms) | `mkmmd.core.clip` 5.6-21 ms | wall, load from other jobs |
-| the assembler's static part, the bench | 0.8-1.3 s wall (the bend fit beside the walk: 0.03 s of waiting); membership 1.1-1.7 s (bake.json read and written 0.3, lit.bin's 227 MB of static arrays 0.3-0.75) | Blender's static part 34-90 s | load 5-8 |
+| the assembler's static part, the bench | 0.8-1.3 s wall (the bend fit beside the walk: 0.03 s of waiting); membership 1.1-1.7 s (bake.json read and written 0.3, lit.bin's 227 MB of static arrays 0.3-0.75; the bend fits' composition, about 60 % of its second pass's Python by profile, now runs beside the walk) | Blender's static part 34-90 s | load 5-8 |
 | the save, the bench | 4.1 CPU s: scene.json 0.54, keys 0.67, the hand-over's corner normals 0.6; the bake's second save (the clip keys) 2.24 -> 1.35 s wall (keys 0.81 -> 0.02, hand-over normals kept) | | whole build, load 2-5 |
+| the save's scene file write, the bench (one-stage) | `scene.json` indented 0.58 -> 0.29 s a save (the indent 0.35 -> 0.05 s in Rust; two saves a build); the key files 0.79 -> 0.14 s of the save's wall (written beside the JSON) | | load 10-15 |
 | Blender's backend baking through the assembler, the bench | bake stage 134 s wall (capture 4 + mesh dumps 15.5 + lit 31.9 + fit 50 (a store miss) + assembler 19.9) | Blender's own walk 394 s at the same load (225 s quiet) | load 32-65 |
 | the bend fit, the bench's 36 meshes | `mkr-rig bend` first build 15.4 CPU s, second 0.74 CPU s | numpy's fit on Blender's inputs 34 CPU s | load 48-58 |
 | corner normals, the bench's 36 meshes × 8 frames | 1.3-1.45 s one core | | load not recorded |
@@ -1176,9 +1201,10 @@ native numbers on a loaded one.
 | screen-type maps, one production's 150 words | 0.83 CPU s | ≈350 CPU s (evaluating 216, drawing 76, fitting 58) | loaded |
 | screen type through the assembler, project E's 20 words | 0.19 CPU s | the golden's bake stage 31.5 of its 32.3 s on the words (wall) | loaded |
 | `held`, 66,000 curves of 30 keys, two windows | 113-131 ms on 12 cores | the stage's Python 30 s (45 s on the bench's real curves) | wall, warm |
-| the stepped stage, the bench's 11,389 curves | 5-13 s | 38-84 s | loaded |
+| the stepped stage, the bench's 11,389 curves | 5-13 s; one stage alone 5.4 CPU s, 1.1-1.2 s wall (6.2 / 1.3 before the one-pass windows, A/B, 4 Dec 18:10) | 38-84 s | loaded (15-20) |
 | the sim stage, the bench (every solve a cache hit) | 6.1-8.1 s wall, 19.8-23.7 CPU s (was 14.5 / 24.6): sampling 3.1, key writes 1.5 (26 M keys), straps 2.4 | 140 s | wall, load 6-12 |
 | the bench's pose / perform alone (`--stage`, 4 Dec evening) | CPU, A/B interleaved: pose 11.7 → 10.4 (look and armature data), perform 10.6 → 8.3 (walk hides one sample), then perform 7.9 → 6.9 (`lowpass`, `sinf`/`cosf` over arrays); patches' text 62.6 → 38.5 MB | | CPU, loaded machine (load 10-14) |
+| the same, keys through `key_many` and `goal_path`'s turns made once (4 Dec, later) | CPU, A/B interleaved: pose 13.0 → 12.6, perform 9.8 → 9.4 (load 12-15: within the noise); inclusive (`timed.py`): pose's finger keys 3.9 → 1.5 s, perform's `Scene.key` 4.0 → 0.05 s, `key_bone_quats` 2.4 → 0.7 s, `goal_path` 6.9 → 0.4 % of perform | | CPU, loaded machine |
 | a structural patch, the bench | 0.4-0.6 ms; the evaluator after it 0.036-0.05 s | (the whole text and open 0.12-0.18 s) | CPU, one thread, load 25-40 |
 | the backend after a frame change, the bench: `world` / a stored read | 0.2-0.25 / 0.4-0.5 ms | | CPU, load 30-50 |
 | the backend, the bench: a frame after a key write / after a new object | 70-87 / 100-113 ms (most of it the sampler's evaluator rebuilt) | | CPU, load 30-50 |

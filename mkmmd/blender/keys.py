@@ -57,15 +57,20 @@ def continuous(quats):
     return q
 
 
-def key_bone_quats(arm, bone, frames, quats, interp="LINEAR", replace=True):
-    """Bone-local rotation keys; quats (n, 4) w x y z."""
+def bone_quat_writes(arm, bone, frames, quats, interp="LINEAR", replace=True):
+    """The `sc.key_many` writes of `key_bone_quats` (the bone's rotation mode set to QUATERNION now)."""
     pb = arm.pose.bones[bone]
     if pb.rotation_mode != "QUATERNION":
         pb.rotation_mode = "QUATERNION"
     q = continuous(quats)
     path = f'pose.bones["{bone}"].rotation_quaternion'
-    for c in range(4):
-        set_fcurve(arm, path, c, frames, q[:, c], interp=interp, replace=replace, group=bone)
+    opt = {"interp": interp, "replace": replace, "group": bone}
+    return [(arm, path, c, frames, q[:, c], opt) for c in range(4)]
+
+
+def key_bone_quats(arm, bone, frames, quats, interp="LINEAR", replace=True):
+    """Bone-local rotation keys; quats (n, 4) w x y z (its four curves in one `sc.key_many`)."""
+    scn.current().key_many(bone_quat_writes(arm, bone, frames, quats, interp=interp, replace=replace))
 
 
 def _quats32(qs):
@@ -102,19 +107,21 @@ def key_bone_locs(arm, bone, frames, world_offsets, interp="BEZIER", replace=Tru
     w = np.asarray(w, np.float32).reshape(-1, 3)
     v = _xf32.matvec(B, w).astype(float)               # B @ Vector(w) of every offset
     path = f'pose.bones["{bone}"].location'
-    for c in range(3):
-        set_fcurve(arm, path, c, frames, v[:, c], interp=interp, replace=replace, group=bone)
+    opt = {"interp": interp, "replace": replace, "group": bone}
+    scn.current().key_many([(arm, path, c, frames, v[:, c], opt) for c in range(3)])
 
 
 def key_morph(meshes, name, frames, values, interp="BEZIER", replace=True):
     """Shape-key values on every mesh that has the key. Returns how many meshes were keyed."""
-    n = 0
+    opt = {"interp": interp, "replace": replace}
+    writes = []                                     # every mesh's curve in one `sc.key_many`
     for m in meshes:
         sk = m.data.shape_keys
         if sk and name in sk.key_blocks:
-            set_fcurve(sk, f'key_blocks["{name}"].value', 0, frames, values, interp=interp, replace=replace)
-            n += 1
-    return n
+            writes.append((sk, f'key_blocks["{name}"].value', 0, frames, values, opt))
+    if writes:
+        scn.current().key_many(writes)
+    return len(writes)
 
 
 def key_prop(id_data, path, frames, values, index=0, interp="BEZIER", replace=True):
@@ -123,8 +130,8 @@ def key_prop(id_data, path, frames, values, index=0, interp="BEZIER", replace=Tr
 
 def key_vec(obj, path, frames, vecs, interp="BEZIER", replace=True):
     v = np.asarray(vecs, float)
-    for c in range(v.shape[1]):
-        set_fcurve(obj, path, c, frames, v[:, c], interp=interp, replace=replace)
+    opt = {"interp": interp, "replace": replace}
+    scn.current().key_many([(obj, path, c, frames, v[:, c], opt) for c in range(v.shape[1])])
 
 
 def mat(m):

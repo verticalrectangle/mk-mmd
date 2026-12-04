@@ -713,12 +713,14 @@ def _key_fingers(ctx, arm, smap, side, h, f0, f1, fade=None):
             seq[max(ctx.frame(float(k["t"])), f1)] = _finger_quats(arm, smap, side, k["fingers"])
     seq = sorted(seq.items())
     frames = [f0] + [f for f, _ in seq]
+    writes = []                                           # every finger bone's curves in one `sc.key_many`
     for b in seq[0][1]:
         quats = K.continuous([(1, 0, 0, 0)] + [tuple(q[b]) for _, q in seq])
         if fade is not None and b in fade[2]:
-            K.key_bone_quats(arm, b, *_faded(frames, quats, fade[0], fade[1]), interp="BEZIER")
+            writes += K.bone_quat_writes(arm, b, *_faded(frames, quats, fade[0], fade[1]), interp="BEZIER")
         else:
-            K.key_bone_quats(arm, b, frames, quats, interp="BEZIER")
+            writes += K.bone_quat_writes(arm, b, frames, quats, interp="BEZIER")
+    ctx.sc.key_many(writes)
 
 
 def _eased(frames, values, f, mix):
@@ -2018,14 +2020,13 @@ def run(ctx):
                 seq = FR.change_keys(grip["bones"], grip.get("changes", []), f1, 1)
                 if pick and h.get("keys"):                 # the fingers let go too: the keys' shapes, the grip's on the strings
                     seq = _let_go_fingers(ctx, arm, smap, side, h, f1, seq)
-                for b in seq[0][1]:
-                    K.key_bone_quats(arm, b, [f0] + [f for f, _ in seq], [(1, 0, 0, 0)] + [bn[b] for _, bn in seq],
-                                     interp="BEZIER")
+                ctx.sc.key_many([w for b in seq[0][1] for w in K.bone_quat_writes(
+                    arm, b, [f0] + [f for f, _ in seq], [(1, 0, 0, 0)] + [bn[b] for _, bn in seq], interp="BEZIER")])
             elif fp or any(k.get("fingers") for k in h.get("keys", [])):
                 _key_fingers(ctx, arm, smap, side, h, f0, f1)
         for side, fp in (spec.get("fingers") or {}).items():
-            for b, q in _finger_quats(arm, smap, side, fp).items():
-                K.key_bone_quats(arm, b, [f0, f1], [(1, 0, 0, 0), tuple(q)], interp="BEZIER")
+            ctx.sc.key_many([w for b, q in _finger_quats(arm, smap, side, fp).items()
+                             for w in K.bone_quat_writes(arm, b, [f0, f1], [(1, 0, 0, 0), tuple(q)], interp="BEZIER")])
         out[name] = info
         ctx.log("pose", name)
     out["attached"] = attach_props(ctx)

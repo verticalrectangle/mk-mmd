@@ -12,13 +12,15 @@
 //! frame range by default); with `--scope`, the scoped evaluator's time beside the whole one's.
 //!
 //! `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
-//! [--from-truth TRUTH] [--clip]` (feature `bakerows`): the bake's per-frame rows and by-frame meshes (`bakerows`): the
+//! [--from-truth TRUTH] [--clip] [--cameras NAME[,NAME..]]` (feature `bakerows`): the bake's per-frame rows and by-frame meshes (`bakerows`): the
 //! plan read off SRC_BAKE, the frames from the evaluator (or from Blender's truth dump), written into OUT_BAKE beside
 //! SRC_BAKE's static files; prints the report with times. `--meshes`: a folder of mesh dumps by object name (the base
 //! meshes of mesh caches; with `--clip` every mesh the search may draw); `--remap`: a mesh cache path's prefix OLD read
 //! as NEW. `--clip`: the clip stage's search on the same frames (`bakerows::clipwalk`): the `camera_clip` rows from its
 //! keys instead of the scene's, and beside OUT_BAKE `clip.json` (the keys `Clip.key` writes into the scene, the
-//! stage's report, `Clip.seen`) and `clip.reach.npz` (`Reach.save`'s record). Exits 1 on an error.
+//! stage's report, `Clip.seen`) and `clip.reach.npz` (`Reach.save`'s record). `--cameras`: those shot cameras' rows
+//! alone (`Plan::only_cameras`) and the search on their live frames alone; every other row is SRC_BAKE's. Exits 1 on
+//! an error.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -38,7 +40,7 @@ const USAGE: &str = "usage:
                             [--far-tol 2e-4] [--ik-far-tol 5e-4] [--strict] [--scope NAME[,NAME..]]
   mkr-rig time SCENE [--frames A:B[:STEP]] [--threads N] [--scope NAME[,NAME..]]
   mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
-               [--from-truth TRUTH] [--clip]";
+               [--from-truth TRUTH] [--clip] [--cameras NAME[,NAME..]]";
 
 struct Args {
     positional: Vec<String>,
@@ -538,7 +540,7 @@ fn bake(_: &[String]) -> Result<()> {
 }
 
 /// `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
-/// [--from-truth TRUTH] [--clip]`.
+/// [--from-truth TRUTH] [--clip] [--cameras NAME[,NAME..]]`.
 #[cfg(feature = "bakerows")]
 fn bake(args: &[String]) -> Result<()> {
     use mkr_rig::anim::Animation;
@@ -548,6 +550,7 @@ fn bake(args: &[String]) -> Result<()> {
     mkr_rig::bakerows::keep_memory();
     let t_start = Instant::now();
     let (mut pos, mut bones, mut truth_dir, mut meshes, mut remap, mut clip) = (Vec::new(), None, None, None, Vec::new(), false);
+    let mut cameras: Option<Vec<String>> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -560,6 +563,10 @@ fn bake(args: &[String]) -> Result<()> {
             }
             "--from-truth" => truth_dir = Some(it.next().ok_or_else(|| anyhow!("--from-truth needs a folder"))?.clone()),
             "--clip" => clip = true,
+            "--cameras" => {
+                let v = it.next().ok_or_else(|| anyhow!("--cameras needs NAME[,NAME..]"))?;
+                cameras = Some(v.split(',').map(str::to_string).collect::<Vec<_>>());
+            }
             s if s.starts_with("--") => bail!("unknown option {s}\n{USAGE}"),
             s => pos.push(s.to_string()),
         }
@@ -580,7 +587,10 @@ fn bake(args: &[String]) -> Result<()> {
     let t = Instant::now();
     let mut inputs = Inputs { anim: Some(&anim), bone_names: names, meshes, remap, ..Inputs::default() };
     mkr_rig::bakerows::read_members_in(std::path::Path::new(src), &mut inputs)?;
-    let plan = Plan::from_bake(src, &scene, &inputs)?;
+    let mut plan = Plan::from_bake(src, &scene, &inputs)?;
+    if let Some(c) = &cameras {
+        plan = plan.only_cameras(c);
+    }
     let t_plan = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let (report, source, t_source): (Report, &str, f64) = match &truth_dir {
@@ -588,13 +598,13 @@ fn bake(args: &[String]) -> Result<()> {
             let truth = Truth::read(d)?;
             let frames = TruthFrames::new(&truth, &scene, Some(&anim))?;
             let ts = t.elapsed().as_secs_f64();
-            (bake_with(&plan, &scene, &inputs, &frames, src.as_ref(), out.as_ref(), clip)?, "truth dump", ts)
+            (bake_with(&plan, &scene, &inputs, &frames, src.as_ref(), out.as_ref(), clip, cameras.as_deref())?, "truth dump", ts)
         }
         None => {
             let ev = Evaluator::new(&scene, false)?;
             print_unsupported(&ev);
             let ts = t.elapsed().as_secs_f64();
-            (bake_with(&plan, &scene, &inputs, &ev, src.as_ref(), out.as_ref(), clip)?, "evaluator", ts)
+            (bake_with(&plan, &scene, &inputs, &ev, src.as_ref(), out.as_ref(), clip, cameras.as_deref())?, "evaluator", ts)
         }
     };
     println!("frames from the {source}");
@@ -645,13 +655,14 @@ fn bake_with<F: mkr_rig::bakerows::Frames>(
     src: &std::path::Path,
     out: &std::path::Path,
     clip: bool,
+    only: Option<&[String]>,
 ) -> Result<mkr_rig::bakerows::Report> {
     if plan.freezes.is_empty() {
-        return walk(plan, scene, inputs, frames, src, out, clip);
+        return walk(plan, scene, inputs, frames, src, out, clip, only);
     }
     let slots = inputs.anim.map_or(&[][..], |a| a.slots());
     let held = mkr_rig::bakerows::Frozen::new(frames, scene, slots, plan.freezes.clone())?;
-    walk(plan, scene, inputs, &held, src, out, clip)
+    walk(plan, scene, inputs, &held, src, out, clip, only)
 }
 
 /// The rows from `frames`, in one walk over them; with `clip`, the clip stage's search riding it (the `camera_clip`
@@ -665,6 +676,7 @@ fn walk<F: mkr_rig::bakerows::Frames>(
     src: &std::path::Path,
     out: &std::path::Path,
     clip: bool,
+    only: Option<&[String]>,
 ) -> Result<mkr_rig::bakerows::Report> {
     use mkr_rig::bakerows::clipwalk::{Meshes, Searcher};
     use mkr_rig::bakerows::{write, write_with};
@@ -674,7 +686,7 @@ fn walk<F: mkr_rig::bakerows::Frames>(
     let t = Instant::now();
     let mut meshes = Meshes::read(scene, inputs.meshes.as_deref())?;
     meshes.add_copies(scene, plan, src)?;
-    let searcher = Searcher::new(scene, inputs, &meshes, frames, &plan.outputs)?;
+    let searcher = Searcher::new_for(scene, inputs, &meshes, frames, &plan.outputs, only)?;
     let (report, c) = write_with(plan, scene, frames, src, out, Some(searcher))?;
     let c = c.ok_or_else(|| anyhow!("the walk gave back no clip"))?;
     let dir = match out.parent() {

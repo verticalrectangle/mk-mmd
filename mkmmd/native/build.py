@@ -210,6 +210,9 @@ def _save(ctx, st):
     sc = ctx.sc
     sc.m._doc["file"] = out                    # the scene as saved to `out` (Blender's dump names the .blend)
     sc.goto(ctx.frame0)
+    puts, ctx.on_frame0 = getattr(ctx, "on_frame0", ()), ()
+    for put in puts:                           # what a short path puts on the scene as the bake would after the save
+        put()
     sc.save(path)
     record = {"native": True, "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "blend": out,
               "parts": [[f, m] for f, m in (getattr(ctx, "merged", None) or sc.merged)],

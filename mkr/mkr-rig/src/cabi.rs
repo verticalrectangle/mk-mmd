@@ -1949,26 +1949,6 @@ unsafe fn recalc_handles_c(
     handles::recalc_handles_many_init(fr, va, &lt, &rt, &curves, init, h)
 }
 
-/// `n` rows of `row_bytes` bytes each at `dst` set to the bytes of `row`, on all cores (a column of constant values
-/// filled fast: the pages of a new array are first touched by many threads).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mkr_rig_fill_rows(dst: *mut u8, n: usize, row: *const u8, row_bytes: usize) -> i32 {
-    guard(|| {
-        let row = unsafe { slice(row, row_bytes, "fill_rows: row")? };
-        if n == 0 || row_bytes == 0 {
-            return Ok(());
-        }
-        ensure!(!dst.is_null(), "fill_rows: a null dst");
-        let d = unsafe { std::slice::from_raw_parts_mut(dst, n * row_bytes) };
-        d.par_chunks_mut(row_bytes * 4096).for_each(|c| {
-            for r in c.chunks_exact_mut(row_bytes) {
-                r.copy_from_slice(row);
-            }
-        });
-        Ok(())
-    })
-}
-
 // --- Holds (the stepped stage) ------------------------------------------------------------------------------------
 
 /// The curves and windows of [`mkr_rig_held_counts`] and [`mkr_rig_hold`]. Curve `c`'s keys are

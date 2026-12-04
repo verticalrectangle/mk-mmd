@@ -68,3 +68,6 @@ pub mod handles;
 /// The C library's single-precision sine and cosine over arrays (`mkmmd/scn/_xf32.py`'s `sinf`/`cosf`).
 #[cfg(feature = "cabi")]
 pub mod cabi_libm;
+/// Compact JSON text indented as Python's `json.dumps(obj, indent=n)` writes it (`mkmmd/native/model_json.py`).
+#[cfg(feature = "cabi")]
+pub mod cabi_json;

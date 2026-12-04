@@ -20,7 +20,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use anyhow::Result;
 
@@ -52,6 +52,10 @@ pub struct ShownCuts {
     pub frames: AtomicUsize,
     pub steps: AtomicUsize,
     pub whole: usize,
+    /// [`ShownCuts::lean`]: the frames evaluated as far as they show; every other frame only as far as the plan's
+    /// cameras (their objects and focus) need, through `lean_cut`.
+    lean: Option<(Scope, std::collections::HashSet<i64>)>,
+    lean_cut: OnceLock<Arc<Entry>>,
 }
 
 fn add_object(s: &mut Scope, scene: &Scene, o: usize) {
@@ -176,7 +180,31 @@ impl ShownCuts {
             frames: AtomicUsize::new(0),
             steps: AtomicUsize::new(0),
             whole: ev.work().0.iter().sum(),
+            lean: None,
+            lean_cut: OnceLock::new(),
         }))
+    }
+
+    /// These cuts for a plan of cameras alone (`Plan::only_cameras`): the frames `full` (the clip search's, which
+    /// draws what they show) as [`ShownCuts::new`] cuts them, every other one cut to the plan's cameras and their
+    /// focus objects and what those depend on. A camera's matrix is the same in either cut.
+    pub fn lean(mut self, scene: &Scene, plan: &Plan, full: std::collections::HashSet<i64>) -> ShownCuts {
+        let mut s = Scope { slots: self.always.slots.clone(), ..Scope::default() };
+        for c in &plan.cameras {
+            add_object(&mut s, scene, c.object);
+        }
+        for c in &plan.lit_cameras {
+            add_object(&mut s, scene, c.object);
+            if let Some(f) = &c.focus {
+                add_object(&mut s, scene, f.object);
+                if let Some(b) = f.bone {
+                    let bone = scene.objects[f.object].pose.as_ref().map(|p| p.bones[b].name.clone()).unwrap_or_default();
+                    s.bones.push((scene.objects[f.object].name.clone(), bone));
+                }
+            }
+        }
+        self.lean = Some((s, full));
+        self
     }
 
     /// The cut of a frame whose `hide_render` is `hide`.
@@ -198,6 +226,12 @@ impl ShownCuts {
                 scope.bones.extend_from_slice(&s.bones);
             }
         }
+        let e = Arc::new(self.make(ev, scope)?);
+        Ok(self.cache.write().expect("a thread failed").entry(key).or_insert(e).clone())
+    }
+
+    /// The cut of `scope` and which matrices it computes.
+    fn make(&self, ev: &Evaluator, mut scope: Scope) -> Result<Entry> {
         for v in [&mut scope.objects, &mut scope.armatures] {
             v.sort_unstable();
             v.dedup();
@@ -215,9 +249,8 @@ impl ShownCuts {
         for &(a, b) in &bones {
             has_bone[a][b] = true;
         }
-        let e = Arc::new(Entry { cut, objects, bones, has_object, has_bone });
         self.made.fetch_add(1, Relaxed);
-        Ok(self.cache.write().expect("a thread failed").entry(key).or_insert(e).clone())
+        Ok(Entry { cut, objects, bones, has_object, has_bone })
     }
 
     /// Frame `frame` into `out`, evaluated as far as it shows; `prev`: the cut this thread's `out` was last evaluated
@@ -225,7 +258,16 @@ impl ShownCuts {
     pub fn frame(&self, ev: &Evaluator, st: &mut crate::eval::State, prev: &mut Option<Arc<Entry>>, frame: f64, out: &mut Frame) -> Result<()> {
         ev.eval_store(st, frame, out)?;
         ev.eval_outputs(out)?;
-        let e = self.entry(ev, &out.hide_render)?;
+        let e = match &self.lean {
+            Some((scope, full)) if !full.contains(&(frame as i64)) => match self.lean_cut.get() {
+                Some(e) => e.clone(),
+                None => {
+                    let e = Arc::new(self.make(ev, scope.clone())?);
+                    self.lean_cut.get_or_init(|| e).clone()
+                }
+            },
+            _ => self.entry(ev, &out.hide_render)?,
+        };
         if let Some(p) = prev.as_ref()
             && !Arc::ptr_eq(p, &e)
         {

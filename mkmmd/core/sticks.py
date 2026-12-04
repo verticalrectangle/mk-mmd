@@ -341,6 +341,8 @@ def goal_path(times, strikes, holds, wins, grip, tip, goal_loc, goal_rot, target
     lift = math.radians(p["lift"])
     n = len(th)
     locs, rots, tips = np.zeros((n, 3)), np.zeros((n, 3, 3)), np.zeros((n, 3))
+    Rd, off, reach = _rot(k, -drop), loc0 - g0, t0 - loc0
+    turns = {}                       # (turn about z, bend) -> the frame's products: the same bits as made again
     for j in range(n):
         if strikes:
             ga, ya = st[strikes[i0[j]][1]]
@@ -348,10 +350,15 @@ def goal_path(times, strikes, holds, wins, grip, tip, goal_loc, goal_rot, target
         else:
             ga, ya, gb, yb = g0, 0.0, g0, 0.0
         G = (1.0 - w[j]) * ga + w[j] * gb
-        Rz = _rot([0.0, 0.0, 1.0], (1.0 - w[j]) * ya + w[j] * yb)
-        W = G + Rz @ _rot(k, -drop) @ (loc0 - g0) + np.array([0.0, 0.0, float(p["rise"]) * float(th[j]) / lift])
-        Rot = Rz @ _rot(k, float(th[j]) - drop)
+        az, ab = float((1.0 - w[j]) * ya + w[j] * yb), float(th[j]) - drop
+        key = (az.hex(), ab.hex())
+        if key not in turns:
+            Rz = _rot([0.0, 0.0, 1.0], az)
+            Rot = Rz @ _rot(k, ab)
+            turns[key] = (Rz @ Rd @ off, Rot @ R0, Rot @ reach)
+        A, RR, T = turns[key]
+        W = G + A + np.array([0.0, 0.0, float(p["rise"]) * float(th[j]) / lift])
         locs[j] = W
-        rots[j] = Rot @ R0
-        tips[j] = W + Rot @ (t0 - loc0)
+        rots[j] = RR
+        tips[j] = W + T
     return locs, rots, tips

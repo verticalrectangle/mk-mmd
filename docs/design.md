@@ -825,9 +825,11 @@ was a mesh when the shots stage ran cannot be told on the finished scene). `test
 `buildstamp.look_change`), on what the native stamp keeps of the last native build (the tables each stage read, but
 those read only through the cut's plan; what the shots stage read; what reads a shot camera; the cast's materials), and
 every other read of every stage must be as it was: it starts from that build's state after `save`, makes the cameras
-(then clip, save and bake as a build does) or the looks (then bake.json's records of them and the save) again, and
-the scene file and bake are a whole native build's to the bit (`mkmmd/native/shortpath.py`,
-`tests/test_native_stamps_short.py`, `--verify-stamps`). The native bake reads the tables only for the cut's points,
+(then clip and save as a build does, and of the bake only those cameras' rows, their clip search on their own frames
+and bake.json's cut and shot table, as Blender's path writes them: `mkmmd/native/camerabake.py`; the whole bake when
+the last one kept no walk inputs or its shot cameras differ) or the looks (then bake.json's records of them and the
+save) again, and the scene file and bake are a whole native build's to the bit (`mkmmd/native/shortpath.py`,
+`tests/test_native_stamps_short.py`, `tests/test_native_bake.py`, `--verify-stamps`). The native bake reads the tables only for the cut's points,
 through the same marker as the cut's plan.
 
 A change to one cast member's tables alone builds every stage and bakes for what that member reaches
