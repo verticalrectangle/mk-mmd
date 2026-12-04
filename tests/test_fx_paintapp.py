@@ -428,7 +428,9 @@ def test_a_canvas_pixel_is_grid_px_at_1080_on_the_short_side(grid, size, cell):
     app(grid=4, van={"at": 1.0, "dir": "up"}),
     app(grid=4, eraser={"mode": "boom", "at": 1.0, "center": {"point": "bone('head').head"}}),   # a seam is the mixer's
     app(grid=4, eraser={"mode": "mixer", "at": 1.0, "stays": 4}),                               # stays: a firecracker's
-    app(grid=4, brush={"at": [0.5, 0.5], "sheet": "her"}),                    # a sticker carries a scene point only
+    app(grid=4, brush={"at": [0.5, 0.5], "sheet": "her"}),
+    app(grid=4, eraser={"mode": "boom", "at": 1.0, "grow": 0.2}),                   # grow: a mixer's
+    app(grid=4, stamps={"shape": "arrow", "times": [1.0], "turn": "sideways"}),                    # a sticker carries a scene point only
 ])
 def test_a_bad_pixel_style_entry_is_an_error(spec):
     with pytest.raises(TR.TransitionError):

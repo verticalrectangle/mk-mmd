@@ -34,7 +34,7 @@ BOOM_FLY = (0.08, 0.16)          # s a block flies out toward the lens before it
 STAY = 0.085                     # a stamp a firecracker leaves (`stays`), short sides across
 STAY_FLY = 0.3                   # s it flies before it lands where it stays
 STAY_FACE = (0.27, 0.06, 0.73, 0.47)   # where her face is kept clear of what stays (frame fractions: x0, y0, x1, y1)
-MIX_SWIRL = 2.4                  # radians a mixer's block turns round its seam on its way in
+MIX_SWIRL = 1.0                  # radians a mixer's block turns round its seam on its way in
 MIX_TRAIL = 2                    # the copies a mixer's block drags behind it
 
 
@@ -299,8 +299,9 @@ def art_icon(xf, P, tool):
         xf.line([(-0.15, 0.1), (-0.06, 0.18), (0.06, 0.18), (0.15, 0.1)], 0.0, T)
 
 
-def art_shape(xf, P, shape, colour, opa=1.0, shadow=True, j=0):
-    """A drawn stamp, about 1 across: its checker shadow, its fill and its `text` outline (a hanamaru: a red-pen line)."""
+def art_shape(xf, P, shape, colour, opa=1.0, shadow=True, j=0, filled=True):
+    """A drawn stamp, about 1 across: its checker shadow, its fill and its `text` outline (a hanamaru: a red-pen line);
+    not `filled`: its outline alone (a lit stamp gone out)."""
     T = P["text"]
     if shape == "hanamaru":
         xf.line(PA.stroke("hanamaru", 140), 0.022, P["love"], opa)
@@ -308,12 +309,12 @@ def art_shape(xf, P, shape, colour, opa=1.0, shadow=True, j=0):
     polys = PA.outline(shape)
     if shape == "footprint" and j % 2 == 1:
         xf = Xf(xf.pen, xf.x, xf.y, xf.s, xf.ang, not xf.flip, xf.shadow)
-    if shadow:
+    if shadow and filled:
         sh = xf.shadowed(T)
         for p in polys:
             sh.poly(p, opa=opa)
     for p in polys:
-        xf.poly(p, fill=colour, line=T, opa=opa)
+        xf.poly(p, fill=colour if filled else None, line=T, opa=opa)
 
 
 def art_sparkles(pen, P, fx, j, age, centre, size):
@@ -526,6 +527,9 @@ def ops(ffx, fx, frame):
         u = (frame - held_e["frame"]) / float(held_e["frames"])
         if held_e["mode"] == "mixer":
             held_e = {**held_e, "seam_px": _seam(ffx, fx, held_e)}
+        if held_e.get("clear") is not None:
+            j = next(q for q, x in enumerate(fx["eraser"]) if x["at"] == held_e["at"] and x["mode"] == held_e["mode"])
+            held_e = {**held_e, "clear_px": _clear_at(ffx, fx, j, held_e, frame)}
         rest = {"boom": _boom, "van": _van, "mixer": _mixer}[held_e["mode"]](fx, pen, P, held_e, u, (w, h), ffx.fps)
         (over if held_e["chrome"] else under).extend(pen.out)
         op["held"] = {"key": f"paintapp{fx['index']}-{held_e['frame']}", "of": held_e["frame"] - 1, "hold": False,
@@ -607,7 +611,8 @@ def _stamp(ffx, fx, st, gs, pen, P, it, t, state, tiles):
     x, y = PA.stamp_spot(fx, lay_canvas(gs["lay"]), j)
     x, y = x + sp["scroll"][0] * short * age, y + sp["scroll"][1] * short * age
     size = sp["size"] * short
-    ang = math.radians(-(PA.stamp_angle(fx, j) + turn))
+    turns = sp.get("turn") or [0.0]
+    ang = math.radians(-(PA.stamp_angle(fx, j) + turn + turns[j % len(turns)]))
     places = [(x, y, size * scale, ang, 1.0)]
     d = gs["double"]
     if d is not None and d["j"] == j:
@@ -616,7 +621,10 @@ def _stamp(ffx, fx, st, gs, pen, P, it, t, state, tiles):
     for px, py, sz, a, opa in places:
         px, py = pen.snap(px), pen.snap(py)
         if sp["shape"] is not None:
-            art_shape(Xf(pen, px, py, sz, a), P, sp["shape"][j % len(sp["shape"])], colour, alpha * opa, j=j)
+            shape = sp["shape"][j % len(sp["shape"])]
+            filled = shape != "arrow" or sp.get("lit") is None or age < sp["lit"]      # an arrow lit on its beat
+            art_shape(Xf(pen, px, py, sz, a), P, sp["shape"][j % len(sp["shape"])], colour, alpha * opa, j=j,
+                      filled=filled)
         else:
             _sprite(ffx, fx, st, gs, pen, P, it, px, py, sz / size, a, alpha * opa, tiles)
     if age < PA.SPARKLE:
@@ -813,6 +821,10 @@ def _boom(fx, pen, P, e, u, size, fps):
     kick = rng.normal(0.0, 1.0, (n, 2)) * 0.4 * short
     d = np.hypot(*(C - P0).T)
     t0 = BOOM_OPEN * (d / max(d.max(), 1.0)) ** 1.5 + jit
+    cl = e.get("clear_px")
+    if cl is not None:                            # her face: its blocks are off by the third frame and stay off
+        near = np.hypot(*(C - np.array(cl[0])).T) < cl[1] + 0.75 * B
+        t0 = np.where(near, np.minimum(t0, 2.0 / fps), t0)
     a = u * e["dur"] + 1.0 / fps                  # ON `at` the frame is already a frame into it
     flags, pieces = [], []
     for i in range(n):
@@ -825,6 +837,9 @@ def _boom(fx, pen, P, e, u, size, fps):
             continue
         k = 1.0 + 0.9 * s                         # toward the lens
         pos = P0 + (C[i] - P0) * k * (1.0 + 2.5 * s) + kick[i] * s
+        if cl is not None and a >= 4.0 / fps and \
+                math.hypot(pos[0] - cl[0][0], pos[1] - cl[0][1]) < cl[1] + 0.75 * B * k + 2 * c:
+            continue                              # from +4 frames no block flies over her face
         pieces.append((k, i, pos, math.radians(spin[i] * (a - t0[i]))))
     pieces.sort(key=lambda p: p[0])
     for k, i, pos, ang in pieces:
@@ -976,8 +991,12 @@ def _mixer(fx, pen, P, e, u, size, fps):
     d = np.hypot(*rel.T)
     th = np.arctan2(rel[:, 1], rel[:, 0])
     dur = e["dur"]
-    t0 = 0.5 * dur * (d / max(d.max(), 1.0)) ** 0.8 + rng.uniform(0.0, 0.08 * dur, n)
-    go = 0.45 * dur
+    grow = 0.8 * dur if e.get("grow") is None else min(e["grow"], dur)
+    t0 = grow * d / max(d.max(), 1.0) + rng.uniform(0.0, 0.04 * dur, n)   # from the seam out: it starts small
+    cl = e.get("clear_px")
+    if cl is not None:                            # her face last
+        t0 = np.where(np.hypot(*(C - np.array(cl[0])).T) < cl[1] + 0.75 * B, np.maximum(t0, grow), t0)
+    go = 0.3 * dur
     a = u * dur + 1.0 / fps
     flags, pieces = [], []
     for i in range(n):

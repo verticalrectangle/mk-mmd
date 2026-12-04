@@ -51,7 +51,7 @@ STAMPS = {"sprites": None, "size": 0.16, "at": None, "angle": 12.0, "life": None
           "shadow": {"color": "text", "offset": [0.004, 0.008], "blur": 6.0, "alpha": 0.3}}
 BUCKET = {"at": None, "color": list(FILLS), "tolerance": 0.1, "grow": 0.3, "life": None, "fade": 0.3, "opacity": 1.0}
 ERASER = {"at": None, "dur": 0.5, "mode": "confetti", "center": [0.5, 0.5], "pieces": 14, "width": 0.3, "fuse": 0.32,
-          "chrome": False, "to": None, "blocks": 14, "dir": "left", "stays": 0, "clear": None}
+          "chrome": False, "to": None, "blocks": 14, "dir": "left", "stays": 0, "clear": None, "grow": None}
 UNDO = {"back": 0.3}
 # the pixel style (`grid`): its own keys, and those it adds to the stamps' and the bucket's
 GRID_KEYS = {"grid", "chrome", "chart", "pencil", "brush", "van", "picture"}
@@ -61,7 +61,8 @@ STROKES = ("star", "spiral", "heart", "circle", "check", "hanamaru")       # a p
 PATTERNS = ("flat", "checks", "stripes", "dots", "bricks", "stars")        # a fill's patterns (fx_paintapp.wgsl's order)
 BRUSHES = ("stars", "bubbles", "drip")
 DIRS = ("left", "right")
-STAMP_GRID = {"shape", "color", "double"}
+STAMP_GRID = {"shape", "color", "double", "turn", "lit"}
+TURNS = {"right": 0.0, "up": 90.0, "left": 180.0, "down": 270.0}   # a drawn stamp's `turn` by name (an arrow's way)
 BUCKET_GRID = {"pattern", "ground", "cells"}
 CHROME = {"in": None, "out": None, "enter": "pop", "leave": "cut", "move": 0.3}
 CHART = {"slots": 12, "times": [], "shape": "star", "color": "gold"}
@@ -302,11 +303,15 @@ def _erasers(FX, v, fx, what):
              "width": FX._num(e["width"], f"{w} width", 0.05, 1.0),
              "fuse": FX._num(e["fuse"], f"{w} fuse", 0.0, 5.0), "chrome": _bool(FX, e["chrome"], f"{w} chrome"),
              "blocks": FX._num(e["blocks"], f"{w} blocks", 2, 64, integer=True), "dir": e["dir"],
-             "stays": FX._num(e["stays"], f"{w} stays", 0, MAX_STAYS, integer=True), "clear": _clear(FX, e["clear"], w)}
+             "stays": FX._num(e["stays"], f"{w} stays", 0, MAX_STAYS, integer=True), "clear": _clear(FX, e["clear"], w),
+             "grow": None if e["grow"] is None else FX._num(e["grow"], f"{w} grow", 0.02, 10.0)}
         if n["stays"] and n["mode"] != "boom":
             raise FX.FxError(f"{w}: stays: the stamps a firecracker leaves; mode {n['mode']!r} has none")
-        if n["clear"] is not None and not n["stays"]:
-            raise FX.FxError(f"{w}: clear keeps a firecracker's `stays` off a point: give `stays`")
+        if n["clear"] is not None and n["mode"] not in ("boom", "mixer"):
+            raise FX.FxError(f"{w}: clear keeps a firecracker's blocks and stays or a mixer's last blocks off a point; "
+                             f"mode {n['mode']!r} has none")
+        if n["grow"] is not None and n["mode"] != "mixer":
+            raise FX.FxError(f"{w}: grow: the time a mixer takes to reach the frame's far corner; mode {n['mode']!r}")
         if not (fx["from"] <= n["at"] and n["at"] + n["dur"] <= fx["to"] + 1e-9):
             raise FX.FxError(f"{w}: {n['at']:g} .. {n['at'] + n['dur']:g} s runs outside the span "
                              f"({fx['from']:g} .. {fx['to']:g})")
@@ -996,8 +1001,15 @@ def _grid(FX, out, palette, what, st_grid, bu_grid):
             d = {"times": _times(FX, d.get("times") or [], f"{w} double times")}
             if not d["times"] or len(d["times"]) > 8:
                 raise FX.FxError(f"{w} double: 1 to 8 `times` (the copies double ON each)")
+        tn = st_grid.get("turn", 0.0)
+        tn = [tn] if isinstance(tn, (str, int, float)) else list(tn)
+        if not tn or any(not (t in TURNS or (isinstance(t, (int, float)) and not isinstance(t, bool))) for t in tn):
+            raise FX.FxError(f"{w}: turn = {st_grid.get('turn')!r}: degrees counter-clockwise or one of "
+                             f"{', '.join(TURNS)}, or a list of them (stamp by stamp, in turn)")
+        lit = st_grid.get("lit")
         out["stamps"].update(shape=shapes, color=FX._colours(st_grid.get("color", "gold"), palette, f"{w} color"),
-                             double=d)
+                             double=d, turn=[float(TURNS.get(t, t)) for t in tn],
+                             lit=None if lit is None else FX._num(lit, f"{w} lit", 0.02, 30.0))
     if out["bucket"] is not None:
         w = f"{what} bucket"
         p = bu_grid.get("pattern", "flat")
