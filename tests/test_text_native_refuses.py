@@ -22,8 +22,6 @@ def test_plain_screen_words_are_native():
     assert why(kinetic={"scale": KEYS}, reveal={"from": 0.0, "to": 1.0}) is None         # Reveal
     assert why(lyrics={"weight": {}, "style": "type", "spread": False}, outline={"color": "text"}) is None
     assert why(kinetic={"wobble": WOBBLE}, backing={"color": "text"}) is None
-    assert why(kinetic={"wobble": WOBBLE}, outline={"color": "text"}) is None            # its discs move apart
-    assert why(lyrics={"wobble": True}, outline={"color": "text"}) is None
 
 
 @pytest.mark.parametrize("entry, says", [
@@ -36,6 +34,8 @@ def test_plain_screen_words_are_native():
     ({"lyrics": {"layout": {"kind": "ring"}}}, "bend with tracking"),
     ({"lyrics": {"layout": {"kind": "ring"}, "spread": False, "weight": {}}}, "bend with tracking, wobble or weight"),
     ({"lyrics": {"leave": "drip"}}, "Drip"),
+    ({"kinetic": {"wobble": WOBBLE}, "outline": {"color": "text"}}, "an outline on a wobbling word"),
+    ({"lyrics": {"wobble": True}, "outline": {"color": "text"}}, "an outline on a wobbling word"),
 ])
 def test_refused_by_name(entry, says):
     assert says in why(**entry)
