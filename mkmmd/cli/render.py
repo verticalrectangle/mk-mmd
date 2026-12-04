@@ -235,12 +235,23 @@ def by_shot(doc, frames, keys, kept, was, now, parts):
     return [f"{s}: kept {k}, drawn {d}" + (" (" + ", ".join(f"{w} {n}" for w, n in sorted(r.items())) + ")" if r else "")
             for s, (k, d, r) in count.items()]
 
+def built_scene(proj):
+    """The built scene (`mkmmd.native.build.last_build`: the rule for every reader): (kind, path, time), kind "blender"
+    (the .blend) or "native" (the scene file mk build --native saved; its time the save's record's)."""
+    from ..native import build as NB
+    got = NB.last_build(str(proj.blend)) if proj.blend else None
+    if got is None:
+        raise UsageError("no built scene: run `mk build` first")
+    kind, path = got
+    return kind, path, Path(path, NB.BUILD_RECORD if kind == "native" else "").stat().st_mtime
+
+
 def mk_plan(proj, outs, frames, percent):
     """mk's renderer's plan for these frames (mkmmd.render.plan) from the scene's bake, which must be as new as the scene."""
     from ..render import plan as PL
     bake = proj.blend.with_suffix(".bake")
     try:
-        if (bake / "bake.json").stat().st_mtime < proj.blend.stat().st_mtime:
+        if (bake / "bake.json").stat().st_mtime < built_scene(proj)[2]:
             raise UsageError(f"the bake {bake} is older than the scene: run `mk build --bake` (engine = \"mk\" draws from it)")
         doc, blob = PL.load(bake)
     except (OSError, PL.BakeError) as e:
@@ -252,7 +263,7 @@ def mkr_bake(proj):
     """The scene's bake for mkr, which must be as new as the scene: (path, bake.json)."""
     bake = proj.blend.with_suffix(".bake")
     try:
-        if (bake / "bake.json").stat().st_mtime < proj.blend.stat().st_mtime:
+        if (bake / "bake.json").stat().st_mtime < built_scene(proj)[2]:
             raise UsageError(f"the bake {bake} is older than the scene: run `mk build --bake` (engine = \"mkr\" draws "
                              f"from it)")
         doc = json.loads((bake / "bake.json").read_text(encoding="utf-8"))
@@ -266,8 +277,7 @@ def mkr_bake(proj):
 
 def run(args):
     proj = get_project(args, required=True)
-    if not proj.blend or not proj.blend.exists():
-        raise UsageError("no built scene: run `mk build` first")
+    kind, _, built = built_scene(proj)
     outs = [proj.output(n) for n in args.output] if args.output else proj.outputs
     if not outs:
         raise UsageError("no [[output]] in mk.toml")
@@ -334,7 +344,6 @@ def run(args):
             if stored and not args.keep:                   # a stored key says what its file shows, not a new drawing
                 RU.save(d, {f: k for f, k in stored.items() if f in kept[o.name] or f not in frames})
     stale, reused = {}, {}
-    built = proj.blend.stat().st_mtime
     for o in outs:                                         # frames of an earlier build are not this scene's frames
         d = frames_dir(proj, args.preset, o.name)
         old = stale_files(d, [f for f in frames if f not in kept[o.name]], built)
@@ -434,6 +443,9 @@ def run(args):
             no_keep = keep is not None and any(not (d / KP.rel(f)).exists() for f in frames)
             if own and not left and not demands and not no_keep and not (doc.get("screen", 0) > 0 and mine):
                 return []
+        if kind == "native":                               # Blender draws from a .blend, which a native build has not
+            raise UsageError(f"output {o.name}: frames or layers mkr does not draw are left to Blender, which draws from "
+                             f"a .blend: this scene was built natively (`mk build --blender` builds the .blend)")
         n, own_list = max(1, args.jobs), sorted(mine)
         with ThreadPoolExecutor(max_workers=n) as ex:
             futs = []

@@ -424,7 +424,7 @@ fn bench13_objects_bit_equal() {
     }
 
     let truth_of: Vec<Option<usize>> = scene.objects.iter().map(|o| truth.object_index(&o.name)).collect();
-    let arm_data: HashMap<&str, &mkr_rig::scene::Armature> = scene.armatures.iter().map(|a| (a.name.as_str(), a)).collect();
+    let arm_data: HashMap<&str, &mkr_rig::scene::Armature> = scene.armatures.iter().map(|a| (a.name.as_str(), &**a)).collect();
     let mut equal = vec![0usize; n];
     let mut steps = vec![0u32; n];
     let mut not_f32 = 0usize;
@@ -542,4 +542,169 @@ fn bench13_objects_bit_equal() {
         };
         println!("camera {}: {share}; chain {}", ob.name, chain.join(" <- "));
     }
+}
+
+// The write direction: `Object.matrix_world = M` (`place_<family>_<k>.json`, see the case script), bit for bit.
+
+#[derive(Deserialize)]
+struct PlaceFile {
+    mode: Vec<usize>,
+    kind: Vec<u8>,
+    before: String,
+    #[serde(rename = "M")]
+    m: String,
+    parent_world: String,
+    parent_inverse: String,
+    after: String,
+    basis: String,
+    local: String,
+    world: String,
+    pose: Option<String>,
+    length: Option<String>,
+    rest: Option<String>,
+}
+
+fn channels_of(c: &[f32], mode: usize) -> Channels {
+    let v = |k: usize| c[k] as f64;
+    let v3 = |k: usize| DVec3::new(v(k), v(k + 1), v(k + 2));
+    Channels {
+        location: v3(0),
+        rotation_mode: RotationMode::from_blender(MODES[mode]).unwrap(),
+        rotation_euler: v3(3),
+        rotation_quaternion: quat_wxyz([v(6), v(7), v(8), v(9)]),
+        rotation_axis_angle: [v(10), v(11), v(12), v(13)],
+        scale: v3(14),
+        delta_location: v3(17),
+        delta_rotation_euler: v3(20),
+        delta_rotation_quaternion: quat_wxyz([v(23), v(24), v(25), v(26)]),
+        delta_scale: v3(27),
+    }
+}
+
+fn channel_floats(c: &Channels) -> [f32; 30] {
+    let q = |q: mkr_rig::math::DQuat| [q.w, q.x, q.y, q.z];
+    let mut out = [0.0f32; 30];
+    let all: Vec<f64> = [
+        &c.location.to_array()[..], &c.rotation_euler.to_array(), &q(c.rotation_quaternion), &c.rotation_axis_angle,
+        &c.scale.to_array(), &c.delta_location.to_array(), &c.delta_rotation_euler.to_array(),
+        &q(c.delta_rotation_quaternion), &c.delta_scale.to_array(),
+    ]
+    .concat();
+    for (o, v) in out.iter_mut().zip(all) {
+        *o = v as f32;
+    }
+    out
+}
+
+/// What a 64-bit evaluation rounded once gives (the inverse, the decomposition and the conversions in 64 bits): the
+/// baseline the 32-bit path is measured against.
+fn place_f64(m: &DMat4, c: &Channels, frame: Option<DMat4>) -> [f32; 30] {
+    let rel = frame.map_or(*m, |f| f.inverse() * *m);
+    let mut cols = [rel.x_axis.truncate(), rel.y_axis.truncate(), rel.z_axis.truncate()];
+    let mut size = cols.map(|v| v.length());
+    if cols[0].cross(cols[1]).dot(cols[2]) < 0.0 {
+        size = size.map(|s| -s);
+    }
+    for (v, s) in cols.iter_mut().zip(size) {
+        *v /= s;
+    }
+    let rot = mkr_rig::math::DMat3::from_cols(cols[0], cols[1], cols[2]);
+    let q = mkr_rig::math::DQuat::from_mat3(&rot);
+    let mut out = *c;
+    out.location = rel.w_axis.truncate() - c.delta_location;
+    out.scale = DVec3::from(size) / c.delta_scale;
+    match c.rotation_mode {
+        RotationMode::Quaternion => {
+            let q = c.delta_rotation_quaternion.normalize().conjugate() * q;
+            out.rotation_quaternion = if q.w < 0.0 { -q } else { q };
+        }
+        RotationMode::AxisAngle => {
+            let (axis, angle) = q.to_axis_angle();
+            out.rotation_axis_angle = [angle, axis.x, axis.y, axis.z];
+        }
+        RotationMode::Euler(order) => {
+            let d = order.mat3(c.delta_rotation_euler.to_array());
+            out.rotation_euler = DVec3::from(order.angles(&(d.transpose() * rot)));
+        }
+    }
+    channel_floats(&out)
+}
+
+#[test]
+fn placing_by_world_matrix_stores_blenders_bits() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/object");
+    let families = ["free", "free_far", "gimbal", "inverse", "inverse_far", "object", "object_far", "bone", "bone_far"];
+    let parts: [(&str, std::ops::Range<usize>); 3] = [("location", 0..3), ("rotation", 3..14), ("scale", 14..17)];
+    // (family, what) -> [ours equal, 64-bit baseline equal, total]
+    let mut tally: std::collections::BTreeMap<(String, String), [usize; 3]> = Default::default();
+    for family in families {
+        for k in 0.. {
+            let path = dir.join(format!("place_{family}_{k}.json"));
+            if !path.exists() {
+                break;
+            }
+            let f: PlaceFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let (before, after) = (floats(&f.before), floats(&f.after));
+            let (m, pw, pi) = (floats(&f.m), floats(&f.parent_world), floats(&f.parent_inverse));
+            let (basis, local, world) = (floats(&f.basis), floats(&f.local), floats(&f.world));
+            let bones = f.pose.as_ref().map(|p| (floats(p), floats(f.length.as_ref().unwrap()), floats(f.rest.as_ref().unwrap())));
+            for i in 0..f.mode.len() {
+                let current = channels_of(&before[30 * i..30 * i + 30], f.mode[i]);
+                let parent = match f.kind[i] {
+                    0 => None,
+                    1 => Some(Parent::Object(mat_at(&pw, i))),
+                    kind => {
+                        let (pose, length, rest) = bones.as_ref().unwrap();
+                        Some(Parent::Bone {
+                            armature: mat_at(&pw, i),
+                            bone: BoneParent {
+                                matrix: mat_at(pose, i),
+                                length: length[i] as f64,
+                                use_relative_parent: kind == 3,
+                                matrix_local: mat_at(rest, i),
+                            },
+                        })
+                    }
+                };
+                let inverse = mat_at(&pi, i);
+                let mi = mat_at(&m, i);
+                let placed = apply_world(&mi.as_mat4(), &current, parent.as_ref().map(|p| (p, &inverse)));
+                let ours = channel_floats(&placed.channels);
+                let frame = parent.as_ref().map(|p| parent_matrix(p) * inverse);
+                let base = place_f64(&mi, &current, frame);
+                let theirs = &after[30 * i..30 * i + 30];
+                let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits());
+                let mode = match f.mode[i] {
+                    0 => "quaternion",
+                    7 => "axis-angle",
+                    _ => "euler",
+                };
+                let mut add = |what: String, ok: bool, base_ok: bool| {
+                    let t = tally.entry((family.to_string(), what)).or_default();
+                    t[0] += ok as usize;
+                    t[1] += base_ok as usize;
+                    t[2] += 1;
+                };
+                for (name, r) in &parts {
+                    let what = if *name == "rotation" { format!("rotation {mode}") } else { name.to_string() };
+                    add(what, same(&ours[r.clone()], &theirs[r.clone()]), same(&base[r.clone()], &theirs[r.clone()]));
+                }
+                add("all channels".into(), same(&ours, theirs), same(&base, theirs));
+                let mat = |m: &mkr_rig::math::DMat4| mkr_rig::math::rows_mat4(m).map(|x| x as f32);
+                let blender = |v: &[f32]| mat(&mat_at(v, i));
+                add("matrix_basis".into(), same(&mat(&placed.matrix_basis.as_dmat4()), &blender(&basis)), false);
+                add("matrix_local".into(), same(&mat(&placed.matrix_local.as_dmat4()), &blender(&local)), false);
+                add("matrix_world".into(), same(&mat(&placed.matrix_world.as_dmat4()), &blender(&world)), false);
+            }
+        }
+    }
+    let mut bad = Vec::new();
+    for ((family, what), [ok, base, total]) in &tally {
+        eprintln!("{family:12} {what:22} {ok:4} / {total:4} bit-equal (64-bit rounded: {base})");
+        if ok != total {
+            bad.push(format!("{family} {what}: {ok} / {total}"));
+        }
+    }
+    assert!(tally.len() > 50, "the place files are missing");
+    assert!(bad.is_empty(), "not bit-equal: {bad:?}");
 }

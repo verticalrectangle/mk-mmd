@@ -525,3 +525,84 @@ def test_key_columns_round_trip_and_the_evaluator_takes_them():
     assert sc.sync.times["opens"] == opens and np.abs(moved - before).max() > 1e-3
     sc.put_columns(fcs, cols)
     np.testing.assert_allclose(sc.sample(req, [1, 10]).matrix_world("Prop"), before, atol=1e-6)
+
+
+def test_frame_change_binds_the_marker_camera():
+    """Blender's frame change: the scene camera becomes the last marker's (with a camera) at or before the frame."""
+    sc = Scene.read(SMALL)
+    a, b = sc.make("camera", "CamA", None), sc.make("camera", "CamB", None)
+    sc.make("marker", "m1", frame=5, camera=a)
+    sc.make("marker", "m2", frame=20, camera=b)
+    sc.goto(10)
+    assert sc.scene.camera.name == "CamA"
+    sc.sample(scn.Request().world(a), [3, 25], then="last")
+    assert sc.scene.camera.name == "CamB"
+
+
+def test_scoped_sample_deselects_what_it_hides():
+    """Blender's scope.only hides every visible object the walk does not read: hidden, it is deselected."""
+    sc = Scene.read(SMALL)
+    a, b = sc.make("empty", "Read", None), sc.make("empty", "Other", None)
+    a._rec["props"]["select"] = b._rec["props"]["select"] = True
+    sc.sample(scn.Request().world(a), [1])
+    assert a._rec["props"]["select"] and not b._rec["props"]["select"]
+
+
+def test_dimensions_and_armature_box_rules():
+    """`_dimensions`: float32 lengths (a reversed box measures negative); `_armature_box`: the world box of the
+    heads and tails carried back (a half-turned armature's box is reversed)."""
+    from mkmmd.native.scn_native import _armature_box, _dimensions
+    W = np.eye(4, dtype=np.float32)
+    W[:2, :2] = [[-1, 0], [0, -1]]                          # turned half round z
+    P = np.array([[-1, -2, 0], [1, 3, 2]], np.float32)
+    box = _armature_box(P, W)
+    np.testing.assert_array_equal(box[0], [1, 3, 0]) and np.testing.assert_array_equal(box[6], [-1, -2, 2])
+    assert _dimensions(box, W) == [-2.0, -5.0, 2.0]
+
+
+def test_node_group_handle_answers_its_interface():
+    from mkmmd.native.model_rna import NotModelled
+    from mkmmd.native.scn_native import NodeGroup
+    g = NodeGroup("rib", {"interface": [["INPUT", "Grow", "Socket_2", "NodeSocketFloat", 1.0],
+                                        ["OUTPUT", "Geometry", "Socket_1", "NodeSocketGeometry", None]]})
+    ins = [s.identifier for s in g.interface.items_tree if s.item_type == "SOCKET" and s.in_out == "INPUT"]
+    assert ins == ["Socket_2"] and g.id_type == "NODETREE"
+    with pytest.raises(NotModelled):
+        g.nodes
+
+
+def test_bone_tails_are_blenders_float32():
+    """pose_bone.tail = head + y axis × length, every step in float32 (300 of 300 recorded Blender cases)."""
+    sc = Scene.read(DATA / "eval" / "scaled_bone_parent" / "scene")
+    b = sc.sample(scn.Request().bones("Rig", None, matrix=True, head=True, tail=True), [1, 7]).bones("Rig")
+    L = np.array([sc.objects["Rig"].data.bones[x].length for x in b.names], np.float32)
+    np.testing.assert_array_equal(b.tail, b.head + b.matrix[:, :, :3, 1] * L[None, :, None])
+
+
+def test_key_many_is_the_key_calls():
+    """The one-pass `key_many` writes the same keys, handles and flags as `key` call by call."""
+    fr = np.array([1.0, 4.5, 9.0, 20.0])
+    out = []
+    for batch in (True, False):
+        sc = Scene.read(SMALL)
+        obs = [sc.make("empty", f"K{i}", None) for i in range(3)]
+        writes = [(o, "location", k, fr, np.sin(fr * (k + i + 1)), {"interp": "BEZIER" if k else "LINEAR"})
+                  for i, o in enumerate(obs) for k in range(3)] + [(obs[0], '["p"]', 0, fr, fr * 0 + 2.0)]
+        obs[0]["p"] = 0.0
+        fcs = sc.key_many(writes) if batch else [sc.key(*w[:5], **(w[5] if len(w) > 5 else {})) for w in writes]
+        def hl(fc):
+            h = np.empty(4 * len(fc.keyframe_points))
+            fc.keyframe_points.foreach_get("handle_left", h[:len(h) // 2])
+            fc.keyframe_points.foreach_get("handle_right", h[len(h) // 2:])
+            return h
+        out.append([(_keys(fc), hl(fc), fc._rec["discrete"], fc._rec["integer"]) for fc in fcs])
+    assert repr(out[0]) == repr(out[1])
+
+
+def test_visible_bones_leave_out_hidden_ones():
+    """Blender's armature box counts visible bones only (recorded): `hide`, or only in hidden collections."""
+    from mkmmd.native.scn_native import _visible_bones
+    arm = {"bones": [{"name": "a"}, {"name": "b", "hide": True}, {"name": "c"}, {"name": "d"}],
+           "collections": [{"name": "off", "is_visible_effectively": False, "bones": ["c", "d"]},
+                           {"name": "on", "is_visible_effectively": True, "bones": ["d"]}]}
+    assert _visible_bones(arm) == {"a", "d"}

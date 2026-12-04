@@ -100,12 +100,13 @@ import zlib
 
 import numpy as np
 
+from ...core import exact as EX
 from ...core import families as FAM
 from ...core import lanes as LN
 from ...core import lipsync as LS
 from ...core import perform as PF
 from ...core import timeline as TL
-from ...scn import Request, current, xf
+from ...scn import Request, _xf32, current, xf
 from ...scn.xf import Matrix, Quaternion, Vector
 from .. import keys as K
 from .. import scene as S
@@ -185,13 +186,13 @@ def _strum(ctx, name, m, specs):
         entries = [dict(e, technique=tech) for e in entries]
         first = entries[0]
         a, c, n = (np.asarray(entry.get(k), float) for k in ("along", "across", "normal"))
-        a, c, n = a / np.linalg.norm(a), c / np.linalg.norm(c), n / np.linalg.norm(n)
+        a, c, n = a / EX.norm(a), c / EX.norm(c), n / EX.norm(n)
         centre = np.asarray(entry["center"], float)
         neck = next((g for g in prop.card.get("use", {}).get("grip", []) if g.get("type") == "neck"), None)
         if "sigma" in first:
             sigma = float(first["sigma"])
         elif neck is not None:                                 # half the width of the strings at the strum centre
-            lo, hi = (FR.string_point(neck, s, float(centre @ a)) @ c for s in (len(neck["strings"]), 1))
+            lo, hi = (EX.dot(FR.string_point(neck, s, float(EX.dot(centre, a))), c) for s in (len(neck["strings"]), 1))
             sigma = abs(float(hi - lo)) / 2.0
         else:
             sigma = 0.0225
@@ -269,7 +270,7 @@ def _pick(ctx, m, side, prop, first, strokes, keep, sigma, entry, where):
     f1 = ctx.start + ctx.settle
     tgt = m.ik[side][0]
     a, c, n = (np.asarray(entry.get(k), float) for k in ("along", "across", "normal"))
-    a, c, n = a / np.linalg.norm(a), c / np.linalg.norm(c), n / np.linalg.norm(n)
+    a, c, n = a / EX.norm(a), c / EX.norm(c), n / EX.norm(n)
     centre = np.asarray(entry["center"], float)
     win = SM.window(strokes, **keep)
     fr = np.arange(max(f1 + 1, math.floor(ctx.frame(win[0]))), min(ctx.end, math.ceil(ctx.frame(win[1]))) + 1)
@@ -279,7 +280,7 @@ def _pick(ctx, m, side, prop, first, strokes, keep, sigma, entry, where):
     q0 = Quaternion([ctx.sc.curve(tgt, "rotation_quaternion", i, [f1])[0] for i in range(4)])
     R0 = np.array(q0.to_matrix())
     smap = S.semantic_map(m.arm)
-    pivot = loc0 - R0 @ np.array([0.0, m.arm.data.bones[smap[f"wrist.{side}"]].length, 0.0])   # the wrist head: the goal
+    pivot = loc0 - EX.mv(R0, np.array([0.0, m.arm.data.bones[smap[f"wrist.{side}"]].length, 0.0]))   # the wrist head:
     plane, turn, turned = None, np.zeros(len(fr)), {}                                           # acts on the tail
     if SM.picking(first):                                  # picking a line: the stroke is a turn of the hand about the wrist
         axis, kappa = SM.wrist_turn(pivot, centre, c)
@@ -295,13 +296,13 @@ def _pick(ctx, m, side, prop, first, strokes, keep, sigma, entry, where):
         def across(k, lever, joint):                            # from the elbow and the wrist's own part, each where its
             if k is None:                                       # lever lies across the stroke (a forearm that comes down
                 return 0.0                                      # along it, a hand hanging from a wrist above the strings:
-            return float(SM.smoothstep((lever / max(float(np.linalg.norm(centre - joint)), 1e-6) - lo) / (hi - lo)))
+            return float(SM.smoothstep((lever / max(float(EX.norm(centre - joint)), 1e-6) - lo) / (hi - lo)))
 
         f_e, f_w = across(k_e, lever_e, elbow), across(k_w, lever_w, pivot)     # the whole arm carries the stroke then)
         if f_e > 0.0 or f_w > 0.0:
             plane = k_e if f_e > 0.0 else k_w
             T = SM.hand_turn(strokes, times, sigma, lever_e if f_e > 0.0 else 0.0, lever_w if f_w > 0.0 else 0.0, **keep)
-            way = 1.0 if k_w is None or float(np.dot(k_w, plane)) >= 0.0 else -1.0
+            way = 1.0 if k_w is None or float(EX.dot(k_w, plane)) >= 0.0 else -1.0
             turn = np.clip(f_e * T["swing"] + way * f_w * T["wrist"], -0.6, 0.6)
         turned = {"swing_deg": round(float(np.degrees(np.abs(f_e * T["swing"]).max())), 1) if f_e > 0.0 else 0.0,
                   "wrist_deg": round(float(np.degrees(np.abs(f_w * T["wrist"]).max())), 1) if f_w > 0.0 else 0.0}
@@ -310,13 +311,13 @@ def _pick(ctx, m, side, prop, first, strokes, keep, sigma, entry, where):
         th = float(np.clip(share * u / kappa, -0.6, 0.6)) if share else 0.0
         Rt = np.array(Quaternion(Vector(axis if share else a), th).to_matrix())
         if plane is not None:
-            Rt = np.array(Quaternion(Vector(plane), float(turn[i])).to_matrix()) @ Rt
+            Rt = EX.mm(np.array(Quaternion(Vector(plane), float(turn[i])).to_matrix()), Rt)
         tip = centre + u * c + h * n                       # where the path wants the pick tip
-        move = tip - (pivot + Rt @ (centre - pivot))
-        locs.append(tuple(pivot + Rt @ (loc0 - pivot) + move))
-        rots.append(tuple(Matrix((Rt @ R0).tolist()).to_quaternion()))
+        move = tip - (pivot + EX.mv(Rt, centre - pivot))
+        locs.append(tuple(pivot + EX.mv(Rt, loc0 - pivot) + move))
+        rots.append(tuple(Matrix(EX.mm(Rt, R0).tolist()).to_quaternion()))
     rots = K.continuous(rots)
-    if float(np.dot(rots[0], np.array(q0))) < 0:
+    if float(EX.dot(rots[0], np.array(q0))) < 0:
         rots = -rots
     mills = []
     if first.get("windmill"):
@@ -432,7 +433,7 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
         up_l = np.array(Gp.to_3x3().normalized().inverted() @ Vector((0.0, 0.0, 1.0)))
         pole_c = Pp.inverted() @ shoulder_w
         pole_axis = (Pp.to_3x3().normalized().inverted() @ normal_w).normalized()
-        r_s = max(float(np.linalg.norm(p_s - centre)), 1e-6)
+        r_s = max(float(EX.norm(p_s - centre)), 1e-6)
         out = max(WINDMILL_REACH * (0.97 * full / r_s - 1.0), 0.0)   # how much further out the hand is over the top
         skull, near = None, math.inf                             # the middle of her head, and how near her arm comes to it
         if "head" in smap:
@@ -444,7 +445,7 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
             R = Quaternion(g_axis, th)
             return centre + (1.0 + out * math.sin(0.5 * th) ** 2) * np.array(R @ Vector(p_s - centre)), R @ q_s
 
-        sign = 1.0 if float((turned(-0.25)[0] - p_s) @ up_l) > 0 else -1.0     # the hand comes down onto the strings
+        sign = 1.0 if float(EX.dot(turned(-0.25)[0] - p_s, up_l)) > 0 else -1.0     # the hand comes down onto the strings
         t0 = t_s - dur
         for k in np.where((ts >= t0) & (ts <= ts[j]))[0]:
             r = min((ts[k] - t0) / dur, 1.0)
@@ -456,8 +457,8 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
             Q[k] = np.array(Quaternion(Q[k]).slerp(q, w))
             if skull is not None:                               # her arm, as the line from her shoulder to her hand
                 ab = L[k] - centre
-                on = float(np.clip((skull[0] - centre) @ ab / max(float(ab @ ab), 1e-12), 0.0, 1.0))
-                near = min(near, float(np.linalg.norm(centre + on * ab - skull[0])))
+                on = float(np.clip(EX.dot(skull[0] - centre, ab) / max(float(EX.dot(ab, ab)), 1e-12), 0.0, 1.0))
+                near = min(near, float(EX.norm(centre + on * ab - skull[0])))
             trail = th * (1.0 + WINDMILL_ELBOW * math.sin(0.5 * th) ** 2)    # the elbow a little behind the hand over the top
             poles[int(fr[k])] = tuple(pole0.lerp(pole_c + Quaternion(pole_axis, trail) @ (pole0 - pole_c), w))
         clear = round(near * 100.0, 1) if skull is not None and math.isfinite(near) else None
@@ -544,10 +545,10 @@ def _spun(points, eyes, yaw, own):
     """Look points (F, 3), 1 m from the eyes (armature space), turned to a spin's: level, `yaw` (F,) rad from the
     armature's forward toward its left, taking over from the gaze by `own` (F,) 0..1."""
     d = points - eyes
-    d = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    d = d / np.maximum(EX.norm(d, axis=1)[:, None], 1e-9)
     spin = np.stack([np.sin(yaw), -np.cos(yaw), np.zeros(len(yaw))], 1)
     d = d * (1.0 - own)[:, None] + spin * own[:, None]
-    return eyes + d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    return eyes + d / np.maximum(EX.norm(d, axis=1)[:, None], 1e-9)
 
 
 def _turn(ctx, name, m, spec, ts, frames):
@@ -804,7 +805,7 @@ def _soft_knees(m, smap, W, centre0, feet0, settle, offs, turns, feet, soft, wav
     need = 0.001 * np.log1p(sum(np.exp(np.clip(o / 0.001, -60.0, 60.0)) for o in over)) * np.clip(win, 0.0, 1.0)
     bend = {}
     for s, (v, bends, reach) in legs.items():                    # a smooth max(0, the two legs') above, to the millimetre
-        d = np.linalg.norm(v - np.array([0.0, 0.0, 1.0]) * (need + wave)[:, None], axis=1)
+        d = EX.norm(v - np.array([0.0, 0.0, 1.0]) * (need + wave)[:, None], axis=1)
         bend[s] = np.interp(d, reach[::-1], bends[::-1])
     return need, bend
 
@@ -1037,7 +1038,7 @@ def _arm_swing(ctx, m, walk, frames):
         shoulder = Pi @ (Wa @ _bone(got, arm, upper))
         hold = Vector(ctx.sc.objects[f"{m.name}_wrist.{s}"].location)   # the wrist's joint from the goal, in its axes
         loc, rot = keyed(goal, "location", goal.location), keyed(goal, "rotation_quaternion", goal.rotation_quaternion)
-        rot /= np.linalg.norm(rot, axis=1)[:, None]
+        rot /= EX.norm(rot, axis=1)[:, None]
         joint = np.array([loc[i] + np.array(Quaternion(rot[i]) @ hold) for i in range(n)])
         Q = _mat(got, pole) @ Matrix(got.basis(pole)[0].tolist()).inverted()   # the pole's keys, read in the goal's frame
         to_goal = Pi @ Q
@@ -1222,7 +1223,7 @@ def run(ctx):
         Tn = T.astype(float)                                     # (targets, F, 3)
         En = E.astype(float)
         Dirs = Tn - En[None]                                     # unit directions from the eyes: targets at any
-        Dirs /= np.maximum(np.linalg.norm(Dirs, axis=2, keepdims=True), 1e-9)   # distance blend evenly
+        Dirs /= np.maximum(EX.norm(Dirs, axis=2)[..., None], 1e-9)   # distance blend evenly
 
         def blend(Wm, Wg=None):
             d = Dirs[0] * (1.0 - Wm.sum(0))[:, None]
@@ -1233,7 +1234,7 @@ def run(ctx):
                 for j in range(Wg.shape[0]):
                     w = (Wg[j] * free)[:, None]
                     d = d * (1.0 - w) + Dirs[len(events) + 1 + j] * w
-            d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+            d /= np.maximum(EX.norm(d, axis=1)[:, None], 1e-9)
             return En + d                                        # a point 1 m along the blended direction
 
         look_eye = PF.lowpass(blend(W_eye, G_eye), 1.5)
@@ -1300,44 +1301,66 @@ def run(ctx):
         eye_max = math.radians(float(spec.get("eye_max", 24)))
         settle = PF.smooth((frames - ctx.start) / max(ctx.settle, 1))
         has2 = "upper_body2" in smap
-        keys = {k: [] for k in SPINE + ("eye",) if k in smap or k == "eye"}
-        for i, f in enumerate(frames):
-            s = float(settle[i])
-            q1b = Quaternion().slerp(base.get("upper_body", Quaternion()), s)
-            q2b = Quaternion().slerp(base.get("upper_body2", Quaternion()), s) if has2 else Quaternion()
-            q3b = Quaternion().slerp(base.get("neck", Quaternion()), s)
-            q4b = Quaternion().slerp(base.get("head", Quaternion()), s)
-            q1 = (Quaternion(up, turn_x[i]) @ Quaternion(back, tilt_x[i]) @ Quaternion(lat, lean_x[i] - startle[i])
-                  @ Quaternion(up, sway[i]) @ q1b)
-            q2 = Quaternion(lat, breath[i]) @ q2b
-            if not has2:                                   # breathing goes to the only chest bone
-                q1, q2 = q1 @ q2, Quaternion()
-            D2 = q1 @ q2
-            Dn_base = D2 @ q3b
-            Dh_base = Dn_base @ q4b
-            eye_pos = Vector(En[i])
-            look = (Vector(look_head[i]) - eye_pos).normalized()
-            share = k_head + (1.0 - k_head) * float(own[i])      # a spin turns the head all the way to its spot
-            aim = PF.clamp_look(tuple((Dh_base @ fwd).normalized()), tuple((Dh_base @ up).normalized()), tuple(look),
-                                share, head_limits)
-            R_full = (Dh_base @ fwd).rotation_difference(look if aim is None else Vector(aim))
-            pitch = Quaternion(lat, nod[i] + bob[i] + head_pitch_x[i] - math.radians(lift[i]))
-            Dn = Quaternion().slerp(R_full, share * k_neck) @ Dn_base
-            Dh = (Quaternion(up, head_yaw_x[i]) @ Quaternion(back, head_tilt_x[i]) @ pitch
-                  @ Quaternion().slerp(R_full, share) @ Dh_base)
-            R_eye = (Dh @ fwd).rotation_difference((Vector(look_eye[i]) - eye_pos).normalized())
-            if R_eye.angle > eye_max:
-                R_eye = Quaternion().slerp(R_eye, eye_max / R_eye.angle)
-            qs = {"upper_body": q1, "upper_body2": q2, "neck": D2.inverted() @ Dn,
-                  "head": Dn.inverted() @ Dh, "eye": Dh.inverted() @ (R_eye @ Dh)}
-            for k in keys:
-                keys[k].append(qs[k])
-        for k, qs in (keys.items() if body else ()):
+        F, f32 = len(frames), np.float32
+        unit = np.tile(np.array([1.0, 0.0, 0.0, 0.0], f32), (F, 1))  # Quaternion()
+        lat3, back3, up3, fwd3 = (np.array(v, f32) for v in (lat, back, up, fwd))
+
+        def aa(axis, angle):                               # Quaternion(axis, angle) on every frame
+            return xf.axis_angle_quat(np.broadcast_to(axis, (F, 3)), np.asarray(angle, float))
+
+        def mul(*qs):                                      # q1 @ q2 @ ... (left to right)
+            out = qs[0]
+            for q in qs[1:]:
+                out = xf.quat_mul(out, q)
+            return out
+
+        def toward(b, t):                                  # Quaternion().slerp(b, t)
+            return xf.quat_slerp(unit, np.broadcast_to(np.asarray(b, f32), (F, 4)), np.asarray(t, float))
+
+        s = np.asarray(settle, float)
+        q1b = toward(base.get("upper_body", Quaternion()), s)
+        q2b = toward(base.get("upper_body2", Quaternion()), s) if has2 else unit
+        q3b = toward(base.get("neck", Quaternion()), s)
+        q4b = toward(base.get("head", Quaternion()), s)
+        q1 = mul(aa(up3, turn_x), aa(back3, tilt_x), aa(lat3, lean_x - startle), aa(up3, sway), q1b)
+        q2 = mul(aa(lat3, breath), q2b)
+        if not has2:                                       # breathing goes to the only chest bone
+            q1, q2 = mul(q1, q2), unit
+        D2 = mul(q1, q2)
+        Dn_base = mul(D2, q3b)
+        Dh_base = mul(Dn_base, q4b)
+        eye32 = En.astype(f32)
+        look = xf.normalized(np.asarray(look_head, float).astype(f32) - eye32)
+        share = k_head + (1.0 - k_head) * np.asarray(own, float)   # a spin turns the head all the way to its spot
+        ahead = xf.quat_vec(Dh_base, np.broadcast_to(fwd3, (F, 3)))
+        aim_f = xf.normalized(ahead).astype(float)
+        aim_u = xf.normalized(xf.quat_vec(Dh_base, np.broadcast_to(up3, (F, 3)))).astype(float)
+        target = look.copy()
+        look64 = look.astype(float)
+        for i in range(F):                                 # the head's range (core.perform: per frame, rarely bites)
+            aim = PF.clamp_look(tuple(aim_f[i]), tuple(aim_u[i]), tuple(look64[i]), float(share[i]), head_limits)
+            if aim is not None:
+                target[i] = np.asarray(aim, f32)
+        R_full = xf.rotation_difference(ahead, target)
+        pitch = aa(lat3, nod + bob + head_pitch_x - np.radians(lift))
+        Dn = mul(toward(R_full, share * k_neck), Dn_base)
+        Dh = mul(aa(up3, head_yaw_x), aa(back3, head_tilt_x), pitch, toward(R_full, share), Dh_base)
+        R_eye = xf.rotation_difference(xf.quat_vec(Dh, np.broadcast_to(fwd3, (F, 3))),
+                                       xf.normalized(np.asarray(look_eye, float).astype(f32) - eye32))
+        ang = xf.quat_angle(R_eye).astype(float)            # R_eye.angle
+        over = ang > eye_max
+        if over.any():
+            R_eye[over] = toward(R_eye, np.where(over, eye_max / np.where(over, ang, 1.0), 0.0))[over]
+        qs = {"upper_body": q1, "upper_body2": q2, "neck": mul(xf.quat_inverted(D2), Dn),
+              "head": mul(xf.quat_inverted(Dn), Dh), "eye": mul(xf.quat_inverted(Dh), mul(R_eye, Dh))}
+        keys = {k: qs[k] for k in SPINE + ("eye",) if k in smap or k == "eye"}
+        for k, q in (keys.items() if body else ()):
             bones = [smap[f"eye.{s}"] for s in ("L", "R") if f"eye.{s}" in smap] if k == "eye" else [smap[k]]
+            Mq = xf.quat_to_mat3(q)                        # q.to_matrix()
             for b in bones:
-                R = arm.data.bones[b].matrix_local.to_3x3().normalized()     # armature-space rest rotation
-                Ri = R.inverted()
-                loc = [tuple((Ri @ q.to_matrix() @ R).to_quaternion()) for q in qs]
+                R = np.array(arm.data.bones[b].matrix_local.to_3x3().normalized(), f32)   # armature-space rest rotation
+                Ri = np.array(Matrix(R.tolist()).inverted(), f32)
+                loc = xf.to_quaternion(_xf32.matmul(_xf32.matmul(Ri, Mq), R)).astype(float)   # 3x3 products
                 K.key_bone_quats(arm, b, frames, loc, interp="LINEAR")
         info = {"gaze_events": len(events), "glances": len(glances), "frames": len(frames), **turn_info, **walk_info}
         if body:
@@ -1393,10 +1416,13 @@ def run(ctx):
             info["sing_morphs"] = len(done)
             info["sing_keys"] = sum(len(p) for p in kf.values())
         # ---- twitches (quick flicks of ears, tails...): bone-local rotations about an armature-space axis
+        fams = None                                        # each bone's family, classified once a member
         for tw in spec.get("twitch", []):
             if tw.get("family"):
-                bones = [pb.name for pb in arm.pose.bones if FAM.classify(pb.name, S.name_j(pb)) == tw["family"]
-                         and (pb.parent is None or FAM.classify(pb.parent.name, S.name_j(pb.parent)) != tw["family"])]
+                if fams is None:
+                    fams = {pb.name: FAM.classify(pb.name, S.name_j(pb)) for pb in arm.pose.bones}
+                bones = [pb.name for pb in arm.pose.bones if fams[pb.name] == tw["family"]
+                         and (pb.parent is None or fams[pb.parent.name] != tw["family"])]
             else:
                 bones = [S.resolve_bone(arm, b) for b in tw["bones"]]
             t0, dur, deg = float(tw["t"]), float(tw.get("dur", 0.22)), float(tw.get("deg", 14))

@@ -42,6 +42,8 @@ KINDS = {  # bpy.data collection -> (handle class, default name)
 ID_KIND = {"OBJECT": "objects", "MESH": "meshes", "ARMATURE": "armatures", "CURVE": "curves", "CAMERA": "cameras",
            "LIGHT": "lights", "ACTION": "actions", "COLLECTION": "collections", "KEY": "shape_keys", "WORLD": "worlds",
            "MATERIAL": "materials"}
+# datablocks the scene file names but does not hold: a pointer to one takes anything with that `id_type` and a name
+FOREIGN = {"NodeTree": "NODETREE", "Image": "IMAGE", "Texture": "TEXTURE", "VectorFont": "FONT", "Text": "TEXT"}
 model_anim.ID_CLASS.update({t: KINDS[k][0] for t, k in ID_KIND.items()})
 FIXED = {"Object": Object, "Mesh": Mesh, "Armature": Armature, "Curve": Curve, "Camera": Camera, "Light": Light,
          "Action": Action, "Collection": Collection, "Key": Key, "World": World, "Material": Material}
@@ -208,6 +210,7 @@ class Scene:
         self._owners = None  # id(record or list) -> (kind, name), or ("fcurves", index) inside an F-curve
         self._fc_ids = None  # id(F-curve record) -> its index
         self._writers = {}  # slot -> (the datablock's record, writer): store_values
+        self._unstored = set()  # slots the scene file does not keep (`storable`)
         self._lit = {}  # id(material record) -> (it, its hand-over record): Material.lit
         self._data_mats = {}  # id(mesh or curve record) -> (it, its materials): not in an older scene file
         self._keys_moved = False  # the key arrays are no longer the files read (absorb_keys): never copied
@@ -216,6 +219,9 @@ class Scene:
         self._rl_names = {}  # id(list of records) -> (it, its length, name -> first index): RecList lookups
         self.before_read = None
         self._in_hook = False
+        self.placer = None  # the backend's `place(ob, world)`: what `ob.matrix_world = M` calls
+        self.foreign = {}  # id_type -> the backend's `get(name)` for datablocks it holds (NODETREE: a part's group)
+        self._custom_ui = {}  # id(record) -> {name: id_properties_ui data}: not a scene file field (the dump has none)
         self._codes = {k: dict(v) for k, v in doc["enums"].items()}
         self._names = {k: {c: n for n, c in v.items()} for k, v in self._codes.items()}
         self._index()
@@ -329,11 +335,12 @@ class Scene:
         arrays["key_ext_u8"]["shape"] = [m, 3]
         out["arrays"] = arrays
         t2 = time.perf_counter()
-        with open(os.path.join(path, "scene.json"), "w", encoding="utf-8") as f, _no_gc():
+        with open(os.path.join(path, "scene.json"), "wb") as f, _no_gc():
             if indent is None:  # one string: json.dump's chunked writes take 4 times as long
-                f.write(json.dumps(out, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
-            else:
-                f.write(json.dumps(out, ensure_ascii=False, allow_nan=False, indent=indent))
+                f.write(json.dumps(out, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+            else:  # the C encoder's text re-indented: the same bytes in half the time of Python's indenting encoder
+                from .model_json import dumps_indented
+                f.write(dumps_indented(out, indent))
         t3 = time.perf_counter()
         return {"keys": n, "ext": m, "curves": len(order), "seconds": {"prepare": t1 - t0, "keys": t2 - t1,
                                                                         "json": t3 - t2}}
@@ -424,18 +431,25 @@ class Scene:
         record touched, no curve made, nothing removed or renamed), else None. No record-to-datablock map: cheap."""
         self.generation
         if self._all_gen > mark or any(v > mark for v in self._removed.values()) \
-                or any(gen > mark for _, gen in self._fc_new.values()):
+                or any(True for _ in self._recent(self._fc_new, mark)):
             return None
         fc = self._fc_map()
         out = set()
-        for x, gen in self._log.values():
-            if gen <= mark:
-                continue
+        for x, gen in self._recent(self._log, mark):
             i = fc.get(id(x))
             if i is None:
                 return None
             out.add(i)
         return out
+
+    @staticmethod
+    def _recent(log, mark):
+        """The entries of `log` (kept in the order of their generations: a change moves its entry to the end) after
+        `mark`, newest first: the cost is what changed, not what ever changed."""
+        for e in reversed(log.values()):
+            if e[1] <= mark:
+                return
+            yield e
 
     def changes_since(self, mark, keys_only=False):
         if keys_only:
@@ -450,14 +464,12 @@ class Scene:
         fc = self._fc_map()
         out = {"generation": g, "all": self._all_gen > mark, "keys": set(), "fcurves_new": set(), "records": set(),
                "removed": {k for k, v in self._removed.items() if v > mark}}
-        for r, gen in self._fc_new.values():
-            if gen > mark and id(r) in fc:
+        for r, gen in self._recent(self._fc_new, mark):
+            if id(r) in fc:
                 out["fcurves_new"].add(fc[id(r)])
         own = None
         rebuilt = False
-        for x, gen in list(self._log.values()):
-            if gen <= mark:
-                continue
+        for x, gen in list(self._recent(self._log, mark)):
             i = fc.get(id(x))
             if i is not None:
                 out["keys"].add(i)
@@ -481,7 +493,9 @@ class Scene:
             self._reading(objs[0] if objs else None)
         self._gen += 1
         for o in objs:
-            self._log[id(o)] = (o, self._gen)
+            k = id(o)
+            self._log.pop(k, None)  # kept in generation order (`_recent`)
+            self._log[k] = (o, self._gen)
 
     def _changed_all(self, keep_owners=False):
         self._gen += 1
@@ -559,16 +573,46 @@ class Scene:
         hook, self.before_read = self.before_read, None
         try:
             W = self._writers
+            cur = {}  # (kind, name) -> its record now: looked up once a call
             for slot, v in zip(slots, values):
                 w = W.get(slot)
-                if w is None or self._coll(slot[0])._by.get(slot[1]) is not w[0]:
+                k = slot[0], slot[1]
+                r = cur.get(k, cur)
+                if r is cur:
+                    r = cur[k] = self._coll(k[0])._by.get(k[1])
+                if w is None or r is not w[0]:
                     w = W[slot] = self._writer(*slot)
                 w[1](v)
         finally:
             self.before_read = hook
 
-    def _writer(self, kind, name, path, index):
-        h0 = self._coll(kind)[name]
+    def storable(self, slots):
+        """Which of `slots` the scene file keeps (a bool array): each resolved once (its writer kept for
+        `store_values`); one the file does not keep (an add-on's property: NotInScene) is remembered as such.
+        Slots of one datablock resolve it once."""
+        W, bad = self._writers, self._unstored
+        out = np.ones(len(slots), bool)
+        h0s = {}
+        for j, s in enumerate(slots):
+            if s in W:
+                continue
+            if s in bad:
+                out[j] = False
+                continue
+            k = s[0], s[1]
+            h0 = h0s.get(k)
+            if h0 is None:
+                h0 = h0s[k] = self._coll(k[0])[k[1]]
+            try:
+                W[s] = self._writer(*s, h0=h0)
+            except NotInScene:
+                bad.add(s)
+                out[j] = False
+        return out
+
+    def _writer(self, kind, name, path, index, h0=None):
+        if h0 is None:
+            h0 = self._coll(kind)[name]
         prefix, last = _split_path(path)
         c = self._prefixes.get((kind, name, prefix))
         if c is not None and c[0] is h0._rec:
@@ -596,6 +640,35 @@ class Scene:
         if not found and not kept:
             raise NotInScene(f"store_values: {kind} '{name}' {path}")
         p = (h._schema() or {}).get(attr)
+        if not kept and type(h)._store is Struct._store:
+            # the record's own places (what Struct._store writes), resolved once; a kept array handed out later
+            # takes the general path
+            rec, g = h._rec, h._gen()
+            conts = [rec] if attr in h.TOP else []
+            if g is not None and not any(d is g for d in conts):
+                conts.append(g)
+            src = next(d for d in conts if attr in d)  # where `_raw` found it
+            if isinstance(raw, list):
+                def w(v):
+                    if h._arr is not None and attr in h._arr:
+                        return slow(v)
+                    lst = list(src[attr])
+                    lst[index] = _like(lst[index], v)
+                    for d in conts:
+                        d[attr] = lst
+            else:
+                def w(v):
+                    if h._arr is not None and attr in h._arr:
+                        return slow(v)
+                    x = _like(src[attr], v)
+                    for d in conts:
+                        d[attr] = x
+            slow = self._slow_writer(h, attr, index, p, raw, kept)
+            return h0._rec, w
+        return h0._rec, self._slow_writer(h, attr, index, p, raw, kept)
+
+    def _slow_writer(self, h, attr, index, p, raw, kept):
+        """The general writer: through the handle's `_store` (a kept array updated and re-stored)."""
         if isinstance(raw, list) or kept:
             def w(v):
                 a = h._arr.get(attr) if h._arr is not None else None
@@ -612,9 +685,13 @@ class Scene:
         else:
             def w(v):
                 h._store(attr, _like(h._raw(attr)[0], v))
-        return h0._rec, w
+        return w
 
     # --- keys in bulk -------------------------------------------------------------------------------------------
+    def write_keys_many(self, items):
+        """Many curves' keys written and updated as one change: see `model_anim.write_keys_many`."""
+        model_anim.write_keys_many(self, items)
+
     def key_columns(self, indices):
         """The keys of the F-curves at `indices` (positions in `doc["fcurves"]`, `FCurve.index`) as columns:
         `key_start` [C+1] uint64 (curve c's keys are rows key_start[c]:key_start[c+1]), `key_frame`, `key_value`
@@ -792,6 +869,11 @@ class Scene:
                 return h
         if raw["id_type"] == "SCENE" and raw["name"] == self._doc["scene"]["name"]:
             return self.scene
+        get = self.foreign.get(raw["id_type"])
+        if get is not None:  # a datablock the backend holds (a part's node group): its handle
+            h = get(raw["name"])
+            if h is not None:
+                return h
         return Foreign(raw)
 
     def _idref_of(self, v, fixed, what):
@@ -799,6 +881,9 @@ class Scene:
             return None
         cls = FIXED.get(fixed)
         ok = isinstance(v, ID) and (fixed == "ID" or (cls is not None and isinstance(v, cls)))
+        if not ok and fixed in FOREIGN and getattr(v, "id_type", None) == FOREIGN[fixed] and \
+                isinstance(getattr(v, "name", None), str):
+            return {"id_type": FOREIGN[fixed], "name": v.name}  # a datablock the scene file names only (a part's)
         if not ok:
             raise TypeError(f"bpy_struct: item.attr = val: {what} expected a {fixed} type, not "
                             f"{type(v).__name__}")
@@ -840,8 +925,22 @@ class Scene:
         return out
 
     def _scene_objects(self):
-        names = self._scene_names()
-        return Coll([self._handle(r, Object) for r in self._doc["objects"] if r["name"] in names])
+        """`scene.objects` in Blender's order (recorded: tests/data/native_model_scene_objects.json): the scene's
+        collection's objects in link order, then each child collection's, depth first in link order, each object
+        once."""
+        by = {c["name"]: c for c in self._doc["collections"]}
+        seen, out = set(), []
+
+        def walk(c):
+            for n in c["objects"]:
+                if n not in seen:
+                    seen.add(n)
+                    out.append(self._handle(self.objects._by[n], Object))
+            for k in c["children"]:
+                walk(by[k])
+
+        walk(self._doc["collections"][0])
+        return Coll(out)
 
     def _layer_collection(self, name):
         for v in self._doc["view_layers"]:
@@ -940,6 +1039,7 @@ class Scene:
 
     def _new_fcurve(self, rec):
         self._changed(rec, keys=True)
+        self._fc_new.pop(id(rec), None)
         self._fc_new[id(rec)] = (rec, self._gen)
         self._doc["fcurves"].append(rec)
         return len(self._doc["fcurves"]) - 1
@@ -949,6 +1049,11 @@ class Scene:
             raise NotModelled(f"Object.shape_key_add on a {ob.type}")
         data = ob.data
         kname = data._rec.get("shape_keys")
+        # with keys its active one is a struct, which the scene file does not keep on an object (as Blender's dump):
+        # every object of the data loses the empty pointer
+        for o in self._doc["objects"]:
+            if o["data"] == data.name and DATA_KIND.get(o["type"]) == data.KIND:
+                o["props"].pop("active_shape_key", None)
         if kname is None:
             rec = table().record("shape_keys")
             rec["user"] = {"id_type": data.ID_TYPE, "name": data.name}

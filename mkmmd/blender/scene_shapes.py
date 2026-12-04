@@ -10,79 +10,13 @@ import numpy as np
 
 from .. import scn
 from ..core import bonemap
+from ..core import exact as EX
 from ..scn import xf
 from . import scene as S
 
 
 def _mat(m):
     return np.array([list(r) for r in m], float)
-
-def mm(A, B):
-    """`A @ B` in float64 (broadcast; `B` a matrix or a vector) with each output its products summed one after
-    another in index order and no fused multiply-add: the bits of numpy's own matmul loop, which Blender's numpy
-    (built without BLAS) runs, on any numpy (a BLAS sums and fuses as it likes: last bits apart, cache keys missed)."""
-    A, B = np.asarray(A, float), np.asarray(B, float)
-    vec = B.ndim == 1
-    if vec:
-        B = B[:, None]
-    s = A[..., :, 0:1] * B[..., 0:1, :]
-    for k in range(1, A.shape[-1]):
-        s = s + A[..., :, k:k + 1] * B[..., k:k + 1, :]
-    return s[..., 0] if vec else s
-
-
-def inv(M):
-    """Inverses of (..., n, n) float64 matrices with the bits of `np.linalg.inv` in Blender's numpy (reference
-    LAPACK's dgesv(A, I) as numpy's own lapack_lite runs it), on any numpy: LU with partial pivoting (the first
-    largest), the column below a pivot scaled by its reciprocal, rank-one updates skipping zero entries, the row
-    interchanges on the identity, then the unit-lower and the upper triangular solves, each operation in that order."""
-    A = np.array(M, float, copy=True)
-    shp, n = A.shape[:-2], A.shape[-1]
-    A = A.reshape(-1, n, n)
-    N = len(A)
-    rows = np.arange(N)
-    piv = np.zeros((N, n), np.int64)
-    for j in range(n):
-        jp = j + np.argmax(np.abs(A[:, j:, j]), axis=1)            # the first of the largest
-        piv[:, j] = jp
-        nz = A[rows, jp, j] != 0.0
-        sw = nz & (jp != j)
-        tmp = A[rows[sw], j].copy()
-        A[rows[sw], j] = A[rows[sw], jp[sw]]
-        A[rows[sw], jp[sw]] = tmp
-        if j < n - 1:
-            d = A[:, j, j]
-            big = nz & (np.abs(d) >= 2.2250738585072014e-308)
-            small = nz & ~big
-            with np.errstate(divide="ignore", invalid="ignore"):
-                r = 1.0 / d
-                A[big, j + 1:, j] = r[big, None] * A[big, j + 1:, j]
-                A[small, j + 1:, j] = A[small, j + 1:, j] / d[small, None]
-            for c in range(j + 1, n):
-                t = -1.0 * A[:, j, c]
-                upd = A[:, j + 1:, c] + A[:, j + 1:, j] * t[:, None]
-                A[:, j + 1:, c] = np.where((A[:, j, c] != 0.0)[:, None], upd, A[:, j + 1:, c])
-    B = np.broadcast_to(np.eye(n), (N, n, n)).copy()
-    for k in range(n):
-        p = piv[:, k]
-        sw = p != k
-        tmp = B[rows[sw], k].copy()
-        B[rows[sw], k] = B[rows[sw], p[sw]]
-        B[rows[sw], p[sw]] = tmp
-    for k in range(n):
-        go = B[:, k, :] != 0.0
-        bk = B[:, k, :]
-        for i in range(k + 1, n):
-            B[:, i, :] = np.where(go, B[:, i, :] - bk * A[:, i, k][:, None], B[:, i, :])
-    for k in range(n - 1, -1, -1):
-        go = B[:, k, :] != 0.0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            B[:, k, :] = np.where(go, B[:, k, :] / A[:, k, k][:, None], B[:, k, :])
-        bk = B[:, k, :]
-        for i in range(k):
-            B[:, i, :] = np.where(go, B[:, i, :] - bk * A[:, i, k][:, None], B[:, i, :])
-    return B.reshape(*shp, n, n)
-
 
 
 def _arm(name):
@@ -265,7 +199,7 @@ def _world_mesh(sc, ob):
     tri = me.triangles
     if np.linalg.det(M[:3, :3]) < 0:                      # mirrored by a negative scale: keep the normals outward
         tri = tri[:, ::-1]
-    return mm(me.vertices.astype(float), M[:3, :3].T) + M[:3, 3], tri
+    return EX.mm(me.vertices.astype(float), M[:3, :3].T) + M[:3, 3], tri
 
 
 def render_meshes(specs, out, sc=None):

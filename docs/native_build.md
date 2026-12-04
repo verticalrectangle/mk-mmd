@@ -108,7 +108,8 @@ arrays it names under `arrays`, each `{file, dtype, shape}`. `mkr-rig`'s `scene`
   dumped).
 - `objects` (every object of the file, `in_scene` for the scene's): type, data's name, parent, `parent_type`,
   `parent_bone`, `parent_vertices`, `matrix_parent_inverse`, rotation mode, location, every rotation, scale, the
-  deltas, `hide_render`, `hide_viewport`, `matrix_world` as saved, collections, constraints and modifiers in order,
+  deltas, `hide_render`, `hide_viewport`, `matrix_world` as saved, collections, constraints and modifiers in order
+  (a modifier with its ID properties: a Geometry Nodes modifier's inputs),
   ID properties (`custom`, and beside every `custom` the hard ranges a write to a numeric one clamps to:
   `custom_ranges: {name: [min, max]}` from its UI data, and its UI default, which the NLA takes for a channel nothing
   plays: `custom_defaults: {name: value}`, a scalar or an array), every simple property (`props`), and an armature
@@ -119,7 +120,8 @@ arrays it names under `arrays`, each `{file, dtype, shape}`. `mkr-rig`'s `scene`
   armature space), length, `matrix` (3x3) and `matrix_local`, `use_connect`, `use_inherit_rotation`,
   `inherit_scale`, `use_local_location`, `use_relative_parent`, `use_deform`, `bbone_segments`.
 - `shape_keys`: per key datablock its user, `use_relative`, reference key, `eval_time` and blocks (name, value, slider
-  range, `relative_key`, mute, interpolation, vertex group); `meshes`: name, shape keys, vertex count.
+  range, `relative_key`, mute, interpolation, vertex group); `meshes`: name, shape keys, vertex count, `materials`
+  (the data's slots, names or null; curves have theirs too).
 - `curves`: settings generically (`bevel_depth`, `extrude`, `dimensions`, resolution, twist...), splines (type,
   generic settings, points `(x, y, z, w)` with radius, tilt and weight, Bezier points with handles and their types);
   `cameras` and `lights` generically (a camera's `dof` nested).

@@ -36,7 +36,7 @@ def write(sc, path):
     lit = {}
     for mat in m.materials:
         rec = mat.lit
-        if rec is not None:
+        if rec is not None and json.dumps(rec, sort_keys=True) != sc._lit_parts.get(mat.name):   # made or changed
             lit[mat.name] = rec
             mats.append(mat.name)
     if not meshes and not mats:

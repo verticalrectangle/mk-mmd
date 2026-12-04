@@ -60,6 +60,8 @@ _SIG = {
     "mkr_rig_settle_info": [_P, _P],
     "mkr_rig_scene_pin": [_P, _P],
     "mkr_rig_settle": [_P, C.c_double, _P, _SZ, _P, _SZ],
+    "mkr_rig_scene_patch": [_P, _P, _SZ, _P, _P, _P, _SZ, _P, _P, _SZ, C.c_uint8, _P],
+    "mkr_rig_settle_part": [_P, C.c_double, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ],
     "mkr_rig_settle_variables": [_P, C.c_double, _P, _SZ, _P, _SZ, _P, _SZ],
     "mkr_rig_sample": [_P, _P, _SZ, _P, _P, _SZ],
     "mkr_rig_curves_eval": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _SZ, _P, _SZ],
@@ -74,7 +76,11 @@ _SIG = {
     "mkr_rig_normalise_keys": [_P, _SZ, _P, _P, _P],
     "mkr_rig_recalc_handles": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P],
     "mkr_rig_curve_bounds": [_P, _P, _SZ, _P, _SZ, _P, _SZ, C.c_uint8],
+    "mkr_rig_curve_mesh_counts": [_P, _P, _SZ, _P, _P],
+    "mkr_rig_curve_mesh": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ, _P],
     "mkr_rig_curves_bounds": [_P, _P, _SZ, _P, _SZ, C.c_uint8, _P, _SZ, _P],
+    "mkr_rig_apply_world": [_P, _P, _P, _P, _P],
+    "mkr_rig_inverse_f32": [_P, _SZ, _P],
     "mkr_rig_skin_points": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _P, _SZ, _P, _SZ],
     "mkr_rig_held_counts": [_P, _P],
     "mkr_rig_hold": [_P, _P, _P],
@@ -110,14 +116,26 @@ class _Lib:
         self._cdll = cdll
         self._path = path
 
+    def bind(self, name: str, argtypes: list, restype=C.c_int32):
+        """A function another module of the library adds (its prototype registered here), looked up at its first
+        call like this binding's own: an older library fails only that call, asking for a rebuild."""
+        _SIG.setdefault(name, argtypes)
+        if restype is not C.c_int32:
+            _RESTYPE.setdefault(name, restype)
+        return getattr(self, name)
+
     def __getattr__(self, name: str):
         if name not in _SIG:
             raise AttributeError(name)
         try:
             f = getattr(self._cdll, name)
         except AttributeError:
-            raise RigError(f"{self._path} lacks {name}: the shared library is older than rig.py: ask the director "
-                           f"to rebuild") from None
+            msg = f"{self._path} lacks {name}: the shared library is older than rig.py: ask the director to rebuild"
+
+            def missing(*_args):
+                raise RigError(msg)
+
+            return missing
         f.argtypes = _SIG[name]
         f.restype = _RESTYPE.get(name, C.c_int32)
         setattr(self, name, f)
@@ -237,6 +255,27 @@ class Scene:
         self._prune()
         return v.value
 
+    def patch(self, text: bytes | str, keys: dict | None = None) -> int:
+        """A new version of the scene from a structural patch (`scene::Scene::patch`: records replaced, added or
+        removed by kind, animation data by owner, F-curves by index, the scene's settings and view layers; the
+        records it does not name shared, not parsed again). `keys`: the new version's key arrays (as `set_keys`
+        takes them; borrowed, kept alive here), None for this version's. Samplers and skins move to the new version
+        on their next call. Returns the version; `RigError` ("patch: ...") names what it cannot do."""
+        t = _text(text)
+        v = C.c_uint64()
+        if keys is None:
+            _check(lib().mkr_rig_scene_patch(self._h, t, len(t), None, None, None, 0, None, None, 0, 0, C.byref(v)))
+            self._keep[v.value] = self._keep[max(self._keep)]
+        else:
+            k = _key_arrays(keys)
+            _check(lib().mkr_rig_scene_patch(
+                self._h, t, len(t), _ptr(k["key_frame"]), _ptr(k["key_value"]), _ptr(k["key_interp"]),
+                len(k["key_frame"]), _ptr(k["key_ext_f32"]), _ptr(k["key_ext_u8"]), len(k["key_ext_f32"]), 1,
+                C.byref(v)))
+            self._keep[v.value] = tuple(k.values())
+        self._prune()
+        return v.value
+
     def _prune(self) -> None:
         """Lets go of the arrays of versions nothing holds any more."""
         if len(self._keep) > 1:
@@ -287,6 +326,20 @@ class Scene:
                                               mats.size, vs.ctypes.data, vs.size))
         return slots, mats, vs
 
+    def settle_part(self, frame: float, objects, want, slots_out: np.ndarray, matrices_out: np.ndarray) -> None:
+        """`settle` of part of the frame, into the caller's full-size arrays (`slots_out` `[S]`, `matrices_out`
+        `[N, 4, 4]` float64, C-contiguous): the `matrix_world` of `objects` and the slots `want` (indices into
+        `settle_info()`'s lists), bit for bit what `settle` gives there; every other entry left as it is. Runs only
+        what they depend on (the cut kept with the version)."""
+        o = _arr(objects, np.uint32, "objects", 1)
+        w = _arr(want, np.uint32, "want", 1)
+        for a, dt, what in ((slots_out, np.float64, "slots_out"), (matrices_out, np.float64, "matrices_out")):
+            if not (isinstance(a, np.ndarray) and a.dtype == dt and a.flags.c_contiguous):
+                raise RigError(f"settle_part: {what} must be a C-contiguous float64 array")
+        _check(lib().mkr_rig_settle_part(self._h, float(frame), o.ctypes.data, len(o), w.ctypes.data, len(w),
+                                         slots_out.ctypes.data, slots_out.size, matrices_out.ctypes.data,
+                                         matrices_out.size))
+
     def skin(self, obj: str, mesh_dir) -> "Skin":
         """Mesh object `obj` evaluated (its relative shape keys and Armature modifiers, from the scene's whole
         evaluator; `mesh_dir`: its mesh dump), built once: `Skin.positions(frames)` and the rest."""
@@ -328,6 +381,21 @@ class Scene:
                                           kinds[of]))
         return out
 
+
+    def curve_mesh(self, obj: str, frames) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Curve object `obj`'s bevelled mesh on `frames` (the mesh `curve_bounds(of="mesh")` bounds), object space:
+        `(positions [F, Vmax, 3] f32, triangles [F, Tmax, 3] u32 (caps first, the mesh's winding), counts [F, 2] i64
+        (vertices, triangles that frame))`; rows past a frame's counts are zero."""
+        o = _text(obj)
+        nv, nt = C.c_size_t(), C.c_size_t()
+        _check(lib().mkr_rig_curve_mesh_counts(self._h, o, len(o), C.byref(nv), C.byref(nt)))
+        fr = _arr(frames, np.float64, "frames", 1)
+        pos = np.zeros((len(fr), nv.value, 3), dtype=np.float32)
+        tri = np.zeros((len(fr), nt.value, 3), dtype=np.uint32)
+        cnt = np.zeros((len(fr), 2), dtype=np.int64)
+        _check(lib().mkr_rig_curve_mesh(self._h, o, len(o), fr.ctypes.data, len(fr), pos.ctypes.data, pos.size,
+                                        tri.ctypes.data, tri.size, cnt.ctypes.data))
+        return pos, tri, cnt
 
     def curves_bounds(self, objs, frames, of: str = "mesh") -> tuple[np.ndarray, dict]:
         """`curve_bounds` of many curve objects in one evaluation of each frame: `([C, 8, 3]` for one frame, else
@@ -779,3 +847,114 @@ def clock(start, end, smoothing="CONT_ACCEL") -> dict:
     sm = int(_codes(smoothing, SMOOTHING, "smoothing").ravel()[0])
     _check(lib().mkr_rig_clock(s.ctypes.data, e.ctypes.data, sm, C.byref(ko)))
     return out
+
+
+# Placing objects: what `ob.matrix_world = M` stores (`object::apply_world`, Blender's bits).
+ROTATION_MODES = ["QUATERNION", "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "AXIS_ANGLE"]
+# The 30 channel numbers of `apply_world_many`, in order (a quaternion `(w, x, y, z)`, an axis-angle `(angle, x, y,
+# z)`).
+CHANNELS = [("location", 3), ("rotation_euler", 3), ("rotation_quaternion", 4), ("rotation_axis_angle", 4),
+            ("scale", 3), ("delta_location", 3), ("delta_rotation_euler", 3), ("delta_rotation_quaternion", 4),
+            ("delta_scale", 3)]
+_PARENT_KINDS = {None: 0, "OBJECT": 1, "BONE": 2}
+
+
+class _PlaceIn(C.Structure):
+    _fields_ = [("n", C.c_size_t)] + [(n, _P) for n in (
+        "world", "channels", "rotation_mode", "parent_kind", "parent", "parent_inverse", "bone_matrix", "bone_length",
+        "bone_relative", "bone_matrix_local")]
+
+
+def _mats(a, n: int, dtype, what: str) -> np.ndarray | None:
+    if a is None:
+        return None
+    m = np.ascontiguousarray(np.broadcast_to(np.asarray(a, dtype=dtype).reshape(-1, 4, 4), (n, 4, 4)))
+    return m
+
+
+def apply_world_many(world, channels, rotation_mode, parent_kind=None, parent=None, parent_inverse=None,
+                     bone_matrix=None, bone_length=None, bone_relative=None, bone_matrix_local=None) -> dict:
+    """What `ob.matrix_world = world[i]` stores on `n` objects, Blender's bits: `world` `[n, 4, 4]` (float32 values);
+    `channels` `[n, 30]` as stored (`CHANNELS`' order) with `rotation_mode` (names or `ROTATION_MODES` codes);
+    `parent_kind` (None, "OBJECT", "BONE" or 0, 1, 2; one or per object): "OBJECT" (an object, armature or lattice
+    parent) takes `parent` (its `matrix_world`) and `parent_inverse`; "BONE" takes `parent` (the armature object's
+    `matrix_world`), `parent_inverse`, `bone_matrix` (`pose_bone.matrix`), `bone_length`, `bone_relative`
+    (`use_relative_parent`), `bone_matrix_local`. Returns `{"channels" [n, 30] (location, the rotation of its mode
+    and scale new; the rest as given), "matrix_basis", "matrix_local", "matrix_world" [n, 4, 4] float32}`."""
+    w = np.ascontiguousarray(np.asarray(world, dtype=np.float32).reshape(-1, 4, 4))
+    n = len(w)
+    ch = np.ascontiguousarray(np.asarray(channels, dtype=np.float64).reshape(n, 30))
+    modes = np.ascontiguousarray(np.broadcast_to(_codes(rotation_mode, {m: i for i, m in enumerate(ROTATION_MODES)},
+                                                        "rotation_mode"), (n,)))
+    pk = parent_kind
+    if pk is None or isinstance(pk, str):
+        kinds = np.full(n, _PARENT_KINDS[pk], dtype=np.uint8)
+    else:
+        kinds = np.ascontiguousarray(np.broadcast_to(np.asarray(
+            [_PARENT_KINDS[k] if k is None or isinstance(k, str) else int(k) for k in np.atleast_1d(pk)],
+            dtype=np.uint8), (n,)))
+    a = {
+        "parent": _mats(parent, n, np.float64, "parent"), "parent_inverse": _mats(parent_inverse, n, np.float64, "inv"),
+        "bone_matrix": _mats(bone_matrix, n, np.float64, "bone"),
+        "bone_matrix_local": _mats(bone_matrix_local, n, np.float64, "rest"),
+        "bone_length": None if bone_length is None else np.ascontiguousarray(
+            np.broadcast_to(np.asarray(bone_length, dtype=np.float64), (n,))),
+        "bone_relative": None if bone_relative is None else np.ascontiguousarray(
+            np.broadcast_to(np.asarray(bone_relative, dtype=bool), (n,)).astype(np.uint8)),
+    }
+    if kinds.any() and (a["parent"] is None or a["parent_inverse"] is None):
+        raise RigError("apply_world: a parented object needs parent and parent_inverse")
+    if (kinds == 2).any() and any(a[k] is None for k in ("bone_matrix", "bone_matrix_local", "bone_length",
+                                                         "bone_relative")):
+        raise RigError("apply_world: a bone parent needs bone_matrix, bone_length, bone_relative, bone_matrix_local")
+    p = _PlaceIn(n, w.ctypes.data, ch.ctypes.data, modes.ctypes.data, kinds.ctypes.data, _ptr(a["parent"]),
+                 _ptr(a["parent_inverse"]), _ptr(a["bone_matrix"]), _ptr(a["bone_length"]), _ptr(a["bone_relative"]),
+                 _ptr(a["bone_matrix_local"]))
+    out = {"channels": np.empty((n, 30)), "matrix_basis": np.empty((n, 4, 4), np.float32),
+           "matrix_local": np.empty((n, 4, 4), np.float32), "matrix_world": np.empty((n, 4, 4), np.float32)}
+    _check(lib().mkr_rig_apply_world(C.byref(p), *(out[k].ctypes.data for k in
+                                                   ("channels", "matrix_basis", "matrix_local", "matrix_world"))))
+    return out
+
+
+def channels_array(ch: dict) -> np.ndarray:
+    """An object's channels (Blender's names; missing ones at their defaults) as `apply_world_many`'s 30 numbers."""
+    default = {"rotation_quaternion": (1, 0, 0, 0), "rotation_axis_angle": (0, 0, 1, 0), "scale": (1, 1, 1),
+               "delta_rotation_quaternion": (1, 0, 0, 0), "delta_scale": (1, 1, 1)}
+    return np.concatenate([np.asarray(ch.get(k, default.get(k, (0,) * n)), dtype=np.float64).reshape(n)
+                           for k, n in CHANNELS])
+
+
+def channels_dict(a) -> dict:
+    """`apply_world_many`'s 30 numbers as Blender's channel names."""
+    out, i = {}, 0
+    for k, n in CHANNELS:
+        out[k] = np.asarray(a[i:i + n])
+        i += n
+    return out
+
+
+def apply_world(world, channels: dict, rotation_mode: str, parent=None, parent_inverse=None) -> dict:
+    """What `ob.matrix_world = world` stores on one object, Blender's bits. `channels`: its channels by Blender's
+    names; `parent`: None, `("OBJECT", parent_matrix_world)` or `("BONE", armature_matrix_world, pose_bone_matrix,
+    bone_length, use_relative_parent, bone_matrix_local)`; `parent_inverse`: its `matrix_parent_inverse`. Returns
+    `{"channels": {name: array}, "matrix_basis", "matrix_local", "matrix_world"}` (4x4 float32)."""
+    kw = {}
+    if parent is not None:
+        kw = {"parent_kind": parent[0], "parent": parent[1], "parent_inverse": parent_inverse}
+        if parent[0] == "BONE":
+            kw.update(bone_matrix=parent[2], bone_length=parent[3], bone_relative=parent[4],
+                      bone_matrix_local=parent[5])
+    r = apply_world_many([world], [channels_array(channels)], rotation_mode, **kw)
+    return {"channels": channels_dict(r["channels"][0]), "matrix_basis": r["matrix_basis"][0],
+            "matrix_local": r["matrix_local"][0], "matrix_world": r["matrix_world"][0]}
+
+
+def inverse_f32(m) -> np.ndarray:
+    """Blender's 4x4 inverse in 32-bit floats, bit for bit (`mathutils`' `Matrix.inverted()`), of `[..., 4, 4]`."""
+    a = np.ascontiguousarray(np.asarray(m, dtype=np.float32))
+    shape = a.shape
+    a = a.reshape(-1, 4, 4)
+    out = np.empty_like(a)
+    _check(lib().mkr_rig_inverse_f32(a.ctypes.data, len(a), out.ctypes.data))
+    return out.reshape(shape)

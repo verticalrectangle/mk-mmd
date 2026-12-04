@@ -561,9 +561,9 @@ fn disabled_objects(scene: &Scene, cx: &mut Ctx) -> Vec<bool> {
             }
         }
     }
-    let by_name: HashMap<&str, &scene::Collection> = scene.collections.iter().map(|c| (c.name.as_str(), c)).collect();
+    let by_name: HashMap<&str, &scene::Collection> = scene.collections.iter().map(|c| (c.name.as_str(), &**c)).collect();
     let mut enabled: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    if let Some(master) = scene.collections.first() {
+    if let Some(master) = scene.collections.first().map(|c| &**c) {
         let mut stack = vec![master];
         enabled.insert(master.name.as_str());
         while let Some(c) = stack.pop() {

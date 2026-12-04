@@ -25,6 +25,7 @@
 //! describes them (JSON), with the evaluator's `Unsupported` lines.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -35,12 +36,13 @@ use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::eval::{Evaluator, Scope};
+use crate::eval::{Cut, Evaluator, Scope};
 use crate::fcurve::{Curve, Extrapolation, Interpolation, Key, ValueKind};
 use crate::curvemesh::Tube;
 use crate::handles::{self, CurveRange, Ends, HandleType, Smoothing};
 use crate::held;
-use crate::math::{DVec3, rows_mat4};
+use crate::math::{DMat4, DVec3, mat4_rows, rows_mat4};
+use crate::object;
 use crate::meshcache::{Mesh, Normals};
 use crate::skin::{ArmatureSpec, BoneSpec, ModifierSpec, SceneSkin, Spec as SkinSpec};
 use crate::skin::bvh::Bvh;
@@ -57,13 +59,13 @@ thread_local! {
     static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
 }
 
-fn set_error(msg: String) {
+pub(crate) fn set_error(msg: String) {
     let c = CString::new(msg.replace('\0', "\\0")).unwrap_or_default();
     LAST_ERROR.with(|e| *e.borrow_mut() = c);
 }
 
 /// Runs `f`, turning its `Err` and any panic into a status and the thread's last error.
-fn guard(f: impl FnOnce() -> Result<()>) -> i32 {
+pub(crate) fn guard(f: impl FnOnce() -> Result<()>) -> i32 {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => OK,
         Ok(Err(e)) => {
@@ -83,7 +85,7 @@ fn guard(f: impl FnOnce() -> Result<()>) -> i32 {
 }
 
 /// A slice of the caller's memory (`len` 0 takes any pointer, null too).
-unsafe fn slice<'a, T>(ptr: *const T, len: usize, what: &str) -> Result<&'a [T]> {
+pub(crate) unsafe fn slice<'a, T>(ptr: *const T, len: usize, what: &str) -> Result<&'a [T]> {
     if len == 0 {
         return Ok(&[]);
     }
@@ -134,7 +136,7 @@ impl Versions {
     fn push(&self, scene: Scene) -> u64 {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
         let version = made.last().map_or(0, |m| m.0 + 1);
-        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), scene: Arc::new(scene), version });
+        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), cuts: Mutex::default(), scene: Arc::new(scene), version });
         made.retain(|(_, w)| w.strong_count() > 0);
         made.push((version, Arc::downgrade(&core)));
         *self.current.write().unwrap_or_else(|e| e.into_inner()) = core;
@@ -148,13 +150,15 @@ struct SceneCore {
     whole: OnceLock<Evaluator<'static>>,
     /// [`mkr_rig_settle_info`]'s text.
     settle: OnceLock<CString>,
+    /// [`mkr_rig_settle_part`]'s cuts of `whole`, by (objects, slots) asked.
+    cuts: Mutex<HashMap<(Vec<u32>, Vec<u32>), Arc<Cut>>>,
     scene: Arc<Scene>,
     version: u64,
 }
 
 impl SceneHandle {
     fn new(scene: Scene) -> SceneHandle {
-        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), scene: Arc::new(scene), version: 0 });
+        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), cuts: Mutex::default(), scene: Arc::new(scene), version: 0 });
         let made = Mutex::new(vec![(0, Arc::downgrade(&core))]);
         SceneHandle(Arc::new(Versions { current: RwLock::new(core), made }))
     }
@@ -293,7 +297,9 @@ pub unsafe extern "C" fn mkr_rig_scene_set_keys(
         for c in 0..n_curves {
             let i = ci[c] as usize;
             let nf = sc.fcurves.len();
-            let fc = sc.fcurves.get_mut(i).ok_or_else(|| anyhow!("set_keys: F-curve {i} of {nf}"))?;
+            let slot = sc.fcurves.get_mut(i).ok_or_else(|| anyhow!("set_keys: F-curve {i} of {nf}"))?;
+            // A new record (the versions before keep theirs, and what the store derived from it).
+            let mut fc = (**slot).clone();
             fc.keys = [ks[c] as usize, kc[c] as usize];
             fc.ext = match es[c] {
                 -1 => None,
@@ -307,6 +313,7 @@ pub unsafe extern "C" fn mkr_rig_scene_set_keys(
                 1 => "LINEAR".into(),
                 e => bail!("set_keys: curve {c}: unknown extrapolation code {e}"),
             };
+            *slot = Arc::new(fc);
         }
         // As `Scene::read` checks them: every curve's ranges within the new arrays.
         for (i, fc) in sc.fcurves.iter().enumerate() {
@@ -342,6 +349,50 @@ pub unsafe extern "C" fn mkr_rig_scene_pin(scene: *const SceneHandle, out: *mut 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mkr_rig_scene_version(scene: *const SceneHandle) -> u64 {
     if scene.is_null() { 0 } else { unsafe { &*scene }.0.current().version }
+}
+
+/// A new version of the scene from a structural patch (`scene::Scene::patch`: `text` its JSON; with `has_keys` the
+/// key arrays of the new version, borrowed as [`mkr_rig_scene_set_keys`] borrows them, else this version's). The
+/// records it does not name are shared with this version; samplers and skins move to the new version on their next
+/// call. Writes the new version's number.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_scene_patch(
+    scene: *const SceneHandle,
+    text: *const u8,
+    text_len: usize,
+    frame: *const f32,
+    value: *const f32,
+    interp: *const u8,
+    n_keys: usize,
+    ext_f32: *const f32,
+    ext_u8: *const u8,
+    n_ext: usize,
+    has_keys: u8,
+    version: *mut u64,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "patch: a null scene");
+        let versions = &unsafe { &*scene }.0;
+        let text = unsafe { slice(text, text_len, "patch: the text")? };
+        let keys = if has_keys != 0 {
+            Some(Keys {
+                frame: unsafe { foreign(frame, n_keys, "patch: key_frame")? },
+                value: unsafe { foreign(value, n_keys, "patch: key_value")? },
+                interp: unsafe { foreign(interp, n_keys, "patch: key_interp")? },
+                ext_f32: unsafe { foreign(ext_f32 as *const [f32; 7], n_ext, "patch: key_ext_f32")? },
+                ext_u8: unsafe { foreign(ext_u8 as *const [u8; 3], n_ext, "patch: key_ext_u8")? },
+            })
+        } else {
+            None
+        };
+        let sc = versions.current().scene.patch(text, keys)?;
+        let v = versions.push(sc);
+        if !version.is_null() {
+            unsafe { *version = v };
+        }
+        Ok(())
+    })
 }
 
 /// The oldest version of the scene anything still holds (a sampler or skin not yet moved on, a call in flight): the
@@ -456,6 +507,73 @@ pub unsafe extern "C" fn mkr_rig_settle_variables(
                     None => ev.transform_variable(&st, &fr, i).unwrap_or(f64::NAN),
                 };
             }
+        }
+        Ok(())
+    })
+}
+
+/// [`mkr_rig_settle`] of some of the frame: the `matrix_world` of objects `objects` (indices into
+/// [`mkr_rig_settle_info`]'s `objects`) and slots `want` (indices into its `slots`) on `frame`, bit for bit what
+/// `mkr_rig_settle` writes there, into the same full-size buffers (`n_slots`, `n_matrices` as `mkr_rig_settle`'s);
+/// every other entry is left as it is. Runs only what they depend on, on the version's whole evaluator (its cut for
+/// these objects and slots kept with the version).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_settle_part(
+    scene: *const SceneHandle,
+    frame: f64,
+    objects: *const u32,
+    n_objects: usize,
+    want: *const u32,
+    n_want: usize,
+    slots: *mut f64,
+    n_slots: usize,
+    matrices: *mut f64,
+    n_matrices: usize,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "settle_part: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let ev = core.whole()?;
+        let objs = unsafe { slice(objects, n_objects, "settle_part: objects")? };
+        let want = unsafe { slice(want, n_want, "settle_part: want")? };
+        let sc = &core.scene;
+        let (no, ns) = (sc.objects.len(), ev.anim().len());
+        ensure!(n_slots == ns, "settle_part: slots hold {n_slots}, the store has {ns}");
+        ensure!(n_matrices == 16 * no, "settle_part: matrices hold {n_matrices}, {no} objects need {}", 16 * no);
+        if let Some(&o) = objs.iter().find(|&&o| o as usize >= no) {
+            bail!("settle_part: object {o} of {no}");
+        }
+        if let Some(&w) = want.iter().find(|&&w| w as usize >= ns) {
+            bail!("settle_part: slot {w} of {ns}");
+        }
+        ensure!(objs.is_empty() || (!matrices.is_null() && matrices.is_aligned()), "settle_part: a null or misaligned matrices");
+        ensure!(want.is_empty() || (!slots.is_null() && slots.is_aligned()), "settle_part: a null or misaligned slots");
+        let key = (objs.to_vec(), want.to_vec());
+        let cut = {
+            let mut cuts = core.cuts.lock().unwrap_or_else(|e| e.into_inner());
+            match cuts.get(&key) {
+                Some(c) => c.clone(),
+                None => {
+                    let scope = Scope {
+                        objects: objs.iter().map(|&o| sc.objects[o as usize].name.clone()).collect(),
+                        slots: want.iter().map(|&w| w as usize).collect(),
+                        ..Scope::default()
+                    };
+                    let c = Arc::new(ev.cut(&scope)?);
+                    cuts.insert(key, c.clone());
+                    c
+                }
+            }
+        };
+        let (mut st, mut fr) = (ev.state(), ev.new_frame());
+        ev.eval_cut(&cut, &mut st, frame, &mut fr)?;
+        for &o in objs {
+            let r = rows_mat4(&fr.matrix_world[o as usize]);
+            unsafe { std::ptr::copy_nonoverlapping(r.as_ptr(), matrices.add(16 * o as usize), 16) };
+        }
+        for &w in want {
+            unsafe { *slots.add(w as usize) = fr.slots[w as usize] };
         }
         Ok(())
     })
@@ -1071,6 +1189,86 @@ pub unsafe extern "C" fn mkr_rig_curve_bounds(
     })
 }
 
+/// Curve object `object`'s mesh sizes for [`mkr_rig_curve_mesh`]: at most `*max_vertices` vertices and
+/// `*max_triangles` triangles on any frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_curve_mesh_counts(
+    scene: *const SceneHandle,
+    object: *const u8,
+    object_len: usize,
+    max_vertices: *mut usize,
+    max_triangles: *mut usize,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "curve_mesh_counts: a null scene");
+        ensure!(!max_vertices.is_null() && !max_triangles.is_null(), "curve_mesh_counts: a null output");
+        let core = unsafe { &*scene }.0.current();
+        let object = unsafe { text(object, object_len, "curve_mesh_counts: the object")? };
+        let cb = CurveBox::new(&core.scene, core.whole()?, object, 0)?;
+        unsafe {
+            *max_vertices = cb.tube.max_vertices();
+            *max_triangles = cb.tube.max_triangles();
+        }
+        Ok(())
+    })
+}
+
+/// Curve object `object`'s mesh on `n_frames` frames in parallel (`curvemesh::Tube::eval`, the mesh
+/// [`mkr_rig_curve_bounds`] kind 0 bounds): `positions` `[F, Vmax, 3]` f32 (object space), `triangles` `[F, Tmax, 3]`
+/// u32 (vertex indices, the mesh's winding, caps first), `counts` `[F, 2]` u64 (vertices, triangles that frame); rows
+/// past a frame's counts are left as they were. `Vmax`/`Tmax` from [`mkr_rig_curve_mesh_counts`].
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_curve_mesh(
+    scene: *const SceneHandle,
+    object: *const u8,
+    object_len: usize,
+    frames: *const f64,
+    n_frames: usize,
+    positions: *mut f32,
+    positions_len: usize,
+    triangles: *mut u32,
+    triangles_len: usize,
+    counts: *mut u64,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "curve_mesh: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let object = unsafe { text(object, object_len, "curve_mesh: the object")? };
+        let frames = unsafe { slice(frames, n_frames, "curve_mesh: frames")? };
+        let n = frames.len();
+        let ev = core.whole()?;
+        let cb = CurveBox::new(&core.scene, ev, object, 0)?;
+        let (vmax, tmax) = (cb.tube.max_vertices(), cb.tube.max_triangles());
+        let pp = out_ptr(positions, positions_len, n * vmax * 3, "positions")?.ok_or_else(|| anyhow!("curve_mesh: null positions"))?;
+        let tp = out_ptr(triangles, triangles_len, n * tmax * 3, "triangles")?.ok_or_else(|| anyhow!("curve_mesh: null triangles"))?;
+        let cp = out_ptr(counts, n * 2, n * 2, "counts")?.ok_or_else(|| anyhow!("curve_mesh: null counts"))?;
+        let threads = rayon::current_num_threads().max(1);
+        let run = n.div_ceil(threads * 4).max(1);
+        frames.par_chunks(run).enumerate().try_for_each(|(c, chunk)| -> Result<()> {
+            let (mut st, mut fr) = (ev.state(), ev.new_frame());
+            let (mut work, mut p, mut nm, mut t) = cb.mesh();
+            for (j, &f) in chunk.iter().enumerate() {
+                let fi = c * run + j;
+                ev.eval_with(&mut st, f, &mut fr)?;
+                let depth = cb.depth_slot.map_or(cb.depth, |s| fr.slots[s]);
+                let shape = cb.tube.eval(&fr.curves[cb.at], depth, &mut work, &mut p, &mut nm, &mut t)
+                    .with_context(|| format!("curve_mesh: '{}' on frame {}", cb.name, fr.frame))?;
+                let (pb, tb, cbp) = (&pp, &tp, &cp);
+                // SAFETY: frame `fi`'s rows, written by this frame only; lengths checked above.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(p.as_ptr() as *const f32, (pb.0 as *mut f32).add(fi * vmax * 3), shape.vertices * 3);
+                    std::ptr::copy_nonoverlapping(t.as_ptr() as *const u32, (tb.0 as *mut u32).add(fi * tmax * 3), shape.triangles * 3);
+                    let k = (cbp.0 as *mut u64).add(fi * 2);
+                    *k = shape.vertices as u64;
+                    *k.add(1) = shape.triangles as u64;
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
 thread_local! {
     static REFUSED: RefCell<CString> = RefCell::new(CString::default());
 }
@@ -1630,6 +1828,160 @@ pub unsafe extern "C" fn mkr_rig_clock(start: *const f32, end: *const f32, smoot
         ensure!(!out.is_null() && unsafe { (*out).n } == 2, "clock: out must hold 2 keys");
         let mut keys = unsafe { (*out).keys()? };
         keys.write(&rows);
+        Ok(())
+    })
+}
+
+// --- Placing objects ------------------------------------------------------------------------------------------------
+
+/// Rotation mode codes of [`mkr_rig_apply_world`].
+const ROTATION_MODES: [&str; 8] = ["QUATERNION", "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "AXIS_ANGLE"];
+
+/// Channels as 30 numbers: location 3, rotation_euler 3, rotation_quaternion 4 `(w, x, y, z)`, rotation_axis_angle 4,
+/// scale 3, delta_location 3, delta_rotation_euler 3, delta_rotation_quaternion 4, delta_scale 3.
+fn channels_from(c: &[f64], mode: u8) -> Result<object::Channels> {
+    let mode = ROTATION_MODES.get(mode as usize).ok_or_else(|| anyhow!("unknown rotation mode code {mode}"))?;
+    let v3 = |i: usize| DVec3::new(c[i], c[i + 1], c[i + 2]);
+    let q = |i: usize| crate::math::quat_wxyz([c[i], c[i + 1], c[i + 2], c[i + 3]]);
+    Ok(object::Channels {
+        location: v3(0),
+        rotation_mode: crate::math::RotationMode::from_blender(mode)?,
+        rotation_euler: v3(3),
+        rotation_quaternion: q(6),
+        rotation_axis_angle: [c[10], c[11], c[12], c[13]],
+        scale: v3(14),
+        delta_location: v3(17),
+        delta_rotation_euler: v3(20),
+        delta_rotation_quaternion: q(23),
+        delta_scale: v3(27),
+    })
+}
+
+fn channels_to(ch: &object::Channels, out: &mut [f64]) {
+    let q = crate::math::wxyz(ch.rotation_quaternion);
+    let dq = crate::math::wxyz(ch.delta_rotation_quaternion);
+    let a = ch.rotation_axis_angle;
+    let v = [
+        ch.location.x, ch.location.y, ch.location.z,
+        ch.rotation_euler.x, ch.rotation_euler.y, ch.rotation_euler.z,
+        q[0], q[1], q[2], q[3],
+        a[0], a[1], a[2], a[3],
+        ch.scale.x, ch.scale.y, ch.scale.z,
+        ch.delta_location.x, ch.delta_location.y, ch.delta_location.z,
+        ch.delta_rotation_euler.x, ch.delta_rotation_euler.y, ch.delta_rotation_euler.z,
+        dq[0], dq[1], dq[2], dq[3],
+        ch.delta_scale.x, ch.delta_scale.y, ch.delta_scale.z,
+    ];
+    out.copy_from_slice(&v);
+}
+
+fn rows_f32(m: &glam::Mat4) -> [f32; 16] {
+    m.transpose().to_cols_array()
+}
+
+/// The inputs of [`mkr_rig_apply_world`], `n` objects: `world` `[n, 16]` f32 (the matrix assigned, row-major);
+/// `channels` `[n, 30]` f64 (as stored: [`channels_from`]'s order) and `rotation_mode` `[n]` u8 (QUATERNION 0,
+/// XYZ 1, XZY 2, YXZ 3, YZX 4, ZXY 5, ZYX 6, AXIS_ANGLE 7); `parent_kind` `[n]` u8 (0 none, 1 an object, armature or
+/// lattice: `parent` its `matrix_world`; 2 a bone: `parent` the armature object's `matrix_world`, `bone_matrix` the
+/// `pose_bone.matrix`, `bone_length`, `bone_relative` (`use_relative_parent`, u8), `bone_matrix_local`); with a
+/// parent, `parent_inverse` (`matrix_parent_inverse`). Matrices `[n, 16]` f64 row-major, Blender's 32-bit values;
+/// an array no object needs may be null.
+#[repr(C)]
+pub struct PlaceIn {
+    pub n: usize,
+    pub world: *const f32,
+    pub channels: *const f64,
+    pub rotation_mode: *const u8,
+    pub parent_kind: *const u8,
+    pub parent: *const f64,
+    pub parent_inverse: *const f64,
+    pub bone_matrix: *const f64,
+    pub bone_length: *const f64,
+    pub bone_relative: *const u8,
+    pub bone_matrix_local: *const f64,
+}
+
+/// What `ob.matrix_world = world` stores (`object::apply_world`, Blender's bits), for `n` objects: `channels` `[n,
+/// 30]` f64 (location, the rotation of its mode and scale new, the rest as given), `matrix_basis`, `matrix_local`,
+/// `matrix_world` `[n, 16]` f32 row-major (each may be null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_apply_world(
+    input: *const PlaceIn,
+    channels: *mut f64,
+    matrix_basis: *mut f32,
+    matrix_local: *mut f32,
+    matrix_world: *mut f32,
+) -> i32 {
+    guard(|| {
+        ensure!(!input.is_null(), "apply_world: a null input");
+        let p = unsafe { &*input };
+        let n = p.n;
+        let world = unsafe { slice(p.world as *const [f32; 16], n, "apply_world: world")? };
+        let ch = unsafe { slice(p.channels as *const [f64; 30], n, "apply_world: channels")? };
+        let modes = unsafe { slice(p.rotation_mode, n, "apply_world: rotation_mode")? };
+        let kinds = unsafe { slice(p.parent_kind, n, "apply_world: parent_kind")? };
+        let any = |k: u8| kinds.iter().any(|&x| x == k);
+        let opt16 = |ptr: *const f64, need: bool, what: &str| -> Result<&[[f64; 16]]> {
+            if !need {
+                return Ok(&[]);
+            }
+            unsafe { slice(ptr as *const [f64; 16], n, what) }
+        };
+        let parent = opt16(p.parent, any(1) || any(2), "apply_world: parent")?;
+        let pinv = opt16(p.parent_inverse, any(1) || any(2), "apply_world: parent_inverse")?;
+        let bm = opt16(p.bone_matrix, any(2), "apply_world: bone_matrix")?;
+        let bl = opt16(p.bone_matrix_local, any(2), "apply_world: bone_matrix_local")?;
+        let blen = if any(2) { unsafe { slice(p.bone_length, n, "apply_world: bone_length")? } } else { &[] };
+        let brel = if any(2) { unsafe { slice(p.bone_relative, n, "apply_world: bone_relative")? } } else { &[] };
+        let outs = [(channels as *mut u8, 8), (matrix_basis as *mut u8, 4), (matrix_local as *mut u8, 4), (matrix_world as *mut u8, 4)];
+        for (o, align) in outs {
+            ensure!(o.is_null() || (o as usize) % align == 0, "apply_world: a misaligned output");
+        }
+        for i in 0..n {
+            let cur = channels_from(&ch[i], modes[i]).with_context(|| format!("apply_world: object {i}"))?;
+            let m = glam::Mat4::from_cols_array(&world[i]).transpose();
+            let par = match kinds[i] {
+                0 => None,
+                1 => Some(object::Parent::Object(mat4_rows(&parent[i]))),
+                2 => Some(object::Parent::Bone {
+                    armature: mat4_rows(&parent[i]),
+                    bone: object::BoneParent {
+                        matrix: mat4_rows(&bm[i]),
+                        length: blen[i],
+                        use_relative_parent: brel[i] != 0,
+                        matrix_local: mat4_rows(&bl[i]),
+                    },
+                }),
+                k => bail!("apply_world: object {i}: unknown parent kind {k}"),
+            };
+            let inv = if kinds[i] == 0 { DMat4::IDENTITY } else { mat4_rows(&pinv[i]) };
+            let placed = object::apply_world(&m, &cur, par.as_ref().map(|q| (q, &inv)));
+            unsafe {
+                if !channels.is_null() {
+                    channels_to(&placed.channels, std::slice::from_raw_parts_mut(channels.add(i * 30), 30));
+                }
+                for (o, mm) in [(matrix_basis, &placed.matrix_basis), (matrix_local, &placed.matrix_local), (matrix_world, &placed.matrix_world)] {
+                    if !o.is_null() {
+                        std::ptr::copy_nonoverlapping(rows_f32(mm).as_ptr(), o.add(i * 16), 16);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Blender's 4x4 inverse in 32-bit floats, bit for bit (`object::inverse_f32`), of `n` matrices `[n, 16]` f32
+/// row-major into `out` (as many).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_inverse_f32(m: *const f32, n: usize, out: *mut f32) -> i32 {
+    guard(|| {
+        let ms = unsafe { slice(m as *const [f32; 16], n, "inverse_f32: matrices")? };
+        ensure!(n == 0 || (!out.is_null() && out.is_aligned()), "inverse_f32: a null or misaligned out");
+        for (i, a) in ms.iter().enumerate() {
+            let inv = object::inverse_f32(&glam::Mat4::from_cols_array(a).transpose());
+            unsafe { std::ptr::copy_nonoverlapping(rows_f32(&inv).as_ptr(), out.add(i * 16), 16) };
+        }
         Ok(())
     })
 }

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import exact
 from . import lanes as LN
 from . import tapefx as TF
 from . import wordtype as LY
@@ -383,7 +384,7 @@ def view_matrix(pitch, yaw):
     p, y = math.radians(pitch), math.radians(-yaw)
     rx = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(p), -math.sin(p)], [0.0, math.sin(p), math.cos(p)]])
     ry = np.array([[math.cos(y), 0.0, math.sin(y)], [0.0, 1.0, 0.0], [-math.sin(y), 0.0, math.cos(y)]])
-    return ry @ rx
+    return exact.mm(ry, rx)
 
 
 def _word_width(n, gap):
@@ -415,7 +416,7 @@ def fit_blocks(centres, R, panel, size, fit, align, valign, offset):
     standing at `centres` (edges) turned by `R`: the largest edge at which their outline fills `fit` of the panel (at most
     `size`; `size` alone does not shrink), the outline aligned in the panel's `fit` margin as text is, and `tz` lifting
     them so no corner pokes behind the panel."""
-    q = (np.asarray(centres, float)[:, None, :] + CORNERS[None]).reshape(-1, 3) @ np.asarray(R).T
+    q = exact.mm((np.asarray(centres, float)[:, None, :] + CORNERS[None]).reshape(-1, 3), np.asarray(R).T)
     x0, x1, y0, y1 = q[:, 0].min(), q[:, 0].max(), q[:, 1].min(), q[:, 1].max()
     pw, ph = (float(panel[0]), float(panel[1])) if panel else (0.0, 0.0)
     f = 0.9 if fit is None else float(fit)
@@ -516,7 +517,7 @@ def _qmul(a, b):
 
 def _unit_vec(v):
     v = np.asarray(v, float)
-    return v / np.linalg.norm(v)
+    return v / exact.norm(v)
 
 
 def _qmat(q):
@@ -543,7 +544,7 @@ def _matq(m):
         s = 2.0 * math.sqrt(1.0 + m[2, 2] - m[0, 0] - m[1, 1])
         q = [(m[1, 0] - m[0, 1]) / s, (m[0, 2] + m[2, 0]) / s, (m[1, 2] + m[2, 1]) / s, 0.25 * s]
     q = np.array(q)
-    return q / np.linalg.norm(q)
+    return q / exact.norm(q)
 
 
 def _cube_turns():
@@ -563,12 +564,12 @@ CUBE_TURNS = _cube_turns()
 
 
 def _slerp(a, b, u):
-    d = float(np.dot(a, b))
+    d = float(exact.dot(a, b))
     if d < 0:
         b, d = -b, -d
     if d > 0.9995:
         q = a + u * (b - a)
-        return q / np.linalg.norm(q)
+        return q / exact.norm(q)
     th = math.acos(min(1.0, d))
     return (math.sin((1.0 - u) * th) * a + math.sin(u * th) * b) / math.sin(th)
 
@@ -597,7 +598,7 @@ def tumble_path(p0, v0, q0, axis, omega, g, e, t0, ts, floor):
         if settle is None:
             v[1] -= g * dt
             p = p + v * dt
-            wn = float(np.linalg.norm(w))
+            wn = float(exact.norm(w))
             if wn > 1e-12:
                 q = _qmul(_quat(w / wn, wn * dt), q)
             low = p[1] - 0.5 * float(np.abs(_qmat(q)[1]).sum())
@@ -613,7 +614,7 @@ def tumble_path(p0, v0, q0, axis, omega, g, e, t0, ts, floor):
                 v[0] *= k
                 v[2] *= k
                 w *= k
-                if abs(v[1]) < v_rest and math.hypot(v[0], v[2]) < 0.3 and np.linalg.norm(w) < 1.5 or t - t0 > 3.0:
+                if abs(v[1]) < v_rest and math.hypot(v[0], v[2]) < 0.3 and exact.norm(w) < 1.5 or t - t0 > 3.0:
                     m = _qmat(q)
                     snap = _matq(CUBE_TURNS[int(np.argmax((CUBE_TURNS * m[None]).sum(axis=(1, 2))))])
                     settle = (t, p.copy(), q.copy(), snap)
@@ -628,11 +629,11 @@ def tumble_path(p0, v0, q0, axis, omega, g, e, t0, ts, floor):
         Q.append(q.copy())
     T, P, Q = np.array(T), np.array(P), np.array(Q)
     for i in range(1, len(Q)):
-        if float(np.dot(Q[i], Q[i - 1])) < 0:
+        if float(exact.dot(Q[i], Q[i - 1])) < 0:
             Q[i] = -Q[i]
     pos = np.stack([np.interp(ts, T, P[:, i]) for i in range(3)], axis=-1)
     quat = np.stack([np.interp(ts, T, Q[:, i]) for i in range(4)], axis=-1)
-    return pos, quat / np.linalg.norm(quat, axis=1, keepdims=True)
+    return pos, quat / exact.norm(quat, axis=1)[:, None]
 
 
 class Motion:
@@ -772,14 +773,14 @@ def sample(b, mo, fps, R=None, e=1.0, ty=0.0, bottom=None, spin=0.0, on_floor=Fa
             loc[m], q[m] = tumble_path(p0, v0, q0, axis, omega, mo.g, mo.e, t_tb, t[m], on_floor)
             scale[m] = 1.0
             if bottom is not None and R is not None:   # out of the picture: gone
-                py = e * (loc[m] @ np.asarray(R)[1]) + ty + e * REACH
+                py = e * exact.mv(loc[m], np.asarray(R)[1]) + ty + e * REACH
                 below = np.nonzero(py < bottom)[0]
                 if len(below):
                     cut = int(np.nonzero(m)[0][0] + below[0])
                     f_off = int(frames[cut])
                     frames, loc, q, scale = frames[:cut], loc[:cut], q[:cut], scale[:cut]
     for i in range(1, len(q)):                     # one hemisphere: the keys blend the short way
-        if float(np.dot(q[i], q[i - 1])) < 0:
+        if float(exact.dot(q[i], q[i - 1])) < 0:
             q[i] = -q[i]
     return frames, loc, q, scale, f_off
 
@@ -983,7 +984,7 @@ def plan(entry, *, fps, frame0=0, tl=None, panel=None, top=None, bottom=None, hi
         if lim is None:
             b.height = 6.0
             continue
-        rest_y = e * float(R1 @ np.asarray(b.rest)) + ty
+        rest_y = e * float(exact.dot(R1, np.asarray(b.rest, float))) + ty
         b.height = max(2.0, ((lim - rest_y) / e + REACH) / max(R1[1], 0.2))
 
     # motion: fall, bounces, hits, tumbles
@@ -1138,7 +1139,7 @@ def rounded_cube(r=0.12, steps=ARC_STEPS):
     P = np.concatenate(pts)
     Q = np.clip(P, -a, a)
     D = P - Q
-    N = D / np.linalg.norm(D, axis=1, keepdims=True)
+    N = D / exact.norm(D, axis=1)[:, None]
     V = Q + r * N
     key = np.round(V / 1e-7).astype(np.int64)
     _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)

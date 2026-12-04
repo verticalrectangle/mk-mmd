@@ -184,6 +184,21 @@ struct Aside {
     frame: Frame,
 }
 
+/// A part of an evaluator's frame ([`Evaluator::cut`]).
+#[derive(Debug, Clone)]
+pub struct Cut {
+    steps: Vec<Step>,
+    part: anim::Part,
+}
+
+impl Cut {
+    /// How many nodes it runs (objects, bones, IK trees, transform drivers) and of the store (curves, NLA stacks,
+    /// drivers).
+    pub fn size(&self) -> (usize, (usize, usize, usize)) {
+        (self.steps.len(), self.part.size())
+    }
+}
+
 /// A thread's scratch: the property store's key cursors and what a frame's later steps read of its earlier ones.
 pub struct State {
     anim: anim::State,
@@ -300,10 +315,21 @@ impl<'a> Evaluator<'a> {
     /// does not have.
     pub fn scoped(scene: &'a Scene, strict: bool, scope: &Scope) -> Result<Evaluator<'a>> {
         let mut ev = Self::new(scene, strict)?;
+        let cut = ev.cut(scope)?;
+        ev.steps = cut.steps;
+        ev.part = Some(cut.part);
+        Ok(ev)
+    }
+
+    /// What a scope needs of this evaluator's frame ([`Evaluator::eval_cut`]): the closure of its objects', bones'
+    /// and slots' nodes and the part of the property store they read, as [`Evaluator::scoped`] cuts its own. `Err`
+    /// for a name the scene does not have.
+    pub fn cut(&self, scope: &Scope) -> Result<Cut> {
+        let scene = self.scene;
         let object = |name: &str| scene.objects.iter().position(|o| o.name == name).ok_or_else(|| anyhow!("scope: no object '{name}'"));
         let arm = |name: &str| -> Result<usize> {
             let o = object(name)?;
-            ev.layout.armatures.iter().position(|&x| x == o).ok_or_else(|| anyhow!("scope: '{name}' is not an armature of the scene"))
+            self.layout.armatures.iter().position(|&x| x == o).ok_or_else(|| anyhow!("scope: '{name}' is not an armature of the scene"))
         };
         let mut wanted = Vec::new();
         for name in &scope.objects {
@@ -311,26 +337,33 @@ impl<'a> Evaluator<'a> {
         }
         for name in &scope.armatures {
             let a = arm(name)?;
-            wanted.push(ev.arms[a].object);
-            wanted.extend((0..ev.arms[a].bones.len()).map(|b| ev.graph.final_bone(a, b)));
+            wanted.push(self.arms[a].object);
+            wanted.extend((0..self.arms[a].bones.len()).map(|b| self.graph.final_bone(a, b)));
         }
         for (name, bone) in &scope.bones {
             let a = arm(name)?;
-            let pose = scene.objects[ev.arms[a].object].pose.as_ref().unwrap();
+            let pose = scene.objects[self.arms[a].object].pose.as_ref().unwrap();
             let b = pose.bones.iter().position(|p| &p.name == bone).ok_or_else(|| anyhow!("scope: armature '{name}' has no bone '{bone}'"))?;
-            wanted.push(ev.graph.final_bone(a, b));
+            wanted.push(self.graph.final_bone(a, b));
         }
         for &s in &scope.slots {
-            if let Some(i) = ev.anim.transform_drivers().iter().position(|d| d.slot == s) {
-                wanted.push(ev.graph.driver(i));
+            if let Some(i) = self.anim.transform_drivers().iter().position(|d| d.slot == s) {
+                wanted.push(self.graph.driver(i));
             }
         }
-        ev.steps = ev.graph.closure(&wanted);
-        let reads = ev.reads();
-        let mut slots = ev.slots_of(&ev.steps, &reads);
+        let steps = self.graph.closure(&wanted);
+        let reads = self.reads();
+        let mut slots = self.slots_of(&steps, &reads);
         slots.extend_from_slice(&scope.slots);
-        ev.part = Some(ev.anim.part(slots));
-        Ok(ev)
+        Ok(Cut { part: self.anim.part(slots), steps })
+    }
+
+    /// A cut of this (whole) evaluator's frame on `frame`: the cut's slots and the matrices of its steps, each as
+    /// [`Evaluator::eval_with`] computes it; every other entry of `out` keeps what it holds.
+    pub fn eval_cut(&self, cut: &Cut, st: &mut State, frame: f64, out: &mut Frame) -> Result<()> {
+        out.frame = frame;
+        self.anim.eval_part(&cut.part, &mut st.anim, frame, &mut out.slots)?;
+        self.run(st, &cut.steps, frame, out, true)
     }
 
     /// The slots `steps` read.

@@ -11,6 +11,7 @@ import math
 
 import numpy as np
 
+from ...core import exact as EX
 from ...core import sticks as ST
 from ...scn import Request, current
 from ...scn.xf import Matrix, Quaternion, Vector
@@ -51,20 +52,20 @@ def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset, aim):
     c2 = np.mean([head(f"{f}2.{side}") for f in fingers], axis=0)
     grip = 0.5 * (c1 + c2)
     across = head(f"index2.{side}") - head(f"{fingers[-1]}2.{side}")
-    across = across / max(float(np.linalg.norm(across)), 1e-9)
+    across = across / max(float(EX.norm(across)), 1e-9)
     way = c1 - head(f"wrist.{side}")                     # along the hand, square to `across`
-    way = way - float(way @ across) * across
-    way = way / max(float(np.linalg.norm(way)), 1e-9)
+    way = way - float(EX.dot(way, across)) * across
+    way = way / max(float(EX.norm(way)), 1e-9)
     axis = math.cos(math.radians(aim)) * across + math.sin(math.radians(aim)) * way
     ends = [f for f in fingers if f"{f}3.{side}" in smap]
     if inset and ends:                  # toward the curled ends, square to the stick and to the first phalanges
-        along = (c2 - c1) / max(float(np.linalg.norm(c2 - c1)), 1e-9)
+        along = (c2 - c1) / max(float(EX.norm(c2 - c1)), 1e-9)
         v = np.mean([head(f"{f}3.{side}") for f in ends], axis=0) - grip
-        v = v - float(v @ axis) * axis
-        v = v - float(v @ along) * along
-        if float(np.linalg.norm(v)) > 1e-6:
-            grip = grip + float(inset) * v / float(np.linalg.norm(v))
-    a_l = np.asarray(axis_local, float) / max(float(np.linalg.norm(axis_local)), 1e-9)
+        v = v - float(EX.dot(v, axis)) * axis
+        v = v - float(EX.dot(v, along)) * along
+        if float(EX.norm(v)) > 1e-6:
+            grip = grip + float(inset) * v / float(EX.norm(v))
+    a_l = np.asarray(axis_local, float) / max(float(EX.norm(axis_local)), 1e-9)
     turn = Vector(tuple(a_l)).rotation_difference(Vector(tuple(axis))).to_matrix()
     M = Matrix.Translation(Vector(tuple(grip))) @ turn.to_4x4()
     hand = W @ Matrix(bs.matrix[0, bs.index(smap[f"wrist.{side}"])].tolist())
@@ -212,7 +213,7 @@ def play(ctx, name, m, specs):
         locs, rots, _tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p, plan["fills"])
         quats = K.continuous([tuple(Matrix(r.tolist()).to_quaternion()) for r in rots])
         q0 = np.array(Matrix(R0.tolist()).to_quaternion())
-        if len(quats) and float(np.dot(quats[0], q0)) < 0:
+        if len(quats) and float(EX.dot(quats[0], q0)) < 0:
             quats = -quats
         if len(fr):                     # the goals ride the kit, outside her root: the stepped stage cannot hold them,
             step = _held(ctx, name, fr)  # so they are keyed on her steps here (CONSTANT: each frame its step's pose)

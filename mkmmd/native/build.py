@@ -12,7 +12,10 @@ Blender's clip stage leaves it to the bake's loop); `save` writes the scene file
 `mkr-rig bake --clip`), keys the cameras' `clip_start` from the search (clip.json, as Clip.key keys them) and saves the
 scene file again. A stage that raises stops the loop: `failed` names it and why. With MK_STAGE_DUMPS=DIR the scene file
 after every stage goes to DIR/<NN>_<stage>/ (`sc.save`) and a line to DIR/stages.jsonl, as Blender's side writes them
-(`mkmmd.blender.build.stagedump`, plus `"native": true`; MK_STAGE_DUMPS_SCENES=0 writes the lines only).
+(`mkmmd.blender.build.stagedump`, plus `"native": true`; MK_STAGE_DUMPS_SCENES=0 writes the lines only). With
+MK_STAGE_PROFILE=DIR (`--profile DIR` of a stage proof) each stage runs under cProfile on the process's CPU clock:
+DIR/<stage>.txt (the top 25 by cumulative CPU; this thread only, the solvers' and mkr-rig's children not counted) and
+DIR/<stage>.prof (pstats).
 
 - The whole build starts from `START`, the scene file of the file Blender's build starts from (mk's empty start file,
   `mkmmd.bridge.empty_blend`, recorded: start/README), its `file` set to where mk keeps that file; the scene stage
@@ -229,7 +232,7 @@ def _bake(ctx, st):
     scene = scene_path(out)
     if not os.path.isdir(scene):
         raise RuntimeError(f"bake: no scene file at {scene} (the save stage writes it)")
-    rep = bake_folder(scene, bake_path(out), project=ctx.root, cache=ctx.cache,
+    rep = bake_folder(scene, bake_path(out), project=getattr(ctx, "project_obj", None) or ctx.root, cache=ctx.cache,
                       merged=list(getattr(ctx, "merged", None) or ctx.sc.merged), clip=ctx.clip == "bake",
                       maker=getattr(ctx, "part_maker", None), remap=getattr(ctx, "remap", ()),
                       meshes=getattr(ctx, "handed_meshes", None), log=ctx.log)
@@ -277,12 +280,25 @@ def _cpu():
     return time.process_time() + c.ru_utime + c.ru_stime
 
 
-def run(ctx, stages, dumps=None, raise_failure=False):
+def _profile_write(prof, root, st):
+    """MK_STAGE_PROFILE: stage `st`'s cProfile into `root`/<st>.prof and its top 25 by cumulative CPU into <st>.txt."""
+    import io
+    import pstats
+    os.makedirs(root, exist_ok=True)
+    prof.dump_stats(os.path.join(root, f"{st}.prof"))
+    buf = io.StringIO()
+    pstats.Stats(prof, stream=buf).sort_stats("cumulative").print_stats(25)
+    with open(os.path.join(root, f"{st}.txt"), "w", encoding="utf-8") as f:
+        f.write(buf.getvalue())
+
+
+def run(ctx, stages, dumps=None, raise_failure=False, profile=None):
     """The `stages` asked for, in STAGES' order, on `ctx`: ({stage: its report with `seconds`}, None or the failure
     {stage, error, traceback}); each stage's CPU seconds into `ctx.cpu` (the wall clock is noise on a loaded
     machine). `dumps`: MK_STAGE_DUMPS's folder (after each stage that finished). `raise_failure`: a stage's exception
     propagates (the stage proofs' traceback) instead. What the stages print (the build log's `BUILD` lines) goes to
-    stderr: stdout is the report's."""
+    propagates (the stage proofs' traceback) instead. `profile`: MK_STAGE_PROFILE's folder (each stage under cProfile,
+    `_profile_write`). What the stages print (the build log's `BUILD` lines) goes to stderr: stdout is the report's."""
     import contextlib
     from ..blender.build import STAGES
     unknown = [s for s in stages if s not in STAGES]
@@ -296,6 +312,11 @@ def run(ctx, stages, dumps=None, raise_failure=False):
             if st not in stages:
                 continue
             t0, c0 = time.perf_counter(), _cpu()
+            prof = None
+            if profile:
+                import cProfile
+                prof = cProfile.Profile(time.process_time)
+                prof.enable()
             try:
                 rep = DO.get(st, _module_stage)(ctx, st) or {}
             except Exception as e:  # noqa: BLE001  (any stage's failure: the build reports it, naming the stage)
@@ -303,6 +324,10 @@ def run(ctx, stages, dumps=None, raise_failure=False):
                     raise
                 return report, {"stage": st, "error": f"{type(e).__name__}: {e}", "refusal": is_refusal(e),
                                 "traceback": traceback.format_exc()}
+            finally:
+                if prof is not None:
+                    prof.disable()
+                    _profile_write(prof, profile, st)
             rep["seconds"] = round(time.perf_counter() - t0, 2)
             ctx.cpu[st] = round(_cpu() - c0, 2)
             report[st] = rep
@@ -318,7 +343,7 @@ def _started(sc):
     sc.m._doc["file"] = str(CFG.cache_dir() / "empty.blend")
 
 
-def build(job):
+def build(job, project=None):
     """`mk build --native`: the job `mk build` gives Blender ({project, config, args}: stages, out, cache, ...) built in
     this process from START: Blender's build report ({stages, log, frames, frame0}) with `parts` (the part maker's
     record) and, when a stage failed, `failed` {stage, error}."""
@@ -328,6 +353,7 @@ def build(job):
     sc = Scene.read(START)
     _started(sc)
     ctx = new_ctx(job, sc)
+    ctx.project_obj = project                          # the loaded mkmmd.project.Project, when the caller holds one
     stages = list(job["args"].get("stages") or ctx.stages)
     ctx.part_maker = partmaker.Maker(ctx)
     try:
@@ -337,7 +363,8 @@ def build(job):
                 breathe.start(ctx)
             except Exception as e:  # noqa: BLE001  (the breathe stage's failure, when it comes: _breathe)
                 ctx.breathe_start_error = e
-        report, failed = run(ctx, stages, os.environ.get("MK_STAGE_DUMPS"))
+        report, failed = run(ctx, stages, os.environ.get("MK_STAGE_DUMPS"),
+                             profile=os.environ.get("MK_STAGE_PROFILE"))
     finally:
         ctx.part_maker.close()
     return _result(ctx, report, failed, parts=ctx.part_maker.stats)
@@ -389,6 +416,7 @@ def context(project_dir, sc, parts=None, args=None, config_=None):
     from ..blender.build import props as PROPS
     from ..blender.build import sets as SETS
     from ..core import propcard as PC
+    from . import partmaker
     from . import parts as P
     from ..project import Project
 
@@ -412,6 +440,7 @@ def context(project_dir, sc, parts=None, args=None, config_=None):
             continue                                     # a part the scene does not hold: left out
         mapping = {k: {p: b for b, p in v.items()} for k, v in (part.get("renamed") or {}).items()}
         merged.append((folder, mapping))
+        sc.part_origin.update(partmaker.origins(part, mapping, part.get("kind", kinds[0]), name))
         for ob, rel in (part.get("meshes") or {}).items():
             sc.mesh_dirs.setdefault(names.get(ob, ob), os.path.join(folder, rel))
         got = P.decode(part["returns"], sc._datablock, mapping) if "returns" in part else None
@@ -429,14 +458,15 @@ def context(project_dir, sc, parts=None, args=None, config_=None):
             else:                                        # a part made before `returns`: its card as dumped
                 root, card = obs[name], PC.merge_extra(part["card"], spec.get("card_extra"))
             ctx.props[name] = PROPS.held(name, root, card, measured=part.get("measure"))
-    ctx.merged = merged
+    ctx.merged, ctx.project_obj = merged, proj
     return ctx
 
 
 # What a context holds from the project and the run, not from the stages: not kept by `state_out`.
 NOT_STATE = {"project", "data", "root", "fps", "frame0", "duration", "end", "start", "settle", "cache", "out",
              "stages", "python", "assets", "palette", "probe", "probe_ready", "member", "log_lines", "t0", "sc",
-             "start_file", "part_maker", "merged", "remap", "handed_meshes", "cpu", "breathe_start_error"}
+             "start_file", "part_maker", "merged", "remap", "handed_meshes", "cpu", "breathe_start_error",
+             "project_obj"}
 
 
 def state_out(ctx, path):
@@ -501,6 +531,7 @@ def main(argv=None):
                     help="a stage (repeatable, or a comma list): run in mk build's order")
     ap.add_argument("--parts", help="the part folders (default: parts.folder of the project's cache)")
     ap.add_argument("--dumps", help="the scene file after every stage into DIR/<NN>_<stage>/ (MK_STAGE_DUMPS)")
+    ap.add_argument("--profile", help="each stage under cProfile into DIR/<stage>.txt and .prof (MK_STAGE_PROFILE)")
     ap.add_argument("--out", dest="blend",
                     help="the build's .blend path for save and bake (default: OUT.blend: OUT.scene, OUT.bake)")
     ap.add_argument("--remap", action="append", default=[], metavar="OLD=NEW",
@@ -531,7 +562,8 @@ def main(argv=None):
         from . import partmaker
         ctx.part_maker = partmaker.Maker(ctx)
     try:
-        report, _ = run(ctx, stages, a.dumps or os.environ.get("MK_STAGE_DUMPS"), raise_failure=True)
+        report, _ = run(ctx, stages, a.dumps or os.environ.get("MK_STAGE_DUMPS"), raise_failure=True,
+                        profile=a.profile or os.environ.get("MK_STAGE_PROFILE"))
     finally:
         if a.make_parts:
             ctx.part_maker.close()

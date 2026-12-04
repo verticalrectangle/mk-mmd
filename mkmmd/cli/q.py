@@ -1,13 +1,18 @@
-"""mk q: ask any question about a scene, frame by frame."""
+"""mk q: ask any question about a scene, over frames."""
 import argparse
 import math
 
-from .. import bridge
-from .common import add_project_arg, emit, get_project, parse_frames, scene_path, UsageError
+from ..native import checks as NC
+from .common import add_project_arg, emit, get_project, parse_frames, UsageError
 
-HELP = """Evaluate a Python expression in a scene at each frame and print the values (vectors print as lists). The same
+HELP = """Evaluate a Python expression in a scene on frames and print the values (vectors print as lists). The same
 expression language is used by check arguments (`a`, `b`, `points`), mk look --target and the `anchor` / `center` of
 transitions and inserts.
+
+The scene: the given .blend or scene file (a native build's `build/<name>.scene/`), else the project's last build: its
+scene file when the last build was native (`mk build --native`: read in this process, no Blender), its .blend
+otherwise. The expression is evaluated once over all the frames where its form allows (bones' and objects' places,
+distances, screen positions), else frame by frame.
 
 Names available in EXPR:
   bone(NAME[, armature])  world-space view of a posed bone: .head .tail .center .dir .length .matrix .quat .local_quat
@@ -17,7 +22,7 @@ Names available in EXPR:
   cam()                   the active camera (an obj view); screen(point[, camera]) -> (x, y, depth): x, y in 0..1 of the
                           frame from its bottom left, depth in metres in front of the camera
   dist(a, b), angle(a, b) helpers (metres; degrees)
-  arm(NAME), scene, bpy, np, math, Vector, fps, frame0
+  arm(NAME), scene, bpy, np, math, Vector, fps, frame0     (bpy: in Blender only)
   frame, t                the frame being evaluated and its clip seconds (t is None without a project)
 
 Examples:
@@ -30,8 +35,8 @@ Examples:
 def add(sub):
     p = sub.add_parser("q", help="evaluate an expression over frames", description=HELP,
                        formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("args", nargs="*", metavar="[SCENE.blend] EXPR", help="an optional scene (default: the project's) "
-                   "and one quoted expression")
+    p.add_argument("args", nargs="*", metavar="[SCENE] EXPR", help="an optional scene, a .blend or a scene file "
+                   "(default: the project's last build) and one quoted expression")
     p.add_argument("--frames", help="frame spec: 181:280, 181:280:5, 100,140,200, t=1.5:3.0 (clip seconds), all "
                    "(default: the project's frame0; without a project the scene's first frame)")
     p.add_argument("--list", metavar="KIND",
@@ -46,18 +51,21 @@ def add(sub):
 def run(args):
     proj = get_project(args)
     pos = list(args.args)
-    blend_arg = pos.pop(0) if pos and pos[0].endswith(".blend") else None
-    blend = scene_path(blend_arg, proj)
+    blend_arg = pos.pop(0) if pos and (pos[0].endswith(".blend") or NC.is_scene_file(pos[0])) else None
+    blend = NC.scene_for(blend_arg, proj)
+    if blend is None:
+        raise UsageError("no scene: pass a .blend or a scene file, or run inside a project whose mk.toml sets "
+                         "[project] blend")
     if args.list:
-        data = bridge.run("list", {"kind": args.list, "armature": args.armature}, blend=blend, project=proj)
+        data = NC.run("list", {"kind": args.list, "armature": args.armature}, blend, proj)
         emit({"scene": str(blend), "kind": args.list, "items": data})
         return 0
     if len(pos) != 1:
         raise UsageError("pass exactly one EXPR (quote it)")
     frames = parse_frames(args.frames, proj, default=None) if args.frames else None
     if frames is None:
-        frames = [bridge.run("ping", blend=blend)["frame_range"][0]] if proj is None else [proj.frame0]
-    data = bridge.run("q", {"expr": pos[0], "frames": frames, "armature": args.armature}, blend=blend, project=proj)
+        frames = [NC.run("ping", {}, blend)["frame_range"][0]] if proj is None else [proj.frame0]
+    data = NC.run("q", {"expr": pos[0], "frames": frames, "armature": args.armature}, blend, proj)
     out = {"scene": str(blend), "expr": pos[0]}
     if args.summary:
         out["summary"] = summarize(data["values"])

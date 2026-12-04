@@ -43,12 +43,13 @@ PKG_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.pa
 REFUSED_EXIT = 3          # the runner's exit code for the assembler's AssembleError: the walk's work, not a failure
 RUNNER = """
 import json, resource, sys
-from mkmmd.native import bake as NB
+from mkmmd.native import bake as NB, build as NBD
 job = json.load(open(sys.argv[1], encoding="utf-8"))
 log = lambda *a: print(*a, file=sys.stderr, flush=True)
 try:
-    rep = NB.assemble(job["scene"], job["parts"], job["out"], project=job["project"], borrow=job["borrow"],
-                      maps=job["maps"], handed=job["handed"], clip=job["clip"], bend=job["bend"], log=log)
+    rep = NBD.bake_folder(job["scene"], job["out"], project=job["project"], cache=job["cache"],
+                          merged=list(zip(job["parts"], job["maps"])), clip=job["clip"], handed=job["handed"],
+                          bend=job["bend"], borrow=job["borrow"], log=log)
 except NB.AssembleError as e:
     print(str(e), file=sys.stderr)
     sys.exit(%d)
@@ -116,13 +117,14 @@ def part_meta(name, objects, meshes, fmt):
             "returns": None, "card": None, "report": None}
 
 
-def assemble_job(work, project, clip):
-    """The assembler's arguments for the capture in `work` (`<out>.native/`): scene, parts, out, borrow, maps,
-    handed, clip (the clip stage's search: `mkr-rig bake --clip`), bend (False: the fit Blender made here, read from
-    borrow; BendFit's native `mkr-rig bend` when it is True), and where its report goes."""
+def assemble_job(work, project, cache, clip):
+    """The arguments of THE native bake (`mkmmd.native.build.bake_folder`, the native build's own) for the capture in
+    `work` (`<out>.native/`): scene, parts and their maps, out, borrow, handed, cache, clip (the clip stage's search:
+    `mkr-rig bake --clip`), bend (False: the fit Blender made here, read from borrow; BendFit's native `mkr-rig
+    bend` when it is True), and where its report goes."""
     cap = os.path.join(work, "capture")
     return {"scene": os.path.join(cap, "scene"), "parts": [cap], "out": os.path.join(work, "bake"),
-            "project": project, "borrow": os.path.join(cap, "blender"), "maps": [{}],
+            "project": project, "cache": cache, "borrow": os.path.join(cap, "blender"), "maps": [{}],
             "handed": {"meshes": [], "materials": []}, "clip": bool(clip), "bend": False,
             "report": os.path.join(work, "assemble.json")}
 
@@ -372,7 +374,7 @@ def bake(ctx, out_dir):
     try:
         capture(ctx, sc, os.path.join(work, "capture"), out_dir, clock)
         ctx.log("bake: native: whole-scene capture", {k: round(v, 2) for k, v in clock.wall.items()})
-        job = assemble_job(work, ctx.root, clip)
+        job = assemble_job(work, ctx.root, ctx.cache, clip)
         import resource
         before = sum(resource.getrusage(resource.RUSAGE_CHILDREN)[:2])
         with clock("assemble"):
@@ -381,13 +383,12 @@ def bake(ctx, out_dir):
         clip_rep = None
         if clip:
             with clock("clip_keys"):
-                with open(rep["clip"], encoding="utf-8") as fh:
-                    keys = _Keys(json.load(fh))
+                keys = _Keys({"keys": rep["clip_keys"], "report": rep.get("clip_report")})
                 BK._clipped(ctx, keys)             # keyed, the .blend saved again with them on frame0
                 clip_rep = keys.doc.get("report") or {}
                 ctx.clip.report.update(clip_rep)
-                reach = os.path.join(os.path.dirname(rep["clip"]), "clip.reach.npz")
-                ctx.clip_reach = CL.Reach.kept(reach, ()) if os.path.exists(reach) else None
+                reach = rep.get("clip_reach")
+                ctx.clip_reach = CL.Reach.kept(reach, ()) if reach and os.path.exists(reach) else None
                 ctx.clip = None
         shutil.rmtree(out_dir, ignore_errors=True)
         os.replace(job["out"], out_dir)

@@ -24,6 +24,7 @@ from ...scn import current
 from ...scn.xf import Matrix
 
 from ...core import blocktype as BT
+from ...core import exact
 from ...core import lanes as LN
 from ...core import screentype as SR
 from ...core import typeset as T
@@ -189,7 +190,7 @@ def build(ctx, coll, spec, suffix, cache):
         raise BuildError(f"text {name!r}: an object named {ename!r} exists already")
     root = ctx.sc.make("empty", ename, coll)
     root.empty_display_size = 0.5
-    M = Matrix([list(map(float, r)) for r in (np.asarray(F, float) @ plan.matrix)])
+    M = Matrix([list(map(float, r)) for r in exact.mm(np.asarray(F, float), plan.matrix)])
     if parent is None:
         ctx.sc.place(root, M)
     else:

@@ -27,6 +27,24 @@ import bpy
 from . import part_dump as PD
 from .runtime import CTX, op
 
+_LOADED = time.time()                                 # when this Blender loaded mk's code (its start)
+
+
+def _moved():
+    """mk's modules whose source changed after this Blender loaded them: a part made now would hold the old code
+    under a key hashed from the new source; the maker starts a new Blender instead."""
+    import sys
+    out = []
+    for name, mod in list(sys.modules.items()):
+        f = getattr(mod, "__file__", None)
+        if name.startswith("mkmmd") and f:
+            try:
+                if os.path.getmtime(f) > _LOADED:
+                    out.append(name)
+            except OSError:
+                continue
+    return sorted(out)
+
 
 def _clean():
     from .. import bridge
@@ -76,6 +94,9 @@ def _build(req, ctx):
 def make_part(args):
     from .build import Ctx
     t0 = time.perf_counter()
+    moved = _moved()
+    if moved:
+        return {"restart": moved}
     _clean()
     job = {"project": CTX["project"], "config": CTX["config"], "args": {"cache": args["cache"]}}
     ctx = Ctx(job)

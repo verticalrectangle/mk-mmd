@@ -1,0 +1,101 @@
+{
+ "0:SCRIPTED:None": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": true,
+  "after_eval": true
+ },
+ "1:AVERAGE:None": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": false,
+  "after_eval": false
+ },
+ "2:SUM:None": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": false,
+  "after_eval": false
+ },
+ "3:MIN:None": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": false,
+  "after_eval": false
+ },
+ "4:MAX:None": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": false,
+  "after_eval": false
+ },
+ "5:SCRIPTED:var*2": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": false,
+  "after_type": false,
+  "after_var": true,
+  "after_eval": true
+ },
+ "6:SCRIPTED:1.0": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": true,
+  "after_eval": true
+ },
+ "7:SCRIPTED:frame/10": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": true,
+  "after_type": true,
+  "after_var": true,
+  "after_eval": true
+ },
+ "8:SCRIPTED:sin(var)": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": false,
+  "after_type": false,
+  "after_var": true,
+  "after_eval": true
+ },
+ "9:SCRIPTED:bpy.context": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": false,
+  "after_type": false,
+  "after_var": false,
+  "after_eval": false
+ },
+ "10:AVERAGE:var*2": {
+  "new": true,
+  "new_type": "SCRIPTED",
+  "new_expr": "0.0",
+  "after_expr": false,
+  "after_type": false,
+  "after_var": false,
+  "after_eval": false
+ }
+}

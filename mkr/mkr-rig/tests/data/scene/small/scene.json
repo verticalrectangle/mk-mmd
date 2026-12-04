@@ -5614,7 +5614,10 @@
        1
       ],
       "invert_vertex_group": false
-     }
+     },
+     "custom": {},
+     "custom_ranges": {},
+     "custom_defaults": {}
     }
    ],
    "pose": null,
@@ -5955,6 +5958,7 @@
      "use_deform": true,
      "use_envelope_multiply": false,
      "bbone_segments": 1,
+     "hide": false,
      "custom": {},
      "custom_ranges": {},
      "custom_defaults": {}
@@ -6020,6 +6024,7 @@
      "use_deform": true,
      "use_envelope_multiply": false,
      "bbone_segments": 1,
+     "hide": false,
      "custom": {},
      "custom_ranges": {},
      "custom_defaults": {}
@@ -6085,6 +6090,7 @@
      "use_deform": true,
      "use_envelope_multiply": false,
      "bbone_segments": 1,
+     "hide": false,
      "custom": {},
      "custom_ranges": {},
      "custom_defaults": {}
@@ -6150,6 +6156,7 @@
      "use_deform": true,
      "use_envelope_multiply": false,
      "bbone_segments": 1,
+     "hide": false,
      "custom": {},
      "custom_ranges": {},
      "custom_defaults": {}
@@ -6215,11 +6222,13 @@
      "use_deform": true,
      "use_envelope_multiply": false,
      "bbone_segments": 1,
+     "hide": false,
      "custom": {},
      "custom_ranges": {},
      "custom_defaults": {}
     }
    ],
+   "collections": [],
    "custom": {},
    "custom_ranges": {},
    "custom_defaults": {}
@@ -6230,6 +6239,10 @@
    "name": "FaceData",
    "shape_keys": "FaceKeys",
    "vertices": 4,
+   "materials": [
+    "Skin",
+    "Skin"
+   ],
    "custom": {},
    "custom_ranges": {},
    "custom_defaults": {}
@@ -6290,6 +6303,7 @@
    "name": "ArcData",
    "type": "Curve",
    "shape_keys": null,
+   "materials": [],
    "props": {
     "name": "ArcData",
     "is_editable": true,
@@ -6444,6 +6458,7 @@
    "name": "WireData",
    "type": "Curve",
    "shape_keys": null,
+   "materials": [],
    "props": {
     "name": "WireData",
     "is_editable": true,

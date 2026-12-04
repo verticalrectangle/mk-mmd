@@ -99,9 +99,18 @@ class Table:
     def record(self, kind):
         """A new instance's scene-file record (a fresh copy)."""
         try:
-            return copy.deepcopy(self.templates[kind]["record"])
+            return _json_copy(self.templates[kind]["record"])
         except KeyError:
             raise NotModelled(kind, "no defaults recorded from Blender (mkmmd/blender/rna_dump.py)") from None
+
+
+def _json_copy(v):
+    """A copy of JSON data (dicts, lists, scalars): deepcopy's result without its memo, a few times faster."""
+    if isinstance(v, dict):
+        return {k: _json_copy(x) if isinstance(x, (dict, list)) else x for k, x in v.items()}
+    if isinstance(v, list):
+        return [_json_copy(x) if isinstance(x, (dict, list)) else x for x in v]
+    return v
 
 
 _TABLE = None

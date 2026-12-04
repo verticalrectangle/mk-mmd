@@ -285,7 +285,7 @@ def _one(ctx, coll, spec, cache):
     ob, info, _states = ctx.sc.part("text", name, f"{EXT}:make_text", ctx.sc, ctx, coll, spec, place,
                            table={"spec": spec, "place": place, "haze": haze_set},
                            files=ctx.files(spec, *_font_files(ctx, spec.get("font"))), palette=ctx.palette,
-                           makers=[f"{EXT}:make_text"])
+                           makers=[f"{EXT}:make_text", "mkmmd.blender.screentype_capture:capture"])
     if parent is not None:                          # the part is made where it stands in its owner: the owner carries it
         ob.parent = parent
         if inverse is not None:
@@ -314,6 +314,22 @@ def _measure_fn(ctx, coll, cache, spec):
         return b
 
     return measure
+
+def native_refuses(ctx):
+    """Why the native build cannot build this project's text (from the tables alone), or None: a word that drips away
+    (a hand-written `kinetic.drip`, or lyrics / calls with `leave = "drip"`): its letters fall by Blender's Random Value
+    numbers, which nothing records yet. A bad table is the stage's own error, not a refusal."""
+    try:
+        specs = SR.resolve_entries(ctx.data.get("text", []))
+    except T.TextError:
+        return None
+    for s in specs:
+        for v in [s] + [x for x in (s.get("aspect") or {}).values() if isinstance(x, dict)]:
+            kin, lyr, calls = (v.get(k) if isinstance(v.get(k), dict) else {} for k in ("kinetic", "lyrics", "calls"))
+            if kin.get("drip") or lyr.get("leave") == "drip" or calls.get("leave") == "drip":
+                return f"text {s.get('name', '?')!r}: drip (letters falling by Blender's random numbers)"
+    return None
+
 
 def _outputs(ctx):
     return [o["name"] for o in (ctx.project.get("outputs") or [])] or ["main"]

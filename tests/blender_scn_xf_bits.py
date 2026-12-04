@@ -119,6 +119,54 @@ record("rotation", "any", [(np.float32([rng.uniform(-4, 4)]), v) for v in vs[:20
 record("track_quat", "-Z,Y", [(v,) for v in vs[:30]], lambda v: list(V(v).to_track_quat("-Z", "Y")))
 record("rotation_difference", "any", list(zip(vs[:30], vs[1:31])), lambda a, b: list(V(a).rotation_difference(V(b))))
 
+# --- families added by XfKeep (after the ones above, so their rows stay as recorded) ---
+ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
+
+
+def _compat(e, old):
+    e.make_compatible(old)
+    return e
+
+
+for o in ORDERS:
+    es = rng.uniform(-4, 4, (24, 3))
+    es[:4, 1] = np.pi / 2 * rng.choice([-1, 1], 4) + rng.normal(size=4) * 1e-4        # near the gimbal line
+    ms = [np.array(Euler(e.tolist(), o).to_matrix()) * np.exp(rng.uniform(-1, 1, 3)) for e in es]
+    old = np.float32(es + rng.integers(-2, 3, (24, 3)) * 2 * np.pi + rng.normal(size=(24, 3)) * 0.5)
+    record("to_euler_o", o, [(m,) for m in ms], lambda m: list(M(m).to_euler(o)))
+    record("to_euler_c", o, list(zip(ms, old)), lambda m, c: list(M(m).to_euler(o, Euler(c.tolist(), o))))
+    qe = [np.array(Euler(e.tolist(), o).to_quaternion()) for e in es[:16]]
+    record("quat_to_euler_c", o, list(zip(qe, old[:16])), lambda q, c: list(Q(q).to_euler(o, Euler(c.tolist(), o))))
+    record("euler_compat", o, list(zip(np.float32(es[:16]), old[:16])),
+           lambda e, c: list(_compat(Euler(e.tolist(), o), Euler(c.tolist(), o))))
+axs = [np.float32(rng.normal(size=3) * np.exp(rng.uniform(-2, 2))) for _ in range(30)]
+record("quat_axis_angle", "small", [(a, np.float32([rng.uniform(-4, 4)])) for a in axs],
+       lambda a, t: list(Quaternion(V(a), float(t[0]))))
+record("quat_axis_angle", "large", [(a, np.float32([rng.uniform(-700, 700)])) for a in axs],
+       lambda a, t: list(Quaternion(V(a), float(t[0]))))
+record("mat_normalized", "4x4", [(m4(k),) for k in FAM4 for _ in range(4)], lambda m: list(M(m).normalized()))
+record("vec_normalized", "2d", [(np.float32(rng.normal(size=2) * 3),) for _ in range(20)], lambda v: list(V(v).normalized()))
+record("vec_normalized", "4d", [(np.float32(rng.normal(size=4) * 3),) for _ in range(20)], lambda v: list(V(v).normalized()))
+near = [np.float32(v + rng.normal(size=3) * 1e-3 * np.linalg.norm(v)) for v in vs[:30]]
+record("vec_angle", "any", list(zip(vs[:30], vs[1:31])), lambda a, b: V(a).angle(V(b)))
+record("vec_angle", "near", list(zip(vs[:30], near)), lambda a, b: V(a).angle(V(b)))
+record("rotation_difference", "near", list(zip(vs[:30], near)), lambda a, b: list(V(a).rotation_difference(V(b))))
+record("rotation_difference", "opposite", [(v, np.float32(-v * 1.5)) for v in vs[:20]],
+       lambda a, b: list(V(a).rotation_difference(V(b))))
+record("rotation_axis", "XYZ", [(np.float32([rng.uniform(-700, 700)]), np.float32([i % 3])) for i in range(30)],
+       lambda a, i: list(Matrix.Rotation(float(a[0]), 4, "XYZ"[int(i[0])])))
+record("rotation", "large", [(np.float32([rng.uniform(-700, 700)]), v) for v in vs[:20]],
+       lambda a, v: list(Matrix.Rotation(float(a[0]), 3, V(v))))
+qn2 = [np.float32(q + rng.normal(size=4) * 1e-3) for q in qu[:30]]
+record("quat_slerp", "near", [(a, b, np.float32([rng.uniform()])) for a, b in zip(qu, qn2)],
+       lambda a, b, f: list(Q(a).slerp(Q(b), float(f[0]))))
+record("quat_slerp", "any", [(a, b, np.float32([rng.uniform()])) for a, b in zip(qs, qs[1:])],
+       lambda a, b, f: list(Q(a).slerp(Q(b), float(f[0]))))
+record("quat_vec", "any", list(zip(qs, vs)), lambda a, v: list(Q(a) @ V(v)))
+record("quat_mul", "any", list(zip(qs, qs[1:])), lambda a, b: list(Q(a) @ Q(b)))
+record("vec_lerp", "wide", [(a, b, np.float32([rng.uniform(-1, 2)])) for a, b in zip(vs, vs[1:])],
+       lambda a, b, f: list(V(a).lerp(V(b), float(f[0]))))
+
 out = sys.argv[sys.argv.index("--") + 1]            # PATH.json -> PATH_mat.json (inverses, products), PATH_ops.json
 for part, keep in (("mat", lambda op: op.startswith(("inverted", "mat"))),
                    ("ops", lambda op: not op.startswith(("inverted", "mat")))):

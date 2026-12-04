@@ -50,6 +50,7 @@ import numpy as np
 from ... import cache as CA
 from ... import scn
 from ...core import cast as CN
+from ...core import exact as EX
 from ...core import families as FAM
 from ...core import tables as TB
 from ...scn import Request, xf
@@ -58,7 +59,7 @@ from ...solvers import geom
 from ...solvers import strands as ST
 from ...solvers import strands_gpu as GPU
 from .. import keys as K
-from ..scene_shapes import inv, mm, resolve_collider
+from ..scene_shapes import resolve_collider
 from . import BuildError
 
 DEFAULT_FAMILIES = sorted(FAM.HAIR_FAMILIES | {"ears", "tail"})
@@ -237,7 +238,7 @@ class _Pass:
         anchors = sorted(set(ch.anchor))
         reach = np.zeros(len(anchors))
         for k, a in enumerate(anchors):
-            ap = geom.unscaled(mm(A0, _mat(arm.data.bones[a].matrix_local)))[:3, 3]
+            ap = geom.unscaled(EX.mm(A0, _mat(arm.data.bones[a].matrix_local)))[:3, 3]
             mine = [i for i in range(len(ch)) if ch.anchor[i] == a]
             reach[k] = max(np.linalg.norm(head[root[i]] - ap) + ch.arc[i] for i in mine)
         at = pos[:, [where[("bone", arm.name, a)] for a in anchors]]                  # (F, anchors, 3)
@@ -246,7 +247,7 @@ class _Pass:
             if it["kind"] != "floor":
                 c, rad = _bounds(it)
                 j = where[tuple(it["source"])]
-                ctr = pos[:, j] + mm(rot[:, j], c)                                  # (F, 3)
+                ctr = pos[:, j] + EX.mv(rot[:, j], np.asarray(c, float))           # (F, 3)
                 if (np.linalg.norm(ctr[:, None] - at, axis=2) - reach[None] - rad).min() > cut:
                     continue
             keep.append(it)
@@ -263,11 +264,11 @@ class _Pass:
         rest_R, rest_p = np.tile(np.eye(3), (len(sources), 1, 1)), np.zeros((len(sources), 3))
         for j, (kind, owner, bone) in enumerate(sources):
             if kind == "bone":
-                M = geom.unscaled(mm(A0, _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local)))
+                M = geom.unscaled(EX.mm(A0, _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local)))
                 rest_R[j], rest_p[j] = M[:3, :3], M[:3, 3]
         cols = [where[tuple(s)] for s in sources]
         arrays = {"head": geom.apply(A0, ch.head), "end": geom.apply(A0, ch.end),
-                  "bone_rest_R": np.array([geom.unscaled(mm(A0, _mat(B[b].matrix_local)))[:3, :3] for b in ch.bones]),
+                  "bone_rest_R": np.array([geom.unscaled(EX.mm(A0, _mat(B[b].matrix_local)))[:3, :3] for b in ch.bones]),
                   "src_pos": pos[:, cols], "src_quat": _quats(rot[:, cols]), "rest_R": rest_R, "rest_p": rest_p}
         wind = dict(spec.get("wind") or {})
         carrier = wind.pop("carrier", None)
@@ -303,13 +304,20 @@ class _Pass:
         return ("mkmmd.solvers.strands_gpu" if self.gpu else "mkmmd.solvers.strands"), arrays, solver_spec, self.tag
 
     def key(self, res):
-        """Key the solved chain bones, LINEAR on every frame; a twitch keyed on a chain bone rides the sim."""
-        arm, frames = self.m.arm, self.ctx.frames
+        """Key the solved chain bones, LINEAR on every frame (in one `sc.key_many`: the curves K.key_bone_quats
+        writes, bone by bone, in its order); a twitch keyed on a chain bone rides the sim."""
+        sc, arm, frames = self.ctx.sc, self.m.arm, self.ctx.frames
+        writes = []
         for i, b in enumerate(self.chains.bones):
             q = res["quats"][:, i]
             if b in self.m.twitched:
-                q = _over(q, _keyed_quats(self.ctx.sc, arm, b, frames))
-            K.key_bone_quats(arm, b, frames, q, interp="LINEAR")
+                q = _over(q, _keyed_quats(sc, arm, b, frames))
+            arm.pose.bones[b].rotation_mode = "QUATERNION"
+            q = K.continuous(q)
+            path = f'pose.bones["{b}"].rotation_quaternion'
+            writes += [(arm, path, c, frames, q[:, c], {"interp": "LINEAR", "replace": True, "group": b})
+                       for c in range(4)]
+        sc.key_many(writes)
 
 
 def _sample(ctx, passes, before=None):
@@ -594,9 +602,8 @@ def simulate_cables(ctx, jobs, solving):
             pt.co = (float(p[0]), float(p[1]), float(p[2]), 1.0)
         for md in [md for md in obj.modifiers if md.type == "HOOK"]:
             obj.modifiers.remove(md)
-        for i in range(x.shape[1]):
-            for k in range(3):
-                K.set_fcurve(cu, f"splines[0].points[{i}].co", k, ctx.frames, x[:, i, k], interp="LINEAR")
+        ctx.sc.key_many([(cu, f"splines[0].points[{i}].co", k, ctx.frames, x[:, i, k], {"interp": "LINEAR"})
+                         for i in range(x.shape[1]) for k in range(3)])
         out[pname] = rep
         ctx.log("cable", pname, json.dumps(rep))
     return out
@@ -644,7 +651,7 @@ def simulate_straps(ctx):
     for j in jobs:
         st, n, W, skinned = j["st"], j["n"], j["W"], j["skinned"]
         T = j["prop"].worn["T"]                                  # the band as built: in the prop's frame (T is orthonormal)
-        own, own_n = mm(st["path"] - T[:3, 3], T[:3, :3]), mm(st["normals"], T[:3, :3])
+        own, own_n = EX.mm(st["path"] - T[:3, 3], T[:3, :3]), EX.mm(st["normals"], T[:3, :3])
         under = skinned[:, 2 * n:].copy()
         under[:, ~j["real"]] = np.nan
         calls.append((module,
@@ -661,7 +668,7 @@ def simulate_straps(ctx):
                     f"card failed (the solve's log says which)")
         st, obj, W = j["st"], j["obj"], j["W"]
         nv = len(sc.geometry(obj).vertices)
-        Wi = inv(W)                                              # the band on every frame, in the strap object's frame
+        Wi = EX.inv(W)                                           # the band on every frame, in the strap object's frame
         x = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["x"], float)) + Wi[:, None, :3, 3]
         nr = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["n"], float))
         side = os.path.splitext(ctx.path(ctx.out))[0] + ".wear" if ctx.out else os.path.join(ctx.cache, "strap")

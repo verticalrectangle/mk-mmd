@@ -79,7 +79,7 @@ class Own:
         return o
 
     def _defaults(self, sc, sl, co=True):
-        t = table().record("keyframe")
+        t = table().templates["keyframe"]["record"]  # read only: no copy
         c = sc._codes
         if co:
             self.co[sl] = t["co"]
@@ -403,6 +403,80 @@ class FCurve(Struct):
         K = self._sc._keys
         return K["key_frame"][s:s + n], K["key_value"][s:s + n], K["key_interp"][s:s + n]
 
+def _codes_of(sc, enum, v, n):
+    """`v` (a name, a code, or n of either) as n uint8 codes of `enum`; a code that is not one is a TypeError."""
+    codes = sc._codes[enum]
+    if isinstance(v, str):
+        return np.full(n, codes[v], np.uint8)
+    if isinstance(v, (int, np.integer)):
+        a = np.full(n, v, np.uint8)
+    else:
+        a = np.asarray(v)
+        if a.dtype.kind in "UO":
+            a = np.array([codes[x] for x in a.reshape(-1)], np.uint8)
+        a = np.ascontiguousarray(np.broadcast_to(a.astype(np.uint8), (n,)))
+    ok = np.zeros(256, bool)
+    ok[list(codes.values())] = True
+    if not ok[a].all():
+        bad = sorted(set(a[~ok[a]].tolist()))
+        raise TypeError(f"write_keys_many: codes {bad} are not {enum} codes {sorted(set(codes.values()))}")
+    return a
+
+
+def write_keys_many(sc, items):
+    """Many curves' keys at once, as `keyframe_points.clear()`, `add(n)`, `foreach_set` of `co`, `interpolation`
+    (and the handle types) then `FCurve.update()` on each: `items` = `(fc, frames, values, interp, handle_types)`;
+    `interp` a name or code, or one per key; `handle_types` None (a new key's) or a name/code (both sides), or one
+    per key, or a pair `(left, right)` of those. One change of the scene; the handles of every curve in one
+    `rig.recalc_handles_many`."""
+    from . import rig
+    if not items:
+        return
+    recs, owns = [], []
+    for fc, frames, values, interp, ht in items:
+        fr = np.asarray(frames, np.float64).reshape(-1).astype(np.float32).astype(np.float64)
+        n = len(fr)
+        o = Own(n)
+        o._defaults(sc, slice(None))
+        o.co[:, 0] = fr
+        o.co[:, 1] = np.asarray(values, np.float64).reshape(-1).astype(np.float32)
+        o.ip[:] = _codes_of(sc, "interpolation", interp, n)
+        if ht is not None:
+            lt, rt = ht if isinstance(ht, tuple) else (ht, ht)
+            o.hlt[:] = _codes_of(sc, "handle_type", lt, n)
+            o.hrt[:] = _codes_of(sc, "handle_type", rt, n)
+        if n:
+            src, nf = rig.normalise_keys(o.co[:, 0])
+            if len(src) != n or not np.array_equal(nf, o.co[:, 0]):
+                shift = nf - o.co[src, 0]
+                o.take(src)
+                o.co[:, 0] = nf
+                o.hl[:, 0] += shift
+                o.hr[:, 0] += shift
+        recs.append(fc._rec)
+        owns.append(o)
+    sc._changed(*recs, keys=True)
+    for r, o in zip(recs, owns):
+        sc._own[id(r)] = o
+        r.pop("recalc_handles", None)
+    live = [i for i, o in enumerate(owns) if len(o)]
+    if not live:
+        return
+    ks = np.zeros(len(live) + 1, np.uint64)
+    ks[1:] = np.cumsum([len(owns[i]) for i in live])
+    cat = lambda f: np.concatenate([f(owns[i]) for i in live])
+    h = np.ascontiguousarray(cat(lambda o: np.hstack([o.hl, o.hr])))
+    rig.recalc_handles_many(ks, cat(lambda o: o.co[:, 0]), cat(lambda o: o.co[:, 1]), cat(lambda o: o.hlt),
+                            cat(lambda o: o.hrt), h, smoothing=[recs[i]["auto_smoothing"] for i in live],
+                            extrapolation=[recs[i]["extrapolation"] for i in live],
+                            cyclic=[_cyclic(recs[i]) for i in live])
+    h = h.astype(np.float32).astype(np.float64)
+    for c, i in enumerate(live):
+        s, e = int(ks[c]), int(ks[c + 1])
+        owns[i].hl[...] = h[s:e, 0:2]
+        owns[i].hr[...] = h[s:e, 2:4]
+
+
 
 def _cyclic(rec):
     """A curve Blender treats as cyclic for its handles: its first modifier Cycles, not muted, without a restricted
@@ -489,6 +563,36 @@ class ActionFCurves(CurveList):
         self._idx.append(i)
         self._sc._fc_index.pop(id(self._idx), None)
         return self._h(i)
+
+    def new_many(self, specs):
+        """`new` for each `(data_path, index, action_group)` in `specs`, as one change of the scene: the handles in
+        that order. A curve already there (or twice in `specs`) is `new`'s error, before any is made."""
+        self.find("", 0)  # the (path, index) map built
+        have = self._sc._fc_index[id(self._idx)]
+        seen = set()
+        for p, i, _g in specs:
+            k = (p, int(i))
+            if k in have or k in seen:
+                raise RuntimeError(f"Error: F-Curve '{p}[{i}]' already exists in action '{self._owner.name}'\n")
+            seen.add(k)
+        sc = self._sc
+        recs = []
+        for p, i, g in specs:
+            rec = table().record("fcurve")
+            rec["data_path"], rec["array_index"] = p, int(i)
+            rec["group"] = g or None
+            recs.append(rec)
+        sc._changed(self._owner._rec, *recs, keys=True)
+        F = sc._doc["fcurves"]
+        out = []
+        for rec in recs:
+            sc._fc_new[id(rec)] = (rec, sc._gen)
+            F.append(rec)
+            self._idx.append(len(F) - 1)
+            sc._adopt(rec, self._owner._rec)
+            out.append(self._h(len(F) - 1))
+        sc._fc_index.pop(id(self._idx), None)
+        return out
 
     def remove(self, fc):
         F = self._sc._doc["fcurves"]
@@ -680,9 +784,11 @@ class NlaStrips(RecList):
         rec = table().record("strip")
         names = [x["name"] for t in ad._rec["nla_tracks"] for x in _all_strips(t["strips"])]
         vals = {"name": unique_in(names, action.name, "NlaStrip"), "frame_start": s, "frame_end": f32(e),
-                "frame_start_ui": s, "frame_end_ui": f32(e), "action_frame_start": a0, "action_frame_end": a1}
+                "frame_start_ui": s, "frame_end_ui": f32(e), "frame_start_raw": s, "frame_end_raw": f32(e),
+                "action_frame_start": a0, "action_frame_end": a1}
         for k, v in vals.items():
-            rec[k] = v
+            if k in rec or k == "name":
+                rec[k] = v
             if k in rec["props"]:
                 rec["props"][k] = v
         rec["action"] = action.name
@@ -763,6 +869,7 @@ class NlaStrip(Struct):
             length = a1 - a0 if a1 != a0 else np.float32(1)
             e = np.float32(s + np.float32(np.float32(length * sc_) * rep))
         for k, val in (("frame_start", s), ("frame_end", e), ("frame_start_ui", s), ("frame_end_ui", e),
+                       ("frame_start_raw", s), ("frame_end_raw", e),
                        ("action_frame_start", a0), ("action_frame_end", a1), ("scale", sc_), ("repeat", rep)):
             self._put(k, float(val))
         n = np.float32(e - s)
@@ -836,7 +943,8 @@ class Drivers(CurveList):
 
 class Driver(Struct):
     """A driver. Changing its expression leaves `is_simple_expression` unknown (null in the scene file): whether
-    Blender's own evaluator takes it is Blender's parse, not the model's."""
+    Blender's own evaluator takes it is Blender's parse, not the model's. Recorded (simple_expr): a driver whose type
+    is not SCRIPTED reads False once it has a variable (its expression is not parsed then)."""
 
     __slots__ = ()
     HOOKED = False
@@ -845,18 +953,28 @@ class Driver(Struct):
 
     @property
     def variables(self):
-        return Variables(self._sc, self._rec["variables"], Variable)
+        vs = Variables(self._sc, self._rec["variables"], Variable)
+        vs._drv = self._rec
+        return vs
 
     def _store(self, name, raw):
         super()._store(name, raw)
         if name == "expression":
             self._rec["is_simple_expression"] = None
+        if name in ("expression", "type"):
+            unparsed(self._rec)
+
+
+def unparsed(rec):
+    """Blender's rule for a driver that is not SCRIPTED: with a variable its expression is not parsed (False)."""
+    if rec["type"] != "SCRIPTED" and rec["variables"]:
+        rec["is_simple_expression"] = False
 
 
 class Variables(RecList):
     """A driver's variables: a new one is `var`, then `var_001`... (an underscore, as Blender names them)."""
 
-    __slots__ = ()
+    __slots__ = ("_drv",)
 
     def new(self):
         rec = table().record("driver_variable")
@@ -867,6 +985,7 @@ class Variables(RecList):
             n = f"{rec['name']}_{i:03d}"
         rec["name"] = n
         self._recs.append(rec)
+        unparsed(self._drv)
         return self._h(rec)
 
     def remove(self, v):
@@ -936,6 +1055,8 @@ class Target(Struct):
             raise TypeError(f"bpy_struct: item.attr = val: DriverTarget.id expected a {want} type, not "
                             f"{type(v).__name__}")
         self._store("id", None if v is None else {"id_type": v.ID_TYPE, "name": v.name})
+        if v is not None:
+            self._rec.pop("id_type", None)  # the id holds its type; the dump has no `id_type` field
 
     def _store(self, name, raw):
         super()._store(name, raw)

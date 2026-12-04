@@ -59,7 +59,9 @@ DTYPES = {"f32": "<f4", "u16": "<u2", "u32": "<u4", "u8": "u1"}
 GLB_TYPES = {5120: "i1", 5121: "u1", 5122: "<i2", 5123: "<u2", 5125: "<u4", 5126: "<f4"}
 GLB_COMPS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
 BATCH = 1 << 23                       # elements compared at once
-VOLATILE = re.compile(r"mmd_bind-?\d+")      # mmd_tools names these nodes after a hash, new on every build (reuse.py)
+# mmd_tools names these nodes after a hash, new on every build (reuse.py); a part renames them `mmd_bind.<i>` to be
+# deterministic: either way they are numbered in the order they first come
+VOLATILE = re.compile(r"mmd_bind(?:-?\d+|\.\d+)")
 JSON_KEEP = 200                       # JSON differences listed (all are counted)
 # bake.json paths ("/"-joined, list items "#") compared as arrays or not at all, not as JSON
 JSON_SKIP = ("per_frame", "*/offset", "cameras/#/clip_at", "by_frame/#/geoms", "by_frame/#/frames", "rings/points",
@@ -101,7 +103,7 @@ class Bake:
     def __init__(self, folder):
         self.folder = folder
         with open(os.path.join(folder, "bake.json"), encoding="utf-8") as fh:
-            self.doc = json.loads(_stable(fh.read()))
+            self.doc = _stable(json.load(fh))
         self.n = int(self.doc["frames"])
         self.frame0 = int(self.doc["frame0"])
         self.arrays, self.geoms, self.screen, self.problems = {}, {}, {}, []
@@ -334,11 +336,21 @@ class Bake:
         return out
 
 
-def _stable(text):
-    """bake.json's text with mmd_tools' hashed node names numbered in the order they first come (`mmd_bind#0`, ...):
-    the same scene built twice names them otherwise, a bake written without Blender has no hash to give them."""
-    seen = {}
-    return VOLATILE.sub(lambda m: seen.setdefault(m.group(0), f"mmd_bind#{len(seen)}"), text)
+def _stable(doc):
+    """bake.json with mmd_tools' hashed node names (or a part's `mmd_bind.<i>` renames) numbered within each graph
+    (a lit material, group, the world) in the order they first come (`mmd_bind#0`, ...): the same scene built twice
+    names them otherwise, a bake written without Blender has no hash to give them."""
+    def renumber(rec):
+        seen = {}
+        text = VOLATILE.sub(lambda m: seen.setdefault(m.group(0), f"mmd_bind#{len(seen)}"), json.dumps(rec))
+        return json.loads(text) if seen else rec
+    lit = doc.get("lit") or {}
+    for key in ("materials", "groups"):
+        if isinstance(lit.get(key), dict):
+            lit[key] = {k: renumber(v) for k, v in lit[key].items()}
+    if isinstance(lit.get("world"), dict):
+        lit["world"] = renumber(lit["world"])
+    return doc
 
 
 def _glb_doc(path):

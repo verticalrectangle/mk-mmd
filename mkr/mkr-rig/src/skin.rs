@@ -7,53 +7,54 @@
 //! ([`SceneSkin::deform_frames`]). Corner normals of the result are `meshcache::Normals::corner_normals` on
 //! [`Evaluated::positions`].
 //!
-//! # What Blender computes (from its numbers, tests/blender/skin_cases.py)
+//! # What Blender computes (from its numbers, tests/blender/skin_cases.py), bit for bit
 //!
-//! **Shape keys** (relative): the reference key's own vertex data (not the mesh's vertices, which may differ), plus
-//! for every other block that is not muted and whose value is not 0, `(block − its relative_key's block) · value`,
-//! times the block's vertex group weight (0 off the group) when it names one. A block relative to itself adds
-//! nothing. With `show_only_shape_key`: the active block alone at full strength, relative to the REFERENCE key
-//! whatever its `relative_key` (`reference + (active − reference) · group weight`), its value ignored; the reference
-//! key itself when the active block is the reference or muted.
+//! Everything in 32-bit floats in Blender's order (the inputs are Blender's stored 32-bit numbers; `bone`'s
+//! [`inverse_f32`], [`mul_f32`] (a product's four terms summed in pairs) and [`point_f32`] (`((c₀x + c₁y) + c₂z) +
+//! c₃`)).
 //!
-//! **Armature modifier**, in the armature's space (`armature.matrix_world⁻¹ · object.matrix_world`, then back): each
-//! bone's deform `pose matrix · matrix_local⁻¹` (identity under `pose_position` `REST`). A vertex takes its vertex
-//! group entries, in the mesh's stored order, that name a bone with `use_deform` and weigh more than 0 (a group
-//! naming no bone or a bone that does not deform is passed over; a vertex in no group stays). Their weights are
-//! summed (`contrib`); a vertex whose sum is 1e-4 or less stays where it is (the cases hold sums of 7e-5 and
-//! 1.3e-4); otherwise the weights are normalised by the sum: linear blend `Σ wᵢ Dᵢ p / Σ wᵢ`. With
-//! `use_deform_preserve_volume`, dual quaternions: each deform as a unit dual quaternion, each added with its sign
-//! flipped when its rotation's dot product with the sum so far is negative, the sum normalised by its rotation
-//! part's length. The modifier's own `vertex_group` (`1 − weight` with `invert_vertex_group`; 0 off the group)
-//! blends the vertex from where it was to where the bones take it. Modifiers apply in stack order, each on the
-//! last's result; one hidden in the viewport (`show_viewport` false) or without an armature object does nothing.
+//! **Shape keys** (relative): the reference key's own vertex data (not the mesh's vertices, which may differ), then
+//! for every other block that is not muted and whose value is not 0, in block order, `p + d · v` (`d = block −
+//! its relative_key's block`, `v` its value), `p + d · (w · v)` with the block's vertex group weight `w` (0 off the
+//! group). A block relative to itself adds nothing. With `show_only_shape_key`: the active block alone at full
+//! strength, relative to the REFERENCE key whatever its `relative_key` (`reference + (active − reference) · w`), its
+//! value ignored; the reference key itself when the active block is the reference or muted.
+//!
+//! **Armature modifier**: `post = inverse(object.matrix_world) · armature.matrix_world`, `pre = inverse(post)` (so
+//! the space round trip moves a vertex the bones do not); each used bone's `D = pose matrix · inverse(matrix_local)`
+//! (`matrix_local` itself for the pose matrix under `pose_position` `REST`). A vertex the modifier's own
+//! `vertex_group` weighs 0 (`1 − weight` with `invert_vertex_group`; 0 off the group) is left untouched. Otherwise
+//! `x = pre · p`; its vertex group entries, in the mesh's stored order, that name a bone with `use_deform` and weigh
+//! more than 0 (a group naming no bone or a bone that does not deform is passed over) are summed as `a += (D x − x) ·
+//! w`, `c += w`; when `c > 1e-4` (the cases hold sums of 7e-5 and 1.3e-4) `y = a · (m / c) + x` (`m` the modifier
+//! group's weight, 1 without), else `y = x`; `p = post · y`. Modifiers apply in stack order, each on the last's
+//! result; one hidden in the viewport (`show_viewport` false) or without an armature object does nothing.
 //!
 //! **`bound_box`**: the evaluated vertices' axis-aligned bounds in object space, Blender's 8 corners
 //! `(x₀y₀z₀, x₀y₀z₁, x₀y₁z₁, x₀y₁z₀, x₁y₀z₀, x₁y₀z₁, x₁y₁z₁, x₁y₁z₀)`.
 //!
-//! Where ours differs: Blender computes in 32-bit floats, this module in 64-bit (positions rounded to 32-bit at the
-//! end); measured on the cases within 1.6e-6, on the bench see docs.
+//! Measured: every vertex of the cases and of the bench's 36 bending meshes on 8 frames bit for bit Blender's.
 //!
 //! `Err` (not implemented): absolute shape keys (`use_relative` false); bone envelopes (`use_bone_envelopes`);
-//! `use_multi_modifier`; a deforming bone with B-Bone segments that a vertex weighs; preserve volume where a
-//! weighed bone's deform scales or mirrors (Blender splits off the scale in a way its numbers have not shown); any
-//! other modifier shown in the viewport; a vertex group named by a block or a modifier that the mesh lacks; shape key
-//! blocks that are not the mesh dump's.
+//! `use_multi_modifier`; preserve volume (`use_deform_preserve_volume`: dual quaternions, not at Blender's bits); a
+//! deforming bone with B-Bone segments that a vertex weighs; any other modifier shown in the viewport; a vertex group
+//! named by a block or a modifier that the mesh lacks; shape key blocks that are not the mesh dump's.
 
 pub mod bvh;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rayon::prelude::*;
 
+use glam::{Mat4, Vec3};
+
+use crate::bone::{inverse_f32, mul_f32, point_f32};
 use crate::frame::{Frame, Layout};
-use crate::math::{DMat3, DMat4, DQuat, DVec3, mat4_rows};
+use crate::math::{DMat4, DVec3, mat4_rows};
 use crate::meshcache::Mesh;
 use crate::scene::{Generic, Scene};
 
-/// A vertex whose deforming weights sum to this or less stays where it is.
-pub const CONTRIB_MIN: f64 = 1e-4;
-/// Preserve volume takes a deform as rigid when `D₃ᵀD₃` is within this of the identity (32-bit pose matrices).
-const RIGID_TOLERANCE: f64 = 1e-5;
+/// A vertex whose deforming weights sum to this or less is not moved by the bones.
+pub const CONTRIB_MIN: f32 = 1e-4;
 
 // ======================================================================================================== settings
 
@@ -204,11 +205,13 @@ impl Spec {
 
 // ======================================================================================================== the skin
 
-/// A relative block, sparse: its vertices that move, each's `(block − relative) · group weight`.
+/// A relative block, sparse: the vertices it may change, each's `block − relative` (32-bit, as Blender subtracts)
+/// and, with a vertex group, its weight.
 struct Block {
     index: usize,
     verts: Vec<u32>,
-    delta: Vec<DVec3>,
+    diff: Vec<Vec3>,
+    weight: Option<Vec<f32>>,
 }
 
 /// An Armature modifier, compiled.
@@ -218,19 +221,20 @@ struct ArmatureDeform {
     /// entries on deforming bones with a weight above 0, in the mesh's order.
     offsets: Vec<u32>,
     bones: Vec<u32>,
-    weights: Vec<f64>,
-    /// The modifier's vertex group per vertex (inverted when asked).
-    mask: Option<Vec<f64>>,
-    volume: bool,
-    /// Per bone `matrix_local⁻¹`, and whether a vertex weighs it.
-    rest_inv: Vec<DMat4>,
+    weights: Vec<f32>,
+    /// The modifier's vertex group per vertex (`1 − w` inverted; 0 off the group): a vertex at 0 is left alone.
+    mask: Option<Vec<f32>>,
+    /// Per bone `matrix_local⁻¹` (Blender's 32-bit inverse), and whether a vertex weighs it.
+    rest_inv: Vec<Mat4>,
     used: Vec<bool>,
+    /// Under `pose_position` `REST`: the bones' `matrix_local`, which stand for their pose matrices.
+    rest: Option<Vec<Mat4>>,
 }
 
 /// A mesh object's evaluation, built once: [`Skin::deform`] on each frame.
 pub struct Skin {
     object: String,
-    base: Vec<DVec3>,
+    base: Vec<Vec3>,
     blocks: Vec<Block>,
     key_count: usize,
     mods: Vec<ArmatureDeform>,
@@ -239,9 +243,8 @@ pub struct Skin {
 
 /// One thread's scratch for [`Skin::deform`].
 pub struct Work {
-    co: Vec<DVec3>,
-    mats: Vec<DMat4>,
-    dqs: Vec<[f64; 8]>,
+    co: Vec<Vec3>,
+    mats: Vec<Mat4>,
 }
 
 /// A frame's evaluated mesh.
@@ -267,12 +270,17 @@ fn v3(p: [f32; 3]) -> DVec3 {
     DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
 }
 
+/// A coordinate of `p` that is negative zero (adding a zero term turns it positive: such a vertex takes every term).
+fn negative_zero(p: Vec3) -> bool {
+    p.to_array().iter().any(|x| *x == 0.0 && x.is_sign_negative())
+}
+
 impl Skin {
     /// The evaluation of `mesh` (its dump) with the settings `spec`.
     pub fn new(mesh: &Mesh, spec: &Spec) -> Result<Skin> {
         let nv = mesh.vertex_count();
         ensure!(nv > 0, "mesh object '{}' has no vertices", spec.object);
-        let mut base: Vec<DVec3> = mesh.positions.iter().map(|&p| v3(p)).collect();
+        let mut base: Vec<Vec3> = mesh.positions.iter().map(|&p| Vec3::from_array(p)).collect();
         let mut blocks = Vec::new();
         let mut key_count = 0;
         if let Some(keys) = &spec.keys {
@@ -292,43 +300,48 @@ impl Skin {
             let find = |n: &str| names.iter().position(|&m| m == n).ok_or_else(|| anyhow!("{what}: no block '{n}'"));
             let block = |i: usize| &mesh.shape_key_positions[i * nv..(i + 1) * nv];
             let reference = find(&keys.reference_key)?;
-            base = block(reference).iter().map(|&p| v3(p)).collect();
+            base = block(reference).iter().map(|&p| Vec3::from_array(p)).collect();
             let weights = |b: &KeyBlockSpec| -> Result<Option<Vec<f32>>> {
                 if b.vertex_group.is_empty() {
                     return Ok(None);
                 }
                 Ok(Some(mesh.group_weight(group_index(mesh, &b.vertex_group, &format!("{what}, block '{}'", b.name))?)))
             };
-            let sparse = |i: usize, rel: usize, w: Option<Vec<f32>>| {
-                let (k, r) = (block(i), block(rel));
-                let mut out = Block { index: i, verts: Vec::new(), delta: Vec::new() };
-                for v in 0..nv {
-                    let wv = w.as_ref().map_or(1.0, |w| w[v] as f64);
-                    let d = (v3(k[v]) - v3(r[v])) * wv;
-                    if d != DVec3::ZERO {
-                        out.verts.push(v as u32);
-                        out.delta.push(d);
-                    }
-                }
-                out
-            };
             if spec.show_only_shape_key {
                 let a = spec.active_shape_key_index;
                 let b = keys.blocks.get(a).ok_or_else(|| anyhow!("{what}: active block {a} of {}", names.len()))?;
                 if a != reference && !b.mute {
-                    let s = sparse(a, reference, weights(b)?);
-                    for (&v, d) in s.verts.iter().zip(&s.delta) {
-                        base[v as usize] += *d;
+                    // the active block at full strength over the reference: `reference + (active − reference) · w`
+                    let w = weights(b)?;
+                    let (k, r) = (block(a), block(reference));
+                    for (v, p) in base.iter_mut().enumerate() {
+                        let d = Vec3::from_array(k[v]) - Vec3::from_array(r[v]);
+                        *p += d * w.as_ref().map_or(1.0, |w| w[v]);
                     }
                 }
             } else {
+                let negative: Vec<bool> = base.iter().map(|&p| negative_zero(p)).collect();
                 for (i, b) in keys.blocks.iter().enumerate() {
                     if i == reference || b.mute {
                         continue;
                     }
-                    let s = sparse(i, find(&b.relative_key)?, weights(b)?);
-                    if !s.verts.is_empty() {
-                        blocks.push(s);
+                    let (k, r) = (block(i), block(find(&b.relative_key)?));
+                    let w = weights(b)?;
+                    let mut out = Block { index: i, verts: Vec::new(), diff: Vec::new(), weight: w.as_ref().map(|_| Vec::new()) };
+                    for v in 0..nv {
+                        let d = Vec3::from_array(k[v]) - Vec3::from_array(r[v]);
+                        let wv = w.as_ref().map_or(1.0, |w| w[v]);
+                        // a term that is zero changes nothing but a negative zero
+                        if (d != Vec3::ZERO && wv != 0.0) || negative[v] {
+                            out.verts.push(v as u32);
+                            out.diff.push(d);
+                            if let Some(ws) = &mut out.weight {
+                                ws.push(wv);
+                            }
+                        }
+                    }
+                    if !out.verts.is_empty() {
+                        blocks.push(out);
                     }
                 }
             }
@@ -343,6 +356,10 @@ impl Skin {
             let Some(object) = &m.object else { continue };
             ensure!(!m.use_bone_envelopes, "{what}: bone envelopes not implemented");
             ensure!(!m.use_multi_modifier, "{what}: use_multi_modifier not implemented");
+            ensure!(
+                !m.use_deform_preserve_volume,
+                "{what}: preserve volume (dual quaternions) not implemented at Blender's bits"
+            );
             let armature = spec
                 .armatures
                 .iter()
@@ -353,11 +370,8 @@ impl Skin {
                 None
             } else {
                 let w = mesh.group_weight(group_index(mesh, &m.vertex_group, &what)?);
-                Some(w.iter().map(|&x| if m.invert_vertex_group { 1.0 - x as f64 } else { x as f64 }).collect())
+                Some(if m.invert_vertex_group { w.iter().map(|&x| 1.0 - x).collect() } else { w })
             };
-            if arm.rest_position {
-                continue; // every deform is the identity: the vertices stay
-            }
             // group → deforming bone
             let bone_of: Vec<Option<u32>> = mesh
                 .vertex_groups
@@ -374,7 +388,7 @@ impl Skin {
                             && w > 0.0
                         {
                             bones.push(b);
-                            weights.push(w as f64);
+                            weights.push(w);
                             used[b as usize] = true;
                         }
                     }
@@ -391,15 +405,16 @@ impl Skin {
                     bone.bbone_segments
                 );
             }
+            let local: Vec<Mat4> = arm.bones.iter().map(|b| b.matrix_local.as_mat4()).collect();
             mods.push(ArmatureDeform {
                 armature,
                 offsets,
                 bones,
                 weights,
                 mask,
-                volume: m.use_deform_preserve_volume,
-                rest_inv: arm.bones.iter().map(|b| b.matrix_local.inverse()).collect(),
+                rest_inv: local.iter().map(inverse_f32).collect(),
                 used,
+                rest: arm.rest_position.then_some(local),
             });
         }
         Ok(Skin {
@@ -418,7 +433,7 @@ impl Skin {
 
     pub fn work(&self) -> Work {
         let bones = self.armature_bones.iter().copied().max().unwrap_or(0);
-        Work { co: vec![DVec3::ZERO; self.base.len()], mats: vec![DMat4::IDENTITY; bones], dqs: vec![[0.0; 8]; bones] }
+        Work { co: vec![Vec3::ZERO; self.base.len()], mats: vec![Mat4::IDENTITY; bones] }
     }
 
     pub fn evaluated(&self) -> Evaluated {
@@ -433,7 +448,8 @@ impl Skin {
 
     /// The mesh on a frame: `key_values` its shape key blocks' values (block order), `world` the object's
     /// `matrix_world`, `armature(i)` the world matrix and pose bones' matrices (armature space, the bones' order)
-    /// of `Spec::armatures[i]`. `out.world` is filled when it is not empty ([`Skin::evaluated_local`]).
+    /// of `Spec::armatures[i]`. `out.world` is filled when it is not empty ([`Skin::evaluated_local`]). The values
+    /// and matrices are taken as Blender's 32-bit numbers (64-bit carriers of them: the cast is exact).
     pub fn deform<'a>(
         &self,
         key_values: &[f64],
@@ -459,13 +475,24 @@ impl Skin {
         let co = &mut work.co;
         co.copy_from_slice(&self.base);
         for b in &self.blocks {
-            let value = key_values[b.index];
-            if value != 0.0 {
-                for (&v, d) in b.verts.iter().zip(&b.delta) {
-                    co[v as usize] += *d * value;
+            let value = key_values[b.index] as f32;
+            if value == 0.0 {
+                continue;
+            }
+            match &b.weight {
+                None => {
+                    for (&v, d) in b.verts.iter().zip(&b.diff) {
+                        co[v as usize] += *d * value;
+                    }
+                }
+                Some(w) => {
+                    for ((&v, d), &w) in b.verts.iter().zip(&b.diff).zip(w) {
+                        co[v as usize] += *d * (w * value);
+                    }
                 }
             }
         }
+        let world32 = world.as_mat4();
         for m in &self.mods {
             let (arm_world, pose) = armature(m.armature);
             ensure!(
@@ -475,17 +502,23 @@ impl Skin {
                 pose.len(),
                 m.rest_inv.len()
             );
-            let pre = arm_world.inverse() * *world;
-            let post = pre.inverse();
-            if m.volume {
-                self.dual_quaternions(m, pose, &pre, &post, work)?;
-            } else {
-                self.linear(m, pose, &pre, &post, work);
+            // Back to object space from the armature's: `object⁻¹ · armature`; there: its inverse.
+            let post = mul_f32(&inverse_f32(&world32), &arm_world.as_mat4());
+            let pre = inverse_f32(&post);
+            for (b, mat) in work.mats.iter_mut().enumerate().take(pose.len()) {
+                if m.used[b] {
+                    let p = match &m.rest {
+                        Some(local) => local[b],
+                        None => pose[b].as_mat4(),
+                    };
+                    *mat = mul_f32(&p, &m.rest_inv[b]);
+                }
             }
+            linear(m, &pre, &post, &work.mats, co);
         }
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for (p, c) in out.positions.iter_mut().zip(&work.co) {
-            *p = [c.x as f32, c.y as f32, c.z as f32];
+        for (p, c) in out.positions.iter_mut().zip(co.iter()) {
+            *p = c.to_array();
             for k in 0..3 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
@@ -508,103 +541,29 @@ impl Skin {
         ];
         Ok(())
     }
-
-    /// Linear blend: per bone its deform carried into object space (`post · P · B⁻¹ · pre`).
-    fn linear(&self, m: &ArmatureDeform, pose: &[DMat4], pre: &DMat4, post: &DMat4, work: &mut Work) {
-        for (b, mat) in work.mats.iter_mut().enumerate().take(pose.len()) {
-            if m.used[b] {
-                *mat = *post * pose[b] * m.rest_inv[b] * *pre;
-            }
-        }
-        for (v, p) in work.co.iter_mut().enumerate() {
-            let (s, e) = (m.offsets[v] as usize, m.offsets[v + 1] as usize);
-            if s == e {
-                continue;
-            }
-            let (mut acc, mut contrib) = (DVec3::ZERO, 0.0);
-            for i in s..e {
-                let w = m.weights[i];
-                acc += work.mats[m.bones[i] as usize].transform_point3(*p) * w;
-                contrib += w;
-            }
-            if contrib > CONTRIB_MIN {
-                let x = acc / contrib;
-                *p = match &m.mask {
-                    Some(mask) => *p + (x - *p) * mask[v],
-                    None => x,
-                };
-            }
-        }
-    }
-
-    /// Dual quaternion blend, in the armature's space.
-    fn dual_quaternions(&self, m: &ArmatureDeform, pose: &[DMat4], pre: &DMat4, post: &DMat4, work: &mut Work) -> Result<()> {
-        for (b, dq) in work.dqs.iter_mut().enumerate().take(pose.len()) {
-            if !m.used[b] {
-                continue;
-            }
-            let d = pose[b] * m.rest_inv[b];
-            let r = DMat3::from_mat4(d);
-            let gram = r.transpose() * r - DMat3::IDENTITY;
-            let off = gram.to_cols_array().iter().fold(0.0f64, |a, x| a.max(x.abs()));
-            ensure!(
-                off < RIGID_TOLERANCE && r.determinant() > 0.0,
-                "'{}': preserve volume with a deform that scales or mirrors (a bone's pose matrix · matrix_local⁻¹, \
-                 |DᵀD − I| {off:.2e}, det {:.3}) not implemented",
-                self.object,
-                r.determinant()
-            );
-            let q = DQuat::from_mat3(&r);
-            let q = [q.w, q.x, q.y, q.z];
-            let t = d.w_axis.truncate();
-            let dual = qmul([0.0, t.x, t.y, t.z], q);
-            *dq = [q[0], q[1], q[2], q[3], 0.5 * dual[0], 0.5 * dual[1], 0.5 * dual[2], 0.5 * dual[3]];
-        }
-        for (v, p) in work.co.iter_mut().enumerate() {
-            let (s, e) = (m.offsets[v] as usize, m.offsets[v + 1] as usize);
-            if s == e {
-                continue;
-            }
-            let mut sum = [0.0f64; 8];
-            let mut contrib = 0.0;
-            for i in s..e {
-                let w = m.weights[i];
-                let dq = &work.dqs[m.bones[i] as usize];
-                let dot = sum[0] * dq[0] + sum[1] * dq[1] + sum[2] * dq[2] + sum[3] * dq[3];
-                let w = if dot < 0.0 { -w } else { w };
-                for k in 0..8 {
-                    sum[k] += w * dq[k];
-                }
-                contrib += m.weights[i];
-            }
-            if contrib <= CONTRIB_MIN {
-                continue;
-            }
-            let n = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2] + sum[3] * sum[3]).sqrt();
-            let q = [sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n];
-            let d = [sum[4] / n, sum[5] / n, sum[6] / n, sum[7] / n];
-            let t = qmul(d, [q[0], -q[1], -q[2], -q[3]]);
-            let rot = DMat3::from_quat(DQuat::from_xyzw(q[1], q[2], q[3], q[0]));
-            let a = pre.transform_point3(*p);
-            let x = rot * a + DVec3::new(2.0 * t[1], 2.0 * t[2], 2.0 * t[3]);
-            let x = match &m.mask {
-                Some(mask) => a + (x - a) * mask[v],
-                None => x,
-            };
-            *p = post.transform_point3(x);
-        }
-        Ok(())
-    }
 }
 
-/// Hamilton product of `(w, x, y, z)` quaternions.
-fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
-    [
-        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ]
+/// Linear blend in Blender's 32-bit order: the vertex into the armature's space (`pre`), each entry's
+/// `(D p − p) · w` summed in the mesh's order with the weights, the sum times `mask / Σw` added to `p` when `Σw`
+/// exceeds 1e-4, back (`post`); a vertex the modifier's group weighs 0 is not touched.
+fn linear(m: &ArmatureDeform, pre: &Mat4, post: &Mat4, mats: &[Mat4], co: &mut [Vec3]) {
+    for (v, p) in co.iter_mut().enumerate() {
+        let scale = match &m.mask {
+            Some(mask) if mask[v] == 0.0 => continue,
+            Some(mask) => mask[v],
+            None => 1.0,
+        };
+        let x = point_f32(pre, *p);
+        let (s, e) = (m.offsets[v] as usize, m.offsets[v + 1] as usize);
+        let (mut acc, mut contrib) = (Vec3::ZERO, 0.0f32);
+        for i in s..e {
+            let w = m.weights[i];
+            acc += (point_f32(&mats[m.bones[i] as usize], x) - x) * w;
+            contrib += w;
+        }
+        let y = if contrib > CONTRIB_MIN { acc * (scale / contrib) + x } else { x };
+        *p = point_f32(post, y);
+    }
 }
 
 // ===================================================================================================== on a scene

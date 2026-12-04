@@ -37,13 +37,6 @@ from .. import scene as S
 from . import BuildError
 from . import pose as POSE
 
-UPPER = {"upper_body", "upper_body2", "upper_body3", "neck", "head", "eyes", "eye", "shoulder_p", "shoulder",
-         "shoulder_c", "arm", "arm_twist", "elbow", "wrist_twist", "wrist", "thumb", "index", "middle", "ring",
-         "little"}
-LOWER = {"center", "groove", "waist", "lower_body", "leg", "knee", "ankle", "toe", "leg_ik", "toe_ik",
-         "leg_ik_parent", "leg_d", "knee_d", "ankle_d", "toe_ex", "waist_cancel"}
-ARMS = {"shoulder_p", "shoulder", "shoulder_c", "arm", "arm_twist", "elbow", "wrist_twist", "wrist"}   # not the fingers
-GROUPS = {"upper": UPPER, "lower": LOWER, "arms": ARMS}
 EXTEND = {"hold": "HOLD", "forward": "HOLD_FORWARD", "none": "NOTHING"}
 
 
@@ -122,8 +115,7 @@ def run(ctx):
                                    table={"vmd": it["vmd"], "mirror": bool(it.get("mirror")), "legs": legs,
                                           "bones": it.get("bones", "all")},
                                    files=[path] + ([m.pmx] if m.pmx else []),
-                                   makers=["mkmmd.blender.scn_ext_perform:motion_action",
-                                           "mkmmd.blender.build.motion:run"])
+                                   makers=["mkmmd.blender.scn_ext_perform:motion_action"])
             finally:
                 if src != path:
                     os.unlink(src)

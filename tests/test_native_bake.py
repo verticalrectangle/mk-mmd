@@ -272,3 +272,33 @@ def test_a_handed_over_mesh_is_drawn_from_its_dump(built, tmp_path):
     assert np.array_equal(deltas, (DELTAS[1].astype(float) @ NB.AXES3.T).astype(np.float32))
     tris = np.fromfile(static / "lit.bin", "<u4", 6, offset=face["triangles"]["offset"]).reshape(2, 3)
     assert tris.tolist() == [[0, 1, 2], [0, 2, 3]]
+
+
+def test_a_ribbons_constants_are_read_off_its_node_group_part():
+    """members_in.json's "ribbons" entry (the walk's by-frame ribbon maker): the numbers ribbon_nodes.tree put in
+    the group, not the module's defaults."""
+    from types import SimpleNamespace
+    from mkmmd.native import bake as NB
+
+    def node(name, kind, ins, **props):
+        return {"name": name, "type": kind, "props": props,
+                "inputs": [{"identifier": i, "linked": lk, "value": v} for i, lk, v in ins]}
+    tree = {"nodes": [node("Circle", "CURVE_PRIMITIVE_CIRCLE", [("Resolution", False, 7)]),
+                      node("Sub", "SUBDIVIDE_CURVE", [("Curve", True, None), ("Cuts", True, 1)]),
+                      node("Cuts", "MATH", [("Value", True, 0.5), ("Value_001", False, 3.0)], operation="MULTIPLY"),
+                      node("Cap", "MATH", [("Value", True, 0.5), ("Value_001", False, 1.5)], operation="MULTIPLY"),
+                      node("Floor", "MATH", [("Value", True, 0.5), ("Value_001", False, 1e-6)], operation="MAXIMUM")],
+            "links": [["Cuts", "Value", "Sub", "Cuts"], ["Cap", "Value", "Floor", "Value"]]}
+    rec = {"interface": [["INPUT", "Geometry", "Socket_0", "NodeSocketGeometry", None],
+                         ["INPUT", "Tail", "Socket_7", "NodeSocketFloat", 0.0],
+                         ["INPUT", "Grow", "Socket_9", "NodeSocketFloat", 1.0],
+                         ["INPUT", "Thick", "Socket_4", "NodeSocketFloat", 1.0]], "tree": tree}
+    part = SimpleNamespace(meta={"table": {"style": "x", "half": 0.03, "aspect": 0.5, "spacing": 0.02,
+                                           "materials": ["a", "b"]}})
+    o = {"name": "r_ribbon", "modifiers": [{"type": "NODES", "name": "Ribbon",
+                                            "props": {"node_group": {"name": "mk_ribbon_r"}}}]}
+    assert NB._ribbon(o, {"mk_ribbon_r": (part, rec)}) == {
+        "resolution": 7, "half": 0.03, "aspect": 0.5, "spacing": 0.02, "cap": 1.5, "cap_cuts": 3, "materials": 2,
+        "inputs": {"Tail": "Socket_7", "Grow": "Socket_9", "Thick": "Socket_4"}, "modifier": "Ribbon"}
+    with pytest.raises(NB.AssembleError, match="no part holds its node group"):
+        NB._ribbon(o, {})

@@ -45,12 +45,16 @@ pub mod eval;
 pub mod curvemesh;
 #[cfg(feature = "meshcache")]
 pub mod meshcache;
+#[cfg(feature = "ribbonmesh")]
+pub mod ribbonmesh;
 #[cfg(feature = "bakerows")]
 pub mod bakerows;
 #[cfg(feature = "scenediff")]
 pub mod scenediff;
 #[cfg(feature = "skin")]
 pub mod skin;
+/// mathutils' BVHTree and KDTree at Blender's answers (`mkmmd/scn/_xf_bvh.py`; C functions under `cabi`).
+pub mod xfbvh;
 #[cfg(feature = "bend")]
 pub mod bend;
 #[cfg(feature = "cabi")]

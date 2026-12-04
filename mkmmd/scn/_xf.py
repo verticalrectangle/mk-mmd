@@ -14,7 +14,7 @@ import numpy as np
 
 from mkmmd.scn import _xf32
 
-__all__ = ["Vector", "Matrix", "Quaternion", "Euler", "BVHTree", "KDTree"]
+__all__ = ["Vector", "Matrix", "Quaternion", "Euler"]
 
 _ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
 _AXES = {"X": 0, "Y": 1, "Z": 2}
@@ -76,17 +76,10 @@ def _step1(s, name):
 
 
 def _normalize_in(a):
-    """Vector.normalize on the array `a`: a 4D vector's xyz only (its w kept, Blender's numbers); a vector of squared
-    length at or below 1e-35 to zero."""
+    """Vector.normalize on the array `a`: a 4D vector's xyz only (its w kept, Blender's numbers); mathutils' 32-bit
+    bits (`_xf32.normalized`; squared length at or below 1e-35: zero)."""
     v = a[:3]
-    if len(v) == 3:                                   # mathutils' 32-bit bits (`_xf32.normalized`)
-        v[:] = _xf32.normalized(v)
-        return
-    d = v @ v
-    if d > _TINY2:
-        v /= math.sqrt(d)
-    else:
-        v[:] = 0.0
+    v[:] = _xf32.normalized(v)
 
 
 class _Base:
@@ -394,6 +387,8 @@ class Vector(_Base):
             if fallback is not _NO:
                 return fallback
             raise ValueError("Vector.angle(other): zero length vectors have no valid angle")
+        if len(a) == 3:                                  # mathutils' 32-bit bits (`_xf32.angle`)
+            return float(_xf32.angle(a, o))
         return _angle_unit(a / math.sqrt(la), o / math.sqrt(lb))
 
     def angle_signed(self, other, fallback=_NO):
@@ -410,7 +405,7 @@ class Vector(_Base):
     def lerp(self, other, factor):
         o = _vec_n(other, len(self._a), "Vector.lerp(other), invalid 'other' arg")
         t = float(factor)
-        return Vector._n(self._a * (1.0 - t) + o * t)
+        return Vector._n(_xf32.lerp(self._a, o, t).astype(np.float64))     # mathutils' 32-bit bits
 
     def slerp(self, other, factor, fallback=_NO):
         if len(self._a) > 3:
@@ -465,7 +460,7 @@ class Vector(_Base):
         if len(self._a) != 3:
             raise ValueError("Vector.rotation_difference(): expects both vectors to be size 3")
         o = _vec_n(other, 3, "Vector.rotation_difference(other), invalid 'other' arg")
-        return Quaternion._n(_rot_between(self._a, o))
+        return Quaternion._n(_xf32.rotation_difference(self._a, o).astype(np.float64))   # mathutils' 32-bit bits
 
     def to_track_quat(self, track="Z", up="Y"):
         if len(self._a) != 3:
@@ -750,11 +745,10 @@ class Matrix(_Base):
         if isinstance(axis, str):
             if axis not in _AXES:
                 raise ValueError("Matrix.Rotation(): the axis argument must be a single 'X', 'Y', 'Z' character")
-            m3 = _axis_rot(_AXES[axis], angle)
+            m3 = _xf32.axis_mat3(_AXES[axis], angle).astype(np.float64)               # mathutils' 32-bit bits
         else:
             n = _vec_n(axis, 3, "Matrix.Rotation(angle, size, axis)")
-            ln = math.sqrt(n @ n)
-            m3 = _axis_angle_m3(n / ln, angle) if ln else np.eye(3)       # no axis: no turn (Blender's numbers)
+            m3 = _xf32.axis_angle_mat3(n, angle).astype(np.float64) if n.any() else np.eye(3)   # no axis: no turn
         return cls._n(m3 if size == 3 else _to4(m3))
 
     @classmethod
@@ -1035,10 +1029,8 @@ class Matrix(_Base):
     def decompose(self):
         if self._a.shape != (4, 4):
             raise ValueError("Matrix.decompose(): inappropriate matrix size - expects 4x4 matrix")
-        m = self._a[:3, :3]
-        s = _len32(m)
-        neg = _det3(m) < 0.0
-        return (Vector._n(self._a[:3, 3].copy()), Quaternion._n(_m3_to_quat(m)), Vector._n(-s if neg else s))
+        loc, rot, sc = _xf32.decompose(self._a)                         # mathutils' 32-bit bits
+        return Vector._n(loc.astype(np.float64)), Quaternion._n(rot.astype(np.float64)), Vector._n(sc.astype(np.float64))
 
     def lerp(self, other, factor):
         raise NotImplementedError("Matrix.lerp: not used by the stages and not matched to Blender's")
@@ -1123,7 +1115,10 @@ class Quaternion(_Base):
             a = np.array([1.0, 0.0, 0.0, 0.0])
         elif angle is not _NO:
             ax = _vec_n(seq, 3, "Quaternion(axis, angle)")
-            a = _axis_angle_quat(ax, _wrap_angle(_f32(angle)))     # the angle taken as float32 first, as mathutils
+            if ax.any():                                    # mathutils' 32-bit bits (`_xf32.axis_angle_quat`)
+                a = _xf32.axis_angle_quat(ax, angle).astype(np.float64)
+            else:
+                a = np.array([1.0, 0.0, 0.0, 0.0])
         else:
             v = _seq(seq, "mathutils.Quaternion()")
             if v.size == 4:
@@ -1149,8 +1144,7 @@ class Quaternion(_Base):
 
     @property
     def angle(self):
-        q = _qnormalized(self._a)
-        return float(2.0 * _safe_acos(q[0]))
+        return float(_xf32.quat_angle(self._a))                   # mathutils' 32-bit bits
 
     @angle.setter
     def angle(self, v):
@@ -1255,19 +1249,19 @@ class Quaternion(_Base):
     def rotation_difference(self, other):
         """self⁻¹ @ other, neither normalised (Blender's numbers)."""
         o = _quat_arg(other, "Quaternion.rotation_difference(other)")
-        return Quaternion._n(_qmul(_qinverse(self._a), o))
+        return Quaternion._n(_xf32.quat_mul(_qinverse(self._a), o).astype(np.float64))   # mathutils' bits
 
     def slerp(self, other, factor):
         o = _quat_arg(other, "Quaternion.slerp(other)")
         t = float(factor)
         if not 0.0 <= t <= 1.0:
             raise ValueError("Quaternion.slerp(): interpolation factor must be between 0.0 and 1.0")
-        return Quaternion._n(_qslerp(self._a, o, t))
+        return Quaternion._n(_xf32.quat_slerp(self._a, o, t).astype(np.float64))     # mathutils' 32-bit bits
 
     # operators
     def __matmul__(self, o):
         if isinstance(o, Quaternion):
-            return Quaternion._n(_qmul(self._a, o._a))
+            return Quaternion._n(_xf32.quat_mul(self._a, o._a).astype(np.float64))
         if isinstance(o, Vector):
             if len(o._a) != 3:
                 raise ValueError("Vector multiplication: only 3D vector rotations (with quats) currently supported")
@@ -1280,7 +1274,7 @@ class Quaternion(_Base):
             raise TypeError(f"In place quaternion multiplication: not supported between 'Quaternion' and "
                             f"'{type(o).__name__}' types")
         self._w()
-        self._a[:] = _qmul(self._a, o._a)
+        self._a[:] = _xf32.quat_mul(self._a, o._a)
         return self
 
     def __mul__(self, o):
@@ -1434,9 +1428,8 @@ def _col_len(m):
 
 
 def _normalized_cols(m):
-    """Each column to unit length; one of squared length at or below 1e-35 to zero (Blender's numbers)."""
-    d = np.einsum("ij,ij->j", m, m)
-    return m * np.where(d > _TINY2, 1.0 / np.sqrt(np.maximum(d, _TINY2)), 0.0)
+    """Each column to unit length (Matrix.normalized()): mathutils' 32-bit bits (`_xf32.unit_columns`)."""
+    return _xf32.unit_columns(m).astype(np.float64)
 
 
 def _wrap_angle(a):
@@ -1449,9 +1442,7 @@ def _normalized_m(a):
     r, c = a.shape
     if (r, c) not in ((3, 3), (4, 4)):
         raise SystemError("Matrix.normalize(): can only use a 3x3 or 4x4 matrix")      # Blender's own error type
-    out = a.copy()
-    out[:3, :3] = _normalized_cols(a[:3, :3])
-    return out
+    return _xf32.unit_columns(a).astype(np.float64)       # a 4x4's 4th row scaled too (Blender's numbers)
 
 
 def _det3(m):
@@ -1588,24 +1579,6 @@ def _ortho(v):
     return np.array([-(y + z), x, x])
 
 
-def _rot_between(a, b):
-    """Vector.rotation_difference: the shortest turn taking direction a to b (w, x, y, z). Within 1e-6 of opposite
-    (or b zero) it is the half turn about a's `_ortho`, within 1e-6 of parallel none (Blender's numbers)."""
-    la, lb = math.sqrt(a @ a), math.sqrt(b @ b)
-    if la == 0.0:
-        return np.array([1.0, 0.0, 0.0, 0.0])
-    a = a / la
-    b = b / lb if lb else b
-    axis = np.cross(a, b)
-    ln = math.sqrt(axis @ axis)
-    if ln > 1.2e-7:                                   # 32-bit epsilon: within it, parallel or opposite
-        return _axis_angle_quat(axis / ln, _angle_unit(a, b))
-    if a @ b > 0.0:
-        return np.array([1.0, 0.0, 0.0, 0.0])
-    o = _ortho(a)
-    return _axis_angle_quat(o / math.sqrt(o @ o), math.pi)
-
-
 def _axis_angle_quat(axis, angle):
     ln = math.sqrt(axis @ axis)
     if ln == 0.0:
@@ -1622,29 +1595,26 @@ def _expmap_quat(v):
 
 
 def _quat_axis_angle(q):
-    """(axis, angle) of a unit quaternion (Blender's numbers): where the half angle's sine vanishes the axis is the
+    """(axis, angle) of a unit quaternion, mathutils' 32-bit bits (3,000 + 3,000 recorded, 100 %): h = acosf(w),
+    angle 2h, axis xyz / sinf(h) (32-bit quotients); where |sinf(h)| < 0.0005 (bracketed 4.9e-4 .. 6.0e-4) the
     vector part as it is, and (0, 1, 0) where that is zero."""
-    ang = 2.0 * _safe_acos(q[0])
-    s = math.sin(0.5 * ang)
-    axis = q[1:] / s if abs(s) >= 1e-10 else q[1:].copy()
+    q = np.asarray(q, np.float32)
+    h = _xf32.acosf(np.clip(q[0], np.float32(-1), np.float32(1)))
+    s = _xf32.sinf(h)
+    axis = (q[1:] / s if abs(s) >= np.float32(0.0005) else q[1:]).astype(np.float64)
     if not axis.any():
         axis = np.array([0.0, 1.0, 0.0])
-    return axis, ang
+    return axis, float(h * np.float32(2))
 
 
 def _qnormalized(q):
-    """q at unit length; one whose squared length is 0 in 32-bit floats becomes (0, 1, 0, 0) (Blender's numbers)."""
-    d = q @ q
-    if d < 1e-45:
-        return np.array([0.0, 1.0, 0.0, 0.0])
-    return q / math.sqrt(d)
+    """Quaternion.normalized(): mathutils' 32-bit bits (`_xf32.quat_normalized`; zero gives (0, 1, 0, 0))."""
+    return _xf32.quat_normalized(q).astype(np.float64)
 
 
 def _qinverse(q):
-    d = q @ q
-    if d == 0.0:
-        return q.copy()
-    return q * np.array([1.0, -1.0, -1.0, -1.0]) / d
+    """Quaternion.inverted(): mathutils' 32-bit bits (`_xf32.quat_inverted`; zero stays zero)."""
+    return _xf32.quat_inverted(q).astype(np.float64)
 
 
 def _qmul(a, b):
@@ -1657,9 +1627,8 @@ def _qmul(a, b):
 
 
 def _qrot(q, v):
-    """q v q*, the full product: a quaternion of length L scales v by L^2 (Blender's numbers)."""
-    t = _qmul(_qmul(q, np.concatenate(([0.0], v))), q * np.array([1.0, -1.0, -1.0, -1.0]))
-    return t[1:]
+    """Quaternion @ Vector: mathutils' 32-bit bits (`_xf32.quat_vec`; a quaternion of length L scales v by L^2)."""
+    return _xf32.quat_vec(q, v).astype(np.float64)
 
 
 def _qdot_unit(a, b):
@@ -1673,34 +1642,14 @@ def _quat_arg(o, what):
 
 
 def _quat_to_m3(q):
-    """The rotation matrix of q without normalising it (Blender's numbers: (1, 2, 3, 4) gives -49 in the corner)."""
-    w, x, y, z = q
-    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
-                     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
-                     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+    """The rotation matrix of q without normalising it (Blender's numbers: (1, 2, 3, 4) gives -49 in the corner):
+    mathutils' 32-bit bits (`_xf32.quat_to_mat3`, 64 bits from sqrt(2) q, rounded once)."""
+    return _xf32.quat_to_mat3(q).astype(np.float64)
 
 
 def _m3_to_quat(m):
-    """Matrix.to_quaternion (Blender's numbers, which also fix its choice for a matrix that is not a rotation): the
-    columns normalised, a negative matrix negated; the branch by the diagonal as in Day's "Converting a rotation
-    matrix to a quaternion" (m22 < 0: m00 > m11 ? x : y; else m00 < -m11 ? z : w), that component's
-    1 +- m00 +- m11 +- m22 and the others' sums and differences of the off-diagonal pairs, normalised, w >= 0."""
-    m = _normalized_cols(m)
-    if _det3(m) < 0.0:
-        m = -m
-    m00, m11, m22 = m[0, 0], m[1, 1], m[2, 2]
-    if m22 < 0.0:
-        if m00 > m11:
-            q = np.array([m[2, 1] - m[1, 2], 1.0 + m00 - m11 - m22, m[0, 1] + m[1, 0], m[0, 2] + m[2, 0]])
-        else:
-            q = np.array([m[0, 2] - m[2, 0], m[0, 1] + m[1, 0], 1.0 - m00 + m11 - m22, m[1, 2] + m[2, 1]])
-    elif m00 < -m11:
-        q = np.array([m[1, 0] - m[0, 1], m[0, 2] + m[2, 0], m[1, 2] + m[2, 1], 1.0 - m00 - m11 + m22])
-    else:
-        q = np.array([1.0 + m00 + m11 + m22, m[2, 1] - m[1, 2], m[0, 2] - m[2, 0], m[1, 0] - m[0, 1]])
-    if q[0] < 0.0:
-        q = -q
-    return q / math.sqrt(q @ q)
+    """Matrix.to_quaternion: mathutils' 32-bit bits (`_xf32.mat3_to_quat`, its docstring has the form)."""
+    return _xf32.mat3_to_quat(m).astype(np.float64)
 
 
 def _order_axes(order):
@@ -1727,53 +1676,14 @@ def _euler_to_quat(e, order):
     return q
 
 
-def _m3_to_euler_pair(m, order):
-    """The two Euler solutions of a rotation matrix (columns normalised) for `order`."""
-    i, j, k, e = _order_axes(order)
-    cy = math.hypot(m[i, i], m[j, i])
-    s1 = np.zeros(3)
-    s2 = np.zeros(3)
-    if cy > _GIMBAL:
-        s1[i] = math.atan2(e * m[k, j], m[k, k])
-        s1[j] = math.atan2(-e * m[k, i], cy)
-        s1[k] = math.atan2(e * m[j, i], m[i, i])
-        s2[i] = math.atan2(-e * m[k, j], -m[k, k])
-        s2[j] = math.atan2(-e * m[k, i], -cy)
-        s2[k] = math.atan2(-e * m[j, i], -m[i, i])
-    else:
-        s1[i] = math.atan2(-e * m[j, k], m[j, j])
-        s1[j] = math.atan2(-e * m[k, i], cy)
-        s1[k] = 0.0
-        s2[:] = s1
-    return s1, s2
-
-
 def _m3_to_euler(m, order, compat=None):
-    s1, s2 = _m3_to_euler_pair(m, order)
-    if compat is None:
-        return s1 if np.abs(s1).sum() <= np.abs(s2).sum() else s2
-    s1 = _euler_compat(s1, compat)
-    s2 = _euler_compat(s2, compat)
-    return s1 if np.abs(s1 - compat).sum() <= np.abs(s2 - compat).sum() else s2
+    """Euler angles of a matrix whose columns are unit already: mathutils' 32-bit bits (`_xf32.mat3_to_euler`)."""
+    return _xf32.mat3_to_euler(m, order, compat, unit=False).astype(np.float64)
 
 
 def _euler_compat(e, old):
-    """Euler.make_compatible: each angle moved by whole turns to lie nearest the old one."""
-    d = e - old
-    return e - np.round(d / (2.0 * math.pi)) * (2.0 * math.pi)
-
-
-def _qslerp(a, b, t):
-    """Quaternion.slerp: across the hemisphere the FIRST is negated (Blender's numbers); nearly equal ones blend
-    linearly; neither is normalised."""
-    c = a @ b
-    if c < 0.0:
-        c, a = -c, -a
-    if c > 1.0 - 1e-4:
-        return a * (1.0 - t) + b * t
-    th = math.acos(c)
-    s = math.sin(th)
-    return a * (math.sin((1.0 - t) * th) / s) + b * (math.sin(t * th) / s)
+    """Euler.make_compatible: mathutils' 32-bit bits (`_xf32.euler_compat`)."""
+    return _xf32.euler_compat(e, old).astype(np.float64)
 
 
 def _swing_twist(q, ax):
@@ -1846,251 +1756,6 @@ def _track_quat(v, track, up):
     q2 = np.zeros(4)
     q2[0], q2[1 + ti] = math.cos(0.5 * psi), math.sin(0.5 * psi)
     return _qmul(q1, q2)
-
-# BVHTree --------------------------------------------------------------------------------------------------------------
-
-def _closest_on_tris(p, A, B, C):
-    """Closest points on triangles (n, 3) to the point p, all at once (Voronoi regions of each triangle)."""
-    ab, ac, ap = B - A, C - A, p - A
-    d1, d2 = np.einsum("ij,ij->i", ab, ap), np.einsum("ij,ij->i", ac, ap)
-    bp = p - B
-    d3, d4 = np.einsum("ij,ij->i", ab, bp), np.einsum("ij,ij->i", ac, bp)
-    cp = p - C
-    d5, d6 = np.einsum("ij,ij->i", ab, cp), np.einsum("ij,ij->i", ac, cp)
-    va = d3 * d6 - d5 * d4
-    vb = d5 * d2 - d1 * d6
-    vc = d1 * d4 - d3 * d2
-    with np.errstate(divide="ignore", invalid="ignore"):
-        den = va + vb + vc
-        v = np.where(den != 0, vb / den, 0.0)
-        w = np.where(den != 0, vc / den, 0.0)
-        out = A + ab * v[:, None] + ac * w[:, None]                  # inside the face
-        t_ab = d1 / (d1 - d3)
-        t_ac = d2 / (d2 - d6)
-        t_bc = (d4 - d3) / ((d4 - d3) + (d5 - d6))
-    m = (vc <= 0) & (d1 >= 0) & (d3 <= 0)
-    out[m] = A[m] + ab[m] * t_ab[m, None]
-    m = (vb <= 0) & (d2 >= 0) & (d6 <= 0)
-    out[m] = A[m] + ac[m] * t_ac[m, None]
-    m = (va <= 0) & ((d4 - d3) >= 0) & ((d5 - d6) >= 0)
-    out[m] = B[m] + (C[m] - B[m]) * t_bc[m, None]
-    m = (d6 >= 0) & (d5 <= d6)
-    out[m] = C[m]
-    m = (d3 >= 0) & (d4 <= d3)
-    out[m] = B[m]
-    m = (d1 <= 0) & (d2 <= 0)
-    out[m] = A[m]
-    return out
-
-
-def _last_min(x):
-    """The index of the smallest value, the LAST among values equal to it within 1e-9 (a point or a ray on an edge
-    or corner several polygons share goes to the highest; Blender's numbers)."""
-    m = x.min()
-    return int(np.flatnonzero(x <= m + 1e-9 * max(abs(m), 1e-12))[-1])
-
-
-class BVHTree:
-    """mathutils.bvhtree.BVHTree over numpy: every query a vectorised pass over all triangles (no tree; a query costs
-    O(triangles), about 30 us per 1,000)."""
-    __slots__ = ("_A", "_B", "_C", "_N", "_poly", "_pn")
-
-    @classmethod
-    def FromPolygons(cls, vertices, polygons, all_triangles=False, epsilon=0.0):
-        V = np.asarray([list(v) for v in vertices] if not isinstance(vertices, np.ndarray) else vertices, np.float64)
-        V = V.reshape(-1, 3)
-        tris, owner, pn = [], [], []
-        for pi, p in enumerate(polygons):
-            p = [int(i) for i in p]
-            if all_triangles or len(p) == 3:
-                tri = [p[:3]]
-            else:
-                tri = _polyfill(V, p)
-            tris.extend(tri)
-            owner.extend([pi] * len(tri))
-            pn.append(_poly_normal(V[p]))
-        t = cls.__new__(cls)
-        T = np.asarray(tris, np.int64).reshape(-1, 3)
-        t._A, t._B, t._C = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
-        n = np.cross(t._B - t._A, t._C - t._A)
-        ln = np.linalg.norm(n, axis=1)
-        t._N = n / np.where(ln > 0, ln, 1.0)[:, None]
-        t._poly = np.asarray(owner, np.int64)
-        t._pn = np.asarray(pn).reshape(-1, 3)
-        return t
-
-    def _normal(self, k):
-        """A hit's normal: its polygon's (Newell's, as Blender's numbers give it, not turned toward the query)."""
-        return self._pn[self._poly[k]]
-
-    def find_nearest(self, origin, distance=_FLT_MAX):
-        p = _vec_n(origin, 3, "BVHTree.find_nearest(origin)")
-        if not len(self._A):
-            return None, None, None, None
-        Q = _closest_on_tris(p, self._A, self._B, self._C)
-        d2 = np.einsum("ij,ij->i", Q - p, Q - p)
-        k = _last_min(d2)
-        d = math.sqrt(d2[k])
-        if d > float(distance):
-            return None, None, None, None
-        return Vector._n(Q[k].copy()), Vector._n(self._normal(k).copy()), int(self._poly[k]), d
-
-    def find_nearest_range(self, origin, distance=_FLT_MAX):
-        """Every TRIANGLE within `distance` (a polygon's several triangles each give a hit, as Blender's numbers show),
-        in triangle order (Blender's order is its tree's)."""
-        p = _vec_n(origin, 3, "BVHTree.find_nearest_range(origin)")
-        if not len(self._A):
-            return []
-        Q = _closest_on_tris(p, self._A, self._B, self._C)
-        d = np.sqrt(np.einsum("ij,ij->i", Q - p, Q - p))
-        return [(Vector._n(Q[k].copy()), Vector._n(self._normal(k).copy()), int(self._poly[k]), float(d[k]))
-                for k in np.flatnonzero(d <= float(distance)).tolist()]
-
-    def ray_cast(self, origin, direction, distance=_FLT_MAX):
-        o = _vec_n(origin, 3, "BVHTree.ray_cast(origin)")
-        d = _vec_n(direction, 3, "BVHTree.ray_cast(direction)")
-        ln = math.sqrt(d @ d)
-        if ln == 0.0 or not len(self._A):
-            return None, None, None, None
-        d = d / ln
-        e1, e2 = self._B - self._A, self._C - self._A
-        pv = np.cross(d, e2)
-        det = np.einsum("ij,ij->i", e1, pv)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            inv = 1.0 / det
-            tv = o - self._A
-            u = np.einsum("ij,ij->i", tv, pv) * inv
-            qv = np.cross(tv, e1)
-            v = (qv @ d) * inv
-            t = np.einsum("ij,ij->i", e2, qv) * inv
-        tol = -1e-12
-        ok = (det != 0) & (u >= tol) & (v >= tol) & (u + v <= 1.0 - tol) & (t >= 0) & (t <= float(distance))
-        if not ok.any():
-            return None, None, None, None
-        ks = np.flatnonzero(ok)
-        k = int(ks[_last_min(t[ks])])
-        return Vector._n(o + d * t[k]), Vector._n(self._normal(k).copy()), int(self._poly[k]), float(t[k])
-
-    def overlap(self, other):
-        raise NotImplementedError("BVHTree.overlap: not used by the stages and not matched to Blender's")
-
-
-def _poly_normal(P):
-    """A polygon's normal by Newell's sum (unit; zero for a degenerate polygon)."""
-    n = np.cross(P, np.roll(P, -1, axis=0)).sum(axis=0)
-    ln = math.sqrt(n @ n)
-    return n / ln if ln else n
-
-
-def _polyfill(V, p):
-    """A polygon's triangles as Blender's BVHTree.FromPolygons cuts them (its numbers: every quad, 333 of 360 random
-    star-shaped 5- to 8-gons): ears clipped in the polygon's plane, an ear a convex tip with no reflex corner inside
-    (edges included); the search starts at the first corner going forward, and after each cut it turns round and
-    starts again two corners on from the cut tip. A planar polygon's hits do not depend on the cut."""
-    P = V[p]
-    n = np.cross(P, np.roll(P, -1, axis=0)).sum(axis=0)
-    ln = math.sqrt(n @ n)
-    if not ln:
-        return [[p[0], p[i], p[i + 1]] for i in range(1, len(p) - 1)]
-    n = n / ln
-    a = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    u = np.cross(n, a)
-    u /= math.sqrt(u @ u)
-    v = np.cross(n, u)
-    xy = np.stack([P @ u, P @ v], 1).tolist()
-
-    def area(i, j, k):
-        (ax, ay), (bx, by), (cx, cy) = xy[i], xy[j], xy[k]
-        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-
-    def ear(idx, t):
-        m = len(idx)
-        a, b, c = idx[t - 1], idx[t], idx[(t + 1) % m]
-        if area(a, b, c) <= 0.0:
-            return False
-        for q, j in enumerate(idx):
-            if j in (a, b, c) or area(idx[q - 1], j, idx[(q + 1) % m]) > 0.0:
-                continue                                  # only reflex corners can lie inside an ear
-            if area(a, b, j) >= 0.0 and area(b, c, j) >= 0.0 and area(c, a, j) >= 0.0:
-                return False
-        return True
-
-    idx = list(range(len(p)))
-    tris = []
-    start, step = 0, 1
-    while len(idx) > 3:
-        m = len(idx)
-        t = next((i for i in ((start + step * k) % m for k in range(m)) if ear(idx, i)), start)
-        tris.append([p[idx[t - 1]], p[idx[t]], p[idx[(t + 1) % m]]])
-        idx.pop(t)
-        step = -step
-        start = (t + 1) % len(idx)
-    tris.append([p[i] for i in idx])
-    return tris
-
-
-# KDTree ---------------------------------------------------------------------------------------------------------------
-
-class KDTree:
-    """mathutils.kdtree.KDTree over numpy: points kept in an array, each query one vectorised pass (O(points))."""
-    __slots__ = ("_size", "_co", "_idx", "_n", "_balanced")
-
-    def __init__(self, size):
-        size = int(size)
-        if size < 0:
-            raise ValueError("negative 'size' given")
-        self._size, self._co, self._idx, self._n, self._balanced = size, np.zeros((size, 3)), \
-            np.zeros(size, np.int64), 0, False
-
-    def insert(self, co, index):
-        if self._n >= self._size:
-            raise RuntimeError("KDTree.insert(): size exceeded")
-        self._co[self._n] = _vec_n(co, 3, "KDTree.insert(co)")
-        self._idx[self._n] = int(index)
-        self._n += 1
-        self._balanced = False
-
-    def balance(self):
-        self._balanced = True
-
-    def _check(self):
-        if not self._balanced:
-            raise RuntimeError("KDTree must be balanced before calling find()")
-
-    def _dist(self, co):
-        p = _vec_n(co, 3, "KDTree.find(co)")
-        X = self._co[:self._n] - p
-        return np.sqrt(np.einsum("ij,ij->i", X, X))
-
-    def _hit(self, k, d):
-        return Vector._n(self._co[k].copy()), int(self._idx[k]), float(d[k])
-
-    def find(self, co, filter=None):
-        self._check()
-        d = self._dist(co)
-        if filter is None:
-            if not len(d):
-                return None, None, None
-            k = int(np.argmin(d))
-            return self._hit(k, d)
-        for k in np.argsort(d, kind="stable"):
-            if filter(int(self._idx[k])):
-                return self._hit(int(k), d)
-        return None, None, None
-
-    def find_n(self, co, n):
-        self._check()
-        n = int(n)
-        if n < 0:
-            raise RuntimeError("negative 'n' given")
-        d = self._dist(co)
-        return [self._hit(int(k), d) for k in np.argsort(d, kind="stable")[:n]]
-
-    def find_range(self, co, radius):
-        self._check()
-        d = self._dist(co)
-        ks = np.flatnonzero(d <= float(radius))
-        return [self._hit(int(k), d) for k in ks[np.argsort(d[ks], kind="stable")]]
 
 
 def _len32(m):

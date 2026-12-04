@@ -214,7 +214,7 @@ def run(ctx):
         pmx, _ = resolve(ctx, spec)
         root, arm, meshes, made = sc.part("model", name, MAKER, sc, ctx, spec, pmx, physics, coll, table=spec,
                                           files=ctx.files(spec, pmx), palette=ctx.palette,
-                                          makers=[MAKER, f"{__name__}:run"])
+                                          makers=[MAKER])
         m = ctx.cast[name] = member(ctx, spec, root, arm, meshes)
         rig = m.rig
         if rig and rig.get("source", {}).get("sha1") and rig["source"].get("path") and \

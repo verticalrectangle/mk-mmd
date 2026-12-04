@@ -74,7 +74,7 @@ pub struct Animation<'a> {
     /// Action curves (`..n_action`, in write order), then driver curves with keys.
     curves: Vec<CurveRef>,
     n_action: usize,
-    beziers: Vec<fcurve::Curve>,
+    beziers: Vec<std::sync::Arc<fcurve::Curve>>,
     /// Slots set to their stored value before the curves (those no curve writes).
     reset: Vec<u32>,
     /// Drivers whose variables are properties, in dependency order.
@@ -255,6 +255,67 @@ struct CurveRef {
     /// The curve's first row in the handle arrays (for a curve with Bezier keys).
     ext: u32,
     flags: u8,
+}
+
+/// What a curve's record and keys give the store, whatever slot it writes: made once per record
+/// (`scene::FCurve`'s memo), so a new version of the scene reads the keys of the curves it changes only.
+struct CompiledCurve {
+    first: f32,
+    last: f32,
+    flags: u8,
+    bezier: Option<std::sync::Arc<fcurve::Curve>>,
+}
+
+impl CompiledCurve {
+    fn new(scene: &Scene, fc: &scene::FCurve, kind: ValueKind) -> Result<CompiledCurve> {
+        let k = scene.curve_keys(fc);
+        let extrapolation = Extrapolation::from_blender(&fc.extrapolation)?;
+        let mut flags = 0;
+        if kind.discrete {
+            flags |= DISCRETE;
+        }
+        if kind.integer {
+            flags |= INTEGER;
+        }
+        // Baked samples hold beyond their ends whatever the curve's extrapolation.
+        if extrapolation == Extrapolation::Linear && !fc.sampled {
+            flags |= LINEAR_EXTRAPOLATION;
+        }
+        let fast = k.interp.iter().all(|&c| c == INTERP_CONSTANT || c == INTERP_LINEAR);
+        if k.interp.iter().all(|&c| c == INTERP_LINEAR) {
+            flags |= ALL_LINEAR;
+        } else if k.interp.iter().all(|&c| c == INTERP_CONSTANT) {
+            flags |= ALL_CONSTANT;
+        }
+        if let Some(i) = k.frame.windows(2).position(|w| !(w[0] <= w[1])) {
+            bail!("keys not sorted by frame (key {i})");
+        }
+        let mut bezier = None;
+        if !fast {
+            let ext = k.ext.ok_or_else(|| anyhow!("a Bezier key without handles in the scene file"))?;
+            let keys = (0..k.len())
+                .map(|i| {
+                    let interpolation = match scene::Interp::from_code(k.interp[i])? {
+                        scene::Interp::Constant => Interpolation::Constant,
+                        scene::Interp::Linear => Interpolation::Linear,
+                        scene::Interp::Bezier => Interpolation::Bezier,
+                        other => bail!("key interpolation {other:?} (an easing) is not implemented"),
+                    };
+                    let (l, r) = (ext.handle_left(i), ext.handle_right(i));
+                    Ok(fcurve::Key {
+                        frame: k.frame[i] as f64,
+                        value: k.value[i] as f64,
+                        left: [l[0] as f64, l[1] as f64],
+                        right: [r[0] as f64, r[1] as f64],
+                        interpolation,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            bezier = Some(std::sync::Arc::new(fcurve::Curve::new(keys, extrapolation, kind, &[])?));
+        }
+        let (first, last) = (k.frame.first().copied().unwrap_or(0.0), k.frame.last().copied().unwrap_or(0.0));
+        Ok(CompiledCurve { first, last, flags, bezier })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -611,24 +672,28 @@ impl<'a> Animation<'a> {
     /// An action curve's slot (made if new), `None` when Blender writes nothing from it (noted).
     fn action_curve(&mut self, scene: &Scene, oi: usize, fc: &scene::FCurve) -> Option<usize> {
         let owner = &scene.anim[oi].owner;
-        let at = format!("{} '{}[{}]'", owner_label(owner), fc.data_path, fc.array_index);
+        // Made only when noted (most curves are not).
+        let at = || format!("{} '{}[{}]'", owner_label(owner), fc.data_path, fc.array_index);
         if fc.mute {
-            self.ignored.push(format!("curve on {at}: muted"));
+            self.ignored.push(format!("curve on {}: muted", at()));
             return None;
         }
         if fc.keys[1] == 0 {
             if fc.modifiers.is_empty() {
-                self.ignored.push(format!("curve on {at}: no keys"));
+                self.ignored.push(format!("curve on {}: no keys", at()));
             } else {
-                self.note(&format!("curve on {at}"), "modifiers on a curve without keys: not evaluated");
+                self.note(&format!("curve on {}", at()), "modifiers on a curve without keys: not evaluated");
             }
             return None;
         }
         let index = fc.array_index.max(0) as usize;
-        let (write, stored) = self.resolve(&at, property(scene, owner, &fc.data_path, index))?;
+        let (write, stored) = match property(scene, owner, &fc.data_path, index) {
+            Prop::Known(w, stored) => (w, stored),
+            prop => self.resolve(&at(), prop)?,
+        };
         if fc.modifiers.iter().any(|m| !m.bool("mute").unwrap_or(false)) {
             let kinds: Vec<&str> = fc.modifiers.iter().map(|m| m.kind().unwrap_or("?")).collect();
-            self.note(&format!("curve on {at}"), &format!("modifiers ({}) ignored", kinds.join(", ")));
+            self.note(&format!("curve on {}", at()), &format!("modifiers ({}) ignored", kinds.join(", ")));
         }
         Some(self.slot_for(oi, &fc.data_path, index, write, stored))
     }
@@ -811,55 +876,24 @@ impl<'a> Animation<'a> {
     }
 
     fn curve_ref(&mut self, scene: &Scene, fc: &scene::FCurve, slot: usize, kind: ValueKind) -> Result<CurveRef> {
-        let k = scene.curve_keys(fc);
-        let extrapolation = Extrapolation::from_blender(&fc.extrapolation)?;
-        let mut flags = 0;
-        if kind.discrete {
-            flags |= DISCRETE;
+        // What the curve's record and keys give, made once per record (shared by the scene's versions).
+        let fresh;
+        let compile = || (kind, CompiledCurve::new(scene, fc, kind).map_err(|e| format!("{e:#}")));
+        let mut made = fc.memo.get_or_init(compile);
+        if made.0 != kind {
+            fresh = compile();
+            made = &fresh;
         }
-        if kind.integer {
-            flags |= INTEGER;
-        }
-        // Baked samples hold beyond their ends whatever the curve's extrapolation.
-        if extrapolation == Extrapolation::Linear && !fc.sampled {
-            flags |= LINEAR_EXTRAPOLATION;
-        }
-        let fast = k.interp.iter().all(|&c| c == INTERP_CONSTANT || c == INTERP_LINEAR);
-        if k.interp.iter().all(|&c| c == INTERP_LINEAR) {
-            flags |= ALL_LINEAR;
-        } else if k.interp.iter().all(|&c| c == INTERP_CONSTANT) {
-            flags |= ALL_CONSTANT;
-        }
-        if let Some(i) = k.frame.windows(2).position(|w| !(w[0] <= w[1])) {
-            bail!("keys not sorted by frame (key {i})");
-        }
-        let mut bezier = NO_BEZIER;
-        if !fast {
-            let ext = k.ext.ok_or_else(|| anyhow!("a Bezier key without handles in the scene file"))?;
-            let keys = (0..k.len())
-                .map(|i| {
-                    let interpolation = match scene::Interp::from_code(k.interp[i])? {
-                        scene::Interp::Constant => Interpolation::Constant,
-                        scene::Interp::Linear => Interpolation::Linear,
-                        scene::Interp::Bezier => Interpolation::Bezier,
-                        other => bail!("key interpolation {other:?} (an easing) is not implemented"),
-                    };
-                    let (l, r) = (ext.handle_left(i), ext.handle_right(i));
-                    Ok(fcurve::Key {
-                        frame: k.frame[i] as f64,
-                        value: k.value[i] as f64,
-                        left: [l[0] as f64, l[1] as f64],
-                        right: [r[0] as f64, r[1] as f64],
-                        interpolation,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            self.beziers.push(fcurve::Curve::new(keys, extrapolation, kind, &[])?);
-            bezier = (self.beziers.len() - 1) as u32;
-        }
-        let (first, last) = (k.frame.first().copied().unwrap_or(0.0), k.frame.last().copied().unwrap_or(0.0));
+        let c = made.1.as_ref().map_err(|e| anyhow!("{e}"))?;
+        let bezier = match &c.bezier {
+            Some(b) => {
+                self.beziers.push(b.clone());
+                (self.beziers.len() - 1) as u32
+            }
+            None => NO_BEZIER,
+        };
         let ext = fc.ext.unwrap_or(0) as u32;
-        Ok(CurveRef { first, last, start: fc.keys[0] as u32, len: k.len() as u32, slot: slot as u32, bezier, ext, flags })
+        Ok(CurveRef { first: c.first, last: c.last, start: fc.keys[0] as u32, len: fc.keys[1] as u32, slot: slot as u32, bezier, ext, flags: c.flags })
     }
 
     /// A driver compiled, with the transforms it reads; `None` when Blender would not run it.
@@ -1728,7 +1762,7 @@ fn addon_default(scene: &Scene, owner: &Owner, path: &str) -> Option<f64> {
     let o = scene.object(&owner.name).ok()?;
     match segs.as_slice() {
         [Seg::Name("pose"), Seg::Name("bones"), Seg::Key(b), rest @ ..] => {
-            let pb = o.pose.as_ref()?.bones.iter().find(|x| &x.name == b)?;
+            let pb = o.pose.as_ref()?.bone(b)?;
             addon("pose_bones", rest, &pb.custom).map(|a| a.2)
         }
         segs => addon("objects", segs, &o.custom).map(|a| a.2),
@@ -1950,7 +1984,7 @@ fn object_property(scene: &Scene, o: &scene::Object, segs: &[Seg], index: usize)
             None => Prop::Missing(format!("object '{}' has no modifier '{m}'", o.name)),
         },
         [Seg::Name("pose"), Seg::Name("bones"), Seg::Key(b), rest @ ..] => {
-            let Some(pb) = o.pose.as_ref().and_then(|p| p.bones.iter().find(|x| &x.name == b)) else {
+            let Some(pb) = o.pose.as_ref().and_then(|p| p.bone(b)) else {
                 return Some(Prop::Missing(format!("object '{}' has no pose bone '{b}'", o.name)));
             };
             match rest {
@@ -2005,7 +2039,7 @@ fn custom_default(scene: &Scene, owner: &Owner, path: &str, index: usize) -> Opt
         ("objects", [Seg::Key(k)]) => (&scene.object(&owner.name).ok()?.custom_defaults, k),
         ("objects", [Seg::Name("pose"), Seg::Name("bones"), Seg::Key(b), Seg::Key(k)]) => {
             let pose = scene.object(&owner.name).ok()?.pose.as_ref()?;
-            (&pose.bones.iter().find(|x| &x.name == b)?.custom_defaults, k)
+            (&pose.bone(b)?.custom_defaults, k)
         }
         ("shape_keys", [Seg::Key(k)]) => (&scene.shape_keys_named(&owner.name).ok()?.custom_defaults, k),
         ("cameras", [Seg::Key(k)]) => (&scene.camera(&owner.name).ok()?.custom_defaults, k),

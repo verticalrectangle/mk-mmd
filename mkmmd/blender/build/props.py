@@ -100,7 +100,7 @@ def _part(ctx, coll, spec, name, ref):
     """The prop `name` from card reference `ref` as a part (made by mkmmd.blender.scn_ext_parts.make_prop: a library
     builder, a PMX model, a card file's builder or source .blend): (root, card). Nothing is placed yet."""
     kind, value = resolve(ctx, name, ref)
-    files, makers = [], [MAKER, f"{__name__}:_part"]
+    files, makers = [], [MAKER]
     if kind == "library":
         makers.append(f"library:{value}")
     else:

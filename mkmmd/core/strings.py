@@ -29,6 +29,7 @@ import math
 
 import numpy as np
 
+from . import exact as EX
 from . import fretting as FR
 from . import strum as SM
 
@@ -279,7 +280,7 @@ def frames(ring_list, press_list, ts, params, u_of_fret, strings):
 # =============================================================================================== the shape of a string
 def _unit(v):
     v = np.asarray(v, float)
-    return v / np.linalg.norm(v)
+    return v / EX.norm(v)
 
 
 def axis(entry, string):
@@ -293,7 +294,7 @@ def u_of(entry, string, points):
     outside 0..1: the headstock, the tail)."""
     a, b = axis(entry, string)
     d = b - a
-    return (np.asarray(points, float).reshape(-1, 3) - a) @ d / float(d @ d)
+    return EX.mv(np.asarray(points, float).reshape(-1, 3) - a, d) / float(EX.dot(d, d))
 
 
 def u_at(entry, string, s):
@@ -301,14 +302,14 @@ def u_at(entry, string, s):
     at that coordinate lies along the string."""
     along = FR._entry_frame(entry)[0]
     a, b = axis(entry, string)
-    return (float(a @ along) - float(s)) / (float(a @ along) - float(b @ along))
+    return (float(EX.dot(a, along)) - float(s)) / (float(EX.dot(a, along)) - float(EX.dot(b, along)))
 
 
 def fret_u(entry, string, fret):
     """u of wire `fret` (0: the nut) on the string: where its vibrating length starts when it is held there."""
     if int(fret) == 0:
         return 0.0
-    return u_at(entry, string, float(np.asarray(entry["frets"][int(fret)], float) @ FR._entry_frame(entry)[0]))
+    return u_at(entry, string, float(EX.dot(np.asarray(entry["frets"][int(fret)], float), FR._entry_frame(entry)[0])))
 
 
 def _held_point(entry, string, s, fret):
@@ -318,7 +319,7 @@ def _held_point(entry, string, s, fret):
     r = float(FR.string_entry(entry, string).get("radius", 0.0006))
     p = FR.string_point(entry, string, s)
     base = np.asarray(entry["frets"][int(fret)], float)
-    return p - ((p - base) @ normal) * normal + normal * (float(entry.get("fret_height", FR.FRET_HEIGHT)) + r)
+    return p - EX.dot(p - base, normal) * normal + normal * (float(entry.get("fret_height", FR.FRET_HEIGHT)) + r)
 
 
 def pressed_axis(entry, string, fret, u, press=FR.PRESS):
@@ -366,13 +367,13 @@ def ring_offsets(entry, string, points, u0, unit):
     a, b = axis(entry, string)
     d = _unit(b - a)
     _along, across, normal = FR._entry_frame(entry)
-    ex = _unit(across - (across @ d) * d)
+    ex = _unit(across - EX.dot(across, d) * d)
     ey = _unit(np.cross(d, ex))
-    if float(ey @ normal) < 0.0:
+    if float(EX.dot(ey, normal)) < 0.0:
         ey = -ey
     u = u_of(entry, string, pts)
     r = pts - (a + u[:, None] * (b - a))
-    n = np.linalg.norm(r, axis=1)
+    n = EX.norm(r, axis=1)
     rh = r / np.maximum(n, 1e-12)[:, None]
     w = float(unit) * profile(u, u0)
-    return w[:, None] * ((rh @ ex)[:, None] * ex + ECC * (rh @ ey)[:, None] * ey)
+    return w[:, None] * (EX.mv(rh, ex)[:, None] * ex + ECC * EX.mv(rh, ey)[:, None] * ey)

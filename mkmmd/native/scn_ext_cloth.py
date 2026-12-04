@@ -32,9 +32,9 @@ def skin_walk(sc, req, frames, skins):
     object, points (n, 3) in its rest space, bone names, weights (n, len bones)), where the armature takes the points
     on every frame: the evaluator's skinning of a helper mesh of those points (`rig.Scene.skin_points`: Blender's
     Armature modifier on vertex groups), float32 in the armature's space, then to the world with the armature's matrix
-    as Blender's stage does it (numpy's own matmul loop: `scene_shapes.mm`). Returns (the Sample, [(F, n, 3) float64
-    world points])."""
-    from ..blender.scene_shapes import mm
+    as Blender's stage does it (Blender's `@`: `mkmmd.core.exact.mm`). Returns (the Sample, [(F, n, 3) float64 world
+    points])."""
+    from ..core import exact as EX
     for arm, *_ in skins:
         req.world(arm)
     got = sc.sample(req, frames, then="last")
@@ -44,5 +44,5 @@ def skin_walk(sc, req, frames, skins):
     for arm, points, bones, weights in skins:
         V = rs.skin_points(arm.name, np.asarray(points, np.float32), list(bones), np.asarray(weights, np.float32), fr)
         M = got.matrix_world(arm).astype(np.float64)                 # the probe's: the armature's, no parent inverse
-        out.append(mm(V.astype(np.float64), M[:, :3, :3].transpose(0, 2, 1)) + M[:, None, :3, 3])
+        out.append(EX.mm(V.astype(np.float64), M[:, :3, :3].transpose(0, 2, 1)) + M[:, None, :3, 3])
     return got, out

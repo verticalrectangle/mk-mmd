@@ -9,6 +9,8 @@ import math
 
 import numpy as np
 
+from . import exact as EX
+
 CLOCK = {"L": 10.0, "R": 2.0}        # hours on a clock face as the character sees a wheel: 12 = top, 3 = its right
 WHEEL_APPROACH = 90.0                 # palm on the side of the rim that faces the character
 WHEEL_WRAP = -1                       # fingers round the outside of the rim, then the front
@@ -89,10 +91,10 @@ def pinch_frame(center, axis, normal, span, edge, toward=None):
 def wrist_goal(G, target_in_wrist, bone_length):
     """(wrist head frame, IK goal): the wrist whose `target_in_wrist` frame lies on G, and that frame moved along the
     bone by its length (the arm IK acts on the bone's tail)."""
-    W = np.asarray(G, float) @ np.linalg.inv(np.asarray(target_in_wrist, float))
+    W = EX.mm(np.asarray(G, float), EX.inv(np.asarray(target_in_wrist, float)))
     T = np.eye(4)
     T[1, 3] = float(bone_length)
-    return W, W @ T
+    return W, EX.mm(W, T)
 
 
 def strum_frame(center, normal, along, across, tip, thumb="neck", lean=STRUM_LEAN):
@@ -129,7 +131,7 @@ def hold_of(entry, hand):
 def hand_frame(G, hold):
     """The frame the hand's pinch is solved in for a pick whose frame is `G` (strum_frame): `G` itself held "along",
     turned a quarter about the squeeze axis held "across" (HOLD_TURN). The pick object stays in `G`."""
-    return np.asarray(G, float) if hold == "along" else np.asarray(G, float) @ HOLD_TURN
+    return np.asarray(G, float) if hold == "along" else EX.mm(np.asarray(G, float), HOLD_TURN)
 
 
 def clock_of(hand, side):

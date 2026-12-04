@@ -9,11 +9,11 @@ import pathlib
 import numpy as np
 import pytest
 
-from mkmmd.scn import _xf, xf
+from mkmmd.scn import _xf, _xf_bvh, xf
 
 DATA = json.loads((pathlib.Path(__file__).parent / "data" / "scn_xf.json").read_text())
-NS = {"V": _xf.Vector, "M": _xf.Matrix, "Q": _xf.Quaternion, "E": _xf.Euler, "BVHTree": _xf.BVHTree,
-      "KDTree": _xf.KDTree, "math": math, "np": np, **DATA["ns"]}
+NS = {"V": _xf.Vector, "M": _xf.Matrix, "Q": _xf.Quaternion, "E": _xf.Euler, "BVHTree": _xf_bvh.BVHTree,
+      "KDTree": _xf_bvh.KDTree, "math": math, "np": np, **DATA["ns"]}
 exec(DATA["prelude"], NS)                                   # helpers the snippets share (tie-aware NEAR)
 TYPES = {"V": _xf.Vector, "Q": _xf.Quaternion, "E": _xf.Euler, "M": _xf.Matrix}
 REL = 1e-6
@@ -132,4 +132,4 @@ def test_views_write_through():
 
 
 def test_xf_is_native_outside_blender():
-    assert xf.NATIVE and xf.Vector is _xf.Vector and xf.bvhtree.BVHTree is _xf.BVHTree
+    assert xf.NATIVE and xf.Vector is _xf.Vector and xf.bvhtree.BVHTree is _xf_bvh.BVHTree

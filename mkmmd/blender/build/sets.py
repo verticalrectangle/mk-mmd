@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from ... import scn
+from ...core import exact
 from ...core.path import Path
 from ...scn import xf
 from . import BuildError
@@ -18,7 +19,7 @@ def samples_per_seg(points, step=2.0):
     """Catmull-Rom samples per control segment so the longest segment is sampled every `step` metres or closer
     (heading and curvature of a coarse polyline step at every facet: a steering wheel driven by it jitters)."""
     P = np.asarray(points, float)
-    seg = np.linalg.norm(np.diff(P, axis=0), axis=1) if len(P) > 1 else np.zeros(1)
+    seg = exact.norm(np.diff(P, axis=0), axis=1) if len(P) > 1 else np.zeros(1)
     return int(np.clip(math.ceil(float(seg.max()) / step), 8, 300))
 
 
@@ -54,7 +55,7 @@ def run(ctx):
     for spec in ctx.data.get("set", []):
         name, kind = spec["name"], spec["kind"]
         root, sub, card = sc.part("set", name, MAKER, sc, ctx, coll, spec, table=spec, files=ctx.files(spec),
-                                  palette=ctx.palette, makers=[MAKER, f"{__name__}:run", f"library:{kind}"])
+                                  palette=ctx.palette, makers=[MAKER, f"library:{kind}"])
         ctx.sets[name] = Set(name, root, card)
         out[name] = {"kind": kind, "paths": sorted(card.get("paths", {})),
                      "surfaces": [s["name"] for s in card.get("use", {}).get("surface", [])],

@@ -224,20 +224,21 @@ def make(out, cases_path):
     names = {o.name for o in scene.objects}
     for ob in (empty, mesh, curve, cam, lamp, arm):
         tpl(f"object/{ob.type}", sd.obj(ob, names), ob)
-    tpl("armature", {"name": arm_data.name, "pose_position": arm_data.pose_position, "bones": [], **sd.custom(arm_data)},
-        arm_data)
+    tpl("armature", {"name": arm_data.name, "pose_position": arm_data.pose_position, "bones": [],
+                     "collections": sd.bone_collections(arm_data), **sd.custom(arm_data)}, arm_data)
     tpl("bone", sd.bone(arm_data.bones[0]), arm_data.bones[0])
     pb = arm.pose.bones[0]
     tpl("pose_bone", sd.pose_bone(pb), pb)
     tpl("pose", {"ik_solver": arm.pose.ik_solver,
                  "ik_param": sd.generic(arm.pose.ik_param) if arm.pose.ik_param is not None else None,
                  "bones": []}, arm.pose)
-    tpl("mesh", {"name": mesh.data.name, "shape_keys": None, "vertices": 0, **sd.custom(mesh.data)}, mesh.data)
+    tpl("mesh", {"name": mesh.data.name, "shape_keys": None, "vertices": 0, "materials": [], **sd.custom(mesh.data)},
+        mesh.data)
     tpl("camera", {"name": cam.data.name, "props": sd.generic(cam.data), **sd.custom(cam.data)}, cam.data)
     for k in LIGHTS:
         ld = bpy.data.lights.new(f"light_{k}", k)
         tpl(f"light/{k}", {"name": ld.name, "props": sd.generic(ld, depth=1), **sd.custom(ld)}, ld)
-    tpl("curve", {"name": cu.name, "type": cu.bl_rna.identifier, "shape_keys": None,
+    tpl("curve", {"name": cu.name, "type": cu.bl_rna.identifier, "shape_keys": None, "materials": [],
                   "props": sd.generic(cu, skip={"splines"}, depth=1), "splines": [], **sd.custom(cu)}, cu)
     for k in SPLINES:
         sp = cu.splines.new(k)

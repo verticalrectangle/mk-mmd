@@ -207,7 +207,7 @@ def _native(args, proj, out, auto=False):
             if why is not None:
                 print(f"mk build: Blender builds this project: native refuses {why[0]}: {why[1]}", file=sys.stderr)
                 return None
-        res = NB.build(job)
+        res = NB.build(job, project=proj)
         if auto and res.get("failed", {}).get("refusal"):
             print(f"mk build: Blender builds this project: native refused {res['failed']['stage']}: "
                   f"{res['failed']['error']} (after {round(time.time() - t0, 1)} s)", file=sys.stderr)

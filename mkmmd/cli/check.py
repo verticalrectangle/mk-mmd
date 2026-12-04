@@ -4,12 +4,15 @@ import json
 import time
 
 from .. import checks as CH
-from .common import CHECK_FAILED, add_project_arg, emit, get_project, scene_path, UsageError
+from ..native import checks as NC
+from .common import CHECK_FAILED, add_project_arg, emit, get_project, UsageError
 
 HELP = """Measure a scene and compare against thresholds.
 
 With no METRIC, runs every [[check]] in mk.toml (or the ones named by --only). With a METRIC, runs that one metric
-ad hoc. All sampled metrics share one Blender pass over the union of their frames.
+ad hoc. All sampled metrics share one pass over the union of their frames. The scene: the given .blend or scene file,
+else the project's last build: its scene file when the last build was native (read in this process, no Blender), its
+.blend otherwise (one Blender pass).
 
 A [[check]] entry is  name, metric, args = {...} (the metric's arguments, below), frames (a frame spec, default the
 whole clip), min and max. It passes when min <= value <= max; a metric with a default limit (form 0.25, prop_body 8,
@@ -49,8 +52,9 @@ Examples:
 def add(sub):
     p = sub.add_parser("check", help="measure and compare against thresholds", description=HELP,
                        formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("args_pos", nargs="*", metavar="[SCENE.blend] [METRIC]",
-                   help="an ad-hoc check: an optional scene (default: the project's) and the metric to run")
+    p.add_argument("args_pos", nargs="*", metavar="[SCENE] [METRIC]",
+                   help="an ad-hoc check: an optional scene, a .blend or a scene file (default: the project's last "
+                        "build), and the metric to run")
     p.add_argument("--args", dest="metric_args", default="{}", help="metric arguments as JSON (ad-hoc metric)")
     p.add_argument("--max", type=float, help="fail above this value (ad-hoc metric)")
     p.add_argument("--min", type=float, help="fail below this value (ad-hoc metric)")
@@ -73,7 +77,7 @@ def run(args):
         return 0
     proj = get_project(args)
     pos = list(args.args_pos)
-    blend_arg = pos.pop(0) if pos and pos[0].endswith(".blend") else None
+    blend_arg = pos.pop(0) if pos and (pos[0].endswith(".blend") or NC.is_scene_file(pos[0])) else None
     if pos:
         if len(pos) != 1:
             raise UsageError("pass at most one METRIC")
@@ -96,7 +100,10 @@ def run(args):
         raise UsageError(f"unknown metric {pos[0]!r} (have {', '.join(sorted(CH.METRICS))})")
     needs_scene = any(CH.METRICS[c["metric"]].uses_frames or CH.METRICS[c["metric"]].sampled
                       for c in checks if c.get("metric") in CH.METRICS)
-    blend = scene_path(blend_arg, proj) if (needs_scene or blend_arg) else None
+    blend = NC.scene_for(blend_arg, proj) if (needs_scene or blend_arg) else None
+    if needs_scene and blend is None:
+        raise UsageError("no scene: pass a .blend or a scene file, or run inside a project whose mk.toml sets "
+                         "[project] blend")
     ctx = CH.Context(blend, proj)
     t0 = time.time()
     results = CH.run(checks, ctx, frames_override=args.frames, keep_sample=args.keep_sample)

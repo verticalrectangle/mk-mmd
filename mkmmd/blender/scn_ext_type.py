@@ -1310,7 +1310,37 @@ def _text(ctx, coll, spec, place, cache):
         info["missing_glyphs"] = len(lacks)
     if number is not None:
         info["value_keys"] = len(number["keys"])
-    return ob, info, {"mk_states": _states(ob.name, nt, strings[0], number, bool(reveal))}
+    capture = {"mk_states": _states(ob.name, nt, strings[0], number, bool(reveal))}
+    if kin is not None:
+        capture["mk_kinetic"] = {"mk_capture": "mkmmd.blender.screentype_capture:capture",   # the maker runs it
+                                 "args": _kinetic(ob.name, nt, P, kin, M)}
+    return ob, info, capture
+
+
+# a kinetic word's Value nodes at rest: what the capture of its prototypes sets (Tracking stays as built)
+NEUTRAL = {"Pop": 1.0, "SquashX": 1.0, "SquashY": 1.0, "Rot": 0.0, "Yaw": 0.0, "Pitch": 0.0, "Dx": 0.0, "Dy": 0.0,
+           "DxPanel": 0.0, "DyPanel": 0.0, RG.ORBIT: 0.0, "Weight": 0.0, RG.WOB_AMP: 0.0, "Opacity": 1.0, "Tint": 0.0,
+           "Show": 1.0, "Reveal": 1.0, "Drip": -1.0}
+
+
+def _kinetic(obname, nt, P, kin, M):
+    """What the part maker needs to capture a kinetic word's prototypes (the screen encoding, mkmmd/native/screentype.py):
+    the object and its tree, the Value nodes' rest values and defaults, and the tree's constants (the text's own frame:
+    `basis` is the object's matrix_basis; the stage parents it after)."""
+    values = {n.name: float(n.outputs[0].default_value) for n in nt.nodes if n.bl_idname == "ShaderNodeValue"}
+    o, w, b, out = kin.get("orbit"), kin.get("wobble"), P.get("backing"), P.get("outline")
+    return {"object": obname, "tree": nt.name, "defaults": values,
+            "neutral": {k: v for k, v in NEUTRAL.items() if k in values},
+            "constants": {"em": P["em"], "align_x": P["align_x"], "tx": P["tx"], "ty": P["ty"],
+                          "tracking": P["tracking"], "pivot": list(P["pivot"]),
+                          "panel": list(P["panel"]) if P["panel"] else None,
+                          "persp": kin.get("persp", FX.PERSP) * P["em"],
+                          "orbit": None if not o else {"center": list(o["center"]), "track": o.get("track")},
+                          "wobble": None if not w else {k: w[k] for k in ("amount", "sway", "tilt", "wave")},
+                          "bend": bool(kin.get("bend")), "drip": bool(kin.get("drip")), "weight": "weight" in kin,
+                          "outline": None if not out else {"dz": out["dz"], "keyed": "weight" in kin},
+                          "backing": None if not b else {"dz": b["dz"]},
+                          "basis": [list(r) for r in M]}}
 
 
 def _states(obname, nt, string, number, reveal):

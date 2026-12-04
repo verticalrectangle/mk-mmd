@@ -85,13 +85,52 @@ DATA_KIND = {"MESH": "meshes", "CURVE": "curves", "SURFACE": "curves", "FONT": "
              "LIGHT": "lights", "ARMATURE": "armatures"}
 
 
-class Object(ID):
+class RotationMode:
+    """`rotation_mode` written converts the rotation into the new mode as Blender does (recorded:
+    tests/data/native_model_rotation_mode.json): Euler to Euler keeps the angles; Euler to quaternion
+    `Euler.to_quaternion()`; quaternion to Euler `Quaternion.to_euler(order)` (not compatible with the old angles);
+    to and from axis-angle through the quaternion in 32 bits; Blender's bits in every recorded case (the float32
+    forms: `mkmmd.scn._xf32`'s euler_to_quat, quat_to_euler, aa_to_quat, quat_to_aa, euler_to_aa, aa_to_euler)."""
+
+    __slots__ = ()
+
+    def _set(self, name, v):
+        if name != "rotation_mode":
+            return super()._set(name, v)
+        old = self._rec["rotation_mode"]
+        super()._set(name, v)
+        new = self._rec["rotation_mode"]
+        if new == old or (old in EULER and new in EULER):
+            return
+        from mkmmd.scn import _xf32 as X
+        r = self._rec
+        f32_ = np.float32
+        if old == "QUATERNION":  # converted from as it was; the quaternion then normalised in place (recorded)
+            q = np.asarray([num_in(x) for x in r["rotation_quaternion"]], f32_)
+            super()._set("rotation_quaternion", np.asarray(X.quat_normalized(q), np.float64))
+            src = "q"
+        elif old == "AXIS_ANGLE":
+            aa = np.asarray([num_in(x) for x in r["rotation_axis_angle"]], f32_)
+            src = "aa"
+        else:
+            e = np.asarray([num_in(x) for x in r["rotation_euler"]], f32_)
+            src = "e"
+        if new == "QUATERNION":
+            out, ch = (X.euler_to_quat(e, old) if src == "e" else X.aa_to_quat(aa)), "rotation_quaternion"
+        elif new == "AXIS_ANGLE":
+            out, ch = (X.euler_to_aa(e, old) if src == "e" else X.quat_to_aa(q, normalise=True)), "rotation_axis_angle"
+        else:
+            out, ch = (X.quat_to_euler(q, new) if src == "q" else X.aa_to_euler(aa, new)), "rotation_euler"
+        super()._set(ch, np.asarray(out, np.float64))
+
+
+class Object(RotationMode, ID):
     __slots__ = ()
     STRUCT = "Object"
     ID_TYPE = "OBJECT"
     KIND = "objects"
     TOP = OBJECT_TOP
-    COMPUTED = {"matrix_world": SAMPLE, "matrix_local": SAMPLE, "bound_box": MESH,
+    COMPUTED = {"matrix_local": SAMPLE, "bound_box": MESH,
                 "dimensions": MESH, "to_mesh": MESH, "to_mesh_clear": MESH, "ray_cast": MESH,
                 "closest_point_on_mesh": MESH, "visible_get": SAMPLE, "is_deform_modified": MESH}
     REFUSED = {"select_set": UI_ONLY, "select_get": UI_ONLY, "hide_set": UI_ONLY, "hide_get": UI_ONLY,
@@ -110,33 +149,39 @@ class Object(ID):
         return self._rec["type"]
 
     @property
+    def matrix_world(self):
+        raise Computed("Object.matrix_world", SAMPLE)
+
+    @matrix_world.setter
+    def matrix_world(self, M):
+        """A write of the world matrix needs the parent's evaluated one: the backend places it (`Scene.placer(ob,
+        M)`, the native backend's `place`: `rig.apply_world`, Blender's bits); without a backend it is refused."""
+        placer = self._sc.placer
+        if placer is None:
+            raise Computed("Object.matrix_world = M (it needs the parent's evaluated matrix)", "sc.place")
+        placer(self, M)
+
+    @property
     def matrix_basis(self):
         raise Computed("Object.matrix_basis", SAMPLE)
 
     @matrix_basis.setter
     def matrix_basis(self, M):
-        """Decomposed into the channels as Blender does (recorded: tests/data/native_model.json
-        `matrix_basis_set`): location = translation - delta_location, scale = scale / delta_scale (a negative
-        determinant negates all three, as `decompose` does); the rotation in the object's mode: QUATERNION
-        `delta⁻¹ @ q`, AXIS_ANGLE `q`'s axis and angle (no delta), an Euler order `(D⁻¹ @ R).to_euler(order)` with D the
-        delta Euler's matrix, not made compatible with the previous angles."""
-        from mkmmd.scn import xf
+        """Decomposed into the channels as Blender does, bit for bit: `mkr-rig`'s object code (`rig.apply_world`
+        with no parent: the basis is then the world), proved on 4,860 cases recorded in Blender, deltas included
+        (and on this model's own: tests/data/native_model.json `matrix_basis_set`)."""
+        from . import rig
         a = np.asarray(M, np.float64)
         if a.shape != (4, 4):
             raise ValueError(f"Object.matrix_basis: a 4x4 matrix, not {a.shape}")
-        loc, q, sc = xf.Matrix(a.tolist()).decompose()
         r = self._rec
-        self._set("location", np.asarray(loc) - np.asarray(r["delta_location"], np.float64))
-        self._set("scale", np.asarray(sc) / np.asarray(r["delta_scale"], np.float64))
+        ch = {k: [num_in(x) for x in r[k]] for k, _n in rig.CHANNELS}
+        out = rig.apply_world(a.astype(np.float32), ch, r["rotation_mode"])["channels"]
         mode = r["rotation_mode"]
-        if mode == "QUATERNION":
-            self._set("rotation_quaternion", np.asarray(xf.Quaternion(r["delta_rotation_quaternion"]).inverted() @ q))
-        elif mode == "AXIS_ANGLE":
-            ax, ang = q.to_axis_angle()
-            self._set("rotation_axis_angle", np.array([ang, *ax]))
-        else:
-            D = xf.Euler([num_in(x) for x in r["delta_rotation_euler"]], mode).to_matrix()
-            self._set("rotation_euler", np.asarray((D.inverted() @ q.to_matrix()).to_euler(mode)))
+        rot = "rotation_quaternion" if mode == "QUATERNION" else (
+            "rotation_axis_angle" if mode == "AXIS_ANGLE" else "rotation_euler")
+        for k in ("location", rot, "scale"):
+            self._set(k, np.asarray(out[k], np.float64))
 
     @property
     def data(self):
@@ -202,7 +247,7 @@ class Object(ID):
 
     @property
     def modifiers(self):
-        return Modifiers(self._sc, self._rec["modifiers"])
+        return Modifiers(self._sc, self._rec["modifiers"], self)
 
     @property
     def pose(self):
@@ -267,7 +312,7 @@ class Pose(Struct):
         return self._ob
 
 
-class PoseBone(Struct, IDProps):
+class PoseBone(RotationMode, Struct, IDProps):
     __slots__ = ("_ob",)
     STRUCT = "PoseBone"
     PROPS = None
@@ -331,6 +376,58 @@ class Armature(ID):
     @property
     def edit_bones(self):
         raise NotModelled("Armature.edit_bones", "editing bones is a modelling step (an asset)")
+
+    @property
+    def collections_all(self):
+        """Every bone collection (the scene file's `collections`, parents first): read-only here."""
+        return [BoneCollection(self, r) for r in self._rec.get("collections", [])]
+
+    @property
+    def collections(self):
+        """The top-level bone collections (as Blender's `Armature.collections` iterates)."""
+        return [c for c in self.collections_all if c.parent is None]
+
+
+class BoneCollection:
+    """A bone collection as the scene file keeps it: `name`, `parent`, `children`, `is_visible`, `is_solo`,
+    `is_visible_effectively`, `bones`. Read-only (a change of visibility is not modelled)."""
+
+    __slots__ = ("_arm", "_rec")
+
+    def __init__(self, arm, rec):
+        object.__setattr__(self, "_arm", arm)
+        object.__setattr__(self, "_rec", rec)
+
+    def __setattr__(self, k, v):
+        raise NotModelled(f"BoneCollection.{k} =", "bone collections are read-only in the native model")
+
+    def __eq__(self, o):
+        return isinstance(o, BoneCollection) and o._rec is self._rec
+
+    def __hash__(self):
+        return id(self._rec)
+
+    def __repr__(self):
+        return f"<native BoneCollection {self.name!r}>"
+
+    name = property(lambda self: self._rec["name"])
+    is_visible = property(lambda self: self._rec["is_visible"])
+    is_solo = property(lambda self: self._rec["is_solo"])
+    is_visible_effectively = property(lambda self: self._rec["is_visible_effectively"])
+
+    @property
+    def parent(self):
+        p = self._rec.get("parent")
+        return None if not p else next(c for c in self._arm.collections_all if c.name == p)
+
+    @property
+    def children(self):
+        return [c for c in self._arm.collections_all if self._rec["name"] == c._rec.get("parent")]
+
+    @property
+    def bones(self):
+        bs = self._arm.bones
+        return [bs[n] for n in self._rec["bones"]]
 
 
 class Bones(RecList):
@@ -404,6 +501,10 @@ class Bone(Struct, IDProps):
 TARGET_RULE = {"COPY_LOCATION", "COPY_ROTATION", "COPY_SCALE", "COPY_TRANSFORMS", "LIMIT_DISTANCE", "TRANSFORM",
                "DAMPED_TRACK", "IK", "LOCKED_TRACK", "STRETCH_TO", "TRACK_TO", "CHILD_OF", "FLOOR"}
 SELF_BONE_OK = {"IK"}  # a bone's own name as the subtarget on its own armature
+
+
+def _quote(name):
+    return name.replace("\\", "\\\\").replace('"', '\\"')
 
 
 class Constraint(Struct):
@@ -535,8 +636,64 @@ class Constraints(RecList):
         self._recs.insert(b, self._recs.pop(a))
 
 
-class Modifier(Struct):
-    __slots__ = ()
+class Modifier(Struct, IDProps):
+    """An object's modifier: its type's settings by name; its ID properties (`md["Socket_2"]`: a Geometry Nodes
+    modifier's inputs) in the record's `custom`; `driver_add` / `driver_remove` drive them as Blender does, on the
+    object (`modifiers["name"]["Socket_2"]`)."""
+
+    __slots__ = ("_ob",)
+
+    def __init__(self, sc, rec, ob=None):
+        super().__init__(sc, rec)
+        object.__setattr__(self, "_ob", ob)
+
+    @property
+    def id_data(self):
+        return self._ob
+
+    def path_from_id(self, prop=None):
+        p = f'modifiers["{_quote(self._rec["name"])}"]'
+        if prop is None:
+            return p
+        return p + (prop if prop.startswith("[") else f".{prop}")
+
+    def _set(self, name, v):
+        super()._set(name, v)
+        if name == "node_group" and self._rec["type"] == "NODES" and v is not None:
+            self._inputs(v)
+
+    def _inputs(self, group):
+        """A node group set on a Geometry Nodes modifier gives it an ID property per input socket of its
+        interface (not Geometry), as Blender's golden dumps show: `Socket_N` at the socket's default (and as its UI
+        default), `Socket_N_use_attribute` False, `Socket_N_attribute_name` ""; a float's range the full float
+        range. An input it already has keeps its value."""
+        try:
+            items = group.interface.items_tree
+        except (AttributeError, NotModelled):
+            return
+        r = self._rec
+        c = r.setdefault("custom", {})
+        rng = r.setdefault("custom_ranges", {})
+        dft = r.setdefault("custom_defaults", {})
+        for it in items:
+            if getattr(it, "in_out", None) != "INPUT" or getattr(it, "socket_type", "") == "NodeSocketGeometry":
+                continue
+            k, v = it.identifier, it.default_value
+            if k not in c:
+                c[k] = v
+                c[f"{k}_use_attribute"] = False
+                c[f"{k}_attribute_name"] = ""
+            dft[k] = v
+            dft[f"{k}_use_attribute"] = False
+            dft[f"{k}_attribute_name"] = ""
+            if isinstance(v, float):
+                rng[k] = [-3.4028234663852886e38, 3.4028234663852886e38]
+
+    def driver_add(self, path, index=-1):
+        return self._sc._driver_add(self._ob, self.path_from_id(path), index)
+
+    def driver_remove(self, path, index=-1):
+        return self._sc._driver_remove(self._ob, self.path_from_id(path), index)
 
     def _struct(self):
         k = f"modifier/{self._rec['type']}"
@@ -568,8 +725,8 @@ class Modifier(Struct):
 class Modifiers(RecList):
     __slots__ = ()
 
-    def __init__(self, sc, recs):
-        super().__init__(sc, recs, Modifier)
+    def __init__(self, sc, recs, ob=None):
+        super().__init__(sc, recs, Modifier, ob)
 
     def new(self, name, type):
         kind = f"modifier/{type}"

@@ -1,9 +1,9 @@
 """Checks: named metrics with thresholds (docs/design.md: Checks).
 
 A metric declares what it needs from the scene (bones, families, objects, expressions, the camera, colliders); the
-runner merges the needs of every check into ONE Blender `sample` call over the union of their frames, then each
-metric computes its numbers outside Blender. Render-based metrics read image files instead; ray-based ones run their
-own Blender `visibility` call."""
+runner merges the needs of every check into ONE `sample` call over the union of their frames (in Blender for a .blend,
+in this process for a native build's scene file: mkmmd.native.checks), then each metric computes its numbers from the
+arrays. Render-based metrics read image files instead; ray-based ones run their own `visibility` call."""
 import json
 import math
 import time
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import bridge
+from ..native import checks as NC
 from .. import config as CFG
 from ..assets import AssetError, Registry
 from ..core import frames as FR
@@ -395,8 +395,7 @@ def run(checks, ctx, frames_override=None, keep_sample=False):
         out = CFG.cache_dir() / "samples" / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.npz"
         out.parent.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
-        reply = bridge.run("sample", need.job(sorted(union), out), blend=ctx.scene, project=ctx.project,
-                           timeout=3600)
+        reply = NC.run("sample", need.job(sorted(union), out), ctx.scene, ctx.project, timeout=3600)
         data = Data(out, reply)
         data.seconds = round(time.time() - t0, 2)
         if keep_sample:

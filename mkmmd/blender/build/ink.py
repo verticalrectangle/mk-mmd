@@ -33,6 +33,7 @@ import numpy as np
 from ...scn import current
 from ...scn.xf import Matrix
 
+from ...core import exact
 from ...core import ink as I
 from ...core import pentrack as PT
 from ...core import typeset as T
@@ -88,7 +89,7 @@ def _track_strokes(ctx, name, ref, world, size):
             down = json.load(fh).get("down")
         if down is None or len(down) != len(frames):
             raise ValueError("needs a `down` flag (1 while the pen is down) for every frame")
-        local = (np.linalg.inv(world) @ np.c_[pos, np.ones(len(pos))].T).T[:, :3]
+        local = exact.mm(exact.inv4(world), np.c_[pos, np.ones(len(pos))].T).T[:, :3]
         strokes = I.from_track((frames - ctx.frame0) / ctx.fps, I.to_page(local[:, :2], size),
                                np.asarray(down, bool) & (np.abs(local[:, 2]) <= TOUCH))
     except (OSError, ValueError) as e:                           # InkError is a ValueError

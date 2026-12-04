@@ -17,7 +17,14 @@ from mathutils import Matrix, Quaternion, Vector
 from ..core import footplant as FP
 from . import scene as S
 from .build import BuildError
-from .build.motion import GROUPS, LOWER, UPPER
+
+UPPER = {"upper_body", "upper_body2", "upper_body3", "neck", "head", "eyes", "eye", "shoulder_p", "shoulder",
+         "shoulder_c", "arm", "arm_twist", "elbow", "wrist_twist", "wrist", "thumb", "index", "middle", "ring",
+         "little"}
+LOWER = {"center", "groove", "waist", "lower_body", "leg", "knee", "ankle", "toe", "leg_ik", "toe_ik",
+         "leg_ik_parent", "leg_d", "knee_d", "ankle_d", "toe_ex", "waist_cancel"}
+ARMS = {"shoulder_p", "shoulder", "shoulder_c", "arm", "arm_twist", "elbow", "wrist_twist", "wrist"}   # not the fingers
+GROUPS = {"upper": UPPER, "lower": LOWER, "arms": ARMS}    # `[[motion]] bones` (mask_action)
 
 
 def ring_material(sc, mat, prefix, rim, rim_gain):

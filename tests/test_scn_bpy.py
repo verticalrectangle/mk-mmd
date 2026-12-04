@@ -288,6 +288,69 @@ BLENDER_VERBS = textwrap.dedent('''
     out["shape_key"] = [list(pl.data.shape_keys.key_blocks.keys()), kb.slider_max, kb.value,
                         bool(np.array_equal(gg.shape_keys["up"], (base + [0.0, 0.0, 0.1]).astype(np.float32)))]
     out["attribute"] = [gg.attributes["tw"][0], gg.attributes["tw"][1].tolist()]
+    # then="last" and scoped=False against the old walks' own calls
+    from mkmmd.blender import scope as SCOPE
+    A_ = sc.make("empty", "A_", coll)
+    B_ = sc.make("empty", "B_", coll)
+    sc.key(A_, "location", 0, [1, 30], [0.0, 3.0], interp="LINEAR")
+    sc.key(B_, "location", 1, [1, 30], [0.0, 6.0], interp="LINEAR")
+    S.frame_set(5)
+    g1 = sc.sample(scn.Request().world(A_), [10, 20], then="last")
+    new = [S.frame_current, tuple(B_.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world.translation),
+           tuple(B_.location)]
+    S.frame_set(5)
+    with SCOPE.only([A_]):
+        for f in (10, 20):
+            S.frame_set(f)
+    old = [S.frame_current, tuple(B_.evaluated_get(bpy.context.evaluated_depsgraph_get()).matrix_world.translation),
+           tuple(B_.location)]
+    out["then_last"] = [new == old, new[0]]
+    S.frame_set(5)
+    B_.select_set(True)
+    g2 = sc.sample(scn.Request().world(A_), [10, 20], scoped=False)
+    out["scoped_false"] = [B_.select_get(), S.frame_current,
+                           bool(np.array_equal(g1.matrix_world(A_), g2.matrix_world(A_)))]
+    S.frame_set(5)
+    B_.select_set(True)
+    sc.sample(scn.Request().world(A_), [10, 20])
+    out["scoped_drops_selection"] = B_.select_get()
+
+    # targets.point through sc.world: a use point riding an object, the camera
+    import types
+    from mkmmd.blender.build import targets as TG
+    from mkmmd.blender.build.props import Prop
+    S.frame_set(12)
+    S.camera = cam
+    ctx = types.SimpleNamespace(sc=sc, cast={}, props={"p": Prop("p", A_, {"use": {"look": [{"name": "u", "object": "B_"}]}})})
+    out["targets_point"] = [tuple(TG.point(ctx, "p:u")) == tuple(B_.matrix_world.translation),
+                            tuple(TG.point(ctx, "camera")) == tuple(cam.matrix_world.translation)]
+
+    # key_many: as key calls in order; curve_many
+    fcs = sc.key_many([(A_, "scale", c, [1, 9], [1.0, 1.0 + c], {"interp": "LINEAR"}) for c in range(3)] +
+                      [(B_, "scale", 0, [2, 4], [1.0, 2.0])])
+    out["key_many"] = [[f.data_path + str(f.array_index) for f in fcs],
+                       [v.tolist() for v in sc.curve_many([(A_, "scale", 2, [5]), (B_, "scale", 0, [3])])]]
+
+    # geometry's lazy fields: read on first access, the same values
+    lg = sc.geometry(cube)
+    out["lazy"] = ["weights" not in lg.__dict__, lg.group_names, "weights" in lg.__dict__,
+                   bool(np.array_equal(lg.deform[1], g.deform[1]))]
+
+    # a file part (part_dump.FILE_KINDS): built into its folder, its record returned
+    import os, tempfile
+    os.environ["MK_PARTS"] = tempfile.mkdtemp(dir=os.path.dirname(sys.argv[-1]))
+    from mkmmd.blender import part_dump as PD
+    def lut(folder, n):
+        open(os.path.join(folder, "lut.bin"), "wb").write(bytes(range(n)))
+        return {"n": n}
+    if PD.FILE_KINDS:
+        kind = sorted(PD.FILE_KINDS)[0]
+        try:
+            rec = sc.part(kind, "t1", lut, 4, table={"n": 4})
+            out["file_part"] = [rec, sorted(os.listdir(os.path.join(os.environ["MK_PARTS"], f"{kind}_t1")))]
+        except Exception as e:  # noqa: BLE001 - reported
+            out["file_part"] = repr(e)
+
     em = sc.make("mesh_data", "edges", vertices=[[0, 0, 0], [1, 0, 0], [2, 0, 0]], edges=[[0, 1], [1, 2]],
                  attributes={"f": ("POINT", [[1, 0, 0], [0, 1, 0], [0, 0, 1]]), "w": ("POINT", [0.5, 0.25, 1.0])})
     out["edge_mesh"] = [len(em.vertices), [tuple(e.vertices) for e in em.edges], em.attributes["f"].data_type,
@@ -323,4 +386,12 @@ def test_the_verbs_do_what_the_blender_calls_they_replace_do(tmp_path):
     assert got["view"]
     assert got["shape_key"] == [["Basis", "up"], 2.0, 0.0, True]
     assert got["attribute"] == ["POINT", [1.0, 2.0, 3.0, 4.0]]
+    assert got["then_last"] == [True, 20]
+    assert got["scoped_false"] == [True, 5, True] and got["scoped_drops_selection"] is False
+    assert got["targets_point"] == [True, True]
+    assert got["key_many"][0] == ["scale0", "scale1", "scale2", "scale0"]
+    assert got["key_many"][1] == [[pytest.approx(2.0)], [pytest.approx(1.5)]]
+    assert got["lazy"] == [True, ["g1", "g2"], True, True]
+    assert isinstance(got["file_part"], list), got["file_part"]
+    assert got["file_part"][0] == {"n": 4} and "lut.bin" in got["file_part"][1]
     assert got["edge_mesh"] == [3, [[0, 1], [1, 2]], "FLOAT_VECTOR", [0.0, 0.0, 1.0], 0.25]

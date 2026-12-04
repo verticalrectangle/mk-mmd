@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import exact
 from .palette import mix
 
 
@@ -19,7 +20,7 @@ class TextError(ValueError):
 # ------------------------------------------------------------------------------------------------------ frames
 def _unit(v):
     v = np.asarray(v, float)
-    n = float(np.linalg.norm(v))
+    n = float(exact.norm(v))
     if n < 1e-12:
         raise TextError("zero-length direction")
     return v / n
@@ -32,10 +33,10 @@ def surface_matrix(center, normal, up=(0.0, 0.0, 1.0), lift=0.0):
     the default hint) +Y stands in."""
     n = _unit(normal)
     u = np.asarray(up, float)
-    u = u - n * float(np.dot(u, n))
-    if np.linalg.norm(u) < 1e-6:
+    u = u - n * float(exact.dot(u, n))                 # exact: the frame is stored (Blender's numpy's own bits)
+    if exact.norm(u) < 1e-6:
         alt = np.array([0.0, 1.0, 0.0]) if abs(n[2]) > 0.9 else np.array([0.0, 0.0, 1.0])
-        u = alt - n * float(np.dot(alt, n))
+        u = alt - n * float(exact.dot(alt, n))
     u = _unit(u)
     m = np.eye(4)
     m[:3, 0], m[:3, 1], m[:3, 2] = np.cross(u, n), u, n

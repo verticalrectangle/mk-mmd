@@ -596,7 +596,9 @@ fn clip_search() {
     std::fs::create_dir_all(&dir).unwrap();
     for e in std::fs::read_dir(&small).unwrap() {
         let p = e.unwrap().path();
-        std::fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
+        if p.is_file() {
+            std::fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
+        }
     }
     // Face deformed by Rig; the shot table: Cam over frames 8 to 13 for output "o"
     let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(small.join("scene.json")).unwrap()).unwrap();

@@ -36,6 +36,7 @@ eval = ["frame", "anim", "values", "bone", "object", "conspace", "con_copy", "co
 # The bake's by-frame meshes and per-frame rows (docs/native_build.md, layer 2).
 curvemesh = ["scene"]
 meshcache = ["scene", "dep:memmap2"]
+ribbonmesh = ["curvemesh"]
 bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "skin", "clip", "dep:memmap2"]
 # Layer 3: two scene files compared; a mesh's evaluated vertices; the C interface Python calls.
 scenediff = ["scene"]

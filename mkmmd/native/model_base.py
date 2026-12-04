@@ -521,8 +521,9 @@ def _idp_out(raw, sc):
 
 
 class UI:
-    """`id_properties_ui(name)`: `update(**kw)`, `as_dict()`, `clear()`. Kept in the record (`custom_ui`; the scene
-    file's `custom_ranges` and `custom_defaults` follow `min`, `max` and `default`)."""
+    """`id_properties_ui(name)`: `update(**kw)`, `as_dict()`, `clear()`. Kept beside the record (the scene's
+    `_custom_ui`: the dump has no such field; the scene file's `custom_ranges` and `custom_defaults` follow `min`,
+    `max` and `default`)."""
 
     __slots__ = ("_sc", "_rec", "_k")
 
@@ -532,7 +533,7 @@ class UI:
         self._k = k
 
     def as_dict(self):
-        ui = self._rec.get("custom_ui", {}).get(self._k)
+        ui = self._sc._custom_ui.get(id(self._rec), {}).get(self._k)
         if ui is not None:
             return dict(ui)
         v = self._rec["custom"][self._k]
@@ -562,7 +563,7 @@ class UI:
             d["soft_min"] = max(d["soft_min"], d["min"])
         if "max" in d and "soft_max" in d and "soft_max" not in kw:
             d["soft_max"] = min(d["soft_max"], d["max"])
-        self._rec.setdefault("custom_ui", {})[self._k] = d
+        self._sc._custom_ui.setdefault(id(self._rec), {})[self._k] = d
         if "min" in d and "max" in d:
             self._rec.setdefault("custom_ranges", {})[self._k] = [num_out(d["min"]) if isinstance(d["min"], float)
                                                                    else d["min"],
@@ -573,7 +574,7 @@ class UI:
 
     def clear(self):
         self._sc._changed(self._rec)
-        self._rec.get("custom_ui", {}).pop(self._k, None)
+        self._sc._custom_ui.get(id(self._rec), {}).pop(self._k, None)
 
 
 class IDProps:
@@ -610,7 +611,7 @@ class IDProps:
         rec = self._rec
         ranges = rec.setdefault("custom_ranges", {})
         defaults = rec.setdefault("custom_defaults", {})
-        ui = rec.get("custom_ui", {})
+        ui = self._sc._custom_ui.get(id(rec), {})
         kind = _kind(raw)
         num = {"f": float, "fa": float, "i": int, "ia": int}
         if old is not None and _kind(old) in num and kind in num:  # a number becomes another: its UI data converted
@@ -650,8 +651,9 @@ class IDProps:
         if k not in c:
             raise KeyError(f'bpy_struct[key]: key "{k}" not found')
         del c[k]
-        for d in ("custom_ranges", "custom_defaults", "custom_ui"):
+        for d in ("custom_ranges", "custom_defaults"):
             self._rec.get(d, {}).pop(k, None)
+        self._sc._custom_ui.get(id(self._rec), {}).pop(k, None)
 
     def __contains__(self, k):
         return k in self._custom()

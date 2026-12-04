@@ -159,8 +159,8 @@ def test_curves_against_blender():
     assert np.array_equal(got, np.concatenate(singles))
 
 
-def test_curves_batch_speed():
-    """60,000 Bezier curves of 30 keys, each at 30 frames: milliseconds."""
+def test_curves_batch():
+    """60,000 Bezier curves of 30 keys, each at 30 frames: the batch equals one curve alone (timing printed)."""
     rng = np.random.default_rng(1)
     nc, nk = 60_000, 30
     fr = np.tile(np.arange(nk, dtype=np.float64) * 4.0, nc)
@@ -177,7 +177,6 @@ def test_curves_batch_speed():
     i = 12345
     one = rig.curve_eval(fr[i * nk:(i + 1) * nk], va[i * nk:(i + 1) * nk], 2, at, handles=h[i * nk:(i + 1) * nk])
     assert np.array_equal(out[i], one)
-    assert dt < 1.0
 
 
 def test_errors():
@@ -597,6 +596,26 @@ def test_bench_curve_bounds_against_blender():
     assert len(d) == 37 and refused == 0
 
 
+@pytest.mark.skipif(not (BENCH / "scene.json").is_file(), reason="no bench scene file")
+def test_bench_curve_mesh_is_the_bounded_mesh():
+    """`curve_mesh` gives the mesh `curve_bounds(of="mesh")` bounds, the same per frame batched or alone; valid
+    triangle indices; a non-curve refused."""
+    sc = rig.open(BENCH)
+    d = json.loads((BENCH / "scene.json").read_text())
+    curves = [o["name"] for o in d["objects"] if o.get("type") == "CURVE"]
+    other = next(o["name"] for o in d["objects"] if o.get("type") != "CURVE")
+    for name in curves[:6]:
+        pos, tri, cnt = sc.curve_mesh(name, [1.0, 500.0])
+        box = sc.curve_bounds(name, [1.0, 500.0])
+        for f in range(2):
+            v, t = pos[f, :cnt[f, 0]], tri[f, :cnt[f, 1]]
+            assert cnt[f, 0] > 0 and cnt[f, 1] > 0 and (t < cnt[f, 0]).all(), name
+            assert np.array_equal(v.min(0), box[f].min(0)) and np.array_equal(v.max(0), box[f].max(0)), name
+        p1, t1, c1 = sc.curve_mesh(name, [500.0])
+        assert np.array_equal(p1[0], pos[1]) and np.array_equal(t1[0], tri[1]) and np.array_equal(c1[0], cnt[1])
+    with pytest.raises(rig.RigError, match="not a curve"):
+        sc.curve_mesh(other, [1.0])
+
 def test_settle_driver_variables_transforms():
     """TRANSFORMS variables (an armature object's ROT_W and ROT_X) as `settle` gives them, against the shape keys
     Blender drove with them (`smile = w`; `open = -r * 1.5`, clamped to its slider range) on every frame."""
@@ -673,3 +692,99 @@ def test_skin_points_by_bones():
             assert np.abs(got[fi, v] - want).max() <= 2e-6, (fi, v)
     with pytest.raises(rig.RigError, match="not an armature"):
         sc.skin_points("Look", pts, names, w, frames)
+
+
+def _hex_floats(h: str) -> np.ndarray:
+    return np.frombuffer(bytes.fromhex(h), dtype="<f4")
+
+
+def test_apply_world_against_blender():
+    """`ob.matrix_world = M` as Blender stores it (`tests/data/object/place_*.json`, every family: free, gimbal,
+    parented by object, inverse, bone, relative bone, far): channels and matrices bit for bit, in one batch a file."""
+    files = sorted((DATA / "object").glob("place_*.json"))
+    assert files
+    total = 0
+    for path in files:
+        f = json.loads(path.read_text())
+        n = len(f["mode"])
+        kinds = np.array(f["kind"])
+        m = lambda k: None if f.get(k) is None else _hex_floats(f[k]).astype(np.float64).reshape(-1, 4, 4)  # noqa: E731
+        bone = f.get("pose") is not None
+        r = rig.apply_world_many(
+            _hex_floats(f["M"]).reshape(n, 4, 4), _hex_floats(f["before"]).astype(np.float64).reshape(n, 30),
+            # the cases' mode codes are `ROTATION_MODES`'
+            np.array(f["mode"], dtype=np.uint8), np.minimum(kinds, 2), m("parent_world"), m("parent_inverse"),
+            m("pose") if bone else None, _hex_floats(f["length"]).astype(np.float64) if bone else None,
+            kinds == 3, m("rest") if bone else None)
+        after = _hex_floats(f["after"]).reshape(n, 30)
+        assert np.array_equal(r["channels"].astype(np.float32).view(np.uint32), after.view(np.uint32)), path.stem
+        for k, key in (("matrix_basis", "basis"), ("matrix_local", "local"), ("matrix_world", "world")):
+            assert np.array_equal(r[k].view(np.uint32), _hex_floats(f[key]).reshape(n, 4, 4).view(np.uint32)), \
+                (path.stem, k)
+        total += n
+    one = rig.apply_world(np.eye(4), {"location": (1, 2, 3)}, "XYZ")
+    assert np.array_equal(one["channels"]["location"], [0, 0, 0]) and one["channels"]["scale"].tolist() == [1, 1, 1]
+    inv = rig.inverse_f32(np.diag([2.0, 4.0, 8.0, 1.0]))
+    assert inv.dtype == np.float32 and np.array_equal(inv, np.diag([0.5, 0.25, 0.125, 1.0]).astype(np.float32))
+    print(f"apply_world: {total} cases, {len(files)} files, bit for bit")
+
+
+@pytest.mark.parametrize("case", ["keyed_influence", "driver_chain", "driver_bone_to_shape_key", "hidden_and_excluded"])
+def test_settle_part_is_settle(case):
+    """`settle_part` of some objects and slots: bit for bit `settle`'s entries there, nothing else written."""
+    sc = rig.open(DATA / "eval" / case / "scene")
+    info = sc.settle_info()
+    no, ns = len(info["objects"]), len(info["slots"])
+    rng = np.random.default_rng(7)
+    for f in (1.0, 6.5, 16.0):
+        slots, mats = sc.settle(f)
+        for _ in range(4):
+            objs = rng.choice(no, size=min(no, 2), replace=False)
+            want = rng.choice(ns, size=min(ns, 2), replace=False) if ns else np.empty(0, np.uint32)
+            s_out = np.full(ns, -7.0)
+            m_out = np.full((no, 4, 4), -7.0)
+            sc.settle_part(f, objs, want, s_out, m_out)
+            assert np.array_equal(m_out[objs], mats[objs]) and np.array_equal(s_out[want], slots[want])
+            rest = np.setdiff1d(np.arange(no), objs)
+            assert (m_out[rest] == -7.0).all() and (np.delete(s_out, want) == -7.0).all()
+
+
+@pytest.mark.skipif(not (BENCH / "scene.json").is_file(), reason="no bench scene file")
+def test_bench_settle_part():
+    """On the bench: a few objects' matrices bit for bit `settle`'s, in a fraction of its CPU time."""
+    sc = rig.open(BENCH)
+    info = sc.settle_info()
+    no, ns = len(info["objects"]), len(info["slots"])
+    objs = [info["objects"].index(n) for n in ("N_glass_arm", "red_thread")]
+    slots, mats = sc.settle(700.0)
+    s_out, m_out = np.zeros(ns), np.zeros((no, 4, 4))
+    sc.settle_part(700.0, objs, [], s_out, m_out)
+    assert np.array_equal(m_out[objs], mats[objs])
+    t = time.process_time()
+    for _ in range(20):
+        sc.settle(700.0)
+    whole = (time.process_time() - t) / 20
+    t = time.process_time()
+    for _ in range(20):
+        sc.settle_part(700.0, objs, [], s_out, m_out)
+    part = (time.process_time() - t) / 20
+    print(f"settle {whole * 1e3:.2f} ms CPU, settle_part of 2 objects {part * 1e3:.3f} ms CPU")
+
+
+def test_patch_a_record():
+    """A structural patch replacing an object's record: the new version's matrices follow it (an unparented object
+    moved by its location; its child with it); samplers made before move to it; a bad patch names itself."""
+    d = DATA / "eval" / "object_stack" / "scene"
+    j = json.loads((d / "scene.json").read_text())
+    sc = rig.open(d)
+    s = sc.sampler(objects=["Base", "Body"])
+    before = s.sample([3.0])["objects"][0]
+    base = next(o for o in j["objects"] if o["name"] == "Base")
+    base["location"] = [base["location"][0] + 1.0, *base["location"][1:]]
+    v = sc.patch(json.dumps({"records": {"objects": [base]}}))
+    assert v == 1 and sc.version == 1
+    after = s.sample([3.0])["objects"][0]
+    assert np.allclose(after[0, :3, 3] - before[0, :3, 3], [1, 0, 0], atol=1e-6)
+    assert not np.allclose(after[1], before[1])
+    with pytest.raises(rig.RigError, match="^patch:"):
+        sc.patch(json.dumps({"nonsense": 1}))

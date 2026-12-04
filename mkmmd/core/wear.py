@@ -181,6 +181,16 @@ def strap_path(top, bottom, shoulder, spine, radius, surface, over_side=1.0, sta
     def hit(p, d, far):
         return surface(p * flip, d * flip, far)
 
+    def hit_many(P, D, far):
+        """`hit` of many rays (rows): (distance, facing, face) arrays, face -1 where none; one call when the surface has
+        a batched form (`surface.many`)."""
+        if hasattr(surface, "many"):
+            return surface.many(P * flip, D * flip, far)
+        got = [surface(p, d, far) for p, d in zip(P * flip, D * flip)]
+        return (np.array([g[0] if g else np.nan for g in got], float), np.array([bool(g and g[1]) for g in got], bool),
+                np.array([g[2] if g and len(g) > 2 else (-1 if g is None else 0) for g in got], int))
+    hit.many = hit_many
+
     def inside(p):
         """A point within her that the band at p faces away from: on the torso's axis at p's height; over the shoulder,
         under p (the band faces up there, forward before it and backward after)."""
@@ -267,13 +277,13 @@ def _strap_floor(G, N, B, hit, standoff, width):
     wide, K = max(1, int(round(0.4 * width / step))), int(round(reach / step))
     off = np.arange(-K - wide, K + wide + 1) * step
     M = np.full((len(G), len(off)), np.nan)
-    for i in range(1, len(G) - 1):
-        for k, b in enumerate(off):
-            met = hit(G[i] + b * B[i] + STRAP_REACH * N[i], -N[i], 3.0)
-            if met is not None and not met[1]:
-                M[i, k] = STRAP_REACH
-            elif met is not None and met[0] < STRAP_REACH + 0.25:
-                M[i, k] = STRAP_REACH - met[0]
+    O = G[1:-1, None, :] + off[None, :, None] * B[1:-1, None, :] + STRAP_REACH * N[1:-1, None, :]
+    D = np.broadcast_to(-N[1:-1, None, :], O.shape)
+    dist, facing, face = hit.many(O.reshape(-1, 3), D.reshape(-1, 3), 3.0)       # every ray of the map in one call
+    dist = np.asarray(dist, float).reshape(len(G) - 2, len(off))
+    face, facing = np.asarray(face).reshape(dist.shape), np.asarray(facing, bool).reshape(dist.shape)
+    met = face >= 0
+    M[1:-1] = np.where(met & ~facing, STRAP_REACH, np.where(met & (dist < STRAP_REACH + 0.25), STRAP_REACH - dist, np.nan))
     u = np.arange(-wide, wide + 1) * step
     F, S = np.full((len(G), 2 * K + 1), -1.0), np.zeros((len(G), 2 * K + 1))
     for k in range(2 * K + 1):

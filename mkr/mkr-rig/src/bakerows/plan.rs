@@ -808,16 +808,25 @@ impl Plan {
                 let size = a.u64_at("size", owner_name)? as usize;
                 let what = format!("{kind} '{owner_name}' node '{node}' {io} '{socket}'");
                 // the socket's place among its node's inputs (or outputs) in the bake's graph: the F-curve's index
-                let index = d
+                let sockets = d
                     .get("tree")
                     .and_then(|t| t.get("nodes"))
                     .and_then(J::as_arr)
                     .and_then(|ns| ns.iter().find(|n| n.get("name").and_then(J::as_str) == Some(node)))
                     .and_then(|n| n.get(if io == "output" { "outputs" } else { "inputs" }))
-                    .and_then(J::as_arr)
-                    .and_then(|ss| ss.iter().position(|s| s.get("identifier").and_then(J::as_str) == Some(socket)));
+                    .and_then(J::as_arr);
+                let index = sockets.and_then(|ss| ss.iter().position(|s| s.get("identifier").and_then(J::as_str) == Some(socket)));
                 let path = socket_path(scene, &o, node, socket, index, io).with_context(|| what.clone())?;
-                let values = (0..size).map(|i| res.src(&o, &path, i, None, &what)).collect::<Result<_>>()?;
+                // a component nothing animates: the socket's value as the bake's graph holds it
+                let stored = |i: usize| -> Option<f64> {
+                    let v = sockets?.get(index?)?.get("value")?;
+                    match v.as_arr() {
+                        Some(a) => a.get(i)?.as_f64(),
+                        None if i == 0 => v.as_f64(),
+                        None => None,
+                    }
+                };
+                let values = (0..size).map(|i| res.src(&o, &path, i, stored(i), &what)).collect::<Result<_>>()?;
                 plan.sockets.push(Socket {
                     kind: kind.into(),
                     owner: owner_name.to_string(),

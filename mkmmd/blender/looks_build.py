@@ -110,11 +110,9 @@ def ring_point(ring, frame):
         return xf.Vector(ast.literal_eval(c["expr"]))
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         pass
-    if type(scn.current()).__module__.startswith("mkmmd.native"):
-        raise RuntimeError(f"ring {ring['index']}: center {c['expr']!r} is an expression in mk's namespace (bone(), "
-                           f"obj(), screen() on the evaluated scene), which only Blender evaluates")
-    from .ops_core import _namespace                  # mk's expression namespace (Blender's, until ops_core is ported)
-    ns = _namespace(None)
+    from .ops_core import _namespace                  # mk's expression namespace on the scene where it stands
+    sc = scn.current()
+    ns = _namespace(None) if type(sc).__module__.startswith("mkmmd.blender") else _namespace(None, sc)
     ns["frame"] = frame
     try:
         return xf.Vector(eval(compile(c["expr"], "<mk ring>", "eval"), ns))   # noqa: S307 - the project's own expression

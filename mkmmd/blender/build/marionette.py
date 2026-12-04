@@ -97,6 +97,18 @@ def _key_hidden(ob, frames, hidden):
     K.set_fcurve(ob, "hide_render", 0, frames, np.asarray(hidden, float), interp="CONSTANT")
 
 
+def _basis(sc, ob):
+    """`ob`'s matrix_basis (its channels as a matrix) where the scene stands."""
+    return _m(sc.sample(Request().basis(ob), [sc.frame_current]).matrix_basis(ob)[0])
+
+
+def _key_points(cu, frames, pts, interp="LINEAR"):
+    """Key every point of the curve `cu`'s first spline on `frames` from `pts` (F, n, 3), point by point and axis by
+    axis, in one `sc.key_many`."""
+    scn.current().key_many([(cu, f"splines[0].points[{q}].co", c, frames, pts[:, q, c], {"interp": interp})
+                            for q in range(pts.shape[1]) for c in range(3)])
+
+
 def _unshown(ctx, m, prop, card, frames):
     """Her threads, their cut pieces and the control hidden on every frame she is not drawn in (`[[cast]] shows`):
     another take of hers may stand where she stood. A member without `shows` is drawn everywhere: nothing changes."""
@@ -539,12 +551,12 @@ def _guitar(ctx, m, mp, frames, gname):
     rise = (Rw @ (Quaternion(nl, 0.1) @ Vector((0.0, 0.0, 1.0)))).z - (Rw @ Vector((0.0, 0.0, 1.0))).z
     sign = 1.0 if rise > 0 else -1.0
     if root.rotation_mode != "QUATERNION":
-        q = root.matrix_basis.to_quaternion()
+        q = _basis(ctx.sc, root).to_quaternion()
         root.rotation_mode = "QUATERNION"
         root.rotation_quaternion = q
     q0 = _keyed(root, "rotation_quaternion", 4, frames, tuple(root.rotation_quaternion))
     l0 = _keyed(root, "location", 3, frames, tuple(root.location))
-    scale = root.matrix_basis.to_scale()
+    scale = _basis(ctx.sc, root).to_scale()
     S3 = Matrix.Diagonal(scale)
     rots, locs = [], []
     for i in range(len(frames)):
@@ -858,9 +870,7 @@ def _threads_world(ctx, m, P, prop, card, frames, ts, A, B, body, got):
         for kind, pts, shown in (("thread", main, show_main), ("cut", low, show_low)):
             ob = ctx.sc.objects[f"{prop.name}_{kind}_{part}"]
             local = pts @ Ri[:3, :3].T + Ri[:3, 3]
-            for q in range(npts):
-                for c in range(3):
-                    K.set_fcurve(ob.data, f"splines[0].points[{q}].co", c, frames, local[:, q, c], interp="LINEAR")
+            _key_points(ob.data, frames, local)
             _key_hidden(ob, frames, ~shown | (part not in P.get("parts", MR.PARTS)))   # a thread it has not: never
         sn = ctx.sc.objects[f"{prop.name}_snip_{part}"]
         K.key_vec(sn, "location", frames, [tuple(v) for v in snip @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")
@@ -1010,9 +1020,7 @@ def run(ctx):
                 ob = sc.objects[f"{prop.name}_{kind}_{part}"]
                 local = pts @ Ri[:3, :3].T + Ri[:3, 3]
                 cu = ob.data
-                for q in range(npts):
-                    for c in range(3):
-                        K.set_fcurve(cu, f"splines[0].points[{q}].co", c, frames, local[:, q, c], interp="LINEAR")
+                _key_points(cu, frames, local)
                 _key_hidden(ob, frames, ~shown | (part not in P.get("parts", MR.PARTS)))   # never one it has not
             sn = sc.objects[f"{prop.name}_snip_{part}"]
             K.key_vec(sn, "location", frames, [tuple(v) for v in snip @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")

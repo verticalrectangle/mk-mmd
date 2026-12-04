@@ -225,9 +225,7 @@ def _draw(prop, part, kind, frames, pts, shown, npts):
     Ri = np.array(sc.world(prop.root).inverted())
     P = np.array([MT.resample(p, npts) for p in pts])
     local = P @ Ri[:3, :3].T + Ri[:3, 3]
-    for q in range(npts):
-        for c in range(3):
-            K.set_fcurve(ob.data, f"splines[0].points[{q}].co", c, frames, local[:, q, c], interp="LINEAR")
+    MAR._key_points(ob.data, frames, local)
     MAR._key_hidden(ob, frames, ~shown)
 
 
@@ -360,7 +358,7 @@ def _scissors(ctx, m, P, frames, ts, idx, D, M):
     cut = loc + np.einsum("nij,j->ni", rot, np.array(c_local))
     Pw = ctx.sc.world(root.parent) @ root.matrix_parent_inverse if root.parent else Matrix.Identity(4)
     Pi = np.array(Pw.inverted())
-    scale = root.matrix_basis.to_scale()
+    scale = MAR._basis(ctx.sc, root).to_scale()
     root.rotation_mode = "QUATERNION"
     locs, quats = [], []
     for i in range(n):

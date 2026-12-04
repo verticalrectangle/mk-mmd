@@ -55,6 +55,7 @@ import zlib
 import numpy as np
 
 from ...core import cast as CN
+from ...core import exact as EX
 from ...core import fisheye as FE
 from ...core import freeze as FZ
 from ...core import medium as MD
@@ -654,7 +655,7 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
             S.at(f)
             P = np.array([tuple(S.point(s)) for s in subj])
             k = int(np.argmin(np.abs(frames - f)))
-            d = np.linalg.norm(P.mean(0) - pos[k])
+            d = EX.norm(P.mean(0) - pos[k])
             ext = max(P[:, 2].max() - P[:, 2].min(), 0.25)        # at least a head's height
             hs.append((ext + 0.15) / d)                            # angular height (with headroom)
             tall.append(ext + 0.15)
@@ -669,10 +670,10 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
             scale = ang / want
             pos = aim + (pos - aim) * scale
         else:                                                      # a dolly on every frame, against the keyed lens
-            d = np.linalg.norm(np.array(middle) - pos, axis=1)
+            d = EX.norm(np.array(middle) - pos, axis=1)
             scale = (float(np.median(tall)) / d) / (fill * 2 * half / lens)
             pos = aim + (pos - aim) * scale[:, None]
-            away = np.linalg.norm(np.array(middle) - pos, axis=1)
+            away = EX.norm(np.array(middle) - pos, axis=1)
             moved["dolly_m"] = [round(float(away.min()), 3), round(float(away.max()), 3)]
     shake = float(sp.get("shake", 0.0))
     rng = np.random.default_rng(zlib.crc32(f"{name}@{asp}".encode()))

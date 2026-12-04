@@ -253,12 +253,20 @@ class Maker:
         """Make the part `kind` `name` in Blender (module docstring) and answer its part.json."""
         what = f"part {kind} {name!r}"
         req = self.request(kind, name, build, args, kw, table, files, palette, makers, folder, sc)
-        if self.proc is None:
-            self._start()
-        cpu = self._cpu()
-        res, took = self._ask(self._job("make_part", req), what)
-        if not res.get("ok"):
-            raise PartError(f"{what}: {res.get('error')}\n{res.get('trace') or ''}")
+        for attempt in (0, 1):
+            if self.proc is None:
+                self._start()
+            cpu = self._cpu()
+            res, took = self._ask(self._job("make_part", req), what)
+            if not res.get("ok"):
+                raise PartError(f"{what}: {res.get('error')}\n{res.get('trace') or ''}")
+            if not res["data"].get("restart"):
+                break
+            self.close()                # mk's code changed under this Blender (ops_parts._moved): a new one
+            self.stats["restarts"] = self.stats.get("restarts", 0) + 1
+        else:
+            raise PartError(f"{what}: mk's code keeps changing under the part maker: "
+                            f"{', '.join(res['data']['restart'][:5])}")
         self.stats["parts"].append({"part": f"{kind}_{name}", "seconds": round(took, 3),
                                     "cpu": round(self._cpu() - cpu, 3), **res["data"]})
         with open(os.path.join(req["out"], "part.json"), encoding="utf-8") as fh:

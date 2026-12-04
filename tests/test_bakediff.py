@@ -182,7 +182,8 @@ def test_a_curve_hidden_on_another_frame_is_found(tmp_path):
 def test_mmd_tools_hashed_node_names_are_not_a_difference(tmp_path):
     rows = _rows()
     folders = []
-    for name, node in (("a", "mmd_bind8739202477614"), ("b", "mmd_bind-9223363297650549922")):
+    for name, node in (("a", "mmd_bind8739202477614"), ("b", "mmd_bind-9223363297650549922"),
+                       ("c", "mmd_bind.000")):               # c: a part's deterministic rename
         f = write_bake(tmp_path / f"{name}.bake", rows)
         doc = json.loads((f / "bake.json").read_text())
         at = doc["morphs"][0]["offset"]               # a value held once: any float of bake.bin will do
@@ -191,9 +192,10 @@ def test_mmd_tools_hashed_node_names_are_not_a_difference(tmp_path):
                                                      "offset": at, "frames": 1}]}
         (f / "bake.json").write_text(json.dumps(doc))
         folders.append(f)
-    rep = D.diff(*map(str, folders))
-    assert rep["ok"], [e for e in rep["arrays"] if e["status"] not in ("equal", "within")]
-    assert "lit.anim/material/skin/mmd_bind#0/input/Socket_0" in {e["key"] for e in rep["arrays"]}
+    for other in folders[1:]:
+        rep = D.diff(str(folders[0]), str(other))
+        assert rep["ok"], [e for e in rep["arrays"] if e["status"] not in ("equal", "within")]
+        assert "lit.anim/material/skin/mmd_bind#0/input/Socket_0" in {e["key"] for e in rep["arrays"]}
 
 
 def test_a_flat_polygon_triangulated_otherwise_is_the_same(tmp_path):

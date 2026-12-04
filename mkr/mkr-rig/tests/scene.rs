@@ -280,7 +280,9 @@ fn driver_simple_expression_unknown() {
     std::fs::create_dir_all(&dir).unwrap();
     for f in std::fs::read_dir(&src).unwrap() {
         let f = f.unwrap().path();
-        std::fs::copy(&f, dir.join(f.file_name().unwrap())).unwrap();
+        if f.is_file() {
+            std::fs::copy(&f, dir.join(f.file_name().unwrap())).unwrap();
+        }
     }
     let text = std::fs::read_to_string(src.join("scene.json")).unwrap();
     let text = text

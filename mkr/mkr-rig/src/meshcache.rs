@@ -53,7 +53,9 @@
 //! `Err` (not implemented): a mesh with shape keys under a blend (`factor` below 1, a vertex group, `INTEGRATE`:
 //! the modifier's input is then the shape-keyed mesh); a vertex group the mesh lacks; parallel forward and up axes;
 //! a cache whose point count is not the mesh's; a PC2 version other than 1; triangles of a face of more than four
-//! corners (Blender's polygon fill); a fan whose normal sum or whose flattened reference edge vanishes.
+//! corners (Blender's polygon fill). A fan whose normal sum vanishes (faces folded flat or collapsed on a frame) has
+//! the zero normal, and so has every custom normal of a fan without a space (that sum, or its reference edge flattened,
+//! vanishing): no normal rather than none of the mesh's (`mkmmd/core/bend.py`'s `_unit` gives the same zero).
 //!
 //! This module reads files (the mesh dump, the cache) and memory-maps the cache: the one `unsafe` is
 //! `memmap2::Mmap::map` of a file this process does not write.
@@ -1076,13 +1078,8 @@ impl Normals {
             s[1] += n.y as f32 * w;
             s[2] += n.z as f32 * w;
         }
-        for (f, (s, s32)) in work.sum.iter_mut().zip(&work.sum32).enumerate() {
-            let n = v3(*s32).normalize_or_zero();
-            if n == DVec3::ZERO {
-                let v = if self.domain == NormalsDomain::Point { f as u32 } else { self.fan_vertex[f] };
-                bail!("the normal sum at vertex {v} vanishes");
-            }
-            *s = n;
+        for (s, s32) in work.sum.iter_mut().zip(&work.sum32) {
+            *s = v3(*s32).normalize_or_zero();
         }
         Ok(())
     }
@@ -1102,8 +1099,10 @@ impl Normals {
                 (d - lnor * d.dot(lnor)).normalize_or_zero()
             };
             let r = flat(rv);
-            if r == DVec3::ZERO {
-                bail!("the fan of vertex {v}: its reference edge lies along its normal");
+            if lnor == DVec3::ZERO || r == DVec3::ZERO {
+                // no space on this shape: its custom normals are zero (`decode`)
+                work.space[f] = Space::default();
+                continue;
             }
             let o = lnor.cross(r);
             let span = if rv == ov {
@@ -1147,6 +1146,9 @@ impl Normals {
                     return [f64::NAN; 2];
                 }
                 let s = work.space[self.corner_fan[c] as usize];
+                if s.lnor == DVec3::ZERO {
+                    return [f64::NAN; 2];
+                }
                 let n = v3(rest.corner_normals[c]).normalize_or_zero();
                 let a = n.cross(s.lnor).length().atan2(n.dot(s.lnor));
                 let qa = if a <= s.ra { a / s.ra } else { -(TAU - a) / (TAU - s.ra) };
@@ -1235,7 +1237,7 @@ fn span_dot32(p: &[[f32; 3]], v: usize, rv: usize, ov: usize, lnor: DVec3) -> f3
 /// A custom normal `(α, β)` in fan space `s`.
 #[inline]
 fn decode(s: &Space, [alpha, beta]: [f64; 2]) -> DVec3 {
-    if alpha.is_nan() {
+    if alpha.is_nan() || s.lnor == DVec3::ZERO {
         return DVec3::ZERO;
     }
     let a = if alpha >= 0.0 { alpha * s.ra } else { TAU + alpha * (TAU - s.ra) };

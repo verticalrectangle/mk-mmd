@@ -218,3 +218,24 @@ def test_the_shipped_start_reads_into_the_native_model_and_saves_back_unchanged(
     assert a == b
     for k, arr in b["arrays"].items():
         assert (out / arr["file"]).read_bytes() == open(f"{NB.START}/{arr['file']}", "rb").read()
+
+
+def test_mk_render_takes_its_built_scene_and_its_time_from_the_last_build(proj):
+    import os
+    from mkmmd.cli import render as R
+    from mkmmd.cli.common import UsageError
+    from mkmmd.project import Project
+    p = Project.load(proj)
+    with pytest.raises(UsageError, match="no built scene"):
+        R.built_scene(p)
+    (proj / "build/t.scene").mkdir(parents=True)
+    rec = proj / "build/t.scene" / NB.BUILD_RECORD
+    rec.write_text("{}")
+    os.utime(rec, (1000, 1000))
+    assert R.built_scene(p) == ("native", str(proj / "build/t.scene"), 1000)       # native, no .blend: the record's time
+    blend = proj / "build/t.blend"
+    blend.write_bytes(b"")
+    os.utime(blend, (2000, 2000))
+    assert R.built_scene(p) == ("blender", str(blend), 2000)                        # a Blender build after it
+    os.utime(rec, (3000, 3000))
+    assert R.built_scene(p)[0::2] == ("native", 3000)                                # a native build after that

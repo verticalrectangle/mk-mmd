@@ -347,9 +347,9 @@ def main():
         for kind in kinds:
             pose(arm, kind)
             key_values(ob)
-            # preserve volume is implemented for bones that only turn and move (`Err` once a bone scales)
+            # preserve volume (dual quaternions) is refused: not at Blender's bits
             volume = any(m.type == "ARMATURE" and m.use_deform_preserve_volume for m in ob.modifiers)
-            cases.append(record(ob, name, kind, err or ("scale" if volume and kind in ("scaled", "flip") else None)))
+            cases.append(record(ob, name, kind, err or ("preserve volume" if volume else None)))
         undo()
         with open(os.path.join(OUT, f"case_{name}.json"), "w") as fh:
             json.dump(cases, fh)
@@ -363,6 +363,132 @@ def main():
     with open(os.path.join(OUT, "case_keys_values.json"), "w") as fh:
         json.dump(special, fh)
     bvh_cases()
+    bits_cases()
+
+
+def bits_cases():
+    """Small meshes for Blender's own 32-bit arithmetic (`case_bits_*.json`, compared bit for bit): vertices with
+    1, 2, 4 and 8 groups (weights not summing to 1, zero weights, groups naming no bone or a bone that does not
+    deform), a rig of nine bones posed with turns, moves, non-uniform scales and the shear a turned child of a
+    non-uniformly scaled parent gets; shape keys under the armature; object and armature at the origin, turned and
+    moved, and 400 m out; probes where nothing deforms (no vertex groups) to see the spaces' round trip."""
+    rng = np.random.default_rng(20261207)
+    arm_data = bpy.data.armatures.new("bits_rig")
+    arm = link(bpy.data.objects.new("bits_rig", arm_data))
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    heads = [(0, 0, 0), (0, 0.8, 0.1), (0.1, 1.7, 0.0), (0.0, 2.5, -0.2), (0.6, 0.9, 0.3), (1.1, 1.6, 0.2),
+             (-0.6, 0.9, 0.0), (-1.2, 1.5, 0.4), (0.0, 3.2, 0.0)]
+    parents = [None, 0, 1, 2, 1, 4, 1, 6, 3]
+    for i, (h, par) in enumerate(zip(heads, parents)):
+        eb = arm_data.edit_bones.new(f"c{i}")
+        eb.head = h
+        eb.tail = Vector(h) + Vector(rng.normal(size=3) * 0.2 + (0, 0.7, 0))
+        eb.roll = float(rng.uniform(-3, 3))
+        if par is not None:
+            eb.parent = arm_data.edit_bones[f"c{par}"]
+    bpy.ops.object.mode_set(mode="OBJECT")
+    arm_data.bones["c8"].use_deform = False
+    for pb in arm.pose.bones:
+        pb.rotation_mode = "QUATERNION"
+    # a strip of 2 x 24 vertices along the rig, quads between
+    co = [(x, 0.15 * j, 0.3 * math.sin(j)) for j in range(24) for x in (-0.4, 0.4)]
+    co = (np.array(co) + rng.normal(size=(len(co), 3)) * 0.05).tolist()
+    faces = [(2 * j, 2 * j + 1, 2 * j + 3, 2 * j + 2) for j in range(23)]
+    me = bpy.data.meshes.new("bits_strip")
+    me.from_pydata(co, [], faces)
+    me.update()
+    ob = link(bpy.data.objects.new("bits_strip", me))
+    names = [f"c{i}" for i in range(9)] + ["ghost", "mask"]
+    vg = {n: ob.vertex_groups.new(name=n) for n in names}
+    deforming = [f"c{i}" for i in range(8)]
+    for i in range(len(co)):
+        k = [1, 2, 4, 8, 3, 1, 2, 4][i % 8]
+        picks = list(rng.permutation(deforming)[:k])
+        ws = rng.uniform(0.02, 1.0, size=k)
+        if i % 5 == 1:
+            ws[0] = 0.0  # a zero weight among the others
+        if i % 7 == 2:
+            picks.append("ghost")
+            ws = np.append(ws, 0.6)
+        if i % 9 == 3:
+            picks.append("c8")
+            ws = np.append(ws, 0.4)
+        if i % 11 == 4:
+            ws = ws * 3.7  # summing far over 1
+        for n, w in zip(picks, ws):
+            vg[n].add([i], float(min(w, 1.0)), "REPLACE")
+        if rng.random() < 0.7:
+            vg["mask"].add([i], float(rng.uniform(0, 1)), "REPLACE")
+    ob.shape_key_add(name="Basis", from_mix=False)
+    base = np.array([v.co for v in me.vertices])
+    for name in ("s1", "s2", "s3"):
+        kb = ob.shape_key_add(name=name, from_mix=False)
+        kb.data.foreach_set("co", (base + rng.normal(size=base.shape) * 0.1).astype(np.float32).ravel())
+    me.shape_keys.key_blocks["s2"].vertex_group = "mask"
+    me.shape_keys.key_blocks["s3"].relative_key = me.shape_keys.key_blocks["s1"]
+    mod = armature_mod(ob, arm)
+    mesh_dump.dump(ob, os.path.join(OUT, "mesh_bits_strip"))
+
+    def place(where):
+        ob.parent = None
+        ob.matrix_parent_inverse = Matrix()
+        if where == "origin":
+            arm.matrix_world = Matrix()
+            ob.matrix_world = Matrix()
+        elif where == "moved":
+            arm.matrix_world = Matrix.LocRotScale(Vector((0.7, -1.3, 0.4)), Quaternion((0.9, 0.2, -0.3, 0.1)).normalized(),
+                                                  Vector((1.2, 0.9, 1.1)))
+            ob.matrix_world = Matrix.LocRotScale(Vector((-0.3, 0.5, 1.9)), Quaternion((0.8, -0.1, 0.4, 0.3)).normalized(),
+                                                 Vector((0.8, 1.3, 1.0)))
+        elif where == "parented":  # as a model is: the mesh a child of its armature, the same world matrix
+            arm.matrix_world = Matrix.LocRotScale(Vector((2.5, 1.5, 0.0)), Quaternion((0.6, 0.0, 0.0, 0.8)).normalized(),
+                                                  Vector((1.0, 1.0, 1.0)))
+            ob.matrix_world = Matrix()
+            ob.parent = arm
+            ob.matrix_parent_inverse = arm.matrix_world.inverted()
+        elif where == "far":
+            arm.matrix_world = Matrix.LocRotScale(Vector((400.3, -380.7, 120.1)),
+                                                  Quaternion((0.7, 0.1, 0.2, -0.6)).normalized(), Vector((1.0, 1.0, 1.0)))
+            ob.matrix_world = arm.matrix_world.copy()
+            ob.parent = arm
+            ob.matrix_parent_inverse = arm.matrix_world.inverted()
+
+    def pose_bits(kind):
+        for pb in arm.pose.bones:
+            pb.rotation_quaternion = random_quat(math.pi * 0.7)
+            pb.location = rng.normal(size=3) * 0.2
+            pb.scale = (1, 1, 1)
+        if kind in ("scaled", "sheared"):
+            for pb in arm.pose.bones:
+                pb.scale = rng.uniform(0.6, 1.5, size=3)
+        if kind == "sheared":  # a turned child under a non-uniformly scaled parent
+            arm.pose.bones["c1"].scale = (2.0, 0.5, 1.0)
+            arm.pose.bones["c4"].rotation_quaternion = Quaternion(Vector((1, 1, 0)).normalized(), 0.9)
+
+    kbs = me.shape_keys.key_blocks
+    configs = [  # name, use_vertex_groups, modifier vertex group, keys on
+        ("plain", True, "", True),
+        ("nokeys", True, "", False),
+        ("masked", True, "mask", True),
+        ("pass", False, "", True),
+        ("pass_nokeys", False, "", False),
+    ]
+    for where in ("origin", "moved", "parented", "far"):
+        place(where)
+        for name, groups, mask, keys in configs:
+            mod.use_vertex_groups = groups
+            mod.vertex_group = mask
+            cases = []
+            for kind in ("rigid", "scaled", "sheared"):
+                pose_bits(kind)
+                for kb in kbs[1:]:
+                    kb.value = float(rng.uniform(0.1, 1.0)) if keys else 0.0
+                c = record(ob, f"bits_{where}_{name}", kind, None)
+                c["mesh"] = "mesh_bits_strip"
+                cases.append(c)
+            with open(os.path.join(OUT, f"case_bits_{where}_{name}.json"), "w") as fh:
+                json.dump(cases, fh)
 
 
 def bvh_cases():

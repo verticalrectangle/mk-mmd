@@ -9,6 +9,7 @@ import math
 import numpy as np
 
 from ... import scn
+from ...core import exact
 from ...core import place as PL
 from ...scn import xf
 from . import BuildError, targets
@@ -49,16 +50,16 @@ def local_layers(root, step=0.05):
     for o in root.children_recursive:
         if o.type not in MESH_TYPES or o.get("mk_collider") or o.hide_render:
             continue
-        M = inv @ np.array(sc.world(o))
+        M = exact.mm(inv, np.array(sc.world(o)))
         g = sc.geometry(o, cache=True) if o.type == "MESH" else None
         faced = g is not None and len(g.loop_start) > 0
         if faced:
-            V = g.vertices.astype(float) @ M[:3, :3].T + M[:3, 3]
+            V = exact.vm(g.vertices.astype(float), M[:3, :3].T) + M[:3, 3]
             if len(g.triangles):
                 tris.append(V[g.triangles])
         if o.modifiers or not faced:
             B = np.c_[sc.bounds(o).astype(float), np.ones(8)]
-            pts.append(np.array([M @ c for c in B])[:, :3])
+            pts.append(exact.mv(M[None], B)[:, :3])
     if not tris and not pts:
         return []
     layers = PL.layers_of_triangles(np.concatenate(tris) if tris else np.zeros((0, 3, 3)),

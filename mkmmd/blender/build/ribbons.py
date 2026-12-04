@@ -20,6 +20,7 @@ import math
 
 import numpy as np
 
+from ...core import exact as EX
 from ...core import lanes as LN
 from ...core import ribbon as RB
 from ...scn import Request, Sample, xf
@@ -123,7 +124,8 @@ def _axes(ctx, ref, where, got):
         return np.eye(3)
     R = geom.unscaled(got.matrix_world(m.root)[0].astype(float))[:3, :3]
     y = R[:, 1] - R[2, 1] * np.array([0.0, 0.0, 1.0])
-    y = y / max(np.linalg.norm(y), 1e-9) if np.linalg.norm(y) > 1e-6 else np.array([0.0, 1.0, 0.0])
+    ny = float(EX.norm(y))
+    y = y / max(ny, 1e-9) if ny > 1e-6 else np.array([0.0, 1.0, 0.0])
     z = np.array([0.0, 0.0, 1.0])
     return np.stack([np.cross(y, z), y, z], 1)
 
@@ -345,7 +347,7 @@ def _rel(scene, ride, f, ref):
     """The motion (4x4) of what a ribbon rides from the reference frame to frame f (identity: it rides nothing)."""
     if ride is None:
         return np.eye(4)
-    return scene.rides[(ride, f)] @ np.linalg.inv(ref)
+    return EX.mm(scene.rides[(ride, f)], EX.inv(ref))
 
 
 def _windows(ctx, r, frames, s):
@@ -368,10 +370,10 @@ def _keep_clear(ctx, r, line, rad, margin, scene, bodies, ride, ref, frames):
             if not len(vis):
                 continue
             R, t = rels[k][:3, :3], rels[k][:3, 3]
-            d, nrm, _ = scene.depth(P[vis] @ R.T + t, rad[vis] + margin, f, bodies)
+            d, nrm, _ = scene.depth(EX.mm(P[vis], R.T) + t, rad[vis] + margin, f, bodies)
             better = d > need[vis]
             need[vis[better]] = d[better]
-            out[vis[better]] = nrm[better] @ R                      # back into the reference frame
+            out[vis[better]] = EX.mm(nrm[better], R)                # back into the reference frame
         return need, out
 
     sigma = max(4.0, BEND / max(float(np.median(np.diff(line["s"]))), 1e-4))
@@ -389,7 +391,7 @@ def _least_gap(ctx, r, line, rad, scene, bodies, ride, ref, frames):
             continue
         M = _rel(scene, ride, f, ref)
         thick = RB.value_at(line["thick"], ctx.time(f))
-        d, _, idx = scene.depth(line["P"][vis] @ M[:3, :3].T + M[:3, 3], rad[vis] * thick, f, bodies)
+        d, _, idx = scene.depth(EX.mm(line["P"][vis], M[:3, :3].T) + M[:3, 3], rad[vis] * thick, f, bodies)
         j = int(np.argmax(d))
         if -d[j] < best[0]:
             best = (float(-d[j]), int(f), scene.labels[idx[j]] if idx[j] >= 0 else None)
@@ -455,9 +457,9 @@ def _objects(ctx, coll, r, line, w, th, ride, ref, rad1, where):
             raise BuildError(f"{where}: an object {n!r} exists already (ribbon names must be new)")
     root = sc.make("empty", name, coll)
     root.empty_display_size = 0.15
-    inv = np.linalg.inv(ref) if ride is not None else np.eye(4)
-    P = line["P"] @ inv[:3, :3].T + inv[:3, 3]
-    F = line["F"] @ inv[:3, :3].T
+    inv = EX.inv(ref) if ride is not None else np.eye(4)
+    P = EX.mm(line["P"], inv[:3, :3].T) + inv[:3, 3]
+    F = EX.mm(line["F"], inv[:3, :3].T)
     if ride is not None:
         con = root.constraints.new("CHILD_OF")
         con.name = "mk_ribbon_ride"

@@ -47,6 +47,7 @@ THE VERBS (`Scene` below has each one's contract):
                                               keys, UVs, material indices
   key(owner, path, index, frames, values, ...)  write an F-curve's keys (keys.set_fcurve)
   keys(owner, path, index)                    read an F-curve's keys back
+  key_many(writes) / curve_many(reads)        `key` / `curve` for many curves in one call
   curve(owner, path, index, frames)           an F-curve's values on frames (FCurve.evaluate)
   make(kind, name, ...) / remove(thing)       create or delete an object, empty, mesh, curve, camera, light,
                                               collection, material, marker, action
@@ -335,10 +336,23 @@ class Geometry:
     (object space), `loop_start`, `loop_total` [P] int32 and `loops` [L] int32 (each loop's vertex), `triangles`
     [T, 3] int32 and `triangle_polygon` [T] int32, `edges` [E, 2] int32, `material_index` [P] int32, `polygon_area` [P] and `polygon_center` [P, 3] float32 (object space, Blender's own values), `weights` {group name: [V] float32,
     0 where a vertex is not in the group}, `deform`: (start [V+1] int64, group [N] int32, weight [N] float32), each vertex's entries in its own order (Blender's `v.groups`) at [start[v], start[v+1]), `group` the vertex group's index as stored (an index past `group_names` is kept), `group_names` [the object's vertex groups' names by index], `shape_keys` {block name: [V, 3] float32, the reference first},
-    `uv` {layer name: [L, 2] float32}, `attributes` {name: (domain, [N] or [N, w] float32)} (the mesh's float attributes, not Blender's internal `.`-named ones), `materials` [material names by slot]."""
+    `uv` {layer name: [L, 2] float32}, `attributes` {name: (domain, [N] or [N, w] float32)} (the mesh's float attributes, not Blender's internal `.`-named ones), `materials` [material names by slot]. The per-vertex
+    fields a backend reads slowly (`weights`, `deform`, `group_names`, `shape_keys`, `uv`, `attributes`) may be read on
+    first access (`lazy`: field -> a function returning a dict of fields), from the mesh as it is then."""
 
-    def __init__(self, **kw):
+    def __init__(self, lazy=None, **kw):
         self.__dict__.update(kw)
+        self._lazy = lazy or {}
+
+    def __getattr__(self, name):
+        lazy = self.__dict__.get("_lazy") or {}
+        if name not in lazy:
+            raise AttributeError(name)
+        got = lazy[name]()
+        self.__dict__.update(got)
+        for k in got:
+            lazy.pop(k, None)
+        return got[name]
 
 
 # ============================================================================================== the contract
@@ -479,6 +493,20 @@ class Scene:
     def keys(self, owner, path, index=0):
         """`owner`'s F-curve `path`[`index`] in its action (Keys), or None when it has no such curve."""
         raise NotImplementedError
+
+    def key_many(self, writes):
+        """`key` for many curves at once: `writes` a list of (owner, path, index, frames, values) or (owner, path,
+        index, frames, values, options) with `options` a dict of `key`'s keywords (interp, replace, group,
+        extrapolation); the same as those `key` calls in that order. Returns their F-curves in order."""
+        out = []
+        for w in writes:
+            owner, path, index, frames, values = w[:5]
+            out.append(self.key(owner, path, index, frames, values, **(w[5] if len(w) > 5 else {})))
+        return out
+
+    def curve_many(self, reads):
+        """`curve` for many: `reads` a list of (owner, path, index, frames); a list of their results in order."""
+        return [self.curve(owner, path, index, frames) for owner, path, index, frames in reads]
 
     def put(self, owner, path, index, keys):
         """Make the keys of `owner`'s existing F-curve `path`[`index`] those of `keys` (Keys: frames, values, handles,

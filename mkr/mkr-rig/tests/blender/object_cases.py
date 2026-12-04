@@ -1,6 +1,6 @@
 """Cases for mkr-rig's `object` module, recorded from Blender 4.2 (seeded: writes the same cases again).
 
-    bl -b --factory-startup --python object_cases.py -- OUTDIR
+    bl -b --factory-startup --python object_cases.py -- OUTDIR [forward|place]
 
 Writes OUTDIR/hierarchy.json (empties and other objects three and four deep, every rotation mode, negative and
 non-uniform scales, delta transforms, non-identity parent inverses, OBJECT / ARMATURE / LATTICE parenting),
@@ -8,7 +8,8 @@ OUTDIR/bones.json (objects parented to bones of posed, scaled armatures of sever
 a constrained bone) and OUTDIR/cameras.json (`Object.calc_matrix_camera` of perspective and orthographic cameras
 for three render sizes and two pixel aspects). Each object holds its channels, its parent's name, `parent_type`,
 `parent_bone`, `matrix_parent_inverse`, and Blender's `matrix_basis` and `matrix_world` after `view_layer.update()`;
-objects come parents first.
+objects come parents first. Then the bit-exact files (`bits_*`: forward, float32 bits) and the place files
+(`place_*`: what `matrix_world = M` stores). Families after OUTDIR (`forward`, `place`) write only those.
 """
 
 import json
@@ -660,7 +661,7 @@ def place_bone(name, files, far):
                 pb.scale = [prng.uniform(0.4, 2.0) * (-1 if prng.random() < 0.1 else 1) for _ in range(3)]
             rigs.append(rig)
         objs = []
-        for i in range(PLACE_CHUNK):
+        for i in range(PLACE_CHUNK - 40):                  # bone files carry 33 floats more an object
             rig = rigs[prng.randrange(len(rigs))]
             bone = rig.data.bones[prng.randrange(6)]
             o = link(bpy.data.objects.new(f"p{i}", None))
@@ -670,14 +671,16 @@ def place_bone(name, files, far):
             o.parent_bone = bone.name
             o.matrix_parent_inverse = place_inverse_matrix(Matrix.Identity(4), far)
             objs.append((o, 3 if bone.use_relative_parent else 2))
-        cases = place_assign(objs, far)
+        # The poses first: asking for the depsgraph after the assignments would evaluate them away.
+        bpy.context.view_layer.update()
         dg = bpy.context.evaluated_depsgraph_get()
         pose, length, rest = [], [], []
-        for o, _, _, _ in cases:
+        for o, _ in objs:
             pb = o.parent.evaluated_get(dg).pose.bones[o.parent_bone]
             pose += rows(pb.matrix)
             length.append(pb.bone.length)
             rest += rows(pb.bone.matrix_local)
+        cases = place_assign(objs, far)
         write(f"place_{name}_{k}.json", place_record(cases, {"pose": pose, "length": length, "rest": rest}))
 
 

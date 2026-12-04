@@ -103,6 +103,7 @@ BONE_FIELDS = [
     "use_deform",
     "use_envelope_multiply",
     "bbone_segments",
+    "hide",
 ]
 POSE_BONE_FIELDS = [
     "rotation_mode",
@@ -546,8 +547,25 @@ def constraint(c):
     }
 
 
+def bone_collections(a):
+    """An armature's bone collections (all of them, parents first as Blender lists them): visibility (its own, solo and
+    as its parents leave it) and its bones by name; what draws, and what an armature object's bounds count."""
+    return [
+        {
+            "name": c.name,
+            "parent": name(c.parent),
+            "is_visible": c.is_visible,
+            "is_solo": c.is_solo,
+            "is_visible_effectively": c.is_visible_effectively,
+            "bones": [b.name for b in c.bones],
+        }
+        for c in a.collections_all
+    ]
+
+
 def modifier(m):
-    d = {"type": m.type, "name": m.name, "props": generic(m, depth=3)}
+    # its ID properties: a Geometry Nodes modifier's inputs (`m["Socket_2"]`)
+    d = {"type": m.type, "name": m.name, "props": generic(m, depth=3), **custom(m)}
     if m.type == "MESH_CACHE":
         d["file"] = bpy.path.abspath(m.filepath)
     return d
@@ -622,6 +640,9 @@ def pose_bone(pb):
     d.update(fields(pb, POSE_BONE_FIELDS))
     d["constraints"] = [constraint(c) for c in pb.constraints]
     d.update(custom(pb))
+    mb = getattr(pb, "mmd_bone", None)  # mmd_tools' PMX data (its Japanese name...), where the add-on is enabled
+    if mb is not None:
+        d["mmd_bone"] = generic(mb, depth=0)
     return d
 
 
@@ -785,11 +806,13 @@ def dump(out):
     }
     doc["objects"] = [obj(o, in_scene) for o in bpy.data.objects]
     doc["armatures"] = [
-        {"name": a.name, "pose_position": a.pose_position, "bones": [bone(b) for b in a.bones], **custom(a)}
+        {"name": a.name, "pose_position": a.pose_position, "bones": [bone(b) for b in a.bones],
+         "collections": bone_collections(a), **custom(a)}
         for a in bpy.data.armatures
     ]
     doc["meshes"] = [
-        {"name": m.name, "shape_keys": name(m.shape_keys), "vertices": len(m.vertices), **custom(m)}
+        {"name": m.name, "shape_keys": name(m.shape_keys), "vertices": len(m.vertices),
+         "materials": [name(x) for x in m.materials], **custom(m)}
         for m in bpy.data.meshes
     ]
     doc["shape_keys"] = [shape_keys(k) for k in bpy.data.shape_keys]
@@ -798,6 +821,7 @@ def dump(out):
             "name": c.name,
             "type": c.bl_rna.identifier,
             "shape_keys": name(c.shape_keys),
+            "materials": [name(x) for x in c.materials],
             "props": generic(c, skip={"splines"}, depth=1),
             "splines": [spline(s) for s in c.splines],
             **custom(c),

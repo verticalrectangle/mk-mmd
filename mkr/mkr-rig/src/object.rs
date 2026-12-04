@@ -19,8 +19,8 @@
 //! agree within 5e-6, camera projections and view-projections within 5e-6. The 32-bit path ([`matrix_basis_f32`],
 //! [`world_matrix_f32`]) does Blender's own arithmetic and gives its bits: every one of 12,000 random objects (of
 //! them 2,000 within a hair of quarter turns), and on the bench every object without constraints on every frame
-//! (617 objects, 3101 frames; `bench13_objects_bit_equal`). A `use_relative_parent` bone parent is the one part not
-//! proved bitwise (the 64-bit deformation rounded).
+//! (617 objects, 3101 frames; `bench13_objects_bit_equal`). The write direction, [`apply_world`] (what
+//! `Object.matrix_world = M` stores), gives Blender's bits too: every channel of 4,860 recorded placements.
 
 use anyhow::{bail, Result};
 
@@ -226,18 +226,20 @@ fn euler_mat3_f32(e: DVec3, order: EulerOrder) -> Mat3 {
     Mat3::from_cols(col(0), col(1), col(2))
 }
 
-/// A stored quaternion's rotation as Blender forms it: made unit in 32 bits (zero: a half turn about X), the matrix in
-/// 64 bits from `√2 q`, rounded once.
-fn quat_mat3_f32(q: DQuat) -> Mat3 {
-    let (w, x, y, z) = (q.w as f32, q.x as f32, q.y as f32, q.z as f32);
+/// A stored quaternion `(w, x, y, z)` made unit as Blender does in 32 bits: `n = sqrt(((w² + x²) + y²) + z²)`,
+/// `q · (1 / n)`; a zero one is a half turn about X.
+fn unit_quat_f32([w, x, y, z]: [f32; 4]) -> [f32; 4] {
     let n = (((w * w + x * x) + y * y) + z * z).sqrt();
-    let unit = if n == 0.0 {
-        [0.0, 1.0, 0.0, 0.0]
-    } else {
-        let r = 1.0 / n;
-        [w * r, x * r, y * r, z * r]
-    };
-    let [w, x, y, z] = unit.map(|v| f64::from(v) * std::f64::consts::SQRT_2);
+    if n == 0.0 {
+        return [0.0, 1.0, 0.0, 0.0];
+    }
+    let r = 1.0 / n;
+    [w * r, x * r, y * r, z * r]
+}
+
+/// A unit quaternion's rotation as Blender forms it: in 64 bits from `√2 q`, rounded once.
+fn unit_quat_mat3_f32(q: [f32; 4]) -> Mat3 {
+    let [w, x, y, z] = q.map(|v| f64::from(v) * std::f64::consts::SQRT_2);
     let (wx, wy, wz, xx, xy, xz, yy, yz, zz) = (w * x, w * y, w * z, x * x, x * y, x * z, y * y, y * z, z * z);
     DMat3::from_cols_array(&[
         (1.0 - yy) - zz,
@@ -251,6 +253,11 @@ fn quat_mat3_f32(q: DQuat) -> Mat3 {
         (1.0 - xx) - yy,
     ])
     .as_mat3()
+}
+
+/// A stored quaternion's rotation as Blender forms it: made unit in 32 bits, the matrix in 64, rounded once.
+fn quat_mat3_f32(q: DQuat) -> Mat3 {
+    unit_quat_mat3_f32(unit_quat_f32([q.w as f32, q.x as f32, q.y as f32, q.z as f32]))
 }
 
 /// An axis-angle rotation in 32 bits (a zero axis: none).
@@ -291,12 +298,15 @@ pub fn matrix_basis_f32(c: &Channels) -> Mat4 {
     )
 }
 
-/// [`parent_matrix`] in 32 bits: bit for bit for an object and a bone's tail; with `use_relative_parent` the 64-bit
-/// deformation rounded (not proved bitwise).
+/// [`parent_matrix`] in 32 bits, bit for bit: a bone's tail `armature · T` (`T` the pose matrix with
+/// `translation + Y column · length`), with `use_relative_parent` `armature · (pose · inverse_f32(rest))`.
 pub fn parent_matrix_f32(parent: &Parent) -> Mat4 {
     match parent {
         Parent::Object(world) => world.as_mat4(),
-        Parent::Bone { bone, .. } if bone.use_relative_parent => parent_matrix(parent).as_mat4(),
+        Parent::Bone { armature, bone } if bone.use_relative_parent => mul_f32(
+            &armature.as_mat4(),
+            &mul_f32(&bone.matrix.as_mat4(), &inverse_f32(&bone.matrix_local.as_mat4())),
+        ),
         Parent::Bone { armature, bone } => {
             let mut at_tail = bone.matrix.as_mat4();
             at_tail.w_axis += at_tail.y_axis * bone.length as f32;
@@ -312,6 +322,276 @@ pub fn world_matrix_f32(basis: &Mat4, parent: Option<(&Parent, &DMat4)>) -> Mat4
         None => *basis,
         Some((p, parent_inverse)) => mul_f32(&mul_f32(&parent_matrix_f32(p), &parent_inverse.as_mat4()), basis),
     }
+}
+
+/// A 4x4 inverse as Blender forms it in 32 bits, bit for bit (proved on its numbers: `matrix_local` of an object
+/// placed at the identity under a parent is that parent's inverse). The block formula: the matrix as four 2x2 blocks,
+/// each held column by column (`a` rows 0-1 of columns 0-1, `b` rows 2-3 of columns 0-1, `c` rows 0-1 of columns 2-3,
+/// `d` rows 2-3 of columns 2-3); their determinants, two adjugate products, the determinant of the whole from those,
+/// and each block of the inverse from them, each sum grouped as below. A singular matrix (determinant exactly 0)
+/// inverts to zeros.
+pub fn inverse_f32(m: &Mat4) -> Mat4 {
+    let (c0, c1, c2, c3) = (m.x_axis, m.y_axis, m.z_axis, m.w_axis);
+    let a = [c0.x, c0.y, c1.x, c1.y];
+    let b = [c0.z, c0.w, c1.z, c1.w];
+    let c = [c2.x, c2.y, c3.x, c3.y];
+    let d = [c2.z, c2.w, c3.z, c3.w];
+    let det2 = |x: [f32; 4]| x[3] * x[0] - x[1] * x[2];
+    let ab = [a[3] * b[0] - a[1] * b[2], a[3] * b[1] - a[1] * b[3], a[0] * b[2] - a[2] * b[0], a[0] * b[3] - a[2] * b[1]];
+    let dc = [d[3] * c[0] - d[1] * c[2], d[3] * c[1] - d[1] * c[3], d[0] * c[2] - d[2] * c[0], d[0] * c[3] - d[2] * c[1]];
+    let (det_a, det_b, det_c, det_d) = (det2(a), det2(b), det2(c), det2(d));
+    let trace = (dc[0] * ab[0] + dc[1] * ab[2]) + (dc[2] * ab[1] + dc[3] * ab[3]);
+    let det = (det_a * det_d + det_b * det_c) - trace;
+    if det == 0.0 {
+        return Mat4::ZERO;
+    }
+    let r = 1.0 / det;
+    let ia = [
+        a[0] * det_d - (b[0] * dc[0] + b[1] * dc[2]),
+        a[1] * det_d - (b[0] * dc[1] + b[1] * dc[3]),
+        a[2] * det_d - (b[2] * dc[0] + b[3] * dc[2]),
+        a[3] * det_d - (b[2] * dc[1] + b[3] * dc[3]),
+    ];
+    let id = [
+        d[0] * det_a - (c[0] * ab[0] + c[1] * ab[2]),
+        d[1] * det_a - (c[0] * ab[1] + c[1] * ab[3]),
+        d[2] * det_a - (c[2] * ab[0] + c[3] * ab[2]),
+        d[3] * det_a - (c[2] * ab[1] + c[3] * ab[3]),
+    ];
+    let ib = [
+        c[0] * det_b - (d[0] * ab[3] - d[1] * ab[2]),
+        c[1] * det_b - (d[1] * ab[0] - d[0] * ab[1]),
+        c[2] * det_b - (d[2] * ab[3] - d[3] * ab[2]),
+        c[3] * det_b - (d[3] * ab[0] - d[2] * ab[1]),
+    ];
+    let ic = [
+        b[0] * det_c - (a[0] * dc[3] - a[1] * dc[2]),
+        b[1] * det_c - (a[1] * dc[0] - a[0] * dc[1]),
+        b[2] * det_c - (a[2] * dc[3] - a[3] * dc[2]),
+        b[3] * det_c - (a[3] * dc[0] - a[2] * dc[1]),
+    ];
+    let s = |x: [f32; 4]| [x[0] * r, x[1] * -r, x[2] * -r, x[3] * r];
+    let (ia, ib, ic, id) = (s(ia), s(ib), s(ic), s(id));
+    Mat4::from_cols(
+        Vec4::new(ia[3], ia[1], ib[3], ib[1]),
+        Vec4::new(ia[2], ia[0], ib[2], ib[0]),
+        Vec4::new(ic[3], ic[1], id[3], id[1]),
+        Vec4::new(ic[2], ic[0], id[2], id[0]),
+    )
+}
+
+// The write direction: what Blender stores when `Object.matrix_world = M` is assigned. Found from its numbers alone
+// (`tests/data/object/place_*.json`), every stored channel bit-equal:
+// - the matrix relative to the parent is `inverse_f32(P · parent_inverse) · M` (`P` as [`parent_matrix_f32`]);
+// - its columns made unit (32-bit, as a stored quaternion is: `sqrt((x² + y²) + z²)`, times `1 / n`) give the scale;
+//   if the unit columns' triple product `(c0 × c1) · c2` is negative, all three and the scale are negated;
+// - the unit columns become a quaternion (32-bit: the largest of `w`, `x`, `y`, `z` from its diagonal sum,
+//   `s = 2 sqrt(1 ± m00 ± m11 ± m22)`, the others from sums or differences of opposite entries times `1 / s`;
+//   `w ≥ 0`; made unit again only when its squared length is 6e-4 or more off 1);
+// - the delta rotation is taken off: `conj(delta) · q` (a 32-bit product), the delta quaternion made unit
+//   ([`unit_quat_f32`]), an Euler delta turned to a quaternion in 64 bits from the halved angles;
+// - quaternion mode stores that; axis-angle stores `2 acosf(w)` and `(x, y, z) / sinf(acosf(w))` (a sine under 5e-4
+//   taken as 1; a zero axis as Y); an Euler order goes through the quaternion's matrix ([`unit_quat_mat3_f32`]) to the
+//   two angle triples of that order (atan2f, hypotf; when `hypot` of the first column's first two entries in the
+//   order's axes is 3.75e-5 or less, the third angle is 0) and keeps the one with the smaller sum of magnitudes. The
+//   previous angles are not consulted (no compatible-Euler step);
+// - location: the translation minus `delta_location`; scale: divided by `delta_scale` where that is not 0;
+// - `matrix_world` reads `M` itself, `matrix_local` `inverse_f32(P) · M`, `matrix_basis` the new channels'.
+
+/// What `Object.matrix_world = M` leaves, read before the next frame change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    /// The object's channels: location, the rotation of its mode and scale new, the rest as they were.
+    pub channels: Channels,
+    pub matrix_basis: Mat4,
+    pub matrix_local: Mat4,
+    pub matrix_world: Mat4,
+}
+
+/// `w x y z` products of 32-bit quaternions, each sum in order.
+fn quat_mul_f32(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        ((a[0] * b[0] - a[1] * b[1]) - a[2] * b[2]) - a[3] * b[3],
+        ((a[0] * b[1] + a[1] * b[0]) + a[2] * b[3]) - a[3] * b[2],
+        ((a[0] * b[2] + a[2] * b[0]) + a[3] * b[1]) - a[1] * b[3],
+        ((a[0] * b[3] + a[3] * b[0]) + a[1] * b[2]) - a[2] * b[1],
+    ]
+}
+
+fn conj([w, x, y, z]: [f32; 4]) -> [f32; 4] {
+    [w, -x, -y, -z]
+}
+
+/// A rotation matrix (unit columns, not a mirror) to its quaternion, `w ≥ 0`, in 32 bits.
+fn mat3_quat_f32(m: &Mat3) -> [f32; 4] {
+    let e = |col: usize, row: usize| m.col(col)[row];
+    // The largest component comes from the diagonal: `4 q_k² = 1 ± m00 ± m11 ± m22`.
+    let (big, trace, sign_from) = if e(2, 2) < 0.0 {
+        if e(0, 0) > e(1, 1) {
+            (1, ((1.0 + e(0, 0)) - e(1, 1)) - e(2, 2), e(1, 2) < e(2, 1))
+        } else {
+            (2, ((1.0 - e(0, 0)) + e(1, 1)) - e(2, 2), e(2, 0) < e(0, 2))
+        }
+    } else if e(0, 0) < -e(1, 1) {
+        (3, ((1.0 - e(0, 0)) - e(1, 1)) + e(2, 2), e(0, 1) < e(1, 0))
+    } else {
+        (0, ((1.0 + e(0, 0)) + e(1, 1)) + e(2, 2), false)
+    };
+    let mut s = 2.0 * trace.sqrt();
+    if sign_from {
+        s = -s; // keeps w ≥ 0
+    }
+    let mut q = [0.0f32; 4];
+    q[big] = 0.25 * s;
+    let r = 1.0 / s;
+    match big {
+        0 => {
+            q[1] = (e(1, 2) - e(2, 1)) * r;
+            q[2] = (e(2, 0) - e(0, 2)) * r;
+            q[3] = (e(0, 1) - e(1, 0)) * r;
+        }
+        1 => {
+            q[0] = (e(1, 2) - e(2, 1)) * r;
+            q[2] = (e(0, 1) + e(1, 0)) * r;
+            q[3] = (e(2, 0) + e(0, 2)) * r;
+        }
+        2 => {
+            q[0] = (e(2, 0) - e(0, 2)) * r;
+            q[1] = (e(0, 1) + e(1, 0)) * r;
+            q[3] = (e(1, 2) + e(2, 1)) * r;
+        }
+        _ => {
+            q[0] = (e(0, 1) - e(1, 0)) * r;
+            q[1] = (e(2, 0) + e(0, 2)) * r;
+            q[2] = (e(1, 2) + e(2, 1)) * r;
+        }
+    }
+    if trace == 1.0 && (0..4).all(|k| k == big || q[k] == 0.0) {
+        q[big] = 1.0;
+    }
+    let len2 = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    if (len2 - 1.0).abs() >= 0.0002 * 3.0 {
+        q = unit_quat_f32(q);
+    }
+    q
+}
+
+/// An Euler rotation's quaternion as Blender forms it: in 64 bits from the halved 32-bit angles, rounded once.
+fn euler_quat_f32(e: DVec3, order: EulerOrder) -> [f32; 4] {
+    let [i, j, k] = order.axes();
+    let odd = matches!(order, EulerOrder::Xzy | EulerOrder::Yxz | EulerOrder::Zyx);
+    let half = |axis: usize, h: f32| f64::from(e[axis] as f32 * h);
+    let (si, ci) = half(i, 0.5).sin_cos();
+    let (sj, cj) = half(j, if odd { -0.5 } else { 0.5 }).sin_cos();
+    let (sh, ch) = half(k, 0.5).sin_cos();
+    let (cc, cs, sc, ss) = (ci * ch, ci * sh, si * ch, si * sh);
+    let mut v = [0.0f64; 3];
+    v[i] = cj * sc - sj * cs;
+    v[j] = cj * ss + sj * cc;
+    v[k] = cj * cs - sj * sc;
+    let mut q = [(cj * cc + sj * ss) as f32, v[0] as f32, v[1] as f32, v[2] as f32];
+    if odd {
+        q[j + 1] = -q[j + 1];
+    }
+    q
+}
+
+/// A rotation matrix's Euler angles in `order`, as Blender picks them in 32 bits.
+fn mat3_euler_f32(m: &Mat3, order: EulerOrder) -> [f32; 3] {
+    let [i, j, k] = order.axes();
+    let e = |col: usize, row: usize| m.col(col)[row];
+    let cy = e(i, i).hypot(e(i, j));
+    let (mut first, mut second) = ([0.0f32; 3], [0.0f32; 3]);
+    if cy > 3.75e-5 {
+        first[i] = e(j, k).atan2(e(k, k));
+        first[j] = (-e(i, k)).atan2(cy);
+        first[k] = e(i, j).atan2(e(i, i));
+        second[i] = (-e(j, k)).atan2(-e(k, k));
+        second[j] = (-e(i, k)).atan2(-cy);
+        second[k] = (-e(i, j)).atan2(-e(i, i));
+    } else {
+        first[i] = (-e(k, j)).atan2(e(j, j));
+        first[j] = (-e(i, k)).atan2(cy);
+        second = first;
+    }
+    if matches!(order, EulerOrder::Xzy | EulerOrder::Yxz | EulerOrder::Zyx) {
+        first = first.map(|a| -a);
+        second = second.map(|a| -a);
+    }
+    let size = |a: [f32; 3]| (a[0].abs() + a[1].abs()) + a[2].abs();
+    if size(first) > size(second) { second } else { first }
+}
+
+/// A unit quaternion's axis and angle, Blender's `(angle, x, y, z)`, in 32 bits.
+fn quat_axis_angle_f32(q: [f32; 4]) -> [f32; 4] {
+    let half = q[0].acos();
+    let mut s = half.sin();
+    if s.abs() < 0.0005 {
+        s = 1.0;
+    }
+    let mut axis = [q[1] / s, q[2] / s, q[3] / s];
+    if axis == [0.0; 3] {
+        axis[1] = 1.0;
+    }
+    [half * 2.0, axis[0], axis[1], axis[2]]
+}
+
+/// `Object.matrix_world = world` as Blender does it in 32 bits, bit for bit: the channels it stores from `world`, the
+/// object's `current` channels (its rotation mode, its deltas) and its parent (the parent's matrices and
+/// `matrix_parent_inverse` Blender's float32 numbers), and what `matrix_basis`, `matrix_local` and `matrix_world` then
+/// read.
+pub fn apply_world(world: &Mat4, current: &Channels, parent: Option<(&Parent, &DMat4)>) -> Placed {
+    let (relative, matrix_local) = match parent {
+        None => (*world, *world),
+        Some((p, parent_inverse)) => {
+            let pm = parent_matrix_f32(p);
+            let frame = mul_f32(&pm, &parent_inverse.as_mat4());
+            (mul_f32(&inverse_f32(&frame), world), mul_f32(&inverse_f32(&pm), world))
+        }
+    };
+    // Scale and rotation from the columns.
+    let unit = |v: Vec3| {
+        let d = (v.x * v.x + v.y * v.y) + v.z * v.z;
+        if d > 1e-35 {
+            let n = d.sqrt();
+            (v * (1.0 / n), n)
+        } else {
+            (Vec3::ZERO, 0.0)
+        }
+    };
+    let (mut x, mut sx) = unit(relative.x_axis.truncate());
+    let (mut y, mut sy) = unit(relative.y_axis.truncate());
+    let (mut z, mut sz) = unit(relative.z_axis.truncate());
+    let c = Vec3::new(x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x);
+    if (c.x * z.x + c.y * z.y) + c.z * z.z < 0.0 {
+        (x, y, z) = (-x, -y, -z);
+        (sx, sy, sz) = (-sx, -sy, -sz);
+    }
+    let q = mat3_quat_f32(&Mat3::from_cols(x, y, z));
+
+    let mut ch = *current;
+    let carry3 = |v: Vec3| v.as_dvec3();
+    let dl = current.delta_location.as_vec3();
+    ch.location = carry3(relative.w_axis.truncate() - dl);
+    let ds = current.delta_scale.as_vec3();
+    let over = |s: f32, d: f32| if d != 0.0 { s / d } else { s };
+    ch.scale = carry3(Vec3::new(over(sx, ds.x), over(sy, ds.y), over(sz, ds.z)));
+    match current.rotation_mode {
+        RotationMode::Quaternion => {
+            let dq = current.delta_rotation_quaternion;
+            let delta = unit_quat_f32([dq.w as f32, dq.x as f32, dq.y as f32, dq.z as f32]);
+            let [w, x, y, z] = quat_mul_f32(conj(delta), q);
+            ch.rotation_quaternion = DQuat::from_xyzw(x.into(), y.into(), z.into(), w.into());
+        }
+        RotationMode::AxisAngle => {
+            ch.rotation_axis_angle = quat_axis_angle_f32(quat_mul_f32(conj([1.0, 0.0, 0.0, 0.0]), q)).map(f64::from);
+        }
+        RotationMode::Euler(order) => {
+            let r = quat_mul_f32(conj(euler_quat_f32(current.delta_rotation_euler, order)), q);
+            ch.rotation_euler = DVec3::from_array(mat3_euler_f32(&unit_quat_mat3_f32(r), order).map(f64::from));
+        }
+    }
+    Placed { channels: ch, matrix_basis: matrix_basis_f32(&ch), matrix_local, matrix_world: *world }
 }
 
 /// A camera's `type`.

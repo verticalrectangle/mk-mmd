@@ -23,6 +23,7 @@ import math
 import numpy as np
 
 from ...scn import current
+from ...scn import xf
 from ...scn.xf import BVHTree, Matrix, Vector
 
 from ...core import cable as CB
@@ -99,12 +100,22 @@ def wearer_surface(m):
         n0 += len(geo.vertices)
     if not polys:
         raise BuildError(f"{arm.name}: no surface to lay a strap on (no mesh faces on her trunk)")
-    tree = BVHTree.FromPolygons(np.concatenate(verts).tolist(), polys)
+    V = np.concatenate(verts)
+    tree = BVHTree.FromPolygons(V if xf.NATIVE else V.tolist(), polys)
+
+    def many(points, directions, far):
+        """`surface` of many rays at once: (distance, facing, face) arrays (face -1: none), one call to the tree."""
+        d = np.asarray(directions, float).reshape(-1, 3)
+        r = xf.ray_cast_many(tree, np.asarray(points, float).reshape(-1, 3), d, far)
+        d = d.astype(np.float32).astype(float)       # as mathutils holds it; the facing test is its Vector.dot
+        n = r["normal"]
+        facing = (n[:, 0] * d[:, 0] + n[:, 1] * d[:, 1]) + n[:, 2] * d[:, 2] < 0.0
+        return r["distance"], facing, r["index"]
 
     def surface(point, direction, far):
-        d = Vector(direction)
-        hit = tree.ray_cast(Vector(point), d, far)
-        return None if hit[0] is None else (hit[3], hit[1].dot(d) < 0.0, hit[2])
+        dist, facing, face = many(point, direction, far)
+        return None if face[0] < 0 else (float(dist[0]), bool(facing[0]), int(face[0]))
+    surface.many = many
 
     def skin(face):
         geo, names, corners = owners[face]
@@ -131,12 +142,16 @@ def _carry(path, normals, kind, surface, skin, bone, width):
     under, w = np.full((n, 3), np.nan), [None] * n
     across = np.cross(np.gradient(path, axis=0), normals)
     across /= np.maximum(np.linalg.norm(across, axis=1, keepdims=True), 1e-9)
+    bs = np.linspace(-0.42, 0.42, 7) * width
+    O = path[:, None, :] + bs[None, :, None] * across[:, None, :] + 0.03 * normals[:, None, :]
+    dist, facing, face = surface.many(O.reshape(-1, 3), np.repeat(-normals, len(bs), axis=0), 0.33)
+    dist, facing, face = dist.reshape(n, -1), facing.reshape(n, -1), face.reshape(n, -1)
     for i in range(n):
-        met = [surface(path[i] + b * across[i] + 0.03 * normals[i], -normals[i], 0.33) for b in np.linspace(-0.42, 0.42, 7) * width]
-        met = min((h for h in met if h is not None and h[1]), key=lambda h: h[0], default=None)
-        if met is not None:
-            under[i] = path[i] + (0.03 - met[0]) * normals[i]
-            w[i] = skin(met[2]) or None
+        ok = np.flatnonzero((face[i] >= 0) & facing[i])
+        if len(ok):
+            j = ok[np.argmin(dist[i, ok])]               # the first of the least, as min() over the seven
+            under[i] = path[i] + (0.03 - dist[i, j]) * normals[i]
+            w[i] = skin(int(face[i, j])) or None
     kind = np.array(kind)
     on = np.flatnonzero(kind == 1)
     if len(on):

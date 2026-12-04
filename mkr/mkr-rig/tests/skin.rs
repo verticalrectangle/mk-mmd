@@ -171,7 +171,7 @@ fn cases() {
     files.sort();
     assert!(!files.is_empty());
     let mut meshes: HashMap<String, Mesh> = HashMap::new();
-    let (mut worst, mut count, mut refused) = (0.0f64, 0, 0);
+    let (mut count, mut refused, mut vertices) = (0, 0, 0usize);
     for file in &files {
         let cases: Vec<Case> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         for c in &cases {
@@ -192,27 +192,28 @@ fn cases() {
                 continue;
             }
             let out = result.unwrap_or_else(|e| panic!("{label}: {e:#}"));
-            let mut d = 0.0f64;
+            // Blender's bits: every coordinate the float32 Blender wrote (9 significant digits round-trip a float32)
             for (v, p) in out.positions.iter().enumerate() {
                 for k in 0..3 {
-                    d = d.max((p[k] as f64 - c.positions[3 * v + k]).abs());
+                    let want = c.positions[3 * v + k] as f32;
+                    assert!(p[k].to_bits() == want.to_bits(), "{label}: vertex {v} [{k}] {} where Blender's is {want}", p[k]);
                 }
             }
+            vertices += out.positions.len();
             for (i, corner) in out.bound_box.iter().enumerate() {
                 for k in 0..3 {
-                    d = d.max((corner[k] as f64 - c.bound_box[3 * i + k]).abs());
+                    let want = c.bound_box[3 * i + k] as f32;
+                    assert!(corner[k].to_bits() == want.to_bits(), "{label}: bound_box corner {i} [{k}]");
                 }
             }
             for (p, w) in out.positions.iter().zip(&out.world) {
                 let x = world.transform_point3(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
                 assert!((x - *w).length() < 1e-9, "{label}: world position");
             }
-            assert!(d <= TOL, "{label}: {d:.3e} from Blender's");
-            worst = worst.max(d);
             count += 1;
         }
     }
-    eprintln!("skin: {count} cases within {worst:.2e} of Blender's, {refused} refused as expected");
+    eprintln!("skin: {count} cases ({vertices} vertices, bound boxes) bit for bit Blender's, {refused} refused as expected");
 }
 
 // ============================================================================================================ the BVH
@@ -628,4 +629,93 @@ fn bench_bvh() {
         tn * 1e3,
         tr * 1e3
     );
+}
+
+/// Bit for bit against Blender's `to_mesh` positions of a scene's bending meshes on its fit frames, the inputs (pose
+/// matrices, world matrices, shape key values) from a truth dump of the same file: the share of vertices whose three
+/// coordinates are Blender's bits, the largest difference, and the CPU seconds of the deforms (one thread).
+/// `SKIN_BITS=NAME:BEND_DIR:SCENE_DIR:TRUTH_DIR[,...]` (default: the bench's, `~/mk-scratch/native/cache/bend/bench`).
+#[cfg(feature = "truth")]
+#[test]
+#[ignore]
+fn bend_bits() {
+    use mkr_rig::scene::Scene;
+    use mkr_rig::truth::Truth;
+    use std::time::Instant;
+
+    #[derive(Deserialize)]
+    struct Frames {
+        frames: Vec<f64>,
+        objects: Vec<String>,
+    }
+    let root = PathBuf::from(std::env::var("HOME").unwrap()).join("mk-scratch/native");
+    let sets = std::env::var("SKIN_BITS").unwrap_or_else(|_| {
+        let r = root.display();
+        format!("bench:{r}/cache/bend/bench:{r}/scenes/bench13:{r}/truth/bench13")
+    });
+    for set in sets.split(',') {
+        let p: Vec<&str> = set.split(':').collect();
+        let (name, bend, scene, truth) = (p[0], PathBuf::from(p[1]), p[2], p[3]);
+        let scene = Scene::read(scene).unwrap();
+        let truth = Truth::read(truth).unwrap();
+        let fr: Frames = serde_json::from_str(&std::fs::read_to_string(bend.join("frames.json")).unwrap()).unwrap();
+        let m = |a: &[f32]| mat4_rows(&std::array::from_fn(|i| a[i] as f64));
+        let (mut all_v, mut all_eq, mut cpu, mut worst) = (0usize, 0usize, 0.0f64, 0.0f64);
+        eprintln!("{name}: {} meshes x {} frames", fr.objects.len(), fr.frames.len());
+        for obj in &fr.objects {
+            let mesh = Mesh::read(bend.join(format!("mesh_{obj}"))).unwrap();
+            let spec = Spec::from_scene(&scene, obj).unwrap();
+            let skin = Skin::new(&mesh, &spec).unwrap();
+            let pos: Vec<f32> = std::fs::read(bend.join(format!("blender_{obj}.positions.f32")))
+                .unwrap()
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let nv = mesh.vertex_count();
+            let key = scene.shape_keys_of(scene.object(obj).unwrap()).unwrap().map(|k| (k, truth.shape_key(&k.name).unwrap()));
+            let (mut work, mut out) = (skin.work(), skin.evaluated_local());
+            let (mut eq, mut d) = (0usize, 0.0f64);
+            for (i, &frame) in fr.frames.iter().enumerate() {
+                let f = truth.frame_index(frame).unwrap();
+                let keys: Vec<f64> = match key {
+                    Some((k, t)) => k
+                        .blocks
+                        .iter()
+                        .map(|b| t.values.frame(f)[t.blocks.iter().position(|n| n == &b.name).unwrap()] as f64)
+                        .collect(),
+                    None => Vec::new(),
+                };
+                let world = m(truth.matrix_world(obj, f).unwrap());
+                let arms: Vec<(DMat4, Vec<DMat4>)> = spec
+                    .armatures
+                    .iter()
+                    .map(|a| {
+                        let bones = a.bones.iter().map(|b| m(truth.bone_matrix(&a.object, &b.name, f).unwrap())).collect();
+                        (m(truth.matrix_world(&a.object, f).unwrap()), bones)
+                    })
+                    .collect();
+                let t = Instant::now();
+                skin.deform(&keys, &world, |a| (arms[a].0, &arms[a].1[..]), &mut work, &mut out).unwrap();
+                cpu += t.elapsed().as_secs_f64();
+                for (v, p) in out.positions.iter().enumerate() {
+                    let b = &pos[(i * nv + v) * 3..(i * nv + v) * 3 + 3];
+                    if p[0].to_bits() == b[0].to_bits() && p[1].to_bits() == b[1].to_bits() && p[2].to_bits() == b[2].to_bits() {
+                        eq += 1;
+                    }
+                    for k in 0..3 {
+                        d = d.max((p[k] as f64 - b[k] as f64).abs());
+                    }
+                }
+            }
+            let n = nv * fr.frames.len();
+            eprintln!("  {obj:24} {nv:7} vertices: {:7.3} % bit-equal, largest {d:.2e}", 100.0 * eq as f64 / n as f64);
+            all_v += n;
+            all_eq += eq;
+            worst = worst.max(d);
+        }
+        eprintln!(
+            "{name}: {:.4} % of {all_v} vertex-frames bit-equal, largest {worst:.2e} m; deforms {cpu:.3} CPU s",
+            100.0 * all_eq as f64 / all_v as f64
+        );
+    }
 }

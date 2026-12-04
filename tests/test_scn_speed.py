@@ -11,6 +11,7 @@ import pytest
 
 from mkmmd import scn
 from mkmmd.native import rig
+from mkmmd.native import scn_sync as SY
 
 ROOT = Path(__file__).resolve().parents[1]
 SMALL = ROOT / "mkr" / "mkr-rig" / "tests" / "data" / "scene" / "small"
@@ -23,8 +24,8 @@ from mkmmd.native.scn_native import Scene  # noqa: E402
 
 def counts(sc):
     t, c = sc.sync.times, sc.sync.counts
-    return {"opens": t["opens"], "key_updates": t["key_updates"], "evals": c["evals"], "whole": c["whole"],
-            "stored": c["stored"]}
+    return {"opens": t["opens"], "key_updates": t["key_updates"], "patches": t.get("patches", 0),
+            "evals": c["evals"], "parts": c["parts"], "whole": c["whole"], "stored": c["stored"]}
 
 
 def grew(sc, before):
@@ -34,7 +35,8 @@ def grew(sc, before):
 
 def test_reads_after_a_frame_change_cost_what_they_read():
     """A stage's walk: samples, frame changes, world and stored reads: the evaluator is opened once, each frame
-    change evaluated once when first read, nothing written back whole, only the values read written."""
+    change evaluated only where first read (the objects read and what they depend on: `settle_part`; never the whole
+    scene), nothing written back whole, only the values read written."""
     sc = Scene.read(SMALL)
     dancer, rig_ob, holder = sc.objects["Dancer"], sc.objects["Rig"], sc.objects["Holder"]
     req = scn.Request().world(dancer).world(sc.objects["Switch"])
@@ -52,7 +54,9 @@ def test_reads_after_a_frame_change_cost_what_they_read():
             tuple(dancer.location)
     g = grew(sc, c1)
     assert g["opens"] == 0 and g["key_updates"] == 0
-    assert g["evals"] == 3                     # one evaluation a frame change, however many reads
+    assert g["evals"] == 0                     # no whole evaluation for a read
+    assert 0 < g["parts"] <= 3 * 4             # a few parts a frame change (the objects read, a parent, the
+    #                                            values), however many reads
     assert g["whole"] == 0                     # no whole write-back without a save or an unplaceable change
     slots = sum(1 for s in sc.sync.animated() if s[:2] == ("objects", "Dancer"))
     assert 0 < g["stored"] <= 3 * slots         # Dancer's slots only, once a frame change
@@ -85,7 +89,11 @@ def test_structural_changes_reopen_once_each():
         sc.key(e, "location", 0, [1.0, 9.0], [0.0, float(i + 1)], interp="LINEAR")
         sc.sample(scn.Request().world(e), [5.0])
     g = grew(sc, c0)
-    assert g["opens"] <= 3 and g["whole"] == 0
+    assert g["whole"] == 0
+    if SY.PATCH:
+        assert g["opens"] == 0 and g["patches"] <= 3                     # structural patches, no scene text
+    else:
+        assert g["opens"] <= 3
 
 
 def test_save_writes_back_once(tmp_path):
@@ -96,7 +104,7 @@ def test_save_writes_back_once(tmp_path):
     c0 = counts(sc)
     sc.save(tmp_path / "out")
     g = grew(sc, c0)
-    assert g["whole"] == 1 and g["evals"] == 0
+    assert g["whole"] == 1 and g["evals"] == 4     # the save: each logged frame change evaluated whole once
 
 
 def _saved(path):

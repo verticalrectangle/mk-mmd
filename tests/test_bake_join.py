@@ -34,7 +34,7 @@ def test_fit_frames_are_blenders(n):
 def test_assemble_job_reads_the_capture_as_one_part_named_as_the_scene(tmp_path):
     out = str(tmp_path / "song.bake")
     work = BN.work_dir(out)
-    job = BN.assemble_job(work, "/proj", clip=True)
+    job = BN.assemble_job(work, "/proj", "/proj/.mk/cache", clip=True)
     cap = os.path.join(work, "capture")
     assert job["scene"] == os.path.join(cap, "scene") and job["parts"] == [cap]
     assert job["borrow"] == os.path.join(cap, "blender")
@@ -42,7 +42,8 @@ def test_assemble_job_reads_the_capture_as_one_part_named_as_the_scene(tmp_path)
     assert job["clip"] is True and job["project"] == "/proj"
     assert job["bend"] is False                           # the fit Blender made, from borrow, not mkr-rig bend
     assert os.path.dirname(job["out"]) == work            # clip.json lands in the work folder, not beside the bake
-    assert BN.assemble_job(work, "/proj", clip=None)["clip"] is False
+    assert job["cache"] == "/proj/.mk/cache"
+    assert BN.assemble_job(work, "/proj", "/proj/.mk/cache", clip=None)["clip"] is False
 
 
 def test_part_meta_is_a_scene_part():

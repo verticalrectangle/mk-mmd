@@ -138,18 +138,20 @@ def fragment(objects, out, own_collections=(), extra=()):
     }
     doc["objects"] = [SD.obj(o, in_scene) for o in use["objects"]]
     doc["armatures"] = [{"name": a.name, "pose_position": a.pose_position, "bones": [SD.bone(b) for b in a.bones],
-                         **SD.custom(a)} for a in use["armatures"]]
-    doc["meshes"] = [{"name": m.name, "shape_keys": SD.name(m.shape_keys), "vertices": len(m.vertices), **SD.custom(m)}
-                     for m in use["meshes"]]
+                         "collections": SD.bone_collections(a), **SD.custom(a)} for a in use["armatures"]]
+    doc["meshes"] = [{"name": m.name, "shape_keys": SD.name(m.shape_keys), "vertices": len(m.vertices),
+                      "materials": [SD.name(x) for x in m.materials], **SD.custom(m)} for m in use["meshes"]]
     doc["shape_keys"] = [SD.shape_keys(k) for k in use["shape_keys"]]
     doc["curves"] = [{"name": c.name, "type": c.bl_rna.identifier, "shape_keys": SD.name(c.shape_keys),
+                      "materials": [SD.name(x) for x in c.materials],
                       "props": SD.generic(c, skip={"splines"}, depth=1), "splines": [SD.spline(s) for s in c.splines],
                       **SD.custom(c)} for c in use["curves"]]
     doc["cameras"] = [{"name": c.name, "props": SD.generic(c), **SD.custom(c)} for c in use["cameras"]]
     doc["lights"] = [{"name": c.name, "props": SD.generic(c, depth=1), **SD.custom(c)} for c in use["lights"]]
     doc["actions"] = [{"name": a.name, "id_root": a.id_root, "frame_range": [SD.num(x) for x in a.frame_range],
                        "use_frame_range": a.use_frame_range, "use_cyclic": a.use_cyclic,
-                       "fcurves": [keys.fcurve(fc, users.get(a.name)) for fc in a.fcurves]} for a in use["actions"]]
+                       "fcurves": [keys.fcurve(fc, users.get(a.name) or _owner(a)) for fc in a.fcurves]}
+                      for a in use["actions"]]
     doc["anim"] = [SD.anim(owner, idb, keys) for owner, idb in animated]
     doc["materials"] = [{"name": m.name, "use_nodes": m.use_nodes, **SD.custom(m)} for m in use["materials"]]   # as scene_dump
     doc["node_groups"] = [g.name for g in use["node_groups"]]
@@ -162,9 +164,9 @@ def fragment(objects, out, own_collections=(), extra=()):
 
 
 def _collections(objects, own, scene):
-    """The collections the objects are in, each with only the part's objects and own children: an own collection
-    whole (with its view layers' settings), a stage's one as where the part links into, and a stage's collection an own
-    one is a child of."""
+    """The collections the objects are in, each with only the part's objects (in the collection's own order: the
+    order they were linked, which Blender keeps) and own children: an own collection whole (with its view layers'
+    settings), a stage's one as where the part links into, and a stage's collection an own one is a child of."""
     every = [scene.collection, *bpy.data.collections]
     layer = SD.layer_collections(bpy.context.view_layer.layer_collection, {})
     out = {}
@@ -176,9 +178,9 @@ def _collections(objects, own, scene):
                            "layer_collection": layer.get(c.name)}
         return out[c.name]
 
-    for o in objects:
-        for c in o.users_collection:
-            rec(c)["objects"].append(o.name)
+    names = {o.name for o in objects}
+    for c in {c for o in objects for c in o.users_collection}:
+        rec(c)["objects"] = [x.name for x in c.objects if x.name in names]
     for c in every:
         for ch in c.children:
             if ch.name in own:
@@ -395,7 +397,7 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
         os.makedirs(out, exist_ok=True)
         value = build(out, *args, **(kw or {}))
     else:
-        before = snapshot()
+        before, sel0 = snapshot(), _selection()
         value = build(*args, **(kw or {}))
         bpy.context.view_layer.update()
     root = next((x for x in _ids(value) if isinstance(x, bpy.types.Object)), None)
@@ -409,9 +411,19 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
     if file_kind:
         raise ValueError(f"part {kind} {name!r}: a {kind} part makes files, not objects")
     if root is None:                                    # datablocks without objects (a motion's actions, materials)
-        dump(out, kind, name, [], None, key=k, before=before, materials="unique", returns=value, extra=extra,
-             ids=ids)
+        effects = _effects(before, sel0)
+        meta = dump(out, kind, name, [], None, key=k, before=before, materials="unique", returns=value, extra=extra,
+                    ids=list(dict.fromkeys(ids + orphans([], before))))
+        if effects:
+            acts = meta.get("renamed", {}).get("actions", {})
+            for e in effects:
+                if "anim" in e:
+                    e["anim"]["action"] = acts.get(e["anim"]["action"], e["anim"]["action"])
+            meta["effects"] = effects
+            write_meta(out, meta)
+        _extras(out, meta, value)
         return value
+    _stable_binds()
     objects = [root] + sorted((o for o in bpy.data.objects if o.name not in before["objects"] and o != root),
                               key=lambda o: o.name)
     own = sorted(c.name for c in bpy.data.collections if c.name not in before["collections"])
@@ -422,10 +434,7 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
     meta = dump(out, kind, name, objects, root, card=card, report=report, key=k, before=before, own_collections=own,
                 materials="unique" if kind in ("model", "cast") or pmx else "by_name", returns=value, extra=extra,
                 ids=orphans(objects, before))
-    states = _states(out, value)
-    if states:
-        meta["states"] = states
-        write_meta(out, meta)
+    _extras(out, meta, value)
     return value
 
 
@@ -441,16 +450,147 @@ def orphans(objects, before):
     return sorted(out, key=lambda x: x.session_uid)
 
 
-def _state_specs(value):
-    """The `{"mk_states": [...]}` entries a maker's value holds (anywhere in it)."""
+def _owner(action):
+    """A datablock of the file an unassigned action's F-curves resolve on (a motion's actions, made for an armature
+    a later stage assigns them to): the kinds of its values (scene_dump's `value_flags`) are read on it. None when
+    none is found."""
+    if not len(action.fcurves):
+        return None
+    path = action.fcurves[0].data_path
+    coll = NP.ID_KINDS.get(action.id_root)
+    for idb in getattr(bpy.data, coll, ()) if coll else ():
+        try:
+            idb.path_resolve(path)
+        except ValueError:
+            continue
+        return idb
+    return None
+
+
+def _stable_binds():
+    """mmd_tools names a material morph's binding nodes `mmd_bind<hash(an object)>`: an address, other each run. In
+    the maker's file only (nothing calls mmd_tools on them after the part is made) they are renamed `mmd_bind.<i>`, in
+    an order of the material and the node's place, so a part made twice is the same bytes (Blender follows a node's
+    rename into its tree's drivers and F-curves)."""
+    for m in sorted(bpy.data.materials, key=lambda m: m.name):
+        nt = m.node_tree if m.use_nodes else None
+        if nt is None:
+            continue
+        binds = sorted((n for n in nt.nodes if n.name.startswith("mmd_bind")),
+                       key=lambda n: (round(n.location[0], 3), round(n.location[1], 3), n.label, n.name))
+        for i, n in enumerate(binds):
+            n.name = f"mmd_bind.tmp{i}"                    # two passes: a new name never meets an old one
+        for i, n in enumerate(binds):
+            n.name = f"mmd_bind.{i:03d}"
+
+
+def _selection():
+    """({names of the selected objects}, the active object's name) of the scene now."""
+    act = bpy.context.view_layer.objects.active
+    return {o.name for o in bpy.context.scene.objects if o.select_get()}, act.name if act else None
+
+
+def _effects(before, sel0):
+    """What a maker did to objects it did not make (another part's, made first as a dependency): an action it
+    assigned (mmd_tools' VMD import keys the model's root with a `<motion>_display` action), the selection and the
+    active object it changed. [{"owner": ["objects", name], "anim": {...}} | {"owner", "select": bool} |
+    {"owner", "active": True}], names as the dependency's part has them."""
+    out = []
+    selected, active = _selection()
+    for o in bpy.context.scene.objects:
+        if o.name not in before["objects"]:
+            continue
+        ad = o.animation_data
+        if ad is not None and ad.action is not None and ad.action.name not in before["actions"]:
+            out.append({"owner": ["objects", o.name], "anim": {
+                "action": ad.action.name, "action_extrapolation": ad.action_extrapolation,
+                "action_blend_type": ad.action_blend_type, "action_influence": ad.action_influence,
+                "use_nla": ad.use_nla}})
+        if (o.name in selected) != (o.name in sel0[0]):
+            out.append({"owner": ["objects", o.name], "select": o.name in selected})
+    if active != sel0[1] and active in before["objects"]:
+        out.append({"owner": ["objects", active], "active": True})
+    return out
+
+
+def _extras(out, meta, value):
+    """The maker-side captures (`_states`, `_captures`, `_evaluated`) into part.json."""
+    states, caps, ev = _states(out, value), _captures(out, value), _evaluated(out, meta)
+    if states:
+        meta["states"] = states
+    if caps:
+        meta["captures"] = caps
+    if ev:
+        meta["meshes_eval"] = ev
+    if states or caps or ev:
+        write_meta(out, meta)
+
+
+def _evaluated(out, meta):
+    """Each of the part's mesh objects with a NODES modifier, its depsgraph-evaluated mesh as a mesh file
+    (`meshes_eval/<i>/`, mesh.json marked `"evaluated": true`, `object` the part's name): the bake's walk takes it as
+    the object's geometry (its base mesh can be empty, a text's). {object: folder}."""
+    import json as _json
+    back = {v: k for k, v in (meta.get("renamed") or {}).get("objects", {}).items()}
+    dg = bpy.context.evaluated_depsgraph_get()
+    res = {}
+    for name in meta.get("objects") or []:
+        o = bpy.data.objects.get(back.get(name, name))
+        if o is None or o.type != "MESH" or not any(m.type == "NODES" for m in o.modifiers):
+            continue
+        me = bpy.data.meshes.new_from_object(o.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+        tmp = bpy.data.objects.new(f"{o.name}.evaluated", me)
+        tmp.matrix_world = o.matrix_world
+        rel = f"meshes_eval/{len(res):03d}"
+        try:
+            path = MD.dump(tmp, os.path.join(out, rel))
+        finally:
+            bpy.data.objects.remove(tmp)
+            bpy.data.meshes.remove(me)
+        with open(path) as fh:
+            doc = _json.load(fh)
+        doc["object"], doc["evaluated"] = name, True
+        with open(path, "w") as fh:
+            _json.dump(doc, fh, indent=1)
+        res[name] = rel
+    return res
+
+
+def _specs(value, key):
+    """The `{key: [...] | {...}}` entries a maker's value holds (anywhere in it)."""
     if isinstance(value, dict):
-        if "mk_states" in value:
-            yield from value["mk_states"]
-        for v in value.values():
-            yield from _state_specs(v)
+        if key in value:
+            got = value[key]
+            yield from (got if isinstance(got, list) else [value] if key == "mk_capture" else [got])
+        for k, v in value.items():
+            if k != key:
+                yield from _specs(v, key)
     elif isinstance(value, (list, tuple)):
         for v in value:
-            yield from _state_specs(v)
+            yield from _specs(v, key)
+
+
+def _state_specs(value):
+    return _specs(value, "mk_states")
+
+
+def _captures(out, value):
+    """Each `{"mk_capture": "module:function", "args": {...}}` of the maker's value: `function(folder, **args)` called
+    after the part is dumped, `folder` = `captures/<i>/` of the part (the function writes its arrays there and puts
+    back what it changes: a kinetic word's prototypes); part.json `captures`: [{"function", "args", "folder",
+    "result"}] (`result` its return value, as `encode` writes it). The function belongs in the part's `makers` so its
+    code is in the key."""
+    import importlib
+    res = []
+    for i, spec in enumerate(_specs(value, "mk_capture")):
+        mod, _, fn = spec["mk_capture"].partition(":")
+        rel = f"captures/{i:03d}"
+        os.makedirs(os.path.join(out, rel), exist_ok=True)
+        got = getattr(importlib.import_module(mod), fn)(os.path.join(out, rel), **(spec.get("args") or {}))
+        bpy.context.view_layer.update()
+        res.append({"function": spec["mk_capture"], "args": spec.get("args") or {}, "folder": rel,
+                    "result": encode(got)})
+    return res
 
 
 def _states(out, value):

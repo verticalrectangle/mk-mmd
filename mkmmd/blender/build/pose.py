@@ -92,6 +92,7 @@ from ...scn.xf import Euler, Matrix, Quaternion, Vector
 
 from ...core import armreach as AR
 from ...core import armtwist as AT
+from ...core import exact as EX
 from ...core import fingers as FG
 from ...core import fretting as FR
 from ...core import gripframe as GF
@@ -315,6 +316,7 @@ def _chain_points(arm, smap, side, sems):
 
 _HANDS, _JOINTS = {}, {}         # the hands at rest, and the joints of each shape on them: a solved thumb is solved once
 _ARRAYS = {}                     # the grip solvers' hand arrays (ops_hand.hand_arrays) by armature placement and radius
+_QUATS = {}                      # _finger_quats' results by shape and the armature's exact placement
 
 
 def _hand_arrays(arm, side, radius=None):
@@ -382,13 +384,16 @@ def _finger_quats(arm, smap, side, preset):
             _JOINTS[key] = FG.joints(hand, preset, side)
         except ValueError as e:
             raise BuildError(f"{arm.name} {side} hand: {e}")
-    out = {}
-    for name, rots in _JOINTS[key].items():
-        bones = [smap[f"{s}.{side}"] for s in bonemap.FINGERS[name] if f"{s}.{side}" in smap]
-        for b, R in zip(bones[:3], rots):
-            B = K.rest_rot(arm, b)
-            out[b] = (B.inverted() @ Matrix([list(r) for r in R]) @ B).to_quaternion()
-    return out
+    wk = (key, tuple(v for row in current().world(arm) for v in row))   # what K.rest_rot reads: the same bones, this placement
+    if wk not in _QUATS:
+        out = {}
+        for name, rots in _JOINTS[key].items():
+            bones = [smap[f"{s}.{side}"] for s in bonemap.FINGERS[name] if f"{s}.{side}" in smap]
+            for b, R in zip(bones[:3], rots):
+                B = K.rest_rot(arm, b)
+                out[b] = (B.inverted() @ Matrix([list(r) for r in R]) @ B).to_quaternion()
+        _QUATS[wk] = out
+    return dict(_QUATS[wk])
 
 
 def _rest_bend(arm, base, fore, fold):
@@ -1224,7 +1229,7 @@ def _arm_frame(ctx, m, smap, side, p, out_dir):
     B = np.array((sc.world(arm) @ arm.data.bones[smap[f"wrist.{side}"]].matrix_local).to_3x3().normalized())
     hand = hd["middle1"] - hd["wrist"]
     return {"S": np.array(shoulder), "P": np.array(pole), "a": float(np.linalg.norm(hd["elbow"] - hd["arm"])),
-            "b": float(np.linalg.norm(hd["wrist"] - hd["elbow"])), "hand_local": B.T @ (hand / np.linalg.norm(hand)),
+            "b": float(np.linalg.norm(hd["wrist"] - hd["elbow"])), "hand_local": EX.mv(B.T, hand / np.linalg.norm(hand)),
             "up": np.array(R @ Vector((0.0, 0.0, 1.0))), "out": np.array(R @ Vector(out_dir).normalized()),
             "to_prop": np.array(now.inverted()), "to_world": np.array(now)}
 
@@ -1236,11 +1241,11 @@ def _wheel_for_arm(ctx, where, G, prop, params, arrays, af, label, free_elbow, w
     it (mkmmd.core.armreach). The straightest that meets the grip's gates wins. With a free elbow the solver is given the
     arm too (in the grip's frame), so it looks for grips the forearm can meet straight. Returns (params, res, rep, info,
     elbow): the elbow in the prop's frame when it was chosen, else None."""
-    Gl = af["to_prop"] @ np.asarray(G, float)
+    Gl = EX.mm(af["to_prop"], np.asarray(G, float))
     S, P, a, b = af["S"], af["P"], af["a"], af["b"]
-    g0, Rg = Gl[:3, 3], Gl[:3, :3] / np.linalg.norm(Gl[:3, :3], axis=0)
-    arm = {"shoulder": [float(v) for v in Rg.T @ (S - g0)], "a": float(a), "b": float(b),
-           "up": [float(v) for v in Rg.T @ af["up"]], "out": [float(v) for v in Rg.T @ af["out"]]}
+    g0, Rg = Gl[:3, 3], Gl[:3, :3] / EX.norm(Gl[:3, :3], axis=-2)
+    arm = {"shoulder": [float(v) for v in EX.mv(Rg.T, S - g0)], "a": float(a), "b": float(b),
+           "up": [float(v) for v in EX.mv(Rg.T, af["up"])], "out": [float(v) for v in EX.mv(Rg.T, af["out"])]}
     tried = []
     for th in WHEEL_APPROACHES:
         for wrap in wraps:
@@ -1248,8 +1253,8 @@ def _wheel_for_arm(ctx, where, G, prop, params, arrays, af, label, free_elbow, w
             res, rep = ctx.solve("mkmmd.solvers.grip", arrays, {"style": "wheel", "prop": prop, "params": cand},
                                  f"{label}-a{th:.0f}w{wrap:+d}")
             r = rep.get("report", {})
-            Wf = Gl @ np.linalg.inv(np.asarray(res["target_in_wrist"], float))      # the wrist head frame, prop frame
-            W, h = Wf[:3, 3], Wf[:3, :3] @ af["hand_local"]
+            Wf = EX.mm(Gl, EX.inv(np.asarray(res["target_in_wrist"], float)))    # the wrist head frame, prop frame
+            W, h = Wf[:3, 3], EX.mv(Wf[:3, :3], af["hand_local"])
             elbows = AR.elbows(S, W, a, b, af["up"], af["out"]) if free_elbow else [_elbow(S, W, P, a, b)]
             scored = [(float(AR.bend(E, W, h)), E) for E in elbows if E is not None]
             bend, E = min(scored, key=lambda t: t[0]) if scored else (None, None)
@@ -1283,8 +1288,8 @@ def _prop_points(p, names, where, cell=AVOID_CELL):
         if o is None or o.type != "MESH":
             raise BuildError(f"{where}: the card's avoid object {n!r} is not a mesh in the scene")
         me = sc.mesh(o)
-        M = inv @ np.array(me.matrix_world, float)
-        out.append(me.vertices.astype(float) @ M[:3, :3].T + M[:3, 3])
+        M = EX.mm(inv, np.array(me.matrix_world, float))
+        out.append(EX.mm(me.vertices.astype(float), M[:3, :3].T) + M[:3, 3])
     P = np.concatenate(out)
     _, keep = np.unique(np.floor(P / cell).astype(np.int64), axis=0, return_index=True)
     return P[np.sort(keep)]
@@ -1296,16 +1301,16 @@ def _carrying_arm(ctx, m, smap, side, p, u, h, G, out_dir, where):
     with the grip (out from the shoulder, below it, its forearm clear of the card's `avoid` objects: over the body's edge),
     unless the hand gives a `pole`. Returns (arm, frame) with frame {af, Gl, g0, Rg, free}."""
     af = _arm_frame(ctx, m, smap, side, p, out_dir)
-    Gl = af["to_prop"] @ np.asarray(G, float)
-    g0, Rg = Gl[:3, 3], Gl[:3, :3] / np.linalg.norm(Gl[:3, :3], axis=0)
-    arm = {"shoulder": [float(c) for c in Rg.T @ (af["S"] - g0)], "a": af["a"], "b": af["b"]}
+    Gl = EX.mm(af["to_prop"], np.asarray(G, float))
+    g0, Rg = Gl[:3, 3], Gl[:3, :3] / EX.norm(Gl[:3, :3], axis=-2)
+    arm = {"shoulder": [float(c) for c in EX.mv(Rg.T, af["S"] - g0)], "a": af["a"], "b": af["b"]}
     free = u.get("type") == "strum" and h.get("pole") is None
     if free:
-        arm.update(up=[float(c) for c in Rg.T @ af["up"]], out=[float(c) for c in Rg.T @ af["out"]])
+        arm.update(up=[float(c) for c in EX.mv(Rg.T, af["up"])], out=[float(c) for c in EX.mv(Rg.T, af["out"])])
     else:
-        arm["pole"] = [float(c) for c in Rg.T @ (af["P"] - g0)]
+        arm["pole"] = [float(c) for c in EX.mv(Rg.T, af["P"] - g0)]
     if u.get("type") == "strum" and u.get("avoid"):
-        arm["avoid"] = np.round((_prop_points(p, u["avoid"], where) - g0) @ Rg, 5).tolist()
+        arm["avoid"] = np.round(EX.mm(_prop_points(p, u["avoid"], where) - g0, Rg), 5).tolist()
     return arm, {"af": af, "Gl": Gl, "g0": g0, "Rg": Rg, "free": free}
 
 
@@ -1508,9 +1513,9 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
                 info = {"thumb": hh.get("thumb", "neck"), "tip_mm": round(tip * 1000, 1), "hold": hold}
                 pick = u["pick"].get("object")
                 if u.get("palm"):                               # the heel of the hand over the card's patch (the bridge)
-                    pm, Gi = u["palm"], np.linalg.inv(np.asarray(G, float))
-                    turn = lambda v: GF.unit(Gi[:3, :3] @ np.asarray(p.world_dir(v), float)).tolist()      # noqa: E731
-                    params["palm"] = {"center": (Gi @ np.r_[np.asarray(p.world(pm["center"]), float), 1.0])[:3].tolist(),
+                    pm, Gi = u["palm"], EX.inv(np.asarray(G, float))
+                    turn = lambda v: GF.unit(EX.mv(Gi[:3, :3], np.asarray(p.world_dir(v), float))).tolist()  # noqa: E731
+                    params["palm"] = {"center": EX.mv(Gi, np.r_[np.asarray(p.world(pm["center"]), float), 1.0])[:3].tolist(),
                                       "normal": turn(pm["normal"]), "axes": [turn(u["across"]), turn(u["along"])],
                                       "size": [float(v) for v in pm["size"]], "lift": float(pm.get("lift", 0.012))}
                     info["palm"] = True
@@ -1537,12 +1542,12 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
                                                         free_elbow=h.get("pole") is None,
                                                         wraps=(int(h["wrap"]),) if h.get("wrap") is not None else (-1, 1))
         info.update(chose)
-        W = (af["to_prop"] @ np.asarray(G, float) @ np.linalg.inv(np.asarray(res["target_in_wrist"], float)))[:3, 3]
+        W = EX.mm(EX.mm(af["to_prop"], np.asarray(G, float)), EX.inv(np.asarray(res["target_in_wrist"], float)))[:3, 3]
         u = (W - af["S"]) / np.linalg.norm(W - af["S"])
         foot = None if elbow is None else af["S"] + float((elbow - af["S"]) @ u) * u
         if foot is not None and np.linalg.norm(elbow - foot) > 1e-3:     # the pole goes where the chosen elbow points
             pole_l = elbow + 2.0 * (elbow - foot)                       # (a straight arm has no bend to aim)
-            ctx.sc.place(m.ik[side][1], Matrix.Translation(Vector(tuple((af["to_world"] @ np.r_[pole_l, 1.0])[:3]))))
+            ctx.sc.place(m.ik[side][1], Matrix.Translation(Vector(tuple(EX.mv(af["to_world"], np.r_[pole_l, 1.0])[:3]))))
             info["pole"] = [round(float(v), 3) for v in pole_l]
         bend = chose["wrist_bend_deg"]
         if bend is None or bend > WRIST_BEND_WARN:
@@ -1563,14 +1568,14 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
         info["elbow"] = "chosen" if fr["free"] and r.get("elbow") is not None else "pole"
         if fr["free"] and r.get("elbow") is not None:              # the pole goes where the chosen elbow points
             S_ = fr["af"]["S"]
-            elbow = fr["Rg"] @ np.asarray(r["elbow"], float) + fr["g0"]
-            W = (fr["Gl"] @ np.linalg.inv(np.asarray(res["target_in_wrist"], float)))[:3, 3]
+            elbow = EX.mv(fr["Rg"], np.asarray(r["elbow"], float)) + fr["g0"]
+            W = EX.mm(fr["Gl"], EX.inv(np.asarray(res["target_in_wrist"], float)))[:3, 3]
             d = (W - S_) / np.linalg.norm(W - S_)
             foot = S_ + float((elbow - S_) @ d) * d
             if np.linalg.norm(elbow - foot) > 1e-3:
                 pole_l = elbow + 2.0 * (elbow - foot)
                 ctx.sc.place(m.ik[side][1],
-                             Matrix.Translation(Vector(tuple((fr["af"]["to_world"] @ np.r_[pole_l, 1.0])[:3]))))
+                             Matrix.Translation(Vector(tuple(EX.mv(fr["af"]["to_world"], np.r_[pole_l, 1.0])[:3]))))
                 info["pole"] = [round(float(v), 3) for v in pole_l]
         bend, clear, reach = r.get("wrist_bend_deg"), r.get("forearm_clear_mm"), r.get("reach")
         if bend is not None and bend > ARM_BEND_WARN:

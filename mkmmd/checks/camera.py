@@ -1,7 +1,7 @@
-"""Metrics about the camera: framing (per output aspect), occlusion and camera_inside (ray tests in Blender)."""
+"""Metrics about the camera: framing (per output aspect), occlusion and camera_inside (ray tests from the camera)."""
 import numpy as np
 
-from .. import bridge
+from ..native import checks as NC
 from ..core import fisheye as FE
 from . import CheckError, Metric, is_expr, metric
 
@@ -151,9 +151,9 @@ class Occlusion(Metric):
         arm = st["arm"]
         pts = _point_list(args, [f'bone("head", {arm!r}).head' if arm else 'bone("head").head',
                                  f'bone("upper_body2", {arm!r}).head' if arm else 'bone("upper_body").head'])
-        rows = bridge.run("visibility", {"frames": frames, "points": pts, "ignore": args.get("ignore", []),
-                                         "ignore_models": args.get("ignore_models", [arm]), "armature": arm or None},
-                          blend=ctx.scene, project=ctx.project, timeout=3600)
+        rows = NC.run("visibility", {"frames": frames, "points": pts, "ignore": args.get("ignore", []),
+                                     "ignore_models": args.get("ignore_models", [arm]), "armature": arm or None},
+                      ctx.scene, ctx.project, timeout=3600)
         share = np.array([r["blocked"] / max(r["points"], 1) for r in rows])
         k = int(np.argmax(share))
         by = {}
@@ -174,8 +174,8 @@ class CameraInside(Metric):
     sampled = False
 
     def compute(self, args, ctx, data, frames, st):
-        rows = bridge.run("visibility", {"frames": frames, "points": [], "ignore": args.get("ignore", [])},
-                          blend=ctx.scene, project=ctx.project, timeout=3600)
+        rows = NC.run("visibility", {"frames": frames, "points": [], "ignore": args.get("ignore", [])},
+                      ctx.scene, ctx.project, timeout=3600)
         bad = [r for r in rows if r["inside"]]
         return float(len(bad)), {"at_frame": bad[0]["frame"] if bad else None, "frames": [r["frame"] for r in bad[:20]],
                                  "inside": sorted({r["inside"] for r in bad})}

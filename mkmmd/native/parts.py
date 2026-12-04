@@ -267,6 +267,8 @@ def rename(doc, names):
             e["name"] = rn(kind, e["name"])
             if "shape_keys" in e:
                 e["shape_keys"] = rn("shape_keys", e["shape_keys"])
+            if "materials" in e:                       # a mesh's or curve's own material list
+                e["materials"] = [rn("materials", x) for x in e["materials"]]
     for a in doc.get("anim", []):
         a["owner"]["name"] = rn(a["owner"]["collection"], a["owner"]["name"])
         a["action"] = rn("actions", a.get("action"))

@@ -64,7 +64,13 @@
 //! `keyframe_points.insert`, 2 to 2,500 keys) 1.2e-6; CONT_ACCEL with AUTO handles 1.7e-6; without smoothing, every
 //! handle type, 1.3e-5 (Blender turns an ALIGNED handle to its partner as stored in 32-bit floats; where the partner is
 //! short and far from the origin that leaves a rounding's turn we follow only in part). Keys: exact. The frames of
-//! AUTO, AUTO_CLAMPED and VECTOR handles: Blender's bits on every key of every case (35,258).
+//! AUTO, AUTO_CLAMPED and VECTOR handles: Blender's bits on every key of every case (35,258). Their values without
+//! smoothing too (3,144 of 3,145), computed as Blender does in 32-bit floats: the slope `((y − yp)/a + (yn − y)/b)·0.5`,
+//! `y ± slope·len`; an end key as a key between its neighbour and that neighbour mirrored through it; a handle past
+//! its neighbour's value put exactly on it and the other turned by `(yn − y)/(hx − x)`. With smoothing the values are
+//! Blender's bits on 94 % of the cases' handles and 99.7 % of a real build's (73,932 handles, `scene_file_bits`): the
+//! 32-bit order of Blender's own solve is not found (neither a 64-bit solve nor the 32-bit forms tried reproduce it);
+//! the rest differ by a few steps of a 32-bit float.
 //!
 //! An `Err` names what is not implemented: CONT_ACCEL with handle types other than all AUTO_CLAMPED or all AUTO (its
 //! VECTOR sides become natural ends of the solve, FREE ones enter it with their own frames, mixed keys follow other

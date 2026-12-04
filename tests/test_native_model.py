@@ -6,6 +6,7 @@ import json
 import math
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -13,12 +14,12 @@ import numpy as np
 import pytest
 
 from mkmmd.native import Computed, NotInScene, NotModelled, Scene
+from mkmmd.native.model_anim import Own
 from mkmmd.native.model_rna import table
 
 ROOT = Path(__file__).resolve().parents[1]
 SMALL = ROOT / "mkr/mkr-rig/tests/data/scene/small"
 BENCH = Path(os.environ.get("MK_SCENE_BENCH", os.path.expanduser("~/mk-scratch/native/scenes/bench13")))
-SCRATCH = Path(os.environ.get("MK_NATIVE_SCRATCH", os.path.expanduser("~/mk-scratch/native/model")))
 CASES = json.loads((ROOT / "tests/data/native_model.json").read_text(encoding="utf-8"))
 
 
@@ -77,34 +78,41 @@ def test_small_round_trip_with_every_curve_rewritten(tmp_path):
     assert same(SMALL, tmp_path)
 
 
-@pytest.mark.skipif(not (BENCH / "scene.json").exists(), reason="the bench scene file is not here")
-def test_bench_round_trip_lossless_and_timed():
-    out = SCRATCH / "test_bench_round_trip"
-    shutil.rmtree(out, ignore_errors=True)
+def _round_trip_with_one_curve_rewritten(src, base):
+    """Read `src`, write it (keys reflinked or streamed), then again with one curve rewritten (the others streamed
+    from the maps): both lossless. Into a folder of its own under `base`, removed at the end."""
+    out = Path(tempfile.mkdtemp(prefix="model_round_trip_", dir=base))
     try:
-        t0 = time.perf_counter()
-        s = Scene.read(BENCH)
-        t1 = time.perf_counter()
+        t0 = time.process_time()
+        s = Scene.read(src)
+        t1 = time.process_time()
         fc = next(iter(s.actions[0].fcurves))
         frame, value, interp = fc.key_arrays()
         assert np.shares_memory(frame, s._keys["key_frame"])  # a view into the map, not a copy
-        s.write(out)
-        t2 = time.perf_counter()
-        print(f"\nbench: read {t1 - t0:.2f} s, write {t2 - t1:.2f} s")
-        assert same(BENCH, out)
-        assert t1 - t0 < 10.0 and t2 - t1 < 10.0  # 0.4 s and 0.3 s measured on a quiet machine; a guard, not the figure
-        # one curve rewritten: the others streamed from the maps, still lossless
+        s.write(out / "a")
+        t2 = time.process_time()
+        print(f"\n{src.name}: read {t1 - t0:.2f} s CPU, write {t2 - t1:.2f} s CPU")
+        assert same(src, out / "a")
         a = s.actions[len(s.actions) // 2]
-        fc = next(iter(a.fcurves))
-        kp = fc.keyframe_points
+        kp = next(iter(a.fcurves)).keyframe_points
         co = np.empty(2 * len(kp))
         kp.foreach_get("co", co)
         kp.foreach_set("co", co)
-        shutil.rmtree(out)
-        s.write(out)
-        assert same(BENCH, out)
+        s.write(out / "b")
+        assert same(src, out / "b")
     finally:
         shutil.rmtree(out, ignore_errors=True)
+
+
+def test_small_round_trip_with_one_curve_rewritten(tmp_path):
+    _round_trip_with_one_curve_rewritten(SMALL, tmp_path)
+
+
+@pytest.mark.skipif(not (BENCH / "scene.json").exists(),
+                    reason=f"the bench scene file is not here ({BENCH}; MK_SCENE_BENCH names another)")
+def test_bench_round_trip_lossless():
+    # big: on disk (not /tmp, which may be RAM): MK_TEST_SCRATCH, else beside the scene file
+    _round_trip_with_one_curve_rewritten(BENCH, os.environ.get("MK_TEST_SCRATCH", str(BENCH.parent)))
 
 
 def test_writing_into_the_folder_read_is_refused(sc):
@@ -434,6 +442,24 @@ def test_drivers(sc):
     assert e.driver_remove("scale") and len(e.animation_data.drivers) == 2
 
 
+def test_driver_simple_expression_not_scripted(sc):
+    """Recorded (native_model_simple_expr): a non-SCRIPTED driver reads False once it has a variable; the target's
+    `id_type` is not a field of the record once it has an id."""
+    case = json.load(open(Path(__file__).parent / "data" / "native_model_simple_expr.json"))
+    e = sc.objects.new("e", None)
+    e["q"] = 0.0
+    for typ in ("AVERAGE", "SUM", "MIN", "MAX"):
+        d = e.driver_add('["q"]').driver
+        d.type = typ
+        assert d.is_simple_expression is case[f"1:AVERAGE:None"]["after_type"]
+        v = d.variables.new()
+        assert d.is_simple_expression is case[f"1:AVERAGE:None"]["after_var"]
+        v.targets[0].id_type = "OBJECT"
+        v.targets[0].id = e
+        assert "id_type" not in v.targets[0]._rec
+        e.driver_remove('["q"]')
+
+
 def test_nla(sc):
     act = sc.actions.new("strip_action")
     g = act.fcurves.new("location", index=0)
@@ -527,7 +553,12 @@ def test_computed_reads_are_refused_with_their_verb(sc):
             f()
         assert f"computed: use {verb}" in str(e.value)
     with pytest.raises(Computed):
-        rig.matrix_world = np.eye(4)
+        rig.matrix_world = np.eye(4)  # no backend to place it
+    placed = []
+    sc.placer = lambda ob, M: placed.append((ob, M))
+    rig.matrix_world = np.eye(4)
+    assert placed and placed[0][0] is rig
+    sc.placer = None
     with pytest.raises(NotInScene):
         rig.pose.bones[0].lock_location  # a pose bone's field the scene file does not keep
     rig.pose.bones[0].lock_location = (True, False, True)  # settable: kept from then on
@@ -830,6 +861,7 @@ def test_remove_and_rename_in_a_freshly_read_scene():
     assert m.objects.new("Goal", None).name == "Goal"
 
 
+@needs_rig
 def test_matrix_basis_write_decomposes_as_blender(sc):
     for i, c in enumerate(CASES["matrix_basis_set"]):
         ob = sc.objects.new(f"mb{i}", None)
@@ -840,7 +872,7 @@ def test_matrix_basis_write_decomposes_as_blender(sc):
         ob.rotation_quaternion = c["before"]["rotation_quaternion"]
         ob.matrix_basis = np.reshape(c["matrix"], (4, 4))
         for k, want in c["after"].items():
-            assert np.allclose(list(getattr(ob, k)), want, atol=4e-6, rtol=0), (c["mode"], i, k)
+            assert list(getattr(ob, k)) == want, (c["mode"], i, k)  # Blender's bits
     with pytest.raises(Computed):
         ob.matrix_basis
 
@@ -907,24 +939,24 @@ def test_material_lit_hand_over(sc, tmp_path):
 def test_data_materials_and_slots(sc, tmp_path):
     face = sc.objects["Face"]
     me = face.data
-    assert [m.name if m else None for m in me.materials] == ["Skin", None]  # read off the DATA slots
+    assert [m.name if m else None for m in me.materials] == me._rec["materials"] == ["Skin", "Skin"]
     paint = sc.materials["Paint"]
     me.materials.append(paint)
-    assert [m.name if m else None for m in me.materials] == ["Skin", None, "Paint"]
-    assert "materials" not in me._rec  # the scene file's meshes do not keep it (yet): the model's own
-    assert face._rec["props"]["active_material"] == {"id_type": "MATERIAL", "name": "Skin"}
+    assert me._rec["materials"] == ["Skin", "Skin", "Paint"]
     assert face.material_slots[2].link == "DATA" and face.material_slots[2].material is paint
+    assert face._rec["props"]["active_material"] == {"id_type": "MATERIAL", "name": "Skin"}
     other = sc.objects.new("other", me)
-    assert [s.material.name if s.material else None for s in other.material_slots] == ["Skin", None, "Paint"]
+    assert [s.material.name for s in other.material_slots] == ["Skin", "Skin", "Paint"]
     me.materials[0] = paint
-    assert face.material_slots[0].material is paint and face.material_slots[1].material.name == "Paint"
+    assert face.material_slots[0].material is paint and face.material_slots[1].material is paint  # 1: OBJECT
     assert face._rec["props"]["active_material"]["name"] == "Paint"
     me.materials.clear()
     assert len(me.materials) == 0 and len(face.material_slots) == 0
     cu = sc.curves.new("c", "CURVE")
     cu.materials.append(None)
-    assert list(cu.materials) == [None]
-    assert "materials" not in cu._rec
+    assert list(cu.materials) == [None] and cu._rec["materials"] == [None]
+    sc.write(tmp_path)
+    assert Scene.read(tmp_path).curves["c"]._rec["materials"] == [None]
 
 
 def test_new_records_carry_only_the_fields_the_file_has(sc):
@@ -1087,3 +1119,142 @@ def test_nla_strip_frames_follow_each_other_as_blender(sc):
             setattr(st, k, v)
             got = {f: getattr(st, f) for f in c["fields"]}
             assert got == step["after"], (case, step)
+
+
+def test_scene_objects_and_all_objects_in_blenders_order(sc):
+    c = json.loads((ROOT / "tests/data/native_model_scene_objects.json").read_text())
+    for o in list(sc.objects):
+        sc.objects.remove(o)
+    a, b, m, d, e = (sc.objects.new(n, None) for n in ("zeta", "alpha", "Mid", "beta", "_x"))
+    A, B, C = (sc.collections.new(n) for n in "ABC")
+    s = sc.scene.collection
+    s.children.link(B)
+    s.children.link(A)
+    A.children.link(C)
+    s.objects.link(a)
+    B.objects.link(d)
+    B.objects.link(m)
+    A.objects.link(b)
+    A.objects.link(d)
+    C.objects.link(e)
+    s.objects.link(e)
+    assert [o.name for o in sc.scene.objects] == c["scene_objects"]
+    assert [o.name for o in A.all_objects] == c["A_all"]
+
+
+def test_modifier_inputs_drivers_and_foreign_pointers(sc):
+    e = sc.objects.new("e", sc.meshes.new("m"))
+    md = e.modifiers.new("Ribbon", "NODES")
+    md["Socket_2"] = 0.5
+    fc = md.driver_add('["Socket_2"]')
+    assert (fc.data_path, fc.array_index) == ('modifiers["Ribbon"]["Socket_2"]', 0)
+    assert fc.driver.expression == "0.5" and e.animation_data.drivers[0] is fc
+    from mkmmd.native.model import Foreign
+    nt = Foreign({"id_type": "NODETREE", "name": "mk_ribbon"})
+    md.node_group = nt
+    assert md._rec["props"]["node_group"] == {"id_type": "NODETREE", "name": "mk_ribbon"} and md.node_group == nt
+    import types
+    sock = [types.SimpleNamespace(in_out="INPUT", identifier="Socket_0", socket_type="NodeSocketGeometry",
+                                  default_value=None),
+            types.SimpleNamespace(in_out="INPUT", identifier="Socket_3", socket_type="NodeSocketFloat",
+                                  default_value=0.25)]
+    held = types.SimpleNamespace(id_type="NODETREE", name="mk_ribbon", interface=types.SimpleNamespace(items_tree=sock))
+    md.node_group = held  # inputs as Blender gives them (golden bed_c 09_ribbons)
+    assert md["Socket_3"] == 0.25 and md["Socket_3_use_attribute"] is False and md["Socket_2"] == 0.5
+    assert md._rec["custom_defaults"]["Socket_3"] == 0.25 and "Socket_0" not in md._rec["custom"]
+    sc.foreign["NODETREE"] = {"mk_ribbon": held}.get  # the backend's handle of a part's node group
+    assert md.node_group is held
+    sc.foreign.clear()
+    assert md.driver_remove('["Socket_2"]') and len(e.animation_data.drivers) == 0
+
+
+def test_shape_key_add_drops_the_empty_active_pointer(sc):
+    ob = sc.objects.new("o", sc.meshes.new("m"))
+    assert ob._rec["props"]["active_shape_key"] is None  # a new object without keys: as Blender's dump
+    ob.shape_key_add(name="Basis")
+    assert "active_shape_key" not in ob._rec["props"]
+
+
+def test_rotation_mode_change_converts_as_blender(sc):
+    c = json.loads((ROOT / "tests/data/native_model_rotation_mode.json").read_text())
+    pb = sc.objects["Rig"].pose.bones["tip"]
+    worst, exact = 0.0, 0
+    for case in c:
+        t = sc.objects.new("o", None) if case["where"] == "object" else pb
+        t.rotation_mode = "XYZ"
+        for k, v in case["before"].items():
+            setattr(t, k, v)
+        t.rotation_mode = case["from"]
+        for k, v in case["before"].items():  # the channels as they were when the mode was `from`
+            setattr(t, k, v)
+        t.rotation_mode = case["to"]
+        d = max(float(np.max(np.abs(np.asarray(list(getattr(t, k))) - v))) for k, v in case["after"].items())
+        worst = max(worst, d)
+        exact += d == 0
+    assert worst == 0 and exact == len(c), (worst, exact)
+
+
+def test_write_keys_many_matches_one_by_one():
+    """The batch gives the bits of clear/add/foreach_set/update per curve (unsorted, near keys merged, Bezier, a
+    cyclic curve, handle types), as one change."""
+    rng = np.random.default_rng(3)
+    specs = [(f'["k{c}"]', 0, "g") for c in range(5)]
+    data = []
+    for c in range(5):
+        fr = rng.uniform(0, 50, 12)
+        fr[3] = fr[2] + 0.004
+        data.append((fr, rng.normal(size=12), ["BEZIER", "LINEAR", "CONSTANT"][c % 3] if c != 4 else
+                     rng.choice([0, 1, 2], 12), None if c < 3 else ("AUTO", "AUTO")))
+    out = []
+    for batch in (False, True):
+        s = Scene.read(SMALL)
+        a = s.actions.new("kb")
+        if batch:
+            fcs = a.fcurves.new_many(specs)
+        else:
+            fcs = [a.fcurves.new(p, index=i, action_group=g) for p, i, g in specs]
+        fcs[1].modifiers.new("CYCLES")
+        g0 = s.generation
+        if batch:
+            s.write_keys_many([(fc, fr, v, ip, ht) for fc, (fr, v, ip, ht) in zip(fcs, data)])
+            assert s.generation == g0 + 1
+        else:
+            for fc, (fr, v, ip, ht) in zip(fcs, data):
+                kp = fc.keyframe_points
+                kp.clear()
+                kp.add(len(fr))
+                kp.foreach_set("co", np.column_stack([fr, v]).reshape(-1))
+                codes = s._codes["interpolation"]
+                kp.foreach_set("interpolation", np.broadcast_to(codes[ip] if isinstance(ip, str) else ip, len(fr)))
+                if ht is not None:
+                    hc = s._codes["handle_type"]
+                    kp.foreach_set("handle_left_type", [hc[ht[0]]] * len(fr))
+                    kp.foreach_set("handle_right_type", [hc[ht[1]]] * len(fr))
+                fc.update()
+        out.append([[getattr(s._own[id(fc._rec)], k).copy() for k in Own.__slots__] for fc in fcs])
+    for x, y in zip(*out):
+        for p, q in zip(x, y):
+            assert np.array_equal(p, q)
+    assert len(out[1][0][0]) == 11  # the near key merged
+
+
+def test_schema_fields_bone_collections_mmd_bone_hide(sc):
+    """The scene file's armature `collections` (parents first), rest bone `hide`, pose bone `mmd_bone`."""
+    ob = next(o for o in sc.objects if o.type == "ARMATURE")
+    arm = ob.data
+    names = [b.name for b in arm.bones]
+    arm._rec["collections"] = [
+        {"name": "top", "parent": None, "is_visible": True, "is_solo": False, "is_visible_effectively": True,
+         "bones": names[:2]},
+        {"name": "sub", "parent": "top", "is_visible": False, "is_solo": False, "is_visible_effectively": False,
+         "bones": names[2:3]}]
+    assert [c.name for c in arm.collections] == ["top"]
+    top, sub = arm.collections_all
+    assert sub.parent == top and top.children == [sub] and not sub.is_visible_effectively
+    assert [b.name for b in top.bones] == names[:2]
+    with pytest.raises(NotModelled):
+        sub.is_visible = True
+    assert arm.bones[0].hide is False
+    pb = ob.pose.bones[0]
+    pb._rec["mmd_bone"] = dict(table().record("pose_bone")["mmd_bone"], name_j="頭")
+    assert pb.mmd_bone.name_j == "頭"

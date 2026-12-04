@@ -285,49 +285,63 @@ class Scene(scn.Scene):
         me.loop_triangles.foreach_get("vertices", T)
         TP = np.empty(len(me.loop_triangles), np.int32)
         me.loop_triangles.foreach_get("polygon_index", TP)
-        names = [g.name for g in ob.vertex_groups]
-        start = np.zeros(nv + 1, np.int64)
-        grp, wt = [], []
-        for v in me.vertices:                     # each vertex's entries in its own order (v.groups)
-            gs = v.groups
-            start[v.index + 1] = len(gs)
-            for e in gs:
-                grp.append(e.group)
-                wt.append(e.weight)
-        np.cumsum(start, out=start)
-        grp = np.array(grp, np.int32)
-        wt = np.array(wt, np.float32)
-        weights = {n: np.zeros(nv, np.float32) for n in names}
-        if len(grp):
-            vi = np.repeat(np.arange(nv), np.diff(start))
-            ok = (grp >= 0) & (grp < len(names))
-            for k, n in enumerate(names):
-                sel = ok & (grp == k)
-                weights[n][vi[sel]] = wt[sel]
-        shapes = {}
-        if me.shape_keys is not None:
-            for kb in me.shape_keys.key_blocks:
-                a = np.empty(3 * nv, np.float32)
-                kb.data.foreach_get("co", a)
-                shapes[kb.name] = a.reshape(-1, 3)
-        attrs = {}
-        for a in me.attributes:
-            if a.name.startswith(".") or a.data_type not in ("FLOAT", "FLOAT_VECTOR", "FLOAT_COLOR"):
-                continue
-            w = {"FLOAT": 1, "FLOAT_VECTOR": 3, "FLOAT_COLOR": 4}[a.data_type]
-            arr = np.empty(w * len(a.data), np.float32)
-            a.data.foreach_get({"FLOAT": "value", "FLOAT_VECTOR": "vector", "FLOAT_COLOR": "color"}[a.data_type], arr)
-            attrs[a.name] = (a.domain, arr if w == 1 else arr.reshape(-1, w))
-        uv = {}
-        for layer in me.uv_layers:
-            a = np.empty(2 * nl, np.float32)
-            layer.data.foreach_get("uv", a)
-            uv[layer.name] = a.reshape(-1, 2)
-        return scn.Geometry(vertices=V.reshape(-1, 3), loop_start=ls, loop_total=lt, loops=loops,
-                            triangles=T.reshape(-1, 3), triangle_polygon=TP, material_index=mi, weights=weights,
-                            deform=(start, grp, wt), group_names=names,
-                            edges=ed.reshape(-1, 2), attributes=attrs, polygon_area=area, polygon_center=center.reshape(-1, 3),
-                            shape_keys=shapes, uv=uv, materials=[m.name if m else None for m in me.materials])
+        def groups():
+            names = [g.name for g in ob.vertex_groups]
+            start = np.zeros(nv + 1, np.int64)
+            grp, wt = [], []
+            for v in me.vertices:                     # each vertex's entries in its own order (v.groups)
+                gs = v.groups
+                start[v.index + 1] = len(gs)
+                for e in gs:
+                    grp.append(e.group)
+                    wt.append(e.weight)
+            np.cumsum(start, out=start)
+            grp = np.array(grp, np.int32)
+            wt = np.array(wt, np.float32)
+            weights = {n: np.zeros(nv, np.float32) for n in names}
+            if len(grp):
+                vi = np.repeat(np.arange(nv), np.diff(start))
+                ok = (grp >= 0) & (grp < len(names))
+                for k, n in enumerate(names):
+                    sel = ok & (grp == k)
+                    weights[n][vi[sel]] = wt[sel]
+            return {"weights": weights, "deform": (start, grp, wt), "group_names": names}
+
+        def shapes():
+            out = {}
+            if me.shape_keys is not None:
+                for kb in me.shape_keys.key_blocks:
+                    a = np.empty(3 * nv, np.float32)
+                    kb.data.foreach_get("co", a)
+                    out[kb.name] = a.reshape(-1, 3)
+            return {"shape_keys": out}
+
+        def attributes():
+            attrs = {}
+            for a in me.attributes:
+                if a.name.startswith(".") or a.data_type not in ("FLOAT", "FLOAT_VECTOR", "FLOAT_COLOR"):
+                    continue
+                w = {"FLOAT": 1, "FLOAT_VECTOR": 3, "FLOAT_COLOR": 4}[a.data_type]
+                arr = np.empty(w * len(a.data), np.float32)
+                a.data.foreach_get({"FLOAT": "value", "FLOAT_VECTOR": "vector", "FLOAT_COLOR": "color"}[a.data_type],
+                                   arr)
+                attrs[a.name] = (a.domain, arr if w == 1 else arr.reshape(-1, w))
+            return {"attributes": attrs}
+
+        def uv():
+            out = {}
+            for layer in me.uv_layers:
+                a = np.empty(2 * nl, np.float32)
+                layer.data.foreach_get("uv", a)
+                out[layer.name] = a.reshape(-1, 2)
+            return {"uv": out}
+
+        lazy = {"weights": groups, "deform": groups, "group_names": groups, "shape_keys": shapes,
+                "attributes": attributes, "uv": uv}
+        return scn.Geometry(lazy=lazy, vertices=V.reshape(-1, 3), loop_start=ls, loop_total=lt, loops=loops,
+                            triangles=T.reshape(-1, 3), triangle_polygon=TP, material_index=mi,
+                            edges=ed.reshape(-1, 2), polygon_area=area, polygon_center=center.reshape(-1, 3),
+                            materials=[m.name if m else None for m in me.materials])
 
     # ---------------------------------------------------------------------------------------------- animation
     def _action(self, owner, name=None):

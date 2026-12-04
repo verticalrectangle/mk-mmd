@@ -10,6 +10,7 @@ the world turns no fold), and the weights are keyed LINEAR on the morph sliders 
 meshes)."""
 import numpy as np
 
+from ...core import exact as EX
 from ...core import folds as FD
 from ...scn import Request
 from ...solvers import geom
@@ -27,7 +28,7 @@ def sample_rotations(ctx, arm, bones, frames):
     inverse) on every frame: one walk (`sample`), the scene left on its last frame as the walk always left it."""
     rest = np.stack([geom.unscaled(_mat(arm.data.bones[b].matrix_local))[:3, :3] for b in bones])
     got = ctx.sc.sample(Request().bones(arm, bones, matrix=True), frames, then="last" if len(frames) else None)
-    R = geom.unscaled(got.bones(arm).matrix.astype(float))[..., :3, :3] @ rest.transpose(0, 2, 1)
+    R = EX.mm(geom.unscaled(got.bones(arm).matrix.astype(float))[..., :3, :3], rest.transpose(0, 2, 1))
     return {b: R[:, j] for j, b in enumerate(bones)}
 
 

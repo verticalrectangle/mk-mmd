@@ -66,6 +66,36 @@ class Made:
                    np.searchsorted(np.unique(roles), roles), uv)
 
 
+class NodeGroup:
+    """A node group merged from a part (`sc.part("node_group", ...)`): its tree is the part's capture (lit.json
+    `groups`: `interface` rows [in_out, name, identifier, socket type, default]), not in the scene file. The handle
+    names it and answers `interface.items_tree` from the capture; anything else is refused (NotModelled)."""
+
+    KIND = "node_groups"
+    ID_TYPE = id_type = "NODETREE"
+
+    def __init__(self, name, capture=None):
+        self.name = name
+        self._cap = capture
+
+    @property
+    def interface(self):
+        import types
+        if self._cap is None:
+            raise NotModelled(f"node group {self.name!r}.interface", "no part capture holds this node group")
+        items = [types.SimpleNamespace(item_type="SOCKET", in_out=io, name=n, identifier=ident, socket_type=st,
+                                       default_value=dv) for io, n, ident, st, dv in self._cap["interface"]]
+        return types.SimpleNamespace(items_tree=items)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        raise NotModelled(f"node group {self.name!r}.{name}", "a node group's graph is its part's capture")
+
+    def __repr__(self):
+        return f"bpy.data.node_groups[{self.name!r}]"
+
+
 class Store:
     """A `bpy.data` collection the scene file does not hold (materials, node groups): by name, Blender's order."""
 
@@ -121,13 +151,20 @@ class Scene(scn.Scene):
         self.sync = Sync(model)
         self.sync.box_of = self._box_of             # the saved-bounds rules; scn_sync decides when they run
         self.sync.curve_boxes = self._curve_boxes
+        self.sync.armature_boxes = self._armature_boxes
         self.sync.texspace = self._texspace
         self.sync.dimensions = _dimensions
+        self.sync.matrix_local = _matrix_local       # OBJECT children's stored matrix_local: Blender's bits
+        model.placer = self.place                   # `ob.matrix_world = M` through the model: Blender's bits
+        self.armature_boxes_follow = True           # `_armature_boxes`: visible bones (files with bone visibility)
         self.node_groups = Store()
+        model.foreign["NODETREE"] = self.node_groups.get   # `md.node_group` reads give the NodeGroup handles
         self.principled = {}       # material name -> the Principled values `make` set (no node tree in the file)
         self.mesh_dirs = dict(mesh_dirs or {})
         self._made = {}            # mesh datablock name -> the core.shell.Mesh it was made of
         self._geo_cache = {}       # geometry read before (`geometry(cache=True)`)
+        self._lit_parts = {}       # material name -> its part's capture record as merged (json): unchanged = not handed
+        self._group_caps = {}      # node group name -> its part's capture (lit.json `groups`: interface, graph)
         self.part_origin = {}      # (collection, scene name) -> (kind, part name, name in the part): partmaker
         self._new_fc = set()       # F-curve records `key` made
         self._written_keys = {}    # part mesh name -> {block: [V, 3]} key blocks written here
@@ -223,22 +260,25 @@ class Scene(scn.Scene):
             got = s.sample(fr)
         else:
             got = {}
+        if F and scoped:                           # Blender's scope.only hides every visible object outside what
+            keep_in = SY.depends(self.m, req.objects())   # the walk reads: a hidden object is deselected
+            for r in self.m._doc["objects"]:
+                if r["name"] not in keep_in and not r.get("hide_viewport") and r["props"].get("select"):
+                    r["props"]["select"] = False
         if wobs:
             W = got["objects"]
             for i, o in enumerate(wobs):
                 if o in d["world"]:
                     world[o] = W[:, i].astype(np.float32)
         for a, bn, mat, head, tail in d["bones"]:
-            B = got["bones"][a]
+            B = got["bones"][a].astype(np.float32)
             heads = tails = None
             if head or tail:
                 heads = B[:, :, :3, 3]
-            if tail:
-                L = np.array([lengths[a][b] for b in names[a]], np.float64)
+            if tail:                                # Blender's pose_bone.tail: head + y axis × length, float32
+                L = np.array([lengths[a][b] for b in names[a]], np.float32)   # (300 of 300 recorded cases)
                 tails = heads + B[:, :, :3, 1] * L[None, :, None]
-            bones[a] = scn.Bones(names[a], B.astype(np.float32) if mat else None,
-                                 heads.astype(np.float32) if head else None,
-                                 tails.astype(np.float32) if tail else None)
+            bones[a] = scn.Bones(names[a], B if mat else None, heads if head else None, tails if tail else None)
         for o, (k, at) in keyblocks.items():
             v = got["shape_keys"][k] if F else np.zeros((0, len(at)))
             shapes[o] = scn.Shapes(names[("shapes", o)], v[:, at].astype(np.float32))
@@ -257,12 +297,10 @@ class Scene(scn.Scene):
         self.times["sample"] += time.perf_counter() - t0
         self.times["samples"] += 1
         if then == "last":                         # the walk ended on its last frame inside Blender's scope.only:
-            if F:                                  # what it evaluated took that frame's values (a frame change);
-                self._stand_on(fr[-1])             # leaving the scope shows the objects it hid and updates: their
-                walk = SY.depends(self.m, req.objects())    # matrices follow that frame (their animation evaluated)
-                self._owe(walk)                    # but their stored values stay (no frame change for them)
-                self._owe(("update", {r["name"] for r in self.m._doc["objects"]
-                                      if r["name"] not in walk and not r.get("hide_viewport")}))
+            if F:                                  # what it evaluated took that frame's values; leaving the scope,
+                self._stand_on(fr[-1])             # the objects outside it changed since their last evaluation are
+                self._owe(("exit", SY.depends(self.m, req.objects())))   # evaluated there, the rest keep all
+                #                                    (recorded: ~/mk-scratch/native/nativekeep/cases/scope.json)
             return out
         self._stand_on(keep if then is None else then)
         self._owe()                                # stored values follow lazily (`stand`)
@@ -322,11 +360,45 @@ class Scene(scn.Scene):
         """Every frame change owed written into the stored data (save; a test)."""
         self.sync.stand()
 
+    def _armature_boxes(self, names, f, rs):
+        """Armature objects' saved bound boxes on frame `f` ({name: [8, 3] float32}; one evaluator for all):
+        `_armature_box` of their VISIBLE pose bones' heads and tails (tail = head + the bone's y axis × its length).
+        Recorded (~/mk-scratch/native/nativekeep/cases/armbox*.json): the box follows the pose on every frame
+        change and update; a bone with `hide`, or whose bone collections are all hidden, is left out; no visible
+        bone: the box is zero. Off (`armature_boxes_follow`) until the scene files carry bones' `hide` and the
+        armatures' `collections` (Schema's dumper; the goldens re-dumped)."""
+        if not self.armature_boxes_follow:
+            return {}
+        recs = {r["name"]: r for r in self.m._doc["objects"]}
+        # an older scene file has no bone visibility (bones' `hide`, `collections`): its saved boxes stand
+        names = [n for n in names if "collections" in self.m.armatures[recs[n]["data"]]._rec]
+        if not names:
+            return {}
+        got = rs.sampler(objects=names, armatures={n: None for n in names}).sample(np.array([float(f)]))
+        out = {}
+        for i, n in enumerate(names):
+            r = recs[n]
+            arm = self.m.armatures[r["data"]]._rec
+            shown = _visible_bones(arm)
+            length = {b["name"]: b["length"] for b in arm["bones"]}
+            keep = np.array([pb["name"] in shown for pb in r["pose"]["bones"]], bool)
+            if not keep.any():
+                out[n] = np.zeros((8, 3), np.float32)
+                continue
+            L = np.array([length[pb["name"]] for pb in r["pose"]["bones"]], np.float32)[keep]
+            B = got["bones"][n][0][keep].astype(np.float32)
+            heads = B[:, :3, 3]
+            tails = heads + B[:, :3, 1] * L[:, None]
+            out[n] = _armature_box(np.concatenate([heads, tails]), got["objects"][0, i])
+        return out
+
     def _box_of(self, r, f, rs):
         """The bound box [8, 3] float32 Blender saves for object record `r` evaluated on frame `f` by the rig scene
         `rs`, or None when its saved box stands (unchanged data, an empty, a curve: `_curve_boxes`): a mesh made here
         (its vertices' box: no modifier, no key), a part mesh deformed by an armature or shape keys (`rig.Scene.skin`).
         A refusal is recorded in `sync.unsettled` and the saved box stands."""
+        if r["type"] == "ARMATURE":
+            return self._armature_boxes([r["name"]], f, rs).get(r["name"])
         if r["type"] != "MESH":
             return None
         made = self._made.get(r["data"])
@@ -372,13 +444,16 @@ class Scene(scn.Scene):
         p["texspace_size"] = [float(v) for v in ((hi - lo) * np.float32(0.5) + np.float32(1)).astype(np.float32)]
 
     def update(self):
-        """Blender's `view_layer.update()`: no frame change, but the stored matrices and saved bounds of the objects
+        """Blender's `view_layer.update()`: no frame change, but the objects whose animation got keys or curves since
+        the last evaluation are evaluated on the frame the scene stands on (values written back: Blender's, recorded
+        in ~/mk-scratch/native/nativekeep/cases/scope.json), and the stored matrices and saved bounds of the objects
         written since the last write-back (and their children) follow their stored channels: owed (`stand`)."""
+        keyed = self.sync.keyed_objects()
         ch = self.m.changes_since(self.sync.stood)
         if ch["all"]:
             names = None
         else:
-            names = {n for k, n in ch["records"] if k == "objects"}
+            names = {n for k, n in ch["records"] if k == "objects"} | keyed
             kids = {}
             for r in self.m._doc["objects"]:
                 if r["parent"]:
@@ -389,6 +464,8 @@ class Scene(scn.Scene):
                     if c not in names:
                         names.add(c)
                         todo.append(c)
+        if keyed:
+            self._owe(keyed)
         self._owe(scope=("update", names))
 
     def goto(self, frame):
@@ -406,50 +483,55 @@ class Scene(scn.Scene):
         `matrix_world` there without one)."""
         debts, hook = self.sync.debts, self.m.before_read
         try:
-            return self.sample(req, frames)
+            return self.sample(req, frames, scoped=False)    # Blender's backend reads there: no scope.only
         finally:
             self.sync.debts, self.m.before_read = debts, hook
 
-    def _parent_matrix(self, ob):
-        """The matrix a child's `matrix_parent_inverse @ matrix_basis` is carried by, where the scene stands."""
+    def _parent_of(self, ob):
+        """`rig.apply_world`'s parent of `ob` where the scene stands: None, ("OBJECT", its stored world), or
+        ("BONE", the armature's stored world, the pose bone's matrix (the evaluator's), length, use_relative_parent,
+        matrix_local)."""
         p = ob.parent
         if p is None:
-            return np.eye(4)
-        f = self.frame_current
+            return None
+        self.sync.stand(("objects", p.name), matrices=True)
+        Pw = np.asarray(p._rec["matrix_world"], np.float32).reshape(4, 4)
         pt = ob.parent_type
         if pt == "OBJECT":
-            return self._read(scn.Request().world(p), [f]).matrix_world(p)[0].astype(np.float64)
+            return ("OBJECT", Pw)
         if pt == "BONE":
             b = ob.parent_bone
-            got = self._read(scn.Request().world(p).bones(p, [b], matrix=True), [f])
-            B = got.bones(p).matrix[0, 0].astype(np.float64)
+            got = self._read(scn.Request().bones(p, [b], matrix=True), [self.frame_current])
             bone = p.data.bones[b]
-            if bone.use_relative_parent:            # the bone's move from rest
-                T = np.linalg.inv(np.array(bone.matrix_local, np.float64))
-            else:                                   # the bone's tail
-                T = np.eye(4)
-                T[1, 3] = bone.length
-            return got.matrix_world(p)[0].astype(np.float64) @ B @ T
+            return ("BONE", Pw, got.bones(p).matrix[0, 0], float(bone.length), bool(bone.use_relative_parent),
+                    np.array(bone.matrix_local, np.float32))
         raise NotModelled(f"place: a parent of type {pt!r}", "object and bone parents only")
 
     def place(self, ob, matrix, frame=None):
+        """Blender's `matrix_world = M`, bit for bit (`rig.apply_world`, Object's cases): the channels it stores
+        (location, the rotation of its mode, scale) and the matrices read after it (matrix_world: M itself until
+        the next evaluation; matrix_basis, matrix_local)."""
         keep = self.frame_current
         if frame is not None:
             self.goto(frame)
         self.sync.stand(("objects", ob.name))
-        P = self._parent_matrix(ob)
-        PI = np.array(ob.matrix_parent_inverse, np.float64)
-        B = np.linalg.solve(P @ PI, np.asarray(matrix, np.float64))
-        ob.matrix_basis = xf.Matrix(B.tolist())       # the model decomposes it as Blender does (deltas)
-        # Blender's `matrix_world =` keeps the matrix given (until the next evaluation recomputes it from the
-        # channels); matrix_basis and matrix_local read after it follow the new channels and that matrix
-        p = ob.parent
-        if p is not None:
-            self.sync.stand(("objects", p.name), matrices=True)
-        Pw = None if p is None else np.asarray(p._rec["matrix_world"], np.float64).reshape(4, 4)
-        SY._store_matrices(ob._rec, np.asarray(matrix, np.float64), Pw)
+        r = ob._rec
+        mode = r["rotation_mode"]
+        rot = "rotation_quaternion" if mode == "QUATERNION" else "rotation_axis_angle" if mode == "AXIS_ANGLE" \
+            else "rotation_euler"
+        ch = {n: np.asarray(r[n], np.float64) for n, _ in rig.CHANNELS}
+        got = rig.apply_world(np.asarray(matrix, np.float32), ch, mode, parent=self._parent_of(ob),
+                              parent_inverse=np.asarray(r["matrix_parent_inverse"], np.float32).reshape(4, 4))
+        for n in ("location", rot, "scale"):         # written through the model (a change of the scene)
+            setattr(ob, n, [float(v) for v in np.asarray(got["channels"][n], np.float32)])
+        p = r.get("props", {})
+        r["matrix_world"] = SY._f32list(got["matrix_world"])
+        for k in ("matrix_world", "matrix_basis", "matrix_local"):
+            if k in p:
+                p[k] = SY._f32list(got[k])
         if frame is not None:
             self.goto(keep)
+
 
     # ---------------------------------------------------------------------------------------------- meshes
     def mesh(self, ob, frame=None, tag=False):
@@ -673,17 +755,63 @@ class Scene(scn.Scene):
         if extrapolation is not None:
             fc.extrapolation = extrapolation
         if id(fc._rec) in self._new_fc:
-            # `fcurves.new` sets neither DISCRETE_VALUES nor INT_VALUES. The scene file says false on a float
-            # property; on another, null where no segment (keys that differ, the left one not constant) shows them
-            o = fc._own()
-            seg = (o.co[1:, 1] != o.co[:-1, 1]) & (o.ip[:-1] != self.m._codes["interpolation"]["CONSTANT"])
-            hook, self.m.before_read = self.m.before_read, None      # the type of a value, not the value: owed
-            try:                                                     # write-backs do not change a type
-                isf = _is_float(owner, path, index)
-            finally:
-                self.m.before_read = hook
-            fc._rec["discrete"] = fc._rec["integer"] = False if isf or seg.any() else None
+            self._new_curve_flags(fc, owner, path, index)
         return fc
+
+    def _new_curve_flags(self, fc, owner, path, index):
+        """`fcurves.new` sets neither DISCRETE_VALUES nor INT_VALUES. The scene file says false on a float
+        property; on another, null where no segment (keys that differ, the left one not constant) shows them."""
+        o = fc._own()
+        seg = (o.co[1:, 1] != o.co[:-1, 1]) & (o.ip[:-1] != self.m._codes["interpolation"]["CONSTANT"])
+        hook, self.m.before_read = self.m.before_read, None      # the type of a value, not the value: owed
+        try:                                                     # write-backs do not change a type
+            isf = _is_float(owner, path, index)
+        finally:
+            self.m.before_read = hook
+        fc._rec["discrete"] = fc._rec["integer"] = False if isf or seg.any() else None
+
+    def key_many(self, writes):
+        """`key` for many curves (the contract: those `key` calls in order). In one pass when every write replaces
+        the keys of a distinct object curve: the curves made per action at once (`fcurves.new_many`), all keys
+        written with one handle computation (`write_keys_many`: the bits of FCurve.update per curve); otherwise
+        `key` call by call."""
+        writes = list(writes)
+        seen, fast = set(), True
+        for w in writes:
+            opt = w[5] if len(w) > 5 else {}
+            k = (id(w[0]), w[1], w[2])
+            if _is_strip(w[0]) or not opt.get("replace", True) or k in seen:
+                fast = False
+                break
+            seen.add(k)
+        if not fast:
+            return [self.key(*w[:5], **(w[5] if len(w) > 5 else {})) for w in writes]
+        fcs, todo = [None] * len(writes), {}
+        for i, w in enumerate(writes):
+            act = self._action(w[0])
+            fc = act.fcurves.find(w[1], index=w[2])
+            if fc is None:
+                todo.setdefault(id(act._rec), (act, []))[1].append(i)
+            fcs[i] = fc
+        for act, idx in todo.values():
+            made = act.fcurves.new_many([(writes[i][1], writes[i][2], (writes[i][5] if len(writes[i]) > 5 else {})
+                                          .get("group")) for i in idx])
+            for i, fc in zip(idx, made):
+                fcs[i] = fc
+                self._new_fc.add(id(fc._rec))
+        batch = []
+        for fc, w in zip(fcs, writes):
+            interp = (w[5] if len(w) > 5 else {}).get("interp", "BEZIER")
+            batch.append((fc, np.asarray(w[3], float).ravel(), np.asarray(w[4], float).ravel(),
+                          scn.INTERP[interp], "AUTO_CLAMPED" if interp == "BEZIER" else None))
+        self.m.write_keys_many(batch)
+        for fc, w in zip(fcs, writes):
+            ext = (w[5] if len(w) > 5 else {}).get("extrapolation")
+            if ext is not None:
+                fc.extrapolation = ext
+            if id(fc._rec) in self._new_fc:
+                self._new_curve_flags(fc, w[0], w[1], w[2])
+        return fcs
 
     def keys(self, owner, path, index=0):
         fc = self._fc(owner, path, index, create=False)
@@ -969,6 +1097,10 @@ class Scene(scn.Scene):
                 raise NotModelled(f"sc.part({kind!r}, {name!r})", f"{why}: Blender makes it (no part maker here)")
             meta = maker.make(kind, name, build, args, kw, table=table, files=files, palette=palette,
                               makers=makers, folder=folder, sc=self)
+        lit_path = os.path.join(folder, "lit.json")
+        if os.path.exists(lit_path):              # node groups' captures (their graph and interface): the handles'
+            with open(lit_path, encoding="utf-8") as f:
+                self._group_caps.update(json.load(f).get("groups") or {})
         if not os.path.isdir(os.path.join(folder, "scene")):   # a data part: its maker's value, nothing to merge
             return P.decode(meta["returns"], lambda coll, n: self._datablock(coll, n), {})
         placement = None
@@ -984,12 +1116,23 @@ class Scene(scn.Scene):
         from . import partmaker
         self.part_origin.update(partmaker.origins(meta, names, kind, name))
         obn = names.get("objects", {})
+        matn = names.get("materials", {})
+        lit_path = os.path.join(folder, "lit.json")
+        if matn and os.path.exists(lit_path):     # each material's capture record: `mat.lit` (a stage edits it in
+            with open(lit_path, encoding="utf-8") as f:   # place); the hand-over writes the ones that changed
+                caps = json.load(f).get("materials") or {}
+            for pn, sn in matn.items():
+                if pn in caps and sn in m.materials:
+                    m.materials[sn].lit = caps[pn]
+                    self._lit_parts[sn] = json.dumps(caps[pn], sort_keys=True)
         for obj, rel in (meta.get("meshes") or {}).items():
             self.mesh_dirs[obn.get(obj, obj)] = os.path.join(folder, rel)
-        if kind == "model":                       # Blender's import of a model re-evaluates the scene on its frame
-            self._owe()                           # (bed_b's cast: the truck's keys reach its stored values)
+        if kind == "model":                       # Blender's import of a model updates the scene on its frame: the
+            self._owe(("exit", set(obn.values())))  # model's objects and those changed since the last evaluation (the
+            #                                         bed_b truck keyed by vehicles); the rest keep (bed_c's car)
         m.absorb_keys({k: scene.array(k) for k in P.ARRAYS})
         m.reindex()
+        self._effects(meta.get("effects") or (), names)   # after the merged records are indexed (their actions)
         return P.decode(meta["returns"], lambda coll, n: self._datablock(coll, n), names)
 
     def _part_folder(self, kind, name):
@@ -1002,7 +1145,32 @@ class Scene(scn.Scene):
             raise NotModelled("sc.part", "no part cache: Scene(parts_dir=...) or a build context")
         return os.path.join(base, f"{kind}_{name}")
 
+    def _effects(self, effects, names):
+        """What a part's maker did to another part's objects (part.json `effects`), applied after the merge: an
+        object's animation data (`anim`: the action, by its name after the merge, and its settings), its selection
+        (`select`). The owner is named as in its own part (mapped through `part_origin`); `active` (the view
+        layer's active object) is not in the scene file."""
+        inner = {(c, v[2]): n for (c, n), v in self.part_origin.items()}
+        acts = names.get("actions", {})
+        for e in effects:
+            coll, own = e["owner"]
+            ob = self.m.objects[inner.get((coll, own), own)]
+            if "anim" in e:
+                a = e["anim"]
+                ad = ob.animation_data or ob.animation_data_create()
+                ad.action = self.m.actions[acts.get(a["action"], a["action"])]
+                for k in ("action_extrapolation", "action_blend_type", "action_influence", "use_nla"):
+                    if k in a:
+                        setattr(ad, k, a[k])
+            if "select" in e:
+                ob._rec["props"]["select"] = bool(e["select"])
+
     def _datablock(self, coll, n):
+        if coll == "node_groups":                 # not in the scene file: the part's capture holds the tree; the
+            g = self.node_groups.get(n)           # handle names it (a modifier's `node_group` refers to it by name)
+            if g is None:
+                g = self.node_groups._d[n] = NodeGroup(n, self._group_caps.get(n))
+            return g
         return getattr(self.m, coll)[n]
 
     def datablocks(self):
@@ -1077,6 +1245,13 @@ class Scene(scn.Scene):
         if frame is not None:
             self.goto(frame)
         self.stand()
+        # an OBJECT child's matrix_local as the dump reads it: Blender's getter on the stored world matrices then
+        # (Object's rule; every golden dump bit for bit: bed_b 04/09/10/20, bed_a 05/10)
+        recs = {r["name"]: r for r in self.m._doc["objects"]}
+        for r in self.m._doc["objects"]:
+            p = r.get("props", {})
+            if r["parent"] and r["parent_type"] == "OBJECT" and "matrix_local" in p:
+                p["matrix_local"] = SY._f32list(_matrix_local(recs[r["parent"]]["matrix_world"], r["matrix_world"]))
         # a curve made here: its DISCRETE/INT flags as the dump measures them (null where no segment shows them)
         F = self.m._doc["fcurves"]
         kept = []
@@ -1191,6 +1366,23 @@ def _polygon_area_centre(V, ls, lt, loops):
     return (0.5 * np.linalg.norm(n, axis=1)).astype(np.float32), c.astype(np.float32)
 
 
+def _mul_f32(A, B):
+    """Blender's 4x4 float32 product (Object's rule): column j of A·B = (A[:,0]·B[0,j] + A[:,1]·B[1,j]) +
+    (A[:,2]·B[2,j] + A[:,3]·B[3,j]), every step rounded to float32. [..., 4, 4]."""
+    A = np.asarray(A, np.float32)
+    B = np.asarray(B, np.float32)
+    t = [A[..., :, k:k + 1] * B[..., k:k + 1, :] for k in range(4)]
+    return (t[0] + t[1]) + (t[2] + t[3])
+
+
+def _matrix_local(parent_world, matrix_world):
+    """An OBJECT-parented child's `matrix_local` as Blender reads it: inverse_f32(P) · W with Blender's product, P
+    and W the stored world matrices at read time (golden bed_b 04_cast: 109 of 109 bit for bit; Object's 450
+    recorded cases after a frame change, `matrix_basis =` and update)."""
+    P = np.asarray(parent_world, np.float32).reshape(4, 4)
+    return _mul_f32(rig.inverse_f32(P), np.asarray(matrix_world, np.float32).reshape(4, 4))
+
+
 def _dimensions(bound_box, matrix_world):
     """An object's `dimensions` as Blender saves them (12 of 12 recorded armature cases bit for bit, golden dumps):
     its box's far corner minus its near one (float32; a box whose corners are reversed measures negative) times its
@@ -1200,6 +1392,18 @@ def _dimensions(bound_box, matrix_world):
     sq = W * W
     size = np.sqrt((sq[0] + sq[1]) + sq[2]).astype(np.float32)
     return [float(v) for v in ((box[6] - box[0]) * size).astype(np.float32)]
+
+
+def _visible_bones(arm):
+    """The names of an armature record's visible bones: not `hide`, and in no bone collection or in one that is
+    effectively visible (recorded: a bone only in hidden collections does not count in the object's box)."""
+    colls = arm.get("collections") or ()
+    member = {}
+    for c in colls:
+        for b in c.get("bones", ()):
+            member.setdefault(b, []).append(bool(c.get("is_visible_effectively", c.get("is_visible", True))))
+    return {b["name"] for b in arm["bones"]
+            if not b.get("hide") and (b["name"] not in member or any(member[b["name"]]))}
 
 
 def _armature_box(heads_tails, matrix_world):

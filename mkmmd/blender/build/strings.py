@@ -14,6 +14,7 @@ turns (a rim on the facing ratio |N.I|), with a faint shimmer along it, drawn bl
 (silhouette, vector, mk's renderer) and pixel maps see the spindle as geometry, opaque."""
 import numpy as np
 
+from ...core import exact as EX
 from ...core import fretting as FR
 from ...core import strings as CS
 from ...scn import current
@@ -45,10 +46,10 @@ def _string_objects(prop, neck, where):
 def _centres(neck, entry):
     """{string: its place on the strum axis (m from the strum centre along `across`) at the strum centre}."""
     a, c = (np.asarray(entry[k], float) for k in ("along", "across"))
-    a, c = a / np.linalg.norm(a), c / np.linalg.norm(c)
+    a, c = a / EX.norm(a), c / EX.norm(c)
     centre = np.asarray(entry["center"], float)
-    s_c = float(centre @ a)
-    return {s: float((FR.string_point(neck, s, s_c) - centre) @ c) for s in range(1, len(neck["strings"]) + 1)}
+    s_c = float(EX.dot(centre, a))
+    return {s: float(EX.dot(FR.string_point(neck, s, s_c) - centre, c)) for s in range(1, len(neck["strings"]) + 1)}
 
 
 def _fretting(m, prop):
@@ -122,22 +123,23 @@ def play(ctx, name, m, side, prop, strokes, keep, sigma, entry, neck):
     root_inv = np.array(sc.world(prop.root).inverted())
     report, nkeys = {}, 0
     for s, ob in sorted(objs.items()):
-        M = root_inv @ np.array(sc.world(ob))                          # the string's own space -> the prop's frame (rigid)
+        M = EX.mm(root_inv, np.array(sc.world(ob)))                  # the string's own space -> the prop's frame (rigid)
         R, o = M[:3, :3], M[:3, 3]
         g = sc.geometry(ob)
         V = g.vertices.astype(float)
         basis = (next(iter(g.shape_keys.values())) if g.shape_keys else g.vertices).astype(float)   # the reference key
-        P = V.reshape(-1, 3) @ R.T + o
-        Rinv = np.linalg.inv(R)
+        P = EX.mm(V.reshape(-1, 3), R.T) + o
+        Rinv = EX.inv3(R)
         u = CS.u_of(neck, s, P)
         sc.attribute(ob, "mk_u", u)
         ob["mk_r"] = float(FR.string_entry(neck, s).get("radius", 0.0006))
         d = shown[s]
         for fret, v in sorted(d["press"].items()):
-            sc.shape_key(ob, f"press_{fret}", basis + CS.press_offsets(neck, s, P, fret, press) @ Rinv.T, SLIDER)
+            sc.shape_key(ob, f"press_{fret}", basis + EX.mm(CS.press_offsets(neck, s, P, fret, press), Rinv.T), SLIDER)
             nkeys += _key(ob.data.shape_keys, f'key_blocks["press_{fret}"].value', frames, v)
         for fret in sorted(set(int(f) for f in d["fret"][d["amp"] > 0])):
-            sc.shape_key(ob, f"ring_{fret}", basis + CS.ring_offsets(neck, s, P, CS.fret_u(neck, s, fret), REF) @ Rinv.T,
+            sc.shape_key(ob, f"ring_{fret}", basis + EX.mm(CS.ring_offsets(neck, s, P, CS.fret_u(neck, s, fret), REF),
+                                                           Rinv.T),
                          SLIDER)
             v = np.where((d["fret"] == fret) & (d["amp"] > 0), d["amp"] / REF, 0.0)
             nkeys += _key(ob.data.shape_keys, f'key_blocks["ring_{fret}"].value', frames, v)

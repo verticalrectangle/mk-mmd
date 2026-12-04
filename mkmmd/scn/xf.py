@@ -11,13 +11,19 @@ what the stages did one value at a time and must keep Blender's bytes:
 - `normalized3(M)`: `Matrix.normalized()` of (..., 3, 3) matrices, column by column;
 - `inverted(M)`: `Matrix.inverted()` of (..., 4, 4) or (..., 3, 3) matrices (the adjugate divided by the determinant,
   `mkmmd.scn._xf32`); a singular matrix (determinant 0 in 32 bits, where mathutils raises) comes back as NaN;
+- `decompose(M)` -> (loc, quat, scale); `to_quaternion(M3)`; `to_euler(M3, order, compat=None)`;
+- quaternions (w, x, y, z): `quat_mul(a, b)` (`a @ b`), `quat_vec(q, v)` (`q @ v`), `quat_normalized`,
+  `quat_inverted`, `quat_slerp(a, b, t)`, `quat_to_euler(q, order, compat=None)`, `axis_angle_quat(axis, angle)`
+  (`Quaternion(axis, angle)`), `euler_to_quat(e, order)`, `euler_compat(e, old)` (`Euler.make_compatible`);
+- vectors: `normalized(v)` (`Vector.normalized()`), `lerp(a, b, t)`, `angle(a, b)`, `rotation_difference(a, b)`;
+- `rotation(axis, angle)` (the 3x3 of `Matrix.Rotation(angle, 3|4, axis)`);
 
-float32 in, float32 out, bit for bit what mathutils computes (each product rounded to 32 bits, the products summed in
-64 in index order with the translation last, the sum rounded to 32; a column's squared length summed in 32 bits as
-(a0 a0 + a1 a1) + a2 a2 and the column scaled by 1 / sqrt of it, a column of squared length at or below 1e-35 zero)."""
+float32 in, float32 out (leading dimensions broadcast), bit for bit what mathutils computes; `mkmmd.scn._xf32` has
+each form and the cases behind it."""
 import numpy as np
 
 from mkmmd.scn import _xf32
+from mkmmd.scn._xf_bvh import find_n_many, find_nearest_many, ray_cast_many  # BVH/KD array forms, either backend
 
 try:
     import mathutils as _mathutils
@@ -32,13 +38,17 @@ if _mathutils is not None:
 else:
     import types as _types
 
-    from mkmmd.scn._xf import BVHTree, Euler, KDTree, Matrix, Quaternion, Vector
+    from mkmmd.scn._xf import Euler, Matrix, Quaternion, Vector
+    from mkmmd.scn._xf_bvh import BVHTree, KDTree
     bvhtree = _types.SimpleNamespace(BVHTree=BVHTree)
     kdtree = _types.SimpleNamespace(KDTree=KDTree)
     NATIVE = True
 
 __all__ = ["Vector", "Matrix", "Quaternion", "Euler", "BVHTree", "KDTree", "bvhtree", "kdtree", "NATIVE",
-           "matvec", "matmul", "normalized3", "inverted"]
+           "matvec", "matmul", "normalized3", "inverted", "normalized", "decompose", "to_quaternion", "to_euler",
+           "quat_mul", "quat_vec", "quat_normalized", "quat_inverted", "quat_slerp", "quat_to_euler",
+           "axis_angle_quat", "euler_to_quat", "euler_compat", "lerp", "angle", "rotation_difference", "rotation",
+           "quat_to_mat3", "quat_angle"]
 
 
 def inverted(M):
@@ -74,3 +84,24 @@ def normalized3(M):
     with np.errstate(divide="ignore"):
         k = np.where(s > _F32(1e-35), _F32(1) / np.sqrt(s), _F32(0)).astype(_F32)
     return (M * k[..., None, :]).astype(_F32)
+
+
+normalized = _xf32.normalized
+decompose = _xf32.decompose
+to_quaternion = _xf32.mat3_to_quat
+to_euler = _xf32.mat3_to_euler
+quat_mul = _xf32.quat_mul
+quat_vec = _xf32.quat_vec
+quat_normalized = _xf32.quat_normalized
+quat_inverted = _xf32.quat_inverted
+quat_slerp = _xf32.quat_slerp
+quat_to_euler = _xf32.quat_to_euler
+axis_angle_quat = _xf32.axis_angle_quat
+euler_to_quat = _xf32.euler_to_quat
+euler_compat = _xf32.euler_compat
+lerp = _xf32.lerp
+angle = _xf32.angle
+rotation_difference = _xf32.rotation_difference
+rotation = _xf32.axis_angle_mat3
+quat_to_mat3 = _xf32.quat_to_mat3
+quat_angle = _xf32.quat_angle

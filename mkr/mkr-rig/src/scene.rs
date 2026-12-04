@@ -20,6 +20,8 @@ use serde_json::{Map, Value};
 
 use crate::math::{DMat4, DVec3, mat4_rows};
 
+mod patch;
+
 /// The version of the format this reader reads (`format` in `scene.json`).
 pub const FORMAT: u32 = 1;
 
@@ -320,6 +322,13 @@ pub struct Modifier {
     /// A Mesh Cache's file, absolute.
     #[serde(default)]
     pub file: Option<String>,
+    /// Its ID properties (a Geometry Nodes modifier's inputs, `m["Socket_2"]`), with their UI ranges and defaults.
+    #[serde(default)]
+    pub custom: Props,
+    #[serde(default, deserialize_with = "ranges")]
+    pub custom_ranges: HashMap<String, [f64; 2]>,
+    #[serde(default)]
+    pub custom_defaults: Props,
 }
 
 impl Generic for Modifier {
@@ -423,6 +432,23 @@ pub struct Pose {
     pub ik_param: Option<Props>,
     /// In the armature's bone order.
     pub bones: Vec<PoseBone>,
+    /// The bones by name, made on first use (shared by the scene's versions that share the object).
+    #[serde(skip)]
+    memo: Memo,
+}
+
+impl Pose {
+    /// The first pose bone named `name`.
+    pub fn bone(&self, name: &str) -> Option<&PoseBone> {
+        let index = self.memo.get_or_init(|| {
+            let mut m: HashMap<String, usize> = HashMap::with_capacity(self.bones.len());
+            for (i, b) in self.bones.iter().enumerate() {
+                m.entry(b.name.clone()).or_insert(i);
+            }
+            m
+        });
+        index.get(name).map(|&i| &self.bones[i])
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -457,6 +483,10 @@ pub struct PoseBone {
     pub ik_rotation_weight: f64,
     pub ik_linear_weight: f64,
     pub constraints: Vec<Constraint>,
+    /// mmd_tools' PMX data of the bone (`name_j`, `name_e`, `bone_id`...), generically; absent where the add-on was
+    /// not enabled.
+    #[serde(default)]
+    pub mmd_bone: Option<Props>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
     #[serde(default, deserialize_with = "ranges")]
@@ -484,6 +514,18 @@ impl PoseBone {
     }
 }
 
+/// A bone collection of an armature.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BoneCollection {
+    pub name: String,
+    pub parent: Option<String>,
+    pub is_visible: bool,
+    pub is_solo: bool,
+    /// Visible as its parents and the solo state leave it.
+    pub is_visible_effectively: bool,
+    pub bones: Vec<String>,
+}
+
 /// Armature data: its bones at rest.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Armature {
@@ -492,6 +534,9 @@ pub struct Armature {
     pub pose_position: String,
     /// Parents before children (Blender's order).
     pub bones: Vec<Bone>,
+    /// Its bone collections, parents first, with their visibility and bones by name.
+    #[serde(default)]
+    pub collections: Vec<BoneCollection>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
     #[serde(default, deserialize_with = "ranges")]
@@ -525,6 +570,9 @@ pub struct Bone {
     pub use_deform: bool,
     pub use_envelope_multiply: bool,
     pub bbone_segments: i32,
+    /// Hidden (`Bone.hide`): not drawn, and left out of the armature object's bounds.
+    #[serde(default)]
+    pub hide: bool,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
     #[serde(default, deserialize_with = "ranges")]
@@ -539,6 +587,9 @@ pub struct Mesh {
     pub name: String,
     pub shape_keys: Option<String>,
     pub vertices: usize,
+    /// Its material slots' materials (`mesh.materials`).
+    #[serde(default)]
+    pub materials: Vec<Option<String>>,
     pub custom: Props,
     /// The hard ranges writes to numeric ID properties clamp to (their UI data's `min`, `max`), by name.
     #[serde(default, deserialize_with = "ranges")]
@@ -588,6 +639,9 @@ pub struct CurveData {
     #[serde(rename = "type")]
     pub kind: String,
     pub shape_keys: Option<String>,
+    /// Its material slots' materials (`curve.materials`).
+    #[serde(default)]
+    pub materials: Vec<Option<String>>,
     /// `bevel_depth`, `extrude`, `dimensions`, `resolution_u`, `twist_mode`...
     pub props: Props,
     pub splines: Vec<Spline>,
@@ -777,6 +831,35 @@ pub struct FCurve {
     /// rounded half up (`floor(v + 0.5)`). `None` as for `discrete`.
     #[serde(default)]
     pub integer: Option<bool>,
+    /// What the property store derives from this record and its keys (`anim`), made once and shared by every version
+    /// of the scene that shares the record ([`Scene::patch`], the C interface's `set_keys`); a changed curve is a new
+    /// record, made anew.
+    #[serde(skip)]
+    pub(crate) memo: Memo,
+}
+
+/// A value derived once from the record holding it (and the keys at that record's ranges, which a new version of the
+/// scene keeps for every curve it does not change). Cloning gives an empty one: a clone is a record to change.
+#[derive(Default)]
+pub struct Memo(std::sync::OnceLock<Arc<dyn std::any::Any + Send + Sync>>);
+
+impl Clone for Memo {
+    fn clone(&self) -> Memo {
+        Memo::default()
+    }
+}
+
+impl std::fmt::Debug for Memo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Memo")
+    }
+}
+
+impl Memo {
+    /// The value, made by `make` on first use (one kind of value per memo).
+    pub(crate) fn get_or_init<T: std::any::Any + Send + Sync>(&self, make: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(|| Arc::new(make())).downcast_ref::<T>().expect("a memo holds one kind of value")
+    }
 }
 
 /// Which datablock animation data belongs to.
@@ -1108,23 +1191,23 @@ pub struct Scene {
     pub blender: String,
     pub file: String,
     pub scene: SceneInfo,
-    pub collections: Vec<Collection>,
-    pub view_layers: Vec<ViewLayer>,
+    pub collections: Vec<Arc<Collection>>,
+    pub view_layers: Vec<Arc<ViewLayer>>,
     /// Every object of the file (`in_scene` marks the scene's).
-    pub objects: Vec<Object>,
-    pub armatures: Vec<Armature>,
-    pub meshes: Vec<Mesh>,
-    pub shape_keys: Vec<ShapeKeys>,
-    pub curves: Vec<CurveData>,
-    pub cameras: Vec<Camera>,
-    pub lights: Vec<Light>,
+    pub objects: Vec<Arc<Object>>,
+    pub armatures: Vec<Arc<Armature>>,
+    pub meshes: Vec<Arc<Mesh>>,
+    pub shape_keys: Vec<Arc<ShapeKeys>>,
+    pub curves: Vec<Arc<CurveData>>,
+    pub cameras: Vec<Arc<Camera>>,
+    pub lights: Vec<Arc<Light>>,
     /// The file's worlds (the scene's is `scene.world`) and materials by name.
-    pub worlds: Vec<World>,
-    pub materials: Vec<Material>,
-    pub actions: Vec<Action>,
+    pub worlds: Vec<Arc<World>>,
+    pub materials: Vec<Arc<Material>>,
+    pub actions: Vec<Arc<Action>>,
     /// Every datablock's animation data (action, NLA, drivers).
-    pub anim: Vec<AnimData>,
-    pub fcurves: Vec<FCurve>,
+    pub anim: Vec<Arc<AnimData>>,
+    pub fcurves: Vec<Arc<FCurve>>,
     pub keys: Keys,
     by_name: HashMap<(Kind, String), usize>,
     anim_by_owner: HashMap<Owner, usize>,
@@ -1246,6 +1329,11 @@ fn check_strip_curves(strips: &[NlaStrip], n: usize) -> Result<()> {
     Ok(())
 }
 
+/// Records as a scene holds them: each behind its own `Arc`, which versions of the scene share.
+fn shared<T>(v: Vec<T>) -> Vec<Arc<T>> {
+    v.into_iter().map(Arc::new).collect()
+}
+
 impl Scene {
     /// Reads the scene file in `dir` (`scene.json` and its arrays), checking every index and size it holds.
     pub fn read(dir: impl AsRef<Path>) -> Result<Scene> {
@@ -1343,20 +1431,20 @@ impl Scene {
             blender: doc.blender,
             file: doc.file,
             scene: doc.scene,
-            collections: doc.collections,
-            view_layers: doc.view_layers,
-            objects: doc.objects,
-            armatures: doc.armatures,
-            meshes: doc.meshes,
-            shape_keys: doc.shape_keys,
-            curves: doc.curves,
-            cameras: doc.cameras,
-            lights: doc.lights,
-            worlds: doc.worlds,
-            materials: doc.materials,
-            actions: doc.actions,
-            anim: doc.anim,
-            fcurves: doc.fcurves,
+            collections: shared(doc.collections),
+            view_layers: shared(doc.view_layers),
+            objects: shared(doc.objects),
+            armatures: shared(doc.armatures),
+            meshes: shared(doc.meshes),
+            shape_keys: shared(doc.shape_keys),
+            curves: shared(doc.curves),
+            cameras: shared(doc.cameras),
+            lights: shared(doc.lights),
+            worlds: shared(doc.worlds),
+            materials: shared(doc.materials),
+            actions: shared(doc.actions),
+            anim: shared(doc.anim),
+            fcurves: shared(doc.fcurves),
             keys,
             by_name,
             anim_by_owner,
@@ -1399,7 +1487,7 @@ impl Scene {
     pub fn anim_of(&self, collection: &str, name: &str, embedded: Option<&str>) -> Option<&AnimData> {
         let owner =
             Owner { collection: collection.to_string(), name: name.to_string(), embedded: embedded.map(str::to_string) };
-        self.anim_by_owner.get(&owner).map(|&i| &self.anim[i])
+        self.anim_by_owner.get(&owner).map(|&i| &*self.anim[i])
     }
 
     /// The shape key datablock of an object's data (a mesh's or a curve's), if it has one.

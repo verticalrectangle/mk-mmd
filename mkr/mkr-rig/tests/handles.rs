@@ -348,3 +348,59 @@ fn many_curves_time() {
     println!("{curves_n} curves of {keys} keys on {} threads: {dt:?}", rayon::current_num_threads());
     assert!(h.iter().all(|r| r.iter().all(|x| x.is_finite())));
 }
+
+/// A scene file's curves (`MKR_HANDLES_SCENE` = a scene dump's folder, docs/native_build.md) against the handles
+/// Blender stored there: every curve with Bezier keys recomputed, handles compared bit for bit. Not a case file: run
+/// it on a dump, `cargo test ... --test handles -- --ignored --nocapture scene_file_bits`.
+#[test]
+#[ignore]
+fn scene_file_bits() {
+    let Ok(dir) = std::env::var("MKR_HANDLES_SCENE") else { return };
+    let dir = std::path::Path::new(&dir);
+    let s: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("scene.json")).unwrap()).unwrap();
+    let arr = |name: &str| -> (Vec<u8>, Vec<usize>) {
+        let a = &s["arrays"][name];
+        let bytes = std::fs::read(dir.join(a["file"].as_str().unwrap())).unwrap();
+        (bytes, a["shape"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect())
+    };
+    let f32s = |b: &[u8]| -> Vec<f64> { b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect() };
+    let kf = f32s(&arr("key_frame").0);
+    let kv = f32s(&arr("key_value").0);
+    let ke = f32s(&arr("key_ext_f32").0);
+    let ku = arr("key_ext_u8").0;
+    let (mut same, mut all, mut curves_differ) = ([0usize; 4], [0usize; 4], 0usize);
+    for (fi, fc) in s["fcurves"].as_array().unwrap().iter().enumerate() {
+        let Some(e0) = fc["ext"].as_u64().map(|v| v as usize) else { continue };
+        let st = fc["keys"][0].as_u64().unwrap() as usize;
+        let n = fc["keys"][1].as_u64().unwrap() as usize;
+        let lt: Vec<HandleType> = (0..n).map(|k| HandleType::from_rna(ku[(e0 + k) * 3]).unwrap()).collect();
+        let rt: Vec<HandleType> = (0..n).map(|k| HandleType::from_rna(ku[(e0 + k) * 3 + 1]).unwrap()).collect();
+        let want: Vec<[f64; 4]> = (0..n).map(|k| std::array::from_fn(|q| ke[(e0 + k) * 7 + q])).collect();
+        let mut h = want.clone();
+        let sm = Smoothing::from_blender(fc["auto_smoothing"].as_str().unwrap_or("CONT_ACCEL")).unwrap();
+        let ends = Ends::new(fc["extrapolation"].as_str().unwrap(), None).unwrap();
+        if fc["modifiers"].as_array().is_some_and(|m| !m.is_empty()) {
+            continue;
+        }
+        if recalc_handles(&kf[st..st + n], &kv[st..st + n], &lt, &rt, sm, ends, &mut h).is_err() {
+            continue;
+        }
+        let mut differ = false;
+        for k in 0..n {
+            for q in 0..4 {
+                all[q] += 1;
+                if h[k][q].to_bits() == want[k][q].to_bits() {
+                    same[q] += 1;
+                } else {
+                    differ = true;
+                    if curves_differ < 10 {
+                        println!("curve {fi} {} key {k} [{q}]: ours {} Blender {}", fc["data_path"], h[k][q], want[k][q]);
+                    }
+                }
+            }
+        }
+        curves_differ += differ as usize;
+    }
+    println!("bit-equal: left frame {}/{}, left value {}/{}, right frame {}/{}, right value {}/{}; curves differing {curves_differ}",
+        same[0], all[0], same[1], all[1], same[2], all[2], same[3], all[3]);
+}

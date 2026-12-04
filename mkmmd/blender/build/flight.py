@@ -193,9 +193,8 @@ def _key_wire(ob, frames, W, interp):
     pts = cu.splines[0].points
     if len(pts) != W.shape[1]:
         raise BuildError(f"{ob.name}: the wire has {len(pts)} points, the flight drew {W.shape[1]}")
-    for q in range(W.shape[1]):
-        for c in range(3):
-            set_fcurve(cu, f"splines[0].points[{q}].co", c, frames, W[:, q, c], interp=interp)
+    scn.current().key_many([(cu, f"splines[0].points[{q}].co", c, frames, W[:, q, c], {"interp": interp})
+                            for q in range(W.shape[1]) for c in range(3)])
 
 
 def finish(ctx):
