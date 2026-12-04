@@ -16,7 +16,8 @@ there is no CPU path, `mk post --gpu` only.
              tiling the rect (the columns or the rows doubled in turn, the rect's long side first) so the last fills it
              edge to edge, each new set landing as a stamp does; each set shows a clip of `clips` (dealt in order,
              mirrored on the second round) in the palette's dither at `fps` pictures a second. With `mask = "ground"`
-             the figure (`sheet` or `objects`) stays in front.
+             the figure (`sheet` or `objects`) stays in front. `set = "roundel"` draws each set as a round badge
+             instead (a disc in its colour, a `ring` round it, an upright window showing the clip).
 """
 import math
 
@@ -25,18 +26,20 @@ _DITHER = {"ramp", "warmth", "lean", "levels", "fps"}
 _FIGURE = {"sheet", "objects", "mask"}
 KEYS = {"pixels": {"grid", "ground", "shade", "lines", "outline", "shadow", "pop", "press", "spring", "squash",
                    "sparkles", "colors", "ink"} | _DITHER | _FIGURE,
-        "screens": {"grid", "clips", "times", "counts", "in", "loop", "bodies", "line", "knob", "shadow"} | _DITHER
-        | _FIGURE}
+        "screens": {"grid", "clips", "times", "counts", "in", "loop", "set", "bodies", "ring", "line", "knob", "shadow"}
+        | _DITHER | _FIGURE}
 _DITHER_DEFAULTS = {"ramp": "warmth", "warmth": 2.2, "lean": 0.0, "levels": [0.04, 0.96], "fps": 12.0}
 DEFAULTS = {"pixels": {"grid": 4, "ground": "keep", "shade": "tone", "lines": False, "outline": "text", "ink": "text",
                        "shadow": {"color": "text", "offset": [2, 2]}, "pop": [], "press": 0.05, "spring": 0.12,
                        "squash": [1.4, 0.55], "sparkles": 12, "colors": ["gold", "surface"], "sheet": None,
                        "mask": None, **_DITHER_DEFAULTS},
-            "screens": {"grid": 4, "counts": [1, 2, 4, 8, 16], "in": 0.0, "loop": True,
-                        "bodies": ["rose", "pine", "iris", "gold", "foam", "love"], "line": "text", "knob": "surface",
+            "screens": {"grid": 4, "counts": [1, 2, 4, 8, 16], "in": 0.0, "loop": True, "set": "tv",
+                        "bodies": ["rose", "pine", "iris", "gold", "foam", "love"], "ring": "base", "line": "text",
+                        "knob": "surface",
                         "shadow": {"color": "text", "offset": [1, 1]}, "sheet": None, "mask": None,
                         **_DITHER_DEFAULTS}}
 GROUNDS = ("keep", "dither")
+SETS = ("tv", "roundel")    # a toy television; a round badge with an upright window
 SHADES = ("tone", "dither")
 RAMP_NAMES = ("cool", "warm", "warmth")
 MASKS = ("figure", "ground")
@@ -176,6 +179,13 @@ def normalize(spec, out, palette, what):
         raise FX.FxError(f"{what}: bodies: the sets' colours, one or more")
     out["bodies"] = [FX._colour(c, palette, f"{what} bodies") for c in bodies]
     out["line"] = FX._colour(out["line"], palette, f"{what} line")
+    if out["set"] not in SETS:
+        raise FX.FxError(f"{what}: set {out['set']!r} is none of {', '.join(SETS)}")
+    if out["set"] == "tv" and "ring" in spec:
+        raise FX.FxError(f"{what}: ring: a roundel's (`set = \"roundel\"`), a television has none")
+    if out["set"] == "roundel" and "knob" in spec:
+        raise FX.FxError(f"{what}: knob: a television's, a roundel (`set = \"roundel\"`) has none")
+    out["ring"] = FX._colour(out["ring"], palette, f"{what} ring")
     out["knob"] = FX._colour(out["knob"], palette, f"{what} knob")
     out["shadow"] = _shadow(out["shadow"], palette, what)
 
@@ -249,11 +259,12 @@ def layout(count, rect_px):
 SET_GROW = 2.0      # a set of a wall short of its full count, at most this many times a full wall's set across
 
 
-def tiles(count, rect_cells, most=None):
+def tiles(count, rect_cells, most=None, square=False):
     """The tiles (cells: x0, y0, x1, y1) of `count` sets over the rect `rect_cells` (x0, y0, x1, y1), row by row: the
     rect cut into layout(count)'s columns and rows at whole cells. With `most` (the wall's full count) every set keeps
     the shape of a full wall's set (never stretched): as large as its place allows, at most SET_GROW times that set,
-    in the middle of its place; the full wall is edge to edge."""
+    in the middle of its place; the full wall is edge to edge. A `square` set (a roundel) is the largest square of a
+    full wall's tile, its tile short of the full count square."""
     x0, y0, x1, y1 = rect_cells
     cols, rows = layout(count, (x1 - x0, y1 - y0))
     xs = [x0 + (x1 - x0) * i // cols for i in range(cols + 1)]
@@ -263,6 +274,8 @@ def tiles(count, rect_cells, most=None):
         return out
     fc, fr = layout(most, (x1 - x0, y1 - y0))
     fw, fh = (x1 - x0) / fc, (y1 - y0) / fr
+    if square:
+        fw = fh = min(fw, fh)
     sized = []
     for a, b, c, d in out:
         k = min((c - a) / fw, (d - b) / fh, SET_GROW)

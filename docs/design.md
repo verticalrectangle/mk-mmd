@@ -6385,6 +6385,14 @@ checker `shadow` (one canvas pixel); a set that has just come in lands as a stam
 decoded by mkr-post itself as a sky's are, fitted to cover the screen and dithered as `pixels`' ground is. With `mask =
 "ground"` and a figure (`sheet` or `objects`) she stays in front.
 
+`set = "roundel"` (`"tv"` by default) makes every set a round badge instead: a disc in its colour (`bodies`), a ring
+round it in `ring` (`base`; only a roundel has one), in its middle an upright window twice as high as wide, outlined in
+the ring's colour, showing the clip (fitted and dithered as a screen is), the canvas pixel of `line` round the whole and
+the checker `shadow`; no knobs, no aerial (`knob` is refused). Of the disc's diameter the ring is 0.039 wide and the
+window's outline 0.352 x 0.664 outside with a stroke of 0.039 (the clip in the 0.273 x 0.586 inside it), every stroke at
+least a canvas pixel. A full wall's roundel is the largest disc of its tile; short of the full count each is as large as
+its place allows, up to twice that.
+
 Lay her from her plate with a sheet that draws no rim or shadow of its own (`edge = { width = 0 }`), the pixel look after
 it, and the paint app's chrome after that. The vector look without `cutout` gives the cleanest input: two flat tones a
 part and lines the sampling keeps. Leave the grade's `grain` and `vignette` off over such a span (`[[post.span]]`): they
@@ -6410,6 +6418,17 @@ clips = ["rocket", "summit", "reef", "stadium"]
 times = [11.81, 12.05, 12.3166, 12.65, 12.9166]
 sheet = "tv"
 mask = "ground"
+rect = [0.02, 0.012, 0.98, 0.8]
+
+[[fx]]                        # the same wall as roundels: dark discs, cream rings
+kind = "screens"
+from = 11.81
+to = 13.75
+clips = ["rocket", "summit", "reef", "stadium"]
+times = [11.81, 12.05, 12.3166, 12.65, 12.9166]
+set = "roundel"
+bodies = ["text", "pine", "love", "iris"]
+ring = "base"
 rect = [0.02, 0.012, 0.98, 0.8]
 ```
 

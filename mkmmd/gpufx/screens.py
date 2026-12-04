@@ -1,7 +1,8 @@
-"""screens on the GPU (mkr-post fx/screens.rs): the wall of toy televisions, worked out here with mkmmd.core.pixels
-(the count on the frame, the tiles over the rect, each set's clip, mirror and landing squash) and each clip's frame at
-the wall's `fps` pictures a second (mkmmd.footage.Clip.index; its source as mkmmd.gpufx.sky.source gives it: mkr-post
-decodes the clip's own planes itself). Drawn by mkr-post only: there is no CPU path. It keeps itself to its rect."""
+"""screens on the GPU (mkr-post fx/screens.rs): the wall of toy televisions or roundels, worked out here with
+mkmmd.core.pixels (the count on the frame, the tiles over the rect, each set's clip, mirror and landing squash) and each
+clip's frame at the wall's `fps` pictures a second (mkmmd.footage.Clip.index; its source as mkmmd.gpufx.sky.source gives
+it: mkr-post decodes the clip's own planes itself). Drawn by mkr-post only: there is no CPU path. It keeps itself to its
+rect."""
 import math
 
 import numpy as np
@@ -37,7 +38,7 @@ def ops(ffx, fx, frame):
         raise FileNotFoundError(f"fx {fx['index']} (screens): no footage to read")
     count = PX.count_at(fx, t)
     cell = PX.cell(fx["grid"], ffx.size)
-    tiles = PX.tiles(count, rect_cells(fx, ffx.size, cell), max(fx["counts"]))
+    tiles = PX.tiles(count, rect_cells(fx, ffx.size, cell), max(fx["counts"]), square=fx["set"] == "roundel")
     step = math.floor((t - times[0]) * fx["fps"] + 1e-9) / fx["fps"]
     n = len(fx["clips"])
     shown, sets = {}, []
@@ -58,5 +59,6 @@ def ops(ffx, fx, frame):
     fig = GP.figure(ffx, fx, frame) if fx["part"] == "ground" else None
     return [{"op": "screens", "cell": cell, "sets": sets, "clips": [v for _, v in sorted(shown.values(), key=lambda p: p[0])],
              "dither": GP.dither(ffx, fx, frame, hold=False), "figure": fig,
+             "set": fx["set"], "ring": [float(c) for c in fx["ring"]],
              "line": [float(c) for c in fx["line"]], "knob": [float(c) for c in fx["knob"]],
              "shadow": None if shadow is None else [[float(c) for c in shadow["color"]], list(shadow["offset"])]}]

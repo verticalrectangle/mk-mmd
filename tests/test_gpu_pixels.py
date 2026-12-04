@@ -1,11 +1,16 @@
 """The canvas's pixel look (mkmmd.core.pixels, mkmmd.gpufx.pixels and screens, mkr-post fx/pixels.rs) on synthetic
 pictures: every cell of the grid one colour, the grid on the frame's corner at two sizes; a flat picture of two colours
 with a figure comes out in exactly those two and the outline's; strength 0 leaves the frame's bytes alone; the wall's
-counts and tiling. The GPU tests skip without the mkr-post binary or a GPU (tests/gpu_fixtures.py)."""
+counts and tiling; a wall of roundels (a small clip written with ffmpeg in their windows). The GPU tests skip without
+the mkr-post binary or a GPU (tests/gpu_fixtures.py)."""
+import shutil
+import subprocess
+
 import numpy as np
 import pytest
 
 import gpu_fixtures as GF
+from mkmmd import footage as FT
 from mkmmd import postgpu as PG
 from mkmmd.core import framefx as FX
 from mkmmd.core import palette as PAL
@@ -145,3 +150,63 @@ def test_the_wall_counts_on_its_times():
     with pytest.raises(Exception, match="each double"):
         plan({"kind": "screens", "from": 0.0, "to": 3.0, "clips": ["a"], "times": [0.5, 1.0], "counts": [1, 3]},
              (540, 960), duration=3.0)
+
+
+def test_a_roundel_wall_is_a_disc_a_ring_and_a_window_with_the_clip(tmp_path):
+    """One roundel (`set = "roundel"`, a `pine` disc, a `gold` ring): the disc's colour on the disc, the ring's on the
+    ring and on the window's outline, the clip in the window in the palette's dither on whole cells, a canvas pixel of
+    `text` round it and its shadow, and nothing else anywhere (no knob, no aerial). A `set` of no such kind and a
+    `ring` on a television are refused."""
+    wall = {"kind": "screens", "from": 0.0, "to": 1.0, "clips": ["clip.mp4"], "times": [0.0, 0.5, 0.6, 0.7, 0.8]}
+    with pytest.raises(Exception, match="set 'box' is none of tv, roundel"):
+        plan({**wall, "set": "box"}, (540, 960))
+    with pytest.raises(Exception, match="ring: a roundel's"):
+        plan({**wall, "ring": "gold"}, (540, 960))
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("no ffmpeg")
+    cw, ch = 64, 48                     # a clip of a gradient: red across, green down
+    yy, xx = np.mgrid[0:ch, 0:cw]
+    pic = np.dstack([xx * 255 // (cw - 1), yy * 255 // (ch - 1), np.full_like(xx, 128)]).astype(np.uint8)
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{cw}x{ch}", "-r",
+                    str(FPS), "-i", "pipe:0", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p",
+                    str(tmp_path / "clip.mp4")], input=pic.tobytes() * 4, check=True)
+    size, cell = (540, 960), 2
+    pl = plan({**wall, "grid": 4, "set": "roundel", "bodies": ["pine"], "ring": "gold"}, size)
+    ffx = GF.frame_fx(pl["fx"], size, tmp_path, fps=FPS, frame0=F0, footage_of=FT.source(tmp_path))
+    ops = PG.ops(ffx, ffx.fxs[0], F0 + 6)                  # one roundel, landed
+    base, pine, gold, text = (np.round(np.asarray(FX._colour(c, DAWN, c)) * 255.0) for c in
+                              ("base", "pine", "gold", "text"))
+    img = np.ascontiguousarray(np.broadcast_to(base.astype(np.float32) / 255.0, (size[1], size[0], 3)), np.float32)
+    gpu = GF.GPU(size, tmp_path)
+    try:
+        got = np.frombuffer(gpu.draw(img, ops), np.uint8).reshape(size[1], size[0], 3).astype(np.float32)
+    finally:
+        gpu.close()
+    x0, y0, x1, y1 = (v * cell for v in ops[0]["sets"][0]["tile"])
+    d = x1 - x0 - 5 * cell              # the disc: its tile less a cell of room and one of outline a side, the shadow's
+    cx, cy = x0 + 2 * cell + d / 2, y0 + 2 * cell + d / 2
+
+    def near(c, want):
+        return np.abs(np.asarray(c, np.float32) - want).max(axis=-1) <= 1.0
+
+    def at(u, v):
+        return got[int(cy + v * d), int(cx + u * d)]
+
+    for u, v in ((-0.3, 0.0), (0.3, 0.1), (0.0, 0.4)):
+        assert near(at(u, v), pine), f"the disc at {u, v}"
+    for u, v in ((-0.48, 0.0), (0.0, 0.48), (0.34, -0.34), (0.157, 0.0), (-0.157, 0.1), (0.0, -0.313), (0.05, 0.313)):
+        assert near(at(u, v), gold), f"the ring or the window's outline at {u, v}"
+    top = int(y0 + 1.5 * cell)
+    assert near(got[top, int(cx)], text), "the outline over the disc"
+    assert near(got[: top - cell], base).all() and near(got[y1 + cell:], base).all(), "something over or under it"
+    yy, xx = np.mgrid[0:size[1], 0:size[0]]
+    inside = (np.abs(xx - cx) < 0.12 * d) & (np.abs(yy - cy) < 0.27 * d)
+    stops = np.round(np.asarray([c[:3] for k in ("cool", "warm") for c in ops[0]["dither"][k]]) * 255.0)
+    clip = got[inside]
+    assert near(clip[:, None], stops[None]).any(axis=1).all(), "the window shows a colour of no ramp"
+    assert len(np.unique(clip, axis=0)) >= 4, "the window does not show the clip's gradient dithered"
+    cells = got.reshape(size[1] // cell, cell, size[0] // cell, cell, 3)
+    assert (cells == cells[:, :1, :, :1]).all(), "a cell of more than one colour"
+    window = (np.abs(xx - cx) <= 0.18 * d) & (np.abs(yy - cy) <= 0.34 * d)
+    rest = got[~window]
+    assert np.stack([near(rest, c) for c in (base, pine, gold, text)]).any(axis=0).all(), "a knob or an aerial"
