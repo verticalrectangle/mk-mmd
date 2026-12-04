@@ -16,9 +16,12 @@ every frame its words are up where that point is: in the world for type of the s
 the output for screen type; the words' trees read it (mkmmd/blender/build/textring.py)."""
 import json
 
+import numpy as np
+
 from ...core import screentype as SR
 from ...core import wordtype as LY
-from . import BuildError, collection
+from ...scn import Request
+from . import BuildError
 
 
 def _timeline(ctx, spec):
@@ -99,12 +102,12 @@ def _ring_track(ctx, spec, specs, summary):
     frame from the first word's landing to the cut where the target is, the world point for type of the scene, its place in
     the picture through the cut's camera of the output for screen type (frame heights from the centre, the screen plane's
     units); every word's `orbit` tracks it. A point behind the camera keeps the last place it had."""
-    import bpy
     from .. import keys as K
+    sc = ctx.sc
     name, target = spec["name"], summary["ring_track"]["target"]
     out = spec.get("_aspect")
     ename = f"{name}_ring" + (f"@{out}" if out is not None and spec.get("_multi") else "")
-    if bpy.data.objects.get(ename) is not None:
+    if sc.objects.get(ename) is not None:
         raise BuildError(f"text {name!r}: an object named {ename!r} exists already (the empty the ring turns about)")
     f0, f1 = summary["first_frame"], summary["cut_frame"]
     if not specs or f0 is None or f1 <= f0:
@@ -115,72 +118,74 @@ def _ring_track(ctx, spec, specs, summary):
     if pts is None:
         raise BuildError(f"text {name!r}: a screen ring round a point of the scene needs the cut's cameras for output "
                          f"{out!r} (a [[shot]])")
-    ob = bpy.data.objects.new(ename, None)
-    collection("Text").objects.link(ob)
+    ob = sc.make("empty", ename, sc.make("collection", "Text"))
     ob.empty_display_size = 0.05
     frames = list(range(f0, f1 + 1))
     for i in range(3):
-        K.key_prop(ob, "location", frames, [float(p[i]) for p in pts], index=i, interp="LINEAR")
+        K.key_prop(ob, "location", frames, pts[:, i].tolist(), index=i, interp="LINEAR")
     for s in specs:
         s["kinetic"]["orbit"]["track"] = ename
     summary["ring_track"] = {"object": ename, "frames": [f0, f1]}
 
 
 def _ring_points(ctx, name, target, f0, f1):
-    """{"world": [(x, y, z)], "screen": {output: [(u, v, 0)]}} of `target` on Blender frames f0..f1: the world point, and its
-    place through the camera the cut has on each frame for every output (frame heights from the picture's centre, x right,
-    y up), worked out once for all the outputs of an entry and kept on the build."""
-    import bpy
-    from .. import fisheye as FE
+    """{"world": [F, 3], "screen": {output: [F, 3] (u, v, 0)}} of `target` on Blender frames f0..f1: the world point, and
+    its place through the camera the cut has on each frame for every output (frame heights from the picture's centre, x
+    right, y up), worked out once for all the outputs of an entry and kept on the build: one walk for the points, one a
+    camera for their places in its picture."""
     from .. import scene as S
     from . import targets
     cache = ctx.__dict__.setdefault("_ring_points", {})
     key = (json.dumps(target, sort_keys=True), f0, f1)
     if key in cache:
         return cache[key]
-    sc = bpy.context.scene
-    cut = sorted((e for e in S.shot_table(sc) if not e.get("plate")), key=lambda e: e["from"])
+    sc = ctx.sc
+    cut = sorted((e for e in S.shot_table(sc.scene) if not e.get("plate")), key=lambda e: e["from"])
     sizes = {o["name"]: tuple(o["size"]) for o in ctx.project.get("outputs") or []}
     outs = sorted({o for e in cut for o in e["cameras"]})
-    world, screen = [], {o: [] for o in outs}
-    keep = sc.frame_current
+    frames = np.arange(f0, f1 + 1)
     try:
-        for f in range(f0, f1 + 1):
-            sc.frame_set(f)
-            p = targets.point(ctx, target)
-            world.append(tuple(p))
-            shot = next((e for e in reversed(cut) if e["from"] <= f), cut[0] if cut else None)
-            for o in outs:
-                cam = bpy.data.objects.get(shot["cameras"].get(o) or "")
-                size = sizes.get(o, (sc.render.resolution_x, sc.render.resolution_y))
-                v = FE.view(sc, cam, p, size) if cam is not None else None
-                screen[o].append(None if v is None or v.z <= 0 else ((v.x - 0.5) * size[0] / size[1], v.y - 0.5, 0.0))
+        req = Request()
+        targets.ask(ctx, target, req)
+        world = targets.points(ctx, target, sc.sample(req, frames))
     except BuildError as e:
         raise BuildError(f"text {name!r}: ring center: {e}") from None
-    finally:
-        sc.frame_set(keep)
-    for o, pts in screen.items():               # behind the camera: where it was last (or is first) seen
-        seen = [p for p in pts if p is not None] or [(0.0, 0.0, 0.0)]
-        last = seen[0]
-        for i, p in enumerate(pts):
-            last = pts[i] = p if p is not None else last
+    starts = np.array([e["from"] for e in cut])
+    at = np.searchsorted(starts, frames, side="right") - 1        # the shot cutting on each frame (the first before it)
+    at[at < 0] = 0
+    screen = {}
+    for o in outs:
+        size = sizes.get(o, (sc.scene.render.resolution_x, sc.scene.render.resolution_y))
+        cams = np.array([cut[i]["cameras"].get(o) or "" for i in at]) if cut else np.array([""] * len(frames))
+        V = np.full((len(frames), 3), np.nan)
+        for cname in dict.fromkeys(cams.tolist()):
+            cam = sc.objects.get(cname)
+            if cam is not None:
+                rows = np.flatnonzero(cams == cname)
+                V[rows] = sc.view(cam, frames[rows], world[rows], size)
+        ok = V[:, 2] > 0                                          # behind the camera (or none): where it was last seen
+        uv = np.zeros((len(frames), 3))
+        uv[:, 0], uv[:, 1] = (V[:, 0] - 0.5) * size[0] / size[1], V[:, 1] - 0.5
+        if ok.any():
+            last = np.maximum.accumulate(np.where(ok, np.arange(len(frames)), -1))
+            last[last < 0] = np.flatnonzero(ok)[0]
+            uv = uv[last]
+        else:
+            uv[:] = 0.0
+        screen[o] = uv
     cache[key] = {"world": world, "screen": screen}
     return cache[key]
 
 
 def _marks(ctx, target, times, name):
-    """The world point (x, y, z) of `target` at each clip second of `times`, the scene set to the frame of each."""
-    import bpy
+    """The world point (x, y, z) of `target` at each clip second of `times`, on the frame of each: one walk."""
     from . import targets
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    out = []
+    if not times:
+        return []
     try:
-        for t in times:
-            sc.frame_set(int(round(ctx.frame(t))))
-            out.append(tuple(targets.point(ctx, target)))
+        req = Request()
+        targets.ask(ctx, target, req)
+        got = ctx.sc.sample(req, [int(round(ctx.frame(t))) for t in times])
+        return [tuple(p) for p in targets.points(ctx, target, got).tolist()]
     except BuildError as e:
         raise BuildError(f"text {name!r}: lyrics bullets at: {e}") from None
-    finally:
-        sc.frame_set(keep)
-    return out

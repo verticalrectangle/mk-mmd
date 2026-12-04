@@ -196,6 +196,28 @@ pub struct SceneInfo {
     /// The scene's rigid body world, if it has one (the evaluator simulates none: an enabled one is unsupported).
     #[serde(default)]
     pub rigidbody_world: Option<RigidBodyWorld>,
+    /// Every RenderSettings value (resolution, fps, film, dither, `image_settings` nested...), generically.
+    #[serde(default)]
+    pub render: Props,
+    /// The colour management the frames go through (`curve_mapping` nested), generically.
+    #[serde(default)]
+    pub view_settings: Props,
+    #[serde(default)]
+    pub display_settings: Props,
+    #[serde(default)]
+    pub sequencer_colorspace_settings: Props,
+    /// Every EEVEE value, generically.
+    #[serde(default)]
+    pub eevee: Props,
+    /// The viewport's display (`shading` nested: Workbench's studio light, its rotation, back-face culling).
+    #[serde(default)]
+    pub display: Props,
+    /// The scene's units (`system`, `scale_length`, `length_unit`...), generically.
+    #[serde(default)]
+    pub unit_settings: Props,
+    /// The preferences' studio light the shading names (`name`, `type`, `light_ambient`, `solid_lights`), if any.
+    #[serde(default)]
+    pub studio_light: Option<Props>,
 }
 
 /// A scene's rigid body world.
@@ -247,6 +269,10 @@ pub struct ViewLayer {
     pub enabled: bool,
     /// By collection name (the master collection as `Scene Collection`).
     pub layer_collections: HashMap<String, LayerCollection>,
+    /// The scene's objects hidden in this view layer by the outliner's eye (`hide_set`, `hide_get(view_layer=)`): the
+    /// view layer's depsgraph leaves them out (its `object_instances` do not have them), as it does `hide_viewport`.
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -344,6 +370,9 @@ pub struct Object {
     /// In the dumped scene (else only in the file).
     pub in_scene: bool,
     pub collections: Vec<String>,
+    /// Its material slots in order.
+    #[serde(default)]
+    pub material_slots: Vec<MaterialSlot>,
     pub rotation_mode: String,
     pub location: [f64; 3],
     pub rotation_euler: [f64; 3],
@@ -669,6 +698,46 @@ impl Generic for Light {
     fn label(&self) -> String {
         format!("light '{}'", self.name)
     }
+}
+
+/// An object's material slot.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MaterialSlot {
+    /// `OBJECT` or `DATA`: where the slot takes its material from.
+    pub link: String,
+    pub material: Option<String>,
+}
+
+/// A world: every value generically, its node graph in the bake's GRAPH format (`None` without nodes) and the node
+/// groups (`{interface, tree}`), images and objects the graph uses.
+#[derive(Debug, Clone, Deserialize)]
+pub struct World {
+    pub name: String,
+    pub use_nodes: bool,
+    pub color: [f64; 3],
+    pub props: Props,
+    pub tree: Option<Value>,
+    pub groups: Map<String, Value>,
+    pub images: Vec<String>,
+    pub objects: Vec<String>,
+    pub custom: Props,
+}
+
+impl Generic for World {
+    fn props(&self) -> &Props {
+        &self.props
+    }
+    fn label(&self) -> String {
+        format!("world '{}'", self.name)
+    }
+}
+
+/// A material by name (its settings and graph are the parts' captures).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Material {
+    pub name: String,
+    pub use_nodes: bool,
+    pub custom: Props,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1049,6 +1118,9 @@ pub struct Scene {
     pub curves: Vec<CurveData>,
     pub cameras: Vec<Camera>,
     pub lights: Vec<Light>,
+    /// The file's worlds (the scene's is `scene.world`) and materials by name.
+    pub worlds: Vec<World>,
+    pub materials: Vec<Material>,
     pub actions: Vec<Action>,
     /// Every datablock's animation data (action, NLA, drivers).
     pub anim: Vec<AnimData>,
@@ -1109,6 +1181,10 @@ struct Doc {
     curves: Vec<CurveData>,
     cameras: Vec<Camera>,
     lights: Vec<Light>,
+    #[serde(default)]
+    worlds: Vec<World>,
+    #[serde(default)]
+    materials: Vec<Material>,
     actions: Vec<Action>,
     anim: Vec<AnimData>,
     fcurves: Vec<FCurve>,
@@ -1276,6 +1352,8 @@ impl Scene {
             curves: doc.curves,
             cameras: doc.cameras,
             lights: doc.lights,
+            worlds: doc.worlds,
+            materials: doc.materials,
             actions: doc.actions,
             anim: doc.anim,
             fcurves: doc.fcurves,

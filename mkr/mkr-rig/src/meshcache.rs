@@ -36,8 +36,8 @@
 //! `o = lnor × r`, `span` the angle round `lnor` from `r` to the other boundary edge (a closed fan: a whole turn).
 //! A corner keeps `α` (its angle from `lnor` in units of `ra`; past `ra`, negative: `2π + α(2π − ra)`) and `β` (its
 //! angle round `lnor` from `r` in units of `span`; past `span`, negative: `2π + β(2π − span)`), each a multiple of
-//! 1/32767. [`Normals::new`] recovers them from Blender's corner normals of the rest shape; for a fan whose rest
-//! span is near half a turn also from the dump's probe shapes (the reading that rebuilds every shape best). A span
+//! 1/32767. [`Normals::new`] reads them from Blender's corner normals of the rest shape, unrounded (the dump's probe
+//! shapes are not used: their readings rebuild the deformed shapes no better and the rest worse). A span
 //! whose two edges point one way (dot ≥ 1 − 1e-6: a seam of doubled vertices) is a whole turn. A corner Blender
 //! gives a zero normal at rest stays zero (seen on fans closed but for one sharp edge).
 //!
@@ -72,8 +72,6 @@ use crate::scene::{Generic, Modifier};
 /// The version of the mesh dump this reader writes against (`format` in `mesh.json`); format 1 dumps (dense
 /// weights, no shape key positions) are read too.
 pub const MESH_FORMAT: u32 = 2;
-/// Custom normal components are stored as multiples of this fraction.
-const STEPS: f64 = 32767.0;
 
 // ===================================================================================================== the mesh dump
 
@@ -110,6 +108,8 @@ pub struct Mesh {
     pub normals_domain: NormalsDomain,
     /// With custom normals: the rest shape and the probe shapes with Blender's corner normals on them.
     pub custom_normals: Option<Vec<NormalShape>>,
+    /// Blender's corner normals of the rest shape, `[L · 3]`.
+    pub rest_corner_normals: Vec<f32>,
     pub vertex_groups: Vec<String>,
     /// The vertex groups' weights as stored: vertex v's entries are `deform_offsets[v] .. deform_offsets[v + 1]` of
     /// `deform_groups` (an index into `vertex_groups`) and `deform_weights`, in the mesh's own order.
@@ -300,6 +300,7 @@ impl Mesh {
             sharp_faces: attribute("sharp_face", "FACE", nf)?,
             normals_domain,
             custom_normals,
+            rest_corner_normals: b.f32s("corner_normal", &[nl, 3])?,
             vertex_groups: doc.vertex_groups.clone(),
             deform_offsets,
             deform_groups,
@@ -942,7 +943,7 @@ impl Normals {
         }
         if let Some(shapes) = &mesh.custom_normals {
             let per_corner =
-                normals.recover(shapes).with_context(|| format!("custom normals of '{}'", mesh.object))?;
+                normals.recover(&shapes[0]).with_context(|| format!("custom normals of '{}'", mesh.object))?;
             // The distinct (fan, α, β): a fan's corners mostly share theirs.
             let mut seen = std::collections::HashMap::new();
             let mut entries = Vec::new();
@@ -1125,62 +1126,35 @@ impl Normals {
         Ok(())
     }
 
-    /// `(α, β)` per corner from Blender's corner normals on the dump's shapes: per corner, each shape's reading in
-    /// whole steps; the one kept rebuilds Blender's normal on every shape best (a probe can fold a needle corner and
-    /// read nonsense; Blender's own rounding makes a reading miss its step by a little on any shape).
-    fn recover(&self, shapes: &[NormalShape]) -> Result<Vec<[f64; 2]>> {
+    /// `(α, β)` per corner from Blender's corner normals of the rest shape, as read (not rounded to Blender's whole
+    /// steps: our rest space differs from Blender's by its rounding, and the unrounded reading rebuilds the rest exactly
+    /// and the deformed shapes better). A corner Blender gives no normal at all at rest (seen on fans closed but for
+    /// one sharp edge) has none on any shape: kept as NaN, rebuilt as zero.
+    fn recover(&self, rest: &NormalShape) -> Result<Vec<[f64; 2]>> {
         let nl = self.corner_verts.len();
+        ensure!(
+            rest.positions.len() == self.nv && rest.corner_normals.len() == nl,
+            "a shape of {} vertices and {} corner normals",
+            rest.positions.len(),
+            rest.corner_normals.len()
+        );
         let mut work = self.work();
-        let mut spaces: Vec<Option<Vec<Space>>> = Vec::with_capacity(shapes.len());
-        for shape in shapes {
-            ensure!(
-                shape.positions.len() == self.nv && shape.corner_normals.len() == nl,
-                "a shape of {} vertices and {} corner normals",
-                shape.positions.len(),
-                shape.corner_normals.len()
-            );
-            let ok = self.fan_normals(&shape.positions, &mut work).is_ok() && self.spaces(&shape.positions, &mut work).is_ok();
-            spaces.push(ok.then(|| work.space.clone()));
-        }
-        (0..nl)
+        self.fan_normals(&rest.positions, &mut work)?;
+        self.spaces(&rest.positions, &mut work)?;
+        Ok((0..nl)
             .map(|c| {
-                let f = self.corner_fan[c] as usize;
-                // A corner Blender gives no normal at all at rest (seen on fans closed but for one sharp edge) has
-                // none on any shape: kept as NaN, rebuilt as zero.
-                if shapes[0].corner_normals[c] == [0.0; 3] {
-                    return Ok([f64::NAN; 2]);
+                if rest.corner_normals[c] == [0.0; 3] {
+                    return [f64::NAN; 2];
                 }
-                // The rest shape's reading, but where its span is near half a turn (a straight run of boundary
-                // edges: Blender's span there carries its rounding) the probes' too. Elsewhere a probe only misleads:
-                // it pulls a seam's doubled vertices apart, which Blender's stored values never saw.
-                let straight = spaces[0].as_ref().is_none_or(|sp| (sp[f].span - PI).abs() < 0.05);
-                let used = if straight { shapes.len() } else { 1 };
-                let mut best = ([0.0f64; 2], f64::INFINITY);
-                for (shape, sp) in shapes.iter().zip(&spaces).take(used) {
-                    let Some(sp) = sp else { continue };
-                    let s = sp[f];
-                    let n = v3(shape.corner_normals[c]).normalize_or_zero();
-                    let a = n.cross(s.lnor).length().atan2(n.dot(s.lnor));
-                    let qa = if a <= s.ra { a / s.ra } else { -(TAU - a) / (TAU - s.ra) } * STEPS;
-                    let az = n.dot(s.o).atan2(n.dot(s.r)).rem_euclid(TAU);
-                    let qb = if az <= s.span { az / s.span } else { -(TAU - az) / (TAU - s.span) } * STEPS;
-                    let ab = [qa.round() / STEPS, qb.round() / STEPS];
-                    let miss = shapes
-                        .iter()
-                        .zip(&spaces)
-                        .take(used)
-                        .filter_map(|(other, sp)| {
-                            sp.as_ref().map(|sp| (decode(&sp[f], ab) - v3(other.corner_normals[c]).normalize_or_zero()).length())
-                        })
-                        .fold(0.0, f64::max);
-                    if miss < best.1 {
-                        best = (ab, miss);
-                    }
-                }
-                ensure!(best.1.is_finite(), "no shape gives corner {c} a space");
-                Ok(best.0)
+                let s = work.space[self.corner_fan[c] as usize];
+                let n = v3(rest.corner_normals[c]).normalize_or_zero();
+                let a = n.cross(s.lnor).length().atan2(n.dot(s.lnor));
+                let qa = if a <= s.ra { a / s.ra } else { -(TAU - a) / (TAU - s.ra) };
+                let az = n.dot(s.o).atan2(n.dot(s.r)).rem_euclid(TAU);
+                let qb = if az <= s.span { az / s.span } else { -(TAU - az) / (TAU - s.span) };
+                [qa, qb]
             })
-            .collect()
+            .collect())
     }
 
     /// Blender's corner normals of shape `p` (the mesh's vertex positions) into `out` (a normal per corner).

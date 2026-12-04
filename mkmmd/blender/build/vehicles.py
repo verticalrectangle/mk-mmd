@@ -22,11 +22,10 @@ rolls forward)}], "steering": {object, axis =
 follow when their IK targets ride on it (pose stage, grip on a ring with an object)."""
 import math
 
-import bpy
 import numpy as np
-from mathutils import Quaternion, Vector
 
 from ...core.path import speed_profile
+from ...scn.xf import Quaternion, Vector
 from .. import keys as K
 from . import BuildError
 
@@ -55,7 +54,7 @@ def lane_dir(card_path, spec):
     return int(d)
 
 
-def _key_hidden(root, frames, hidden):
+def _key_hidden(sc, root, frames, hidden):
     """Key `hide_render` (and `hide_viewport`) of everything under `root` (it, its children, their children: a car's body,
     lamps, wheels and beams) on the frames where `hidden` changes (constant keys: the switch happens on the frame)."""
     stack, obs = [root], []
@@ -68,7 +67,7 @@ def _key_hidden(root, frames, hidden):
         for i in change:
             for attr in ("hide_render", "hide_viewport"):
                 setattr(o, attr, bool(hidden[i]))
-                o.keyframe_insert(attr, frame=int(frames[i]))
+                sc.key_insert(o, attr, int(frames[i]))
         for fc in (o.animation_data.action.fcurves if o.animation_data and o.animation_data.action else []):
             if fc.data_path in ("hide_render", "hide_viewport"):
                 for k in fc.keyframe_points:
@@ -130,12 +129,12 @@ def run(ctx):
         eul = np.stack([-pitch, -roll, yaw], 1)
         K.key_vec(root, "rotation_euler", frames, eul, interp="LINEAR")
         if off_path.any():                               # after the transform keys (they write the object's action)
-            _key_hidden(root, frames, off_path)
+            _key_hidden(ctx.sc, root, frames, off_path)
         info = {"path": spec["path"], "lane_offset": off, "from_m": round(float(s[0]), 1),
                 "to_m": round(float(s[-1]), 1), "max_lat_g": round(float(np.abs(a_lat).max() / G), 3)}
         # wheels spin with the distance travelled
         for w in prop.card.get("wheels", []):
-            ob = bpy.data.objects.get(w["object"])
+            ob = ctx.sc.objects.get(w["object"])
             if ob is None:
                 raise BuildError(f"vehicle {name!r}: wheel object {w['object']!r} missing")
             ob.rotation_mode = "QUATERNION"
@@ -147,7 +146,7 @@ def run(ctx):
         # steering wheel follows the road's curvature
         sw = prop.card.get("steering")
         if sw:
-            ob = bpy.data.objects.get(sw.get("object", ""))
+            ob = ctx.sc.objects.get(sw.get("object", ""))
             if ob is None:
                 raise BuildError(f"vehicle {name!r}: steering object {sw.get('object')!r} missing")
             ob.rotation_mode = "QUATERNION"

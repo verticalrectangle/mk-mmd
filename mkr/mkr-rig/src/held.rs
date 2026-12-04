@@ -20,23 +20,25 @@
 //!   its action range, linear), in the windows that overlap the strip; a strap's point cache likewise
 //!   (`_strap_clocks`).
 //!
-//! What Blender's `FCurve.update` does after each write (`_write`) is not this module's: the handles are
-//! `handles::recalc_handles`'s (PENDING: see [`after_write`], the one call site); anything else `update` does to keys
-//! is left out (open, see the notes).
+//! What Blender's `FCurve.update` does after each write (`_write`) is `handles`' (the one call site: `after_write`):
+//! the keys as `handles::normalise_keys` leaves them (sorted, near keys merged), their handles
+//! `handles::recalc_handles`'s for the curve's extrapolation and auto smoothing.
 //!
 //! Where ours differs from Blender: the values read off the curve are `fcurve`'s (64-bit; within 3.4e-6 of the value
-//! range of Blender's own), stored as 32-bit floats. Key counts, frames, interpolation, handle types and easing follow
-//! mk's Python exactly.
+//! range of Blender's own), stored as 32-bit floats; the handles are `handles`' (its own differences). Key counts,
+//! frames, interpolation, handle types and easing follow mk's Python and `handles::normalise_keys` exactly.
 //!
 //! A curve the scene file keeps without handle rows (no key neither constant nor linear) is taken with AUTO_CLAMPED
 //! handle types and its handles at its keys; they shape nothing such a curve reads.
 //! Not implemented (an `Err`): an easing interpolation (`fcurve` has none) on a curve a window reads, a window whose
-//! steps are not increasing or reach its end, keys not sorted by frame, a code outside the scene file's tables.
+//! steps are not increasing or reach its end, keys not sorted by frame, a code outside the scene file's tables, and
+//! what `handles::recalc_handles` refuses (CONT_ACCEL with handle types not all AUTO_CLAMPED or all AUTO).
 
 use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;
 
 use crate::fcurve::{self, Curve, Extrapolation, Interpolation, ValueKind};
+use crate::handles::{self, Ends, HandleType, Smoothing};
 
 /// Interpolation codes (the scene file's `key_interp`) this module reads and writes.
 pub const CONSTANT: u8 = 0;
@@ -159,11 +161,13 @@ impl Window<'_> {
     }
 }
 
-/// What of a curve besides its keys the holds read: its extrapolation and rounding flags.
+/// What of a curve besides its keys the holds read: its extrapolation and rounding flags (its values), its auto
+/// smoothing (its handles; CONT_ACCEL on every curve the build makes).
 #[derive(Clone, Copy, Debug)]
 pub struct Setting {
     pub extrapolation: Extrapolation,
     pub kind: ValueKind,
+    pub smoothing: Smoothing,
 }
 
 /// Reused buffers for [`hold`] and [`held_len`]: one per thread, nothing allocated per key once warm.
@@ -175,6 +179,18 @@ pub struct Scratch {
     at: Vec<f64>,
     values: Vec<f64>,
     spans: Vec<(f64, f64)>,
+    update: Update,
+}
+
+/// Buffers for `handles`' calls.
+#[derive(Debug, Default)]
+struct Update {
+    rows: Vec<KeyRow>,
+    frames: Vec<f64>,
+    values: Vec<f64>,
+    left: Vec<HandleType>,
+    right: Vec<HandleType>,
+    handles: Vec<[f64; 4]>,
 }
 
 /// The curve's keys once `windows` (in their order) are held (`hold_all`). The keys are in `scratch` until its
@@ -240,9 +256,14 @@ pub fn hold_batch(curves: &[HoldCurve], counts: &[usize], out: KeysMut) -> Resul
 }
 
 /// The keys `_clock` writes on an NLA strip (Animated Strip Time) and `_strap_clocks` on a strap's point cache: from
-/// `start` (`[frame, time]`) linearly to `end`. Their handles are Blender's update's (pending, [`after_write`]).
-pub fn clock(start: [f32; 2], end: [f32; 2]) -> [KeyRow; 2] {
-    [KeyRow::new(start, LINEAR), KeyRow::new(end, LINEAR)]
+/// `start` (`[frame, time]`) linearly to `end`, with the handles Blender's update gives them on a new curve of
+/// constant extrapolation and auto smoothing `smoothing`.
+pub fn clock(start: [f32; 2], end: [f32; 2], smoothing: Smoothing) -> Result<[KeyRow; 2]> {
+    let mut keys = vec![KeyRow::new(start, LINEAR), KeyRow::new(end, LINEAR)];
+    let setting = Setting { extrapolation: Extrapolation::Constant, kind: ValueKind::default(), smoothing };
+    after_write(&mut keys, Some(&setting), &mut Update::default())?;
+    ensure!(keys.len() == 2, "held: a clock from {start:?} to {end:?} is one key to Blender");
+    Ok([keys[0], keys[1]])
 }
 
 fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratch) -> Result<()> {
@@ -280,7 +301,7 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
         }
         if fast {
             std::mem::swap(&mut s.cur, &mut s.work);
-            after_write(&mut s.cur, setting);
+            after_write(&mut s.cur, setting, &mut s.update)?;
             return Ok(());
         }
     }
@@ -295,22 +316,59 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
             None => fill_zero(&mut s.values, s.at.len()),
         }
         held(&mut s.cur, &mut s.spare, w, &s.values);
-        after_write(&mut s.cur, setting);
+        after_write(&mut s.cur, setting, &mut s.update)?;
     }
     Ok(())
 }
 
-/// What Blender does to the keys `_write` writes. The cases show every key's back, amplitude and period 0 after it (the
-/// stage writes none of them to the keys it re-creates). PENDING: `FCurve.update`'s handles are
-/// `handles::recalc_handles`'s (another module, from Blender's numbers), to be called here once it lands; until then
-/// the handles are left as `_held` writes them (a window's keys' at the key, the others' as they were), and a Bezier
-/// segment a later window reads (a curve with a BEZIER key and several windows) reads those.
-fn after_write(keys: &mut [KeyRow], _setting: Option<&Setting>) {
+/// What Blender does to the keys `_write` writes (`FCurve.update`): every key's back, amplitude and period 0 (the cases:
+/// the stage writes none of them to the keys it re-creates); the keys as `handles::normalise_keys` leaves them (a merged
+/// key's stored handles moved with it); their handles `handles::recalc_handles`'s. Counting (`setting` `None`): the
+/// keys only.
+fn after_write(keys: &mut Vec<KeyRow>, setting: Option<&Setting>, u: &mut Update) -> Result<()> {
     for k in keys.iter_mut() {
         k.back = 0.0;
         k.amplitude = 0.0;
         k.period = 0.0;
     }
+    u.frames.clear();
+    u.frames.extend(keys.iter().map(|k| k.co[0] as f64));
+    let kept = handles::normalise_keys(&u.frames)?;
+    if kept.len() != keys.len() || kept.iter().enumerate().any(|(i, k)| k.from != i || k.frame != u.frames[i]) {
+        u.rows.clear();
+        for k in &kept {
+            let mut r = keys[k.from];
+            let d = k.frame - u.frames[k.from];
+            r.co[0] = k.frame as f32;
+            r.left[0] = (r.left[0] as f64 + d) as f32;
+            r.right[0] = (r.right[0] as f64 + d) as f32;
+            u.rows.push(r);
+        }
+        std::mem::swap(keys, &mut u.rows);
+    }
+    let Some(st) = setting else { return Ok(()) };
+    let ends = match st.extrapolation {
+        Extrapolation::Constant => Ends::CONSTANT,
+        Extrapolation::Linear => Ends::LINEAR,
+    };
+    u.frames.clear();
+    u.frames.extend(keys.iter().map(|k| k.co[0] as f64));
+    u.values.clear();
+    u.values.extend(keys.iter().map(|k| k.co[1] as f64));
+    u.left.clear();
+    u.right.clear();
+    for k in keys.iter() {
+        u.left.push(HandleType::from_rna(k.handle_types[0])?);
+        u.right.push(HandleType::from_rna(k.handle_types[1])?);
+    }
+    u.handles.clear();
+    u.handles.extend(keys.iter().map(|k| [k.left[0], k.left[1], k.right[0], k.right[1]].map(|x| x as f64)));
+    handles::recalc_handles(&u.frames, &u.values, &u.left, &u.right, st.smoothing, ends, &mut u.handles)?;
+    for (k, h) in keys.iter_mut().zip(&u.handles) {
+        k.left = [h[0] as f32, h[1] as f32];
+        k.right = [h[2] as f32, h[3] as f32];
+    }
+    Ok(())
 }
 
 fn fill_zero(v: &mut Vec<f64>, n: usize) {

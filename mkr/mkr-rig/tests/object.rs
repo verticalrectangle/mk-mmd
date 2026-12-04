@@ -206,3 +206,340 @@ fn what_is_not_implemented_is_refused() {
     };
     assert!(projection_matrix(&pano, 1920, 1080, 1.0, 1.0).is_err());
 }
+
+// Bit equality with Blender's 32-bit numbers: `bits_<family>_<k>.json`, each a scene of its own written as float32
+// bits (see the case script).
+
+const MODES: [&str; 8] = ["QUATERNION", "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "AXIS_ANGLE"];
+
+#[derive(Deserialize)]
+struct BitsBones {
+    pose: String,
+    length: String,
+    local: String,
+}
+
+#[derive(Deserialize)]
+struct Bits {
+    mode: Vec<usize>,
+    parent: Vec<i64>,
+    bone: Vec<i64>,
+    channels: String,
+    parent_inverse: String,
+    world: String,
+    bones: Option<BitsBones>,
+}
+
+fn floats(hex: &str) -> Vec<f32> {
+    hex.as_bytes()
+        .chunks(8)
+        .map(|c| {
+            let b: Vec<u8> = (0..4).map(|i| u8::from_str_radix(std::str::from_utf8(&c[2 * i..2 * i + 2]).unwrap(), 16).unwrap()).collect();
+            f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        })
+        .collect()
+}
+
+/// Row-major float32 rows as a 64-bit matrix (exact).
+fn mat_at(v: &[f32], i: usize) -> DMat4 {
+    let mut m = [0.0; 16];
+    for (k, x) in v[16 * i..16 * i + 16].iter().enumerate() {
+        m[k] = *x as f64;
+    }
+    mat4_rows(&m)
+}
+
+/// How many of a family's parented (or, unparented families, all) matrices come out bit-equal, and the largest
+/// difference in float32 steps of those that do not.
+fn bits_family(family: &str) -> (usize, usize, u32) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/object");
+    let (mut equal, mut total, mut steps) = (0, 0, 0u32);
+    for k in 0.. {
+        let path = dir.join(format!("bits_{family}_{k}.json"));
+        if !path.exists() {
+            break;
+        }
+        let f: Bits = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let (ch, inv, world) = (floats(&f.channels), floats(&f.parent_inverse), floats(&f.world));
+        let bones = f.bones.as_ref().map(|b| (floats(&b.pose), floats(&b.length), floats(&b.local)));
+        let only_children = f.parent.iter().any(|&p| p >= 0);
+        let mut ours: Vec<DMat4> = Vec::with_capacity(f.mode.len());
+        for i in 0..f.mode.len() {
+            let c = &ch[30 * i..30 * i + 30];
+            let v = |k: usize| c[k] as f64;
+            let v3 = |k: usize| DVec3::new(v(k), v(k + 1), v(k + 2));
+            let channels = Channels {
+                location: v3(0),
+                rotation_mode: RotationMode::from_blender(MODES[f.mode[i]]).unwrap(),
+                rotation_euler: v3(3),
+                rotation_quaternion: quat_wxyz([v(6), v(7), v(8), v(9)]),
+                rotation_axis_angle: [v(10), v(11), v(12), v(13)],
+                scale: v3(14),
+                delta_location: v3(17),
+                delta_rotation_euler: v3(20),
+                delta_rotation_quaternion: quat_wxyz([v(23), v(24), v(25), v(26)]),
+                delta_scale: v3(27),
+            };
+            let basis = matrix_basis_f32(&channels);
+            let m = match f.parent[i] {
+                p if p < 0 => world_matrix_f32(&basis, None),
+                p => {
+                    let up = ours[p as usize];
+                    let parent = match f.bone[i] {
+                        j if j < 0 => Parent::Object(up),
+                        j => {
+                            let (pose, length, local) = bones.as_ref().unwrap();
+                            let j = j as usize;
+                            Parent::Bone {
+                                armature: up,
+                                bone: BoneParent {
+                                    matrix: mat_at(pose, j),
+                                    length: length[j] as f64,
+                                    use_relative_parent: false,
+                                    matrix_local: mat_at(local, j),
+                                },
+                            }
+                        }
+                    };
+                    world_matrix_f32(&basis, Some((&parent, &mat_at(&inv, i))))
+                }
+            };
+            let m = m.as_dmat4();
+            if !only_children || f.parent[i] >= 0 {
+                let theirs = mat_at(&world, i);
+                let d = (m.to_cols_array().iter().zip(theirs.to_cols_array().iter()))
+                    .map(|(a, b)| ((*a as f32).to_bits() as i64 - (*b as f32).to_bits() as i64).unsigned_abs() as u32)
+                    .max()
+                    .unwrap();
+                total += 1;
+                if d == 0 {
+                    equal += 1;
+                }
+                steps = steps.max(d);
+            }
+            ours.push(m);
+        }
+    }
+    (equal, total, steps)
+}
+
+#[test]
+fn object_matrices_are_bit_equal_to_blenders_32_bit_ones() {
+    for family in ["unparented", "unparented_far", "near_axes", "one_deep", "three_deep", "three_deep_far", "bone"] {
+        let (equal, total, steps) = bits_family(family);
+        eprintln!("{family}: {equal} / {total} bit-equal, the rest within {steps} float32 steps");
+        assert!(total >= 1000, "{family}: only {total} cases");
+        assert_eq!(equal, total, "{family}: {} not bit-equal (up to {steps} float32 steps)", total - equal);
+    }
+}
+
+/// The bench (`~/mk-scratch/native/scenes/bench13` against the truth dump `~/mk-scratch/native/truth/bench13`): every
+/// object without constraints, its world from the 32-bit path fed with the stored channel values on every frame,
+/// bit-compared with Blender's. `chain`: the object's ancestors are all without constraints and computed here too (a
+/// bone parent's pose matrix is the dump's); `fed`: an ancestor has constraints, so the parent's world is the dump's.
+/// Cameras each on their own line, with their parent chain and the constraints on it. An object hidden in the viewport
+/// is not evaluated (Blender's matrix stays the saved one) and is skipped.
+#[cfg(all(feature = "anim", feature = "truth"))]
+#[test]
+#[ignore]
+fn bench13_objects_bit_equal() {
+    use mkr_rig::anim::Animation;
+    use mkr_rig::scene::{Owner, Scene};
+    use mkr_rig::truth::Truth;
+
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    let scene = Scene::read(home.join("mk-scratch/native/scenes/bench13")).unwrap();
+    let truth = Truth::read(home.join("mk-scratch/native/truth/bench13")).unwrap();
+    let anim = Animation::new(&scene).unwrap();
+    let index: HashMap<&str, usize> = scene.objects.iter().enumerate().map(|(i, o)| (o.name.as_str(), i)).collect();
+    let n = scene.objects.len();
+
+    // Which objects are ours to compute: in the scene, no constraints, a parent kind implemented, the parent known.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Way {
+        Skip,
+        Chain,
+        Fed,
+    }
+    let mut way = vec![Way::Skip; n];
+    let mut order: Vec<usize> = Vec::new();
+    fn visit(i: usize, scene: &Scene, index: &HashMap<&str, usize>, way: &mut [Way], seen: &mut [bool], order: &mut Vec<usize>) {
+        if seen[i] {
+            return;
+        }
+        seen[i] = true;
+        let ob = &scene.objects[i];
+        let up = ob.parent.as_deref().map(|p| index[p]);
+        if let Some(p) = up {
+            visit(p, scene, index, way, seen, order);
+        }
+        let free = ob.in_scene
+            && !ob.hide_viewport
+            && ob.constraints.is_empty()
+            && ParentKind::from_blender(&ob.parent_type, false).is_ok();
+        way[i] = match (free, up) {
+            (false, _) => Way::Skip,
+            (true, None) => Way::Chain,
+            (true, Some(p)) if way[p] == Way::Chain => Way::Chain,
+            (true, Some(_)) => Way::Fed,
+        };
+        order.push(i);
+    }
+    let mut seen = vec![false; n];
+    for i in 0..n {
+        visit(i, &scene, &index, &mut way, &mut seen, &mut order);
+    }
+
+    // Each object's 30 channels: a slot or the stored value.
+    const PATHS: [(&str, usize); 9] = [
+        ("location", 3), ("rotation_euler", 3), ("rotation_quaternion", 4), ("rotation_axis_angle", 4), ("scale", 3),
+        ("delta_location", 3), ("delta_rotation_euler", 3), ("delta_rotation_quaternion", 4), ("delta_scale", 3),
+    ];
+    let srcs: Vec<Vec<(Option<usize>, f64)>> = scene
+        .objects
+        .iter()
+        .map(|ob| {
+            let owner = Owner { collection: "objects".into(), name: ob.name.clone(), embedded: None };
+            let stored: Vec<f64> = [
+                &ob.location[..], &ob.rotation_euler, &ob.rotation_quaternion, &ob.rotation_axis_angle, &ob.scale,
+                &ob.delta_location, &ob.delta_rotation_euler, &ob.delta_rotation_quaternion, &ob.delta_scale,
+            ]
+            .concat();
+            let mut k = 0;
+            let mut out = Vec::with_capacity(30);
+            for (path, len) in PATHS {
+                for i in 0..len {
+                    out.push((anim.slot(&owner, path, i), stored[k]));
+                    k += 1;
+                }
+            }
+            out
+        })
+        .collect();
+    let part = anim.part(order.iter().filter(|&&i| way[i] != Way::Skip).flat_map(|&i| srcs[i].iter().filter_map(|s| s.0)));
+    let mut state = anim.state();
+    let mut values = vec![0.0; anim.len()];
+    for (s, v) in values.iter_mut().enumerate() {
+        *v = anim.stored(s);
+    }
+
+    let truth_of: Vec<Option<usize>> = scene.objects.iter().map(|o| truth.object_index(&o.name)).collect();
+    let arm_data: HashMap<&str, &mkr_rig::scene::Armature> = scene.armatures.iter().map(|a| (a.name.as_str(), a)).collect();
+    let mut equal = vec![0usize; n];
+    let mut steps = vec![0u32; n];
+    let mut not_f32 = 0usize;
+    let mut first_miss: Vec<Option<(f64, DMat4, DMat4, Vec<f64>)>> = vec![None; n];
+    let mut world = vec![DMat4::IDENTITY; n];
+    let frames = truth.frames.clone();
+    for (f, &frame) in frames.iter().enumerate() {
+        anim.eval_part(&part, &mut state, frame, &mut values).unwrap();
+        for &i in &order {
+            if way[i] == Way::Skip {
+                continue;
+            }
+            let ob = &scene.objects[i];
+            let v: Vec<f64> = srcs[i].iter().map(|&(s, x)| s.map_or(x, |s| values[s])).collect();
+            not_f32 += v.iter().filter(|x| (**x as f32) as f64 != **x).count();
+            let v3 = |k: usize| DVec3::new(v[k], v[k + 1], v[k + 2]);
+            let c = Channels {
+                location: v3(0),
+                rotation_mode: RotationMode::from_blender(&ob.rotation_mode).unwrap(),
+                rotation_euler: v3(3),
+                rotation_quaternion: quat_wxyz([v[6], v[7], v[8], v[9]]),
+                rotation_axis_angle: [v[10], v[11], v[12], v[13]],
+                scale: v3(14),
+                delta_location: v3(17),
+                delta_rotation_euler: v3(20),
+                delta_rotation_quaternion: quat_wxyz([v[23], v[24], v[25], v[26]]),
+                delta_scale: v3(27),
+            };
+            let basis = matrix_basis_f32(&c);
+            let theirs = |j: usize| {
+                let r = truth.matrix_world.item(f, truth_of[j].unwrap());
+                mat4_rows(&std::array::from_fn(|k| r[k] as f64))
+            };
+            let m = match ob.parent.as_deref().map(|p| index[p]) {
+                None => world_matrix_f32(&basis, None),
+                Some(p) => {
+                    let up = if way[i] == Way::Chain { world[p] } else { theirs(p) };
+                    let parent = match ParentKind::from_blender(&ob.parent_type, false).unwrap() {
+                        ParentKind::Object => Parent::Object(up),
+                        ParentKind::Bone => {
+                            let pob = &scene.objects[p];
+                            let data = arm_data[pob.data.as_deref().unwrap()];
+                            let b = data.bones.iter().find(|b| b.name == ob.parent_bone).unwrap();
+                            let pose = truth
+                                .bone_matrix(&pob.name, &ob.parent_bone, f)
+                                .or_else(|| truth.bone_matrix(&data.name, &ob.parent_bone, f))
+                                .unwrap();
+                            Parent::Bone {
+                                armature: up,
+                                bone: BoneParent {
+                                    matrix: mat4_rows(&std::array::from_fn(|k| pose[k] as f64)),
+                                    length: b.length,
+                                    use_relative_parent: b.use_relative_parent,
+                                    matrix_local: mat4_rows(&b.matrix_local),
+                                },
+                            }
+                        }
+                    };
+                    world_matrix_f32(&basis, Some((&parent, &mat4_rows(&ob.matrix_parent_inverse))))
+                }
+            }
+            .as_dmat4();
+            world[i] = m;
+            let t = theirs(i);
+            let d = m
+                .to_cols_array()
+                .iter()
+                .zip(t.to_cols_array().iter())
+                .map(|(a, b)| ((*a as f32).to_bits() as i64 - (*b as f32).to_bits() as i64).unsigned_abs() as u32)
+                .max()
+                .unwrap();
+            if d == 0 {
+                equal[i] += 1;
+            } else if first_miss[i].is_none() {
+                first_miss[i] = Some((frame, m, t, v.clone()));
+            }
+            steps[i] = steps[i].max(d);
+        }
+    }
+    let nf = frames.len();
+    println!("{nf} frames; channel values that are not float32: {not_f32}");
+    for (name, w) in [("chain", Way::Chain), ("fed", Way::Fed)] {
+        let objs: Vec<usize> = (0..n).filter(|&i| way[i] == w).collect();
+        let eq: usize = objs.iter().map(|&i| equal[i]).sum();
+        let whole = objs.iter().filter(|&&i| equal[i] == nf).count();
+        println!(
+            "{name}: {} objects, {eq} / {} matrices bit-equal ({:.4}%), {whole} objects on every frame, worst {} steps",
+            objs.len(),
+            objs.len() * nf,
+            100.0 * eq as f64 / (objs.len() * nf).max(1) as f64,
+            objs.iter().map(|&i| steps[i]).max().unwrap_or(0)
+        );
+        for &i in objs.iter().filter(|&&i| equal[i] < nf).take(20) {
+            let ob = &scene.objects[i];
+            println!("  {} {} {}: {} / {nf}, up to {} steps", ob.kind, ob.name, ob.rotation_mode, equal[i], steps[i]);
+            if let Some((frame, ours, theirs, v)) = &first_miss[i] {
+                println!("    first on frame {frame}: parent {:?} ({})\n    ours   {:?}\n    theirs {:?}\n    channels {:?}",
+                    ob.parent, ob.parent_type, mkr_rig::math::rows_mat4(ours), mkr_rig::math::rows_mat4(theirs), v);
+            }
+        }
+    }
+    println!("skipped (constraints, hidden in the viewport, or not in the scene): {}", (0..n).filter(|&i| way[i] == Way::Skip).count());
+    for (i, ob) in scene.objects.iter().enumerate().filter(|(_, o)| o.kind == "CAMERA") {
+        let mut chain = Vec::new();
+        let mut up = Some(i);
+        while let Some(j) = up {
+            let o = &scene.objects[j];
+            let cons: Vec<&str> = o.constraints.iter().map(|c| c.kind.as_str()).collect();
+            chain.push(format!("{} ({} {}{}{})", o.name, o.kind, o.rotation_mode, if cons.is_empty() { "" } else { " " }, cons.join(",")));
+            up = o.parent.as_deref().map(|p| index[p]);
+        }
+        let share = match way[i] {
+            Way::Skip => "not computed".to_string(),
+            w => format!("{}{} / {nf} bit-equal, up to {} steps", if w == Way::Fed { "fed: " } else { "" }, equal[i], steps[i]),
+        };
+        println!("camera {}: {share}; chain {}", ob.name, chain.join(" <- "));
+    }
+}

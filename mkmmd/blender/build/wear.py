@@ -20,10 +20,10 @@ its empty and `dir`) to the floor under the wearer (the cast root's height) with
 that its lower end stays put, and hooked at the jack with a smooth falloff so its top follows the prop."""
 import math
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
+
+from ...scn import current
+from ...scn.xf import BVHTree, Matrix, Vector
 
 from ...core import cable as CB
 from ...core import families as FAM
@@ -31,8 +31,7 @@ from ...core import shell as SHL
 from ...core import wear as WR
 from .. import keys as K
 from .. import scene as S
-from ..library import shell as SH
-from . import BuildError, collection
+from . import BuildError
 
 TORSO_SHARE = 0.55         # torso half depth as a share of the shoulder width when the rig has no chest body
 
@@ -80,24 +79,24 @@ def wearer_surface(m):
         if sem in smap:
             off.add(smap[sem])
             off.update(b.name for b in bones[smap[sem]].children_recursive)
-    inv = np.array(arm.matrix_world.inverted())
+    from .moves import _tops
+    sc = current()
+    inv = np.array(sc.world(arm).inverted())
     verts, polys, owners, n0 = [], [], [], 0
     for o in S.model_meshes(arm):
-        names = [g.name for g in o.vertex_groups]
-        skip = np.zeros(len(o.data.vertices), bool)
-        for i, v in enumerate(o.data.vertices):
-            gs = [g for g in v.groups if g.group < len(names) and names[g.group] in bones]
-            if gs:
-                skip[i] = names[max(gs, key=lambda g: g.weight).group] in off
-        V = np.empty(len(o.data.vertices) * 3)
-        o.data.vertices.foreach_get("co", V)
-        M = inv @ np.array(o.matrix_world)
-        verts.append(V.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3])
-        for p in o.data.polygons:
-            if not skip[list(p.vertices)].all():
-                polys.append([i + n0 for i in p.vertices])
-                owners.append((o, names, tuple(p.vertices)))
-        n0 += len(o.data.vertices)
+        geo = sc.geometry(o, cache=True)
+        names = list(geo.group_names)
+        top = _tops(geo, np.array([g in bones for g in names], bool))
+        skip = np.array([g in off for g in names] + [False], bool)[top]     # index -1: in no bone's group
+        M = inv @ np.array(sc.world(o))
+        verts.append(geo.vertices.astype(np.float64) @ M[:3, :3].T + M[:3, 3])
+        if len(geo.loop_start):
+            for p in np.flatnonzero(~np.logical_and.reduceat(skip[geo.loops], geo.loop_start)):
+                s = geo.loop_start[p]
+                corners = geo.loops[s:s + geo.loop_total[p]].tolist()
+                polys.append([i + n0 for i in corners])
+                owners.append((geo, names, tuple(corners)))
+        n0 += len(geo.vertices)
     if not polys:
         raise BuildError(f"{arm.name}: no surface to lay a strap on (no mesh faces on her trunk)")
     tree = BVHTree.FromPolygons(np.concatenate(verts).tolist(), polys)
@@ -108,12 +107,14 @@ def wearer_surface(m):
         return None if hit[0] is None else (hit[3], hit[1].dot(d) < 0.0, hit[2])
 
     def skin(face):
-        o, names, corners = owners[face]
+        geo, names, corners = owners[face]
+        start, group, weight = geo.deform
         w = {}
         for i in corners:
-            for g in o.data.vertices[i].groups:
-                if g.group < len(names) and names[g.group] in bones:
-                    w[names[g.group]] = w.get(names[g.group], 0.0) + g.weight
+            for e in range(start[i], start[i + 1]):
+                g = int(group[e])
+                if g < len(names) and names[g] in bones:
+                    w[names[g]] = w.get(names[g], 0.0) + float(weight[e])
         total = sum(w.values())
         return {b: v / total for b, v in w.items()} if total > 0.0 else {}
     return surface, skin
@@ -237,11 +238,12 @@ def build_strap(ctx, m, prop, sp, T, bone):
     path, normals, kind = WR.strap_path(ends[0], ends[1], shoulder, spine, radius, surface,
                                         over_side=math.copysign(1.0, shoulder[0]), standoff=standoff, width=width)
     mesh = band_mesh((path - o) @ R, normals @ R, width, thick)  # armature space -> the prop's frame (R is orthonormal)
-    mat = bpy.data.materials.get(sp.get("material", ""))
+    mat = ctx.sc.materials.get(sp.get("material", ""))
     if mat is None:
         ctx.log("WARNING", f"prop {prop.name!r}: strap material {sp.get('material')!r} does not exist: the strap has none")
     name = f"{prop.name}_strap"
-    obj = SH.mesh_object(name, mesh, collection("Props"), prop.root, lambda role: mat)
+    obj = ctx.sc.make("mesh", name, ctx.sc.make("collection", "Props"), prop.root, mesh=mesh,
+                      materials=lambda role: mat)
     # hair lies over a strap, not through it: capsules as wide as the band along it, their outside on its outer face,
     # with the prop's colliders (the strand sim's and the checks'), for the hair alone: clothes are under a strap
     out = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
@@ -284,7 +286,7 @@ def apply(ctx, name, m):
         except (WR.WearError, KeyError) as ex:
             raise BuildError(f"prop {spec['name']!r}: wear: {ex}")
         POSE.attach_to_bone(prop.root, m.arm, bone, K.mat(np.linalg.inv(np.array(pb.matrix_local)) @ T))
-        bpy.context.view_layer.update()
+        ctx.sc.update()
         rep = {"bone": bone, "entry": e["name"], "at_mm": [round(float(v) * 1e3) for v in T[:3, 3]]}
         worn = {"cast": name, "entry": e, "T": T, "override": override, "cable": cable}
         if strap:
@@ -298,7 +300,7 @@ def apply(ctx, name, m):
 def fit_cables(ctx):
     """Re-hang the cable of every worn prop from its jack to the floor under its wearer, at the settled base pose."""
     out = {}
-    sc = bpy.context.scene
+    sc = ctx.sc
     keep = sc.frame_current
     for pname, prop in ctx.props.items():
         worn = getattr(prop, "worn", None)
@@ -308,20 +310,20 @@ def fit_cables(ctx):
         m = ctx.cast[worn["cast"]]
         anchors = {a["name"]: a for a in prop.card.get("use", {}).get("anchor", [])}
         a = anchors.get(cs.get("anchor", "jack"))
-        obj = bpy.data.objects.get(cs.get("object", f"{pname}_cable"))
-        if a is None or obj is None or not a.get("object") or a["object"] not in bpy.data.objects:
+        obj = sc.objects.get(cs.get("object", f"{pname}_cable"))
+        if a is None or obj is None or not a.get("object") or a["object"] not in sc.objects:
             raise BuildError(f"prop {pname!r}: wear cable needs an anchor with an `object` and the cable object "
                              f"({cs.get('object')!r}); the card's anchors: {sorted(anchors)}")
-        sc.frame_set(ctx.start + ctx.settle)
-        jack = bpy.data.objects[a["object"]]
-        top = np.array(jack.matrix_world.translation)
-        d = np.array((prop.root.matrix_world.to_3x3() @ Vector(a.get("dir", (0.0, 0.0, -1.0)))).normalized())
-        Rw = m.arm.matrix_world.to_3x3()
+        sc.goto(ctx.start + ctx.settle)
+        jack = sc.objects[a["object"]]
+        top = np.array(sc.world(jack).translation)
+        d = np.array((sc.world(prop.root).to_3x3() @ Vector(a.get("dir", (0.0, 0.0, -1.0)))).normalized())
+        Rw = sc.world(m.arm).to_3x3()
         lat, back = np.array(Rw @ Vector((1, 0, 0))), np.array(Rw @ Vector((0, 1, 0)))
         trail = cs.get("trail")
         if trail is None:
             trail = (-lat + back)[:2]                           # behind and to her right: toward the amp she is plugged into
-        floor_z = float(m.root.matrix_world.translation.z)
+        floor_z = float(sc.world(m.root).translation.z)
         worn["floor_z"] = floor_z                                # the sim's floor: the wearer's root may be keyed off it
         radius = float(cs.get("radius", 0.0032))
         try:
@@ -341,17 +343,17 @@ def fit_cables(ctx):
         for md in [md for md in obj.modifiers if md.type == "HOOK"]:
             obj.modifiers.remove(md)
         obj.parent = None                                        # the lower end stays where it lies
-        obj.matrix_world = Matrix()
-        bpy.context.view_layer.update()
+        sc.place(obj, Matrix())
+        sc.update()
         h = obj.modifiers.new("hook_jack", "HOOK")
         h.object = jack
         h.center = Vector(top)
         h.falloff_type = "SMOOTH"
         h.falloff_radius = float(cs.get("follow", 0.35))
         h.use_falloff_uniform = True
-        h.matrix_inverse = jack.matrix_world.inverted()
+        h.matrix_inverse = sc.world(jack).inverted()
         out[pname] = {"points": int(len(pts)), "top": [round(float(v), 3) for v in top], "floor_z": round(floor_z, 3),
                       "length_m": round(CB.length(pts), 2), "follow_m": h.falloff_radius}
         ctx.log("cable", pname, out[pname]["length_m"], "m")
-    sc.frame_set(keep)
+    sc.goto(keep)
     return out

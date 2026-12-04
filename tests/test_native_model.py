@@ -348,6 +348,19 @@ def test_action_frame_range_and_curves(sc):
     assert a.fcurves.find("location", index=1) is None and len(a.fcurves) == 1
 
 
+def _rig_lib():
+    from mkmmd.native import rig
+    try:
+        rig.lib()
+        return True
+    except (rig.RigError, OSError, AttributeError):  # missing, or built before the binding's symbols
+        return False
+
+
+needs_rig = pytest.mark.skipif(not _rig_lib(), reason="libmkr_rig.so not built (MK_RIG_LIB)")
+
+
+@needs_rig
 def test_keys_written_and_read_back(sc, tmp_path):
     ob = sc.objects["Spinner"]
     act = sc.actions.new("spin")
@@ -355,16 +368,22 @@ def test_keys_written_and_read_back(sc, tmp_path):
     assert act.id_root == "OBJECT"
     fc = act.fcurves.new("rotation_euler", index=2)
     kp = fc.keyframe_points
-    kp.add(4)
-    kp.foreach_set("co", [10, 1.0, 1, 0.1, 5, 0.5, 20, 2.0])
-    kp.foreach_set("interpolation", [1, 2, 2, 0])
-    kp.foreach_set("handle_left_type", [4] * 4)
-    kp.foreach_set("handle_right_type", [4] * 4)
-    fc.update()  # sorted by frame; handles marked for the handle step
+    kp.add(5)
+    kp.foreach_set("co", [10, 1.0, 1, 0.1, 5, 0.5, 20, 2.0, 5.004, 0.7])
+    kp.foreach_set("interpolation", [1, 2, 2, 0, 2])
+    kp.foreach_set("handle_left_type", [4] * 5)
+    kp.foreach_set("handle_right_type", [4] * 5)
+    fc.update()  # sorted by frame, keys nearer than 0.01 merged, handles recalculated
+    assert len(kp) == 4
     co = np.empty(8)
     kp.foreach_get("co", co)
-    assert co.tolist() == [1, f32(0.1), 5, 0.5, 10, 1.0, 20, 2.0]
+    assert co[0::2].tolist() == [1, 5, 10, 20]
     assert [k.interpolation for k in kp] == ["BEZIER", "BEZIER", "LINEAR", "CONSTANT"]
+    hl, hr = np.empty(8), np.empty(8)
+    kp.foreach_get("handle_left", hl)
+    kp.foreach_get("handle_right", hr)
+    assert hl[0] < 1 < hr[0] and hl[2] < 5 < hr[2] and np.isfinite(hl).all()
+    assert hr[1] == co[1] == hl[1]  # AUTO_CLAMPED at the first key (an extreme): flat
     with pytest.raises(TypeError):
         kp.foreach_set("interpolation", [1, 2, 99, 0])
     with pytest.raises(RuntimeError):
@@ -374,12 +393,10 @@ def test_keys_written_and_read_back(sc, tmp_path):
     sc.write(tmp_path)
     back = Scene.read(tmp_path)
     f = back.actions["spin"].fcurves.find("rotation_euler", index=2)
-    assert f._rec["recalc_handles"] is True and f._rec["ext"] is not None
-    assert f.key_arrays()[0].tolist() == [1, 5, 10, 20] and f.key_arrays()[1].tolist() == [f32(0.1), 0.5, 1, 3]
+    assert "recalc_handles" not in f._rec and f._rec["ext"] is not None
+    assert f.key_arrays()[0].tolist() == [1, 5, 10, 20] and f.key_arrays()[1][3] == 3.0
     assert [k.handle_right_type for k in f.keyframe_points] == ["AUTO_CLAMPED"] * 4
     assert back.objects["Spinner"].animation_data.action.name == "spin"
-    same_unchanged = [x for x in back._doc["fcurves"] if x["data_path"] == "key_blocks[\"Smile\"].value"]
-    assert same_unchanged
     kp.clear()
     assert len(kp) == 0 and fc.is_empty
 
@@ -544,8 +561,312 @@ def test_curves_cameras_lights_markers_scene(sc):
     assert (s.frame_end, s.camera.name, s.timeline_markers["shot"].frame, s["mk_frame0"], sc.fps) == \
         (99, "Cam", 12, 3, 60.0)
     s.render.resolution_x = 640
-    assert s.render.resolution_x == 640
-    with pytest.raises(NotInScene):
-        s.render.resolution_y
-    with pytest.raises(NotModelled):
-        s.view_settings
+    assert s.render.resolution_x == 640 == s._rec["render"]["resolution_x"]
+    assert s.render.fps == 60 == s._rec["render"]["fps"]
+    s.view_settings.exposure = 0.5
+    assert s._rec["view_settings"]["exposure"] == 0.5
+    with pytest.raises(TypeError):
+        s.view_settings.view_transform = "No such transform"
+    s.render.image_settings.file_format = "PNG"
+    assert s.eevee.taa_render_samples == s._rec["eevee"]["taa_render_samples"]
+    if "unit_settings" in s._rec:
+        s.unit_settings.system = "METRIC"
+        assert s._rec["unit_settings"]["system"] == "METRIC"
+    else:
+        with pytest.raises(NotInScene):
+            s.unit_settings
+
+
+def test_worlds_and_materials(sc):
+    s = sc.scene
+    if s._rec.get("world"):
+        w = s.world
+        assert w is sc.worlds[s._rec["world"]]
+    w2 = sc.worlds.new("w")
+    assert w2.use_nodes == table().record("world")["use_nodes"]
+    s.world = w2
+    assert s._rec["world"] == "w"
+    w2.name = "w2"
+    for m in sc.materials:
+        assert sc.materials[m.name] is m
+    if table().has("material"):
+        m = sc.materials.new("mat")
+        assert m.name == "mat" and sc.materials.new("mat").name == "mat.001"
+        m["mk_x"] = 1
+        sc.materials.remove(m)
+        assert "mat" not in sc.materials
+
+
+def test_new_objects_carry_the_build_addons_properties_and_curve_fill_follows_dimensions(sc):
+    for data in (None, sc.meshes.new("m"), sc.curves.new("c", "CURVE")):
+        ob = sc.objects.new("o", data)
+        assert {k: ob._rec["props"][k] for k in ("hide", "select", "mmd_type")} == \
+            {"hide": False, "select": False, "mmd_type": "NONE"}  # mmd_tools', enabled as a build enables it
+    rule = table().rules["curve_dimensions"]
+    for old, new in (("2D", "3D"), ("3D", "2D")):
+        for fill, want in rule["after"][f"{old}->{new}"].items():
+            cu = sc.curves.new("c", "CURVE")
+            cu.dimensions = old
+            cu.fill_mode = fill
+            cu.dimensions = new
+            assert cu.fill_mode == want, (old, fill)
+    cu = sc.curves.new("c", "CURVE")
+    assert (cu.dimensions, cu.fill_mode) == ("2D", "NONE")
+    cu.dimensions = "3D"
+    assert cu.fill_mode == "FULL"
+    with pytest.raises(TypeError):
+        cu.fill_mode = "BOTH"  # a 2D fill on a 3D curve
+
+
+def test_generation_counts_every_change(sc, tmp_path):
+    g = sc.generation
+    assert sc.generation == g  # reads are not changes
+    rig = sc.objects["Rig"]
+    _ = rig.location, rig.pose.bones[0].rotation_quaternion, rig.constraints, rig.data.bones[0].matrix_local
+    list(sc.actions[0].fcurves)[0].keyframe_points.foreach_get("co", np.empty(2 * len(
+        list(sc.actions[0].fcurves)[0].keyframe_points)))
+    assert sc.generation == g
+
+    def changed(f):
+        nonlocal g
+        f()
+        now = sc.generation
+        assert now > g
+        g = now
+
+    loc = rig.location
+    changed(lambda: loc.__setitem__(0, 7.0))  # in place, through a value handed out earlier
+    changed(lambda: setattr(rig, "hide_render", True))
+    changed(lambda: rig.__setitem__("mk_x", 1))
+    changed(lambda: rig.id_properties_ui("mk_x").update(min=0))
+    changed(lambda: rig.pose.bones[0].constraints.new("IK"))
+    e = sc.objects.new("e", None)
+    g = sc.generation
+    changed(lambda: sc.scene.collection.objects.link(e))
+    changed(lambda: setattr(e, "parent", rig))
+    changed(lambda: setattr(e, "name", "f"))
+    fc = list(sc.actions[0].fcurves)[0]
+    co = fc.keyframe_points[0].co
+    changed(lambda: co.__setitem__(1, 5.0))
+    changed(lambda: fc.keyframe_points.add(1))
+    changed(lambda: setattr(fc, "extrapolation", "LINEAR"))
+    changed(lambda: e.driver_add("location", 0))
+    changed(lambda: sc.objects.remove(e))
+    sc.write(tmp_path / "a")
+    assert sc.generation == g  # writing is not a change
+    sc.write(tmp_path / "b")
+    assert (tmp_path / "a/scene.json").read_bytes() == (tmp_path / "b/scene.json").read_bytes()
+
+
+def test_absent_properties_fall_back_and_computed_ones_do_not(sc):
+    pb = sc.objects["Rig"].pose.bones[0]
+    assert getattr(pb, "mmd_bone", None) is None and not hasattr(pb, "lock_location")  # not in the scene file
+    assert getattr(sc.objects["Rig"], "particle_systems", "x") == "x"  # not modelled
+    with pytest.raises(Computed):
+        getattr(pb, "matrix", None)
+
+
+
+def test_changes_since(sc):
+    m = sc.mark()
+    rig = sc.objects["Rig"]
+    rig.pose.bones["tip"].constraints["IK"].influence = 0.5
+    fc = list(sc.actions["RigAction"].fcurves)[0]
+    fc.keyframe_points[0].co[1] = 2.0
+    e = sc.objects.new("e", None)
+    c = e.constraints.new("IK")
+    m2 = sc.mark()
+    c.influence = 0.2
+    new = sc.actions.new("x").fcurves.new("location")
+    sc.scene.frame_end = 77
+    ch = sc.changes_since(m)
+    i = sc._doc["fcurves"].index(fc._rec)
+    j = next(k for k, r in enumerate(sc._doc["fcurves"]) if r is new._rec)
+    assert ("objects", "Rig") in ch["records"] and ("objects", "e") in ch["records"]
+    assert ("scenes", "Scene") in ch["records"] and ("actions", "x") in ch["records"]
+    assert i in ch["keys"] and ch["fcurves_new"] == {j} and not ch["all"] and not ch["removed"]
+    ch2 = sc.changes_since(m2)
+    assert ("objects", "e") in ch2["records"] and ("objects", "Rig") not in ch2["records"] and i not in ch2["keys"]
+    m3 = sc.mark()
+    sc.objects.remove(e)
+    ch3 = sc.changes_since(m3)
+    assert ch3["all"] and ch3["removed"] == {("objects", "e")}
+    assert sc.changes_since(sc.mark()) == {"generation": sc.generation, "all": False, "keys": set(),
+                                           "fcurves_new": set(), "records": set(), "removed": set()}
+
+
+def test_store_values_and_before_read(sc):
+    rig = sc.objects["Rig"]
+    loc = rig.location
+    g = sc.generation
+    face = sc.shape_keys["FaceKeys"]
+    sc.store_values([("objects", "Rig", "location", 1), ("shape_keys", "FaceKeys", 'key_blocks["Smile"].value', 0),
+                     ("objects", "Rig", 'pose.bones["tip"].constraints["IK"].influence', 0),
+                     ("objects", "Rig", "hide_render", 0)], [0.25, 1.25, 0.5, 1.0])
+    assert sc.generation == g  # not a change
+    assert loc[1] == 0.25 and rig._rec["location"][1] == 0.25 == rig._rec["props"]["location"][1]
+    assert face.key_blocks["Smile"].value == 1.25
+    ik = rig.pose.bones["tip"].constraints["IK"]
+    assert ik._rec["influence"] == 0.5 == ik._rec["props"]["influence"]
+    assert rig._rec["hide_render"] is True
+    calls = []
+    sc.before_read = lambda: (calls.append(1), sc.store_values([("objects", "Rig", "location", 0)], [9.0]))
+    assert sc.objects["Rig"] is rig and calls == []  # navigation is not a read of a stored value
+    assert rig.location[0] == 9.0 and calls == [1]
+    assert rig.location[0] == 9.0 and calls == [1]  # once, until set again
+    sc.before_read = lambda: calls.append(2)
+    rig.get("anything")
+    assert calls == [1, 2] and sc.before_read is None
+
+
+def test_absorb_keys_and_reindex(sc):
+    held = sc.objects["Rig"]
+    K = sc._keys
+    rec = dict(sc._doc["fcurves"][0], data_path="location", array_index=0, keys=[len(K["key_frame"]), 2], ext=None)
+    sc._doc["fcurves"].append(rec)
+    obj = json.loads(json.dumps(sc._doc["objects"][-1]))
+    obj["name"], obj["parent"] = "merged", "Rig"
+    sc._doc["objects"].append(obj)
+    sc.absorb_keys({"key_frame": np.concatenate([K["key_frame"], [1, 2]]).astype(np.float32),
+                    "key_value": np.concatenate([K["key_value"], [3, 4]]).astype(np.float32),
+                    "key_interp": np.concatenate([K["key_interp"], [1, 1]]).astype(np.uint8),
+                    "key_ext_f32": K["key_ext_f32"], "key_ext_u8": K["key_ext_u8"]})
+    g = sc.generation
+    sc.reindex()
+    assert sc.generation > g and sc.objects["merged"].parent is held and sc.objects["Rig"] is held
+    assert "merged" in [o.name for o in held.children]
+    assert sc._handle(rec, type(held.animation_data.action.fcurves[0])).key_arrays()[1].tolist() == [3, 4]
+
+
+def test_write_after_absorb_keys_saves_the_absorbed_keys(tmp_path):
+    sc = Scene.read(SMALL)
+    K = sc._keys
+    n = len(K["key_frame"])
+    rec = dict(sc._doc["fcurves"][0], data_path="location", array_index=0, keys=[n, 2], ext=None)
+    sc._doc["fcurves"].append(rec)
+    sc._doc["actions"][0]["fcurves"].append(len(sc._doc["fcurves"]) - 1)
+    sc.absorb_keys({"key_frame": np.concatenate([K["key_frame"], [1, 2]]).astype(np.float32),
+                    "key_value": np.concatenate([K["key_value"], [3, 4]]).astype(np.float32),
+                    "key_interp": np.concatenate([K["key_interp"], [1, 1]]).astype(np.uint8),
+                    "key_ext_f32": K["key_ext_f32"], "key_ext_u8": K["key_ext_u8"]})
+    sc.reindex()
+    sc.write(tmp_path)
+    assert (tmp_path / "key_frame.f32").stat().st_size == 4 * (n + 2)
+    back = Scene.read(tmp_path)
+    f = [x for x in back.actions[sc._doc["actions"][0]["name"]].fcurves if x.data_path == "location"][-1]
+    assert f.key_arrays()[1].tolist() == [3, 4]
+
+
+def test_keys_changed_since(sc):
+    m = sc.mark()
+    fc = list(sc.actions["RigAction"].fcurves)[0]
+    fc.keyframe_points[0].co[1] = 2.0
+    i = sc._doc["fcurves"].index(fc._rec)
+    assert sc.changes_since(m, keys_only=True) == {i}
+    sc.objects["Rig"].hide_render = True
+    assert sc.keys_changed_since(m) is None
+    m = sc.mark()
+    sc.actions.new("x").fcurves.new("location")
+    assert sc.keys_changed_since(m) is None
+    assert sc.keys_changed_since(sc.mark()) == set()
+
+
+def test_before_read_fires_before_writes_but_not_key_writes(sc):
+    calls = []
+    fc = list(sc.actions["RigAction"].fcurves)[0]
+    sc.before_read = lambda: calls.append(1)
+    fc.keyframe_points.add(1)
+    fc.keyframe_points[-1].co = (99.0, 1.0)
+    fc.extrapolation = "LINEAR"
+    sc.actions["RigAction"].fcurves.new("scale", index=2)
+    assert calls == []
+    sc.objects["Rig"]["mk_y"] = 2  # an ID property: the hook first
+    assert calls == [1] and sc.before_read is None
+    for f in (lambda: setattr(sc.objects["Goal"], "hide_render", True), lambda: sc.objects.new("n", None),
+              lambda: setattr(sc.objects["Goal"], "name", "Goal2"), lambda: sc.objects.remove(sc.objects["n"])):
+        sc.before_read = lambda: calls.append(2)
+        f()
+        assert calls[-1] == 2 and sc.before_read is None
+
+
+def test_reads_in_the_keys_domain_are_hook_free(sc):
+    calls = []
+    sc.before_read = lambda: calls.append(1)
+    rig = sc.objects["Rig"]
+    act = rig.animation_data.action
+    fc = act.fcurves.find(act.fcurves[0].data_path, index=act.fcurves[0].array_index)
+    _ = (fc.extrapolation, fc.mute, len(fc.modifiers), act.use_frame_range, rig.animation_data.action_influence,
+         fc.keyframe_points[0].interpolation)
+    fc.keyframe_points.foreach_get("co", np.empty(2 * len(fc.keyframe_points)))
+    assert calls == []
+    rig.location  # a stored value a frame change writes back
+    assert calls == [1]
+
+
+def test_remove_and_rename_in_a_freshly_read_scene():
+    m = Scene.read(SMALL)
+    m.objects.remove(m.objects["Rig"])
+    m.armatures.remove(m.armatures["RigData"])
+    assert "Rig" not in m.objects and m.objects.new("Rig", None).name == "Rig"
+    m = Scene.read(SMALL)
+    m.objects["Goal"].name = "Goal2"
+    assert m.objects.new("Goal", None).name == "Goal"
+
+
+def test_matrix_basis_write_decomposes_as_blender(sc):
+    for i, c in enumerate(CASES["matrix_basis_set"]):
+        ob = sc.objects.new(f"mb{i}", None)
+        ob.rotation_mode = c["mode"]
+        for k in ("delta_location", "delta_scale", "delta_rotation_euler", "delta_rotation_quaternion"):
+            setattr(ob, k, c[k])
+        ob.rotation_euler = c["before"]["rotation_euler"]
+        ob.rotation_quaternion = c["before"]["rotation_quaternion"]
+        ob.matrix_basis = np.reshape(c["matrix"], (4, 4))
+        for k, want in c["after"].items():
+            assert np.allclose(list(getattr(ob, k)), want, atol=4e-6, rtol=0), (c["mode"], i, k)
+    with pytest.raises(Computed):
+        ob.matrix_basis
+
+
+def test_key_columns_and_put_keys(sc, tmp_path):
+    F = sc._doc["fcurves"]
+    fcs = [fc for a in sc.actions for fc in a.fcurves]
+    idx = [fc.index for fc in fcs]
+    assert [F[i] for i in idx] == [fc._rec for fc in fcs]
+    fcs[1].keyframe_points[0].co = (1.0, 9.0)  # one curve written: from its own arrays
+    cols = sc.key_columns(idx)
+    for j, fc in enumerate(fcs):
+        a, b = cols["key_start"][j], cols["key_start"][j + 1]
+        f, v, ip = fc.key_arrays()
+        assert cols["key_frame"][a:b].tolist() == np.asarray(f, np.float32).tolist()
+        assert cols["key_value"][a:b].tolist() == np.asarray(v, np.float32).tolist()
+        assert cols["key_interp"][a:b].tolist() == list(ip)
+        e = cols["ext_start"][j]
+        assert (e >= 0) == (fc._rec["ext"] is not None or (fc._own_or_none() is not None and (ip > 1).any()))
+    m = sc.mark()
+    cols2 = dict(cols, key_value=cols["key_value"] + 1)
+    sc.before_read = lambda: pytest.fail("put_keys must not call before_read")
+    sc.put_keys(idx, cols2)
+    sc.before_read = None
+    assert sc.keys_changed_since(m) == set(idx)
+    again = sc.key_columns(idx)
+    for k in ("key_start", "key_frame", "key_value", "key_interp", "ext_start", "key_ext_f32", "key_ext_u8"):
+        assert np.array_equal(again[k], cols2[k]), k
+    sc.write(tmp_path)
+    back = Scene.read(tmp_path)
+    assert np.array_equal(back.key_columns(idx)["key_value"], cols2["key_value"])
+
+
+def test_material_slots_follow_materials(sc):
+    face = sc.objects["Face"]
+    slots = face.material_slots
+    assert [(s.link, s.material.name) for s in slots] == [("DATA", "Skin"), ("OBJECT", "Paint")]
+    slots[1].material = sc.materials["Skin"]
+    assert face._rec["material_slots"][1]["material"] == "Skin"
+    sc.materials["Skin"].name = "Skin2"
+    assert [s.material.name for s in face.material_slots] == ["Skin2", "Skin2"]
+    sc.materials.remove(sc.materials["Paint"])
+    sc.materials.remove(sc.materials["Skin2"])
+    assert [s.material for s in face.material_slots] == [None, None]
+    with pytest.raises(TypeError):
+        slots[0].material = sc.meshes["FaceData"]

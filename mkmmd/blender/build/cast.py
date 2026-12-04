@@ -10,20 +10,24 @@ her outside them).
 
 A model with group, bone, material or UV morphs (vowels made of a mouth shape and a tongue bone, a blush that is a
 material) has its morph sliders bound (`bind_morphs`), so every morph is keyed the same way, on the root's
-`.placeholder` (mkmmd.blender.scene.morph_holders)."""
+`.placeholder` (mkmmd.blender.scene.morph_holders).
+
+Each model is a part (`sc.part("model", ...)`): its maker, mkmmd.blender.scn_ext_parts.make_member (mmd_tools' import,
+Blender's), runs when the part is made; this stage resolves the model and its rig, and records the member."""
 import json
-import math
 import os
 import re
 import sys
 
-import bpy
-from mathutils import Euler, Vector
-
 from ... import cache as CA
 from ...core import cast as CN
 from ...core import palette as PAL
-from . import BuildError, Member, collection, link
+from . import BuildError, Member
+
+try:            # the model's import below (import_model, _append: the part's maker, run by sc.part in Blender only)
+    import bpy  # stays here as it was: the import cache in <cache>/cast is keyed by its code AND this module's name
+except ImportError:
+    pass
 
 SKIP_TYPES = ("RIGID_BODY", "JOINT", "TEMPORARY", "RIGID_GRP_OBJ", "JOINT_GRP_OBJ", "TEMPORARY_GRP_OBJ")
 
@@ -123,59 +127,6 @@ def _append(blend):
     return new
 
 
-def bind_morphs(root, coll):
-    """Bind the model's morph sliders when it has morphs that are not plain shape keys (group, bone, material, UV):
-    mmd_tools makes every morph a shape key of a `.placeholder` under the root, whose drivers sum each morph into the
-    meshes' shape keys, the bone morphs' constraints and the material morphs' nodes. Returns how many such morphs the
-    model has (0: left unbound, its shape keys keyed on the meshes)."""
-    mr = root.mmd_root
-    n = sum(len(getattr(mr, c)) for c in ("group_morphs", "bone_morphs", "material_morphs", "uv_morphs"))
-    if not n:
-        return 0
-    bpy.ops.object.select_all(action="DESELECT")
-    root.select_set(True)
-    bpy.context.view_layer.objects.active = root
-    bpy.ops.mmd_tools.morph_slider_setup(type="BIND")
-    for o in root.children_recursive:
-        if getattr(o, "mmd_type", "") == "PLACEHOLDER":
-            link(o, coll)
-            o.hide_render = True
-    return n
-
-
-def relink_textures(meshes, folder):
-    """Images whose files are missing: find a file with the same name (any case) under the model's folder and point
-    the image at it (packs often move textures into subfolders the PMX does not mention). Returns (relinked, still
-    missing) names."""
-    index = {}
-    for d, _dirs, files in os.walk(folder):
-        for f in files:
-            index.setdefault(f.lower(), os.path.join(d, f))
-    fixed, missing = [], []
-    seen = set()
-    for m in meshes:
-        for slot in m.material_slots:
-            mat = slot.material
-            if not mat or not mat.use_nodes:
-                continue
-            for node in mat.node_tree.nodes:
-                img = getattr(node, "image", None)
-                if img is None or img.name in seen or img.source != "FILE":
-                    continue
-                seen.add(img.name)
-                path = bpy.path.abspath(img.filepath)
-                if os.path.exists(path):
-                    continue
-                hit = index.get(os.path.basename(path.replace("\\", "/")).lower())
-                if hit:
-                    img.filepath = hit
-                    img.reload()
-                    fixed.append(img.name)
-                else:
-                    missing.append(img.name)
-    return fixed, missing
-
-
 def material_name(mat):
     """A model material's PMX name (mmd_tools keeps it as `name_j`; Blender's own name may carry a .001 suffix)."""
     mm = getattr(mat, "mmd_material", None)
@@ -228,8 +179,12 @@ def paint(name, meshes, spec, palette):
     return out
 
 
+MAKER = "mkmmd.blender.scn_ext_parts:make_member"
+
+
 def run(ctx):
-    coll = collection("Cast")
+    sc = ctx.sc
+    coll = sc.make("collection", "Cast")
     out = {}
     for spec in ctx.data.get("cast", []):
         name = spec["name"]
@@ -239,33 +194,19 @@ def run(ctx):
         except ValueError as e:
             raise BuildError(f"cast {name!r}: {e}") from None
         pmx, rig = resolve(ctx, spec)
-        root, arm, meshes, new = import_model(pmx, physics, ctx.cache)
-        title = CN.root_name(spec)
-        root.name = title
-        arm.name = CN.armature_name(spec)
-        for i, m in enumerate(meshes):
-            m.name = f"{title}_mesh{i}"
-        for o in new:
-            link(o, coll)
-        if spec.get("parent"):
-            par = bpy.data.objects.get(spec["parent"])
-            if par is None:
-                raise BuildError(f"cast {name!r}: parent object {spec['parent']!r} not found")
-            root.parent = par
-        root.location = Vector(spec.get("at", (0.0, 0.0, 0.0)))
-        root.rotation_euler = Euler((0.0, 0.0, math.radians(float(spec.get("yaw", 0.0)))))
+        root, arm, meshes, made = sc.part("model", name, MAKER, sc, ctx, spec, pmx, physics, coll, table=spec,
+                                          files=ctx.files(spec, pmx), palette=ctx.palette,
+                                          makers=[MAKER, f"{__name__}:run"])
         m = Member(name, spec)
         m.root, m.arm, m.meshes, m.rig, m.pmx = root, arm, meshes, rig, pmx
         ctx.cast[name] = m
         if rig and rig.get("source", {}).get("sha1") and rig["source"].get("path") and \
                 os.path.abspath(rig["source"]["path"]) != os.path.abspath(pmx):
             ctx.log(f"cast {name}: rig.json was made from {rig['source']['path']}, the model is {pmx}")
-        fixed, missing = relink_textures(meshes, os.path.dirname(pmx))
-        painted = paint(name, meshes, spec.get("materials"), ctx.palette)
-        bound = bind_morphs(root, coll)
         out[name] = {"armature": arm.name, "meshes": len(meshes), "physics": physics, "rig": bool(rig),
-                     "textures_relinked": fixed, "textures_missing": missing, "bound_morphs": bound}
-        if painted:
-            out[name]["materials"] = painted
+                     "textures_relinked": made["textures_relinked"], "textures_missing": made["textures_missing"],
+                     "bound_morphs": made["bound_morphs"]}
+        if made["materials"]:
+            out[name]["materials"] = made["materials"]
         ctx.log("cast", name, arm.name)
     return out

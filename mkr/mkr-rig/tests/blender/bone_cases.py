@@ -16,7 +16,7 @@ import random
 import sys
 
 import bpy
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 OUT = sys.argv[sys.argv.index("--") + 1]
 INHERIT = ["FULL", "FIX_SHEAR", "ALIGNED", "AVERAGE", "NONE", "NONE_LEGACY"]
@@ -181,4 +181,123 @@ def record(rng, name, chains, poses):
 
 rng = random.Random(4231)
 record(rng, "rig_0", 14, 4)
+
+# Bit-exact families (bits_<family>_<k>.json): Blender's float32 numbers as their bits (little-endian float32, hex), so
+# the 32-bit path can be held to bit equality. Each file is one armature of chains 1 to 30 bones deep, bones parents
+# first. Per bone (arrays of ints): parent (-1: root), mode (index in ROTATION), inherit (index in INHERIT), flags
+# (1: inherit rotation, 2: local location, 4: connected). Float arrays (hex), per bone in this order:
+#   matrix (bone.matrix, 3x3 row-major, 9), head (bone.head, 3), length (1), local (bone.matrix_local, 16),
+#   location (3), rotation (4: the quaternion (w, x, y, z), the Euler angles and 0, or the axis-angle (angle, x, y, z)),
+#   scale (3), pose (pose_bone.matrix, 16), tail (pose_bone.tail, 3).
+
+BITS_PER_FILE = 500
+
+
+def hexf(values):
+    import numpy as np
+
+    return np.asarray(values, dtype="<f4").tobytes().hex()
+
+
+def quarter_dir(brng):
+    v = Vector((0, 0, 0))
+    v[brng.randrange(3)] = brng.choice((-1, 1))
+    return (v + Vector([brng.uniform(-1e-4, 1e-4) for _ in range(3)])).normalized()
+
+
+def bits_file(brng, family, k):
+    far = family.endswith("_far")
+    quarter = family.endswith("_quarter")
+    for ob in list(bpy.data.objects):
+        bpy.data.objects.remove(ob)
+    arm = bpy.data.armatures.new(f"bits_{family}_{k}")
+    ob = bpy.data.objects.new(arm.name, arm)
+    bpy.context.scene.collection.objects.link(ob)
+    bpy.context.view_layer.objects.active = ob
+    ob.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    dirf = (lambda: quarter_dir(brng)) if quarter else (lambda: direction(brng))
+    names, c = [], 0
+    while len(names) < BITS_PER_FILE:
+        depth = min(brng.randint(1, 30), BITS_PER_FILE - len(names))
+        parent = None
+        for i in range(depth):
+            eb = arm.edit_bones.new(f"c{c}_{i}")
+            connect = parent is not None and (family == "connected" and brng.random() < 0.6)
+            if parent is None:
+                reach = 400.0 if far else 2.0
+                eb.head = Vector([brng.uniform(-reach, reach) for _ in range(3)])
+            elif connect:
+                eb.head = parent.tail
+            else:
+                eb.head = parent.tail + dirf() * brng.uniform(0.05, 1.0)
+            eb.tail = eb.head + dirf() * brng.uniform(0.05, 1.5)
+            eb.roll = (brng.randrange(4) * math.pi / 2 + brng.uniform(-1e-4, 1e-4)) if quarter else brng.uniform(-math.pi, math.pi)
+            if parent is not None:
+                eb.parent = parent
+                eb.use_connect = connect
+            if family == "scale_modes":
+                eb.inherit_scale = brng.choice(INHERIT)
+            elif family == "hinge":
+                eb.inherit_scale = brng.choice(INHERIT)
+                eb.use_inherit_rotation = False
+            elif family == "no_local_location":
+                eb.use_local_location = False
+            names.append(eb.name)
+            parent = eb
+        c += 1
+    bpy.ops.object.mode_set(mode="OBJECT")
+    mode = {"euler": None, "axis_angle": "AXIS_ANGLE"}.get(family, "QUATERNION")
+    scaled = family not in ("full", "full_far", "full_quarter")
+    for j, name in enumerate(names):
+        pb = ob.pose.bones[name]
+        pb.rotation_mode = mode or ROTATION[1 + j % 6]
+        reach = 3.0 if far else 1.0
+        pb.location = [brng.uniform(-reach, reach) for _ in range(3)]
+        if quarter:
+            axis = Vector((0, 0, 0))
+            axis[brng.randrange(3)] = 1
+            q = Quaternion(axis, brng.randrange(4) * math.pi / 2)
+            pb.rotation_quaternion = [x + brng.uniform(-1e-3, 1e-3) for x in q]
+        else:
+            pb.rotation_quaternion = [brng.uniform(-1, 1) for _ in range(4)]
+        pb.rotation_euler = [brng.uniform(-4, 4) for _ in range(3)]
+        pb.rotation_axis_angle = [brng.uniform(-7, 7)] + [brng.uniform(-1, 1) for _ in range(3)]
+        if scaled or brng.random() < 0.3:
+            pb.scale = [brng.uniform(0.5, 1.6) * (-1 if brng.random() < 0.15 else 1) for _ in range(3)]
+    bpy.context.view_layer.update()
+    ev = ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    index = {n: i for i, n in enumerate(names)}
+    floats = []
+    out = {"parent": [], "mode": [], "inherit": [], "flags": []}
+    for name in names:
+        b = ob.data.bones[name]
+        pb = ob.pose.bones[name]
+        e = ev.pose.bones[name]
+        out["parent"].append(index[b.parent.name] if b.parent else -1)
+        out["mode"].append(ROTATION.index(pb.rotation_mode))
+        out["inherit"].append(INHERIT.index(b.inherit_scale))
+        out["flags"].append(int(b.use_inherit_rotation) | 2 * int(b.use_local_location) | 4 * int(b.use_connect))
+        if pb.rotation_mode == "QUATERNION":
+            rot = list(pb.rotation_quaternion)
+        elif pb.rotation_mode == "AXIS_ANGLE":
+            rot = list(pb.rotation_axis_angle)
+        else:
+            rot = list(pb.rotation_euler) + [0.0]
+        floats += [x for row in b.matrix for x in row] + list(b.head) + [b.length]
+        floats += [x for row in b.matrix_local for x in row]
+        floats += list(pb.location) + rot + list(pb.scale)
+        floats += [x for row in e.matrix for x in row] + list(e.tail)
+    out["floats"] = hexf(floats)
+    os.makedirs(OUT, exist_ok=True)
+    with open(os.path.join(OUT, f"bits_{family}_{k}.json"), "w") as f:
+        json.dump(out, f, separators=(",", ":"))
+
+
+BITS_FAMILIES = ["full", "full_far", "full_quarter", "euler", "axis_angle", "scale_modes", "hinge",
+                 "no_local_location", "connected"]
+brng = random.Random(77)
+for family in BITS_FAMILIES:
+    for k in range(3):
+        bits_file(brng, family, k)
 record(rng, "rig_1", 12, 4)

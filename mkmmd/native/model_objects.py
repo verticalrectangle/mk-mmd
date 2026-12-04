@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .model_base import EULER, IDProps, RecList, Struct
+from .model_base import EULER, IDProps, Nested, RecList, Struct, mutating
 from .model_rna import Computed, NotInScene, NotModelled, f32, num_in, num_out, scalar, table, unique_in
 
 GEOMETRY = "sc.geometry"
@@ -91,11 +91,11 @@ class Object(ID):
     ID_TYPE = "OBJECT"
     KIND = "objects"
     TOP = OBJECT_TOP
-    COMPUTED = {"matrix_world": SAMPLE, "matrix_local": SAMPLE, "matrix_basis": SAMPLE, "bound_box": MESH,
+    COMPUTED = {"matrix_world": SAMPLE, "matrix_local": SAMPLE, "bound_box": MESH,
                 "dimensions": MESH, "to_mesh": MESH, "to_mesh_clear": MESH, "ray_cast": MESH,
                 "closest_point_on_mesh": MESH, "visible_get": SAMPLE, "is_deform_modified": MESH}
     REFUSED = {"select_set": UI_ONLY, "select_get": UI_ONLY, "hide_set": UI_ONLY, "hide_get": UI_ONLY,
-               "vertex_groups": f"geometry: {GEOMETRY}", "material_slots": "materials are not in the scene file",
+               "vertex_groups": f"geometry: {GEOMETRY}",
                "particle_systems": "not in the scene file", "find_armature": "not modelled"}
 
     def _order(self, name):
@@ -108,6 +108,35 @@ class Object(ID):
     @property
     def type(self):
         return self._rec["type"]
+
+    @property
+    def matrix_basis(self):
+        raise Computed("Object.matrix_basis", SAMPLE)
+
+    @matrix_basis.setter
+    def matrix_basis(self, M):
+        """Decomposed into the channels as Blender does (recorded: tests/data/native_model.json
+        `matrix_basis_set`): location = translation - delta_location, scale = scale / delta_scale (a negative
+        determinant negates all three, as `decompose` does); the rotation in the object's mode: QUATERNION
+        `delta⁻¹ @ q`, AXIS_ANGLE `q`'s axis and angle (no delta), an Euler order `(D⁻¹ @ R).to_euler(order)` with D the
+        delta Euler's matrix, not made compatible with the previous angles."""
+        from mkmmd.scn import xf
+        a = np.asarray(M, np.float64)
+        if a.shape != (4, 4):
+            raise ValueError(f"Object.matrix_basis: a 4x4 matrix, not {a.shape}")
+        loc, q, sc = xf.Matrix(a.tolist()).decompose()
+        r = self._rec
+        self._set("location", np.asarray(loc) - np.asarray(r["delta_location"], np.float64))
+        self._set("scale", np.asarray(sc) / np.asarray(r["delta_scale"], np.float64))
+        mode = r["rotation_mode"]
+        if mode == "QUATERNION":
+            self._set("rotation_quaternion", np.asarray(xf.Quaternion(r["delta_rotation_quaternion"]).inverted() @ q))
+        elif mode == "AXIS_ANGLE":
+            ax, ang = q.to_axis_angle()
+            self._set("rotation_axis_angle", np.array([ang, *ax]))
+        else:
+            D = xf.Euler([num_in(x) for x in r["delta_rotation_euler"]], mode).to_matrix()
+            self._set("rotation_euler", np.asarray((D.inverted() @ q.to_matrix()).to_euler(mode)))
 
     @property
     def data(self):
@@ -155,6 +184,15 @@ class Object(ID):
         return out
 
     @property
+    def material_slots(self):
+        """Its material slots as the scene file keeps them (`link`, `material`); how many there are follows the
+        data's materials (not in the scene file: no slot is added here)."""
+        recs = self._rec.get("material_slots")
+        if recs is None:
+            raise NotInScene("Object.material_slots")
+        return RecList(self._sc, recs, MaterialSlot, self)
+
+    @property
     def users_collection(self):
         return tuple(self._sc._collection(n) for n in self._rec["collections"])
 
@@ -173,6 +211,40 @@ class Object(ID):
 
     def shape_key_add(self, name="Key", from_mix=True):
         return self._sc._shape_key_add(self, name)
+
+
+class MaterialSlot(Struct):
+    __slots__ = ("_ob",)
+    STRUCT = "MaterialSlot"
+    PROPS = None
+
+    def __init__(self, sc, rec, ob):
+        super().__init__(sc, rec)
+        object.__setattr__(self, "_ob", ob)
+
+    @property
+    def name(self):
+        return self._rec["material"] or ""
+
+    @property
+    def material(self):
+        n = self._rec["material"]
+        return None if n is None else self._sc.materials[n]
+
+    @material.setter
+    def material(self, v):
+        ref = self._sc._idref_of(v, "Material", "MaterialSlot.material")
+        self._rec["material"] = None if ref is None else ref["name"]
+
+    @property
+    def link(self):
+        return self._rec["link"]
+
+    @link.setter
+    def link(self, v):
+        if v not in ("OBJECT", "DATA"):
+            raise TypeError(f'bpy_struct: item.attr = val: enum "{v}" not found in (\'OBJECT\', \'DATA\')')
+        self._rec["link"] = v
 
 
 class Pose(Struct):
@@ -639,6 +711,23 @@ class Curve(ID):
     def _tkey(self):
         return "curve"
 
+    def _set(self, name, v):
+        """`fill_mode` takes the items of the curve's dimensions; a change of `dimensions` maps the fill mode as
+        Blender does (rna_defaults.json `rules.curve_dimensions`: 2D NONE -> 3D FULL, BOTH -> HALF and back)."""
+        rule = table().rules["curve_dimensions"]
+        g = self._rec["props"]
+        if name == "fill_mode":
+            g["fill_mode"] = scalar(self._struct(), name, self._schema()[name], v, rule["fill_items"][g["dimensions"]])
+            return
+        if name == "dimensions":
+            old = g["dimensions"]
+            new = scalar(self._struct(), name, self._schema()[name], v)
+            if new != old:
+                g["fill_mode"] = rule["after"][f"{old}->{new}"][g["fill_mode"]]
+            g["dimensions"] = new
+            return
+        super()._set(name, v)
+
     @property
     def splines(self):
         return Splines(self._sc, self._rec["splines"], Spline, self)
@@ -961,10 +1050,15 @@ SCENE_FIELDS = {"frame_start", "frame_end", "frame_step", "frame_current", "use_
                 "frame_preview_start", "frame_preview_end"}
 
 
+SETTINGS = {"view_settings": "ColorManagedViewSettings", "display_settings": "ColorManagedDisplaySettings",
+            "sequencer_colorspace_settings": "ColorManagedSequencerColorspaceSettings", "eevee": "SceneEEVEE",
+            "display": "SceneDisplay", "unit_settings": "UnitSettings"}
+
+
 class SceneID(ID):
-    """The scene datablock (`bpy.context.scene`): frames, camera, markers, its collection, custom properties; the
-    render settings the scene file keeps (`render.fps`, `fps_base`, `frame_map_old`, `frame_map_new`; others are kept
-    once written)."""
+    """The scene datablock (`bpy.context.scene`): frames, camera, markers, its collection, custom properties, its
+    world; its settings as the scene file keeps them (`render`, `view_settings`, `display_settings`,
+    `sequencer_colorspace_settings`, `eevee`, `display`: read and written by name, checked by the RNA table)."""
 
     __slots__ = ()
     STRUCT = "Scene"
@@ -972,9 +1066,30 @@ class SceneID(ID):
     KIND = "scenes"
     PROPS = None
     COMPUTED = {"frame_set": SAMPLE, "frame_current_final": SAMPLE}
-    REFUSED = {k: "not in the scene file (the look and the renderer's settings stay Blender's)" for k in
-               ("view_settings", "display_settings", "unit_settings", "eevee", "cycles", "display", "world",
-                "node_tree", "rigidbody_world", "view_layers", "sequence_editor", "tool_settings", "cursor")}
+    REFUSED = {k: "not in the scene file" for k in
+               ("cycles", "node_tree", "rigidbody_world", "view_layers", "sequence_editor",
+                "tool_settings", "cursor")}
+
+    def __getattr__(self, name):
+        st = SETTINGS.get(name)
+        if st is not None:
+            rec = self._rec.get(name)
+            if rec is None:
+                raise NotInScene(f"Scene.{name}")
+            if self.HOOKED and self._sc.before_read is not None:
+                self._sc._reading()
+            return self._sc._handle(rec, Nested, st)
+        return super().__getattr__(name)
+
+    @property
+    def world(self):
+        n = self._rec.get("world")
+        return None if n is None else self._sc.worlds[n]
+
+    @world.setter
+    def world(self, v):
+        ref = self._sc._idref_of(v, "World", "Scene.world")
+        self._rec["world"] = None if ref is None else ref["name"]
 
     def _raw(self, name):
         r = self._rec
@@ -1030,13 +1145,47 @@ class Render(Struct):
 
     def _raw(self, name):
         r = self._rec
+        g = r.get("render", {})
+        if name in g:
+            return g[name], True
         if name in RENDER_FIELDS:
             return r[name], True
-        extra = r.get("render", {})
-        return extra.get(name), name in extra
+        return None, False
 
     def _store(self, name, raw):
         if name in RENDER_FIELDS:
             self._rec[name] = raw
-        else:
-            self._rec.setdefault("render", {})[name] = raw
+        self._rec.setdefault("render", {})[name] = raw
+
+
+class World(ID):
+    """A world: its settings by name (`props`), `use_nodes`, `color`; its node graph is the record's `tree` (bake_lit's
+    graph format), not handles (NotModelled: `node_tree`)."""
+
+    __slots__ = ()
+    STRUCT = "World"
+    ID_TYPE = "WORLD"
+    KIND = "worlds"
+    TOP = frozenset({"use_nodes", "color"})
+    REFUSED = {"node_tree": "a world's graph is the scene file's `tree` record (bake_lit's format), not handles"}
+
+
+class Material(ID):
+    """A material as the scene file keeps it: its name, `use_nodes`, ID properties (its settings and graph are the
+    parts' captures: NotModelled here)."""
+
+    __slots__ = ()
+    STRUCT = "Material"
+    ID_TYPE = "MATERIAL"
+    KIND = "materials"
+    PROPS = None
+    REFUSED = {"node_tree": "a material's graph is the part's capture, not handles"}
+
+
+mutating(Constraints, "new", "remove", "clear", "move")
+mutating(Modifiers, "new", "remove")
+mutating(Splines, "new", "remove", "clear")
+mutating(Points, "add", "foreach_set")
+mutating(CollObjects, "link", "unlink", subject=lambda self, ob: (self._c._rec, ob._rec))
+mutating(CollChildren, "link", "unlink", subject=lambda self, c: (self._c._rec, c._rec))
+mutating(Markers, "new", "remove", "clear")

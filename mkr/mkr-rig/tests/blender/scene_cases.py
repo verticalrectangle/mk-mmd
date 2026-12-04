@@ -9,7 +9,8 @@ bone; a camera with a keyed lens; a mesh with two shape keys, one keyed and one 
 keyed point and a hook; a Bezier curve; an empty with an NLA track of two strips (one scaled and repeated) and a keyed
 influence; an empty with keyed integer, boolean and float properties (the F-curves' discrete / integer flags: by
 `keyframe_insert`, and by `fcurves.new`, which sets none) and custom properties with hard ranges and defaults; a custom
-property named like a built-in one (`["color"]`), read by a driver; a disabled rigid body world.
+property named like a built-in one (`["color"]`), read by a driver; a disabled rigid body world; an object hidden in
+the view layer (`hide_set`).
 """
 
 import importlib.util
@@ -242,10 +243,50 @@ dv.type = "SINGLE_PROP"
 dv.targets[0].id = holder
 dv.targets[0].data_path = '["color"]'
 
+# An object hidden in the view layer by the outliner's eye.
+pole.hide_set(True)
+
 # A disabled rigid body world.
 bpy.ops.rigidbody.world_add()
 sc.rigidbody_world.enabled = False
 sc.rigidbody_world.point_cache.frame_end = 40
+
+# The scene's settings: a world with nodes and a node group, keyed (a socket, a setting); view settings with a curve
+# and [look]'s base; render, EEVEE and viewport shading values off their defaults; material slots.
+sky = bpy.data.worlds.new("Sky")
+sc.world = sky
+sky.use_nodes = True
+sky.color = (0.1, 0.2, 0.3)
+bg = sky.node_tree.nodes["Background"]
+bg.inputs["Strength"].default_value = 0.7
+tint = bpy.data.node_groups.new("SkyTint", "ShaderNodeTree")
+tint.interface.new_socket("Color", in_out="OUTPUT", socket_type="NodeSocketColor")
+tint_rgb = tint.nodes.new("ShaderNodeRGB")
+tint_rgb.outputs[0].default_value = (0.9, 0.5, 0.2, 1.0)
+tint_out = tint.nodes.new("NodeGroupOutput")
+tint.links.new(tint_rgb.outputs[0], tint_out.inputs[0])
+gnode = sky.node_tree.nodes.new("ShaderNodeGroup")
+gnode.node_tree = tint
+sky.node_tree.links.new(gnode.outputs[0], bg.inputs["Color"])
+bg.inputs["Strength"].keyframe_insert("default_value", frame=1)
+sky.mist_settings.keyframe_insert("start", frame=1)
+vs = sc.view_settings
+vs.view_transform = "Standard"
+vs.exposure, vs.gamma = 0.3, 1.1
+vs.use_curve_mapping = True
+sc["mk_look_spans"] = json.dumps({"base": {"look": "None", "exposure": 0.5, "gamma": 1.0}})
+rd = sc.render
+rd.resolution_x, rd.resolution_y, rd.resolution_percentage = 640, 360, 50
+rd.filter_size, rd.film_transparent, rd.dither_intensity = 2.0, True, 0.5
+sc.eevee.taa_render_samples = 16
+sc.display.shading.studiolight_rotate_z = 0.4
+sc.display.shading.show_backface_culling = True
+skin = bpy.data.materials.new("Skin")
+paint = bpy.data.materials.new("Paint")
+face.data.materials.append(skin)
+face.data.materials.append(skin)
+face.material_slots[1].link = "OBJECT"
+face.material_slots[1].material = paint
 
 scene_dump.dump(os.path.join(out, "small"))
 
@@ -295,4 +336,39 @@ expect = {
 }
 with open(os.path.join(out, "small_expect.json"), "w") as f:
     json.dump(expect, f, indent=1)
+
+# The bake's scene-level records as the bake writes them from Blender's values (bake_lit, bake), for
+# tests/test_scene_settings.py: mkmmd/native/settings.py must make the same from the scene file alone.
+BL = scene_dump._bake_lit()
+from mkmmd.blender.build import bake as BK  # noqa: E402
+
+tmp = os.path.join(out, "_view_capture")
+os.makedirs(tmp, exist_ok=True)
+try:
+    view = BL.view(sc, tmp)
+finally:
+    for f in os.listdir(tmp):
+        os.remove(os.path.join(tmp, f))
+    os.rmdir(tmp)
+used = {"groups": set(), "images": set(), "objects": set()}
+w = sc.world
+world_doc = {"name": w.name, "use_nodes": w.use_nodes, "color": list(w.color),  # as bake_lit.Lit writes `world`
+             "props": BL._props(w, skip=BL._skip("id") | {"node_tree", "preview", "cycles", "cycles_visibility",
+                                                         "light_settings", "mist_settings"}),
+             "visibility": {k: getattr(w.cycles_visibility, k)
+                            for k in ("camera", "diffuse", "glossy", "transmission", "shadow", "scatter")},
+             "tree": BL.graph(w.node_tree, used) if w.use_nodes and w.node_tree else None, "anim": [],
+             "keyed": BL._keyed("world", w, w.node_tree)}
+settings = {
+    "view": {k: v for k, v in view.items() if k not in ("lut", "zero", "floor")},
+    "film": {"filter_size": sc.render.filter_size, "transparent": sc.render.film_transparent},
+    "render": BL._props(sc.render, skip={"filepath"}),
+    "eevee": BL._props(sc.eevee),
+    "world": world_doc,
+    "world_groups": {g: {"interface": BL._interface(bpy.data.node_groups[g]), "tree": BL.graph(bpy.data.node_groups[g], used)}
+                     for g in sorted(used["groups"])},
+    "workbench": BK._workbench(sc),
+}
+with open(os.path.join(out, "small_settings.json"), "w") as f:
+    json.dump(settings, f, indent=1)
 print("SCENE CASES WRITTEN", out)

@@ -72,7 +72,9 @@ def mesh(ob):
     out = {"vertices": [[r9(x) for x in v.co] for v in me.vertices],
            "normals": [[r9(x) for x in n.vector] for n in me.vertex_normals],
            "triangles": [list(t.vertices) for t in me.loop_triangles],
-           "materials": [t.material_index for t in me.loop_triangles]}
+           "materials": [t.material_index for t in me.loop_triangles],
+           "bound_box": [[r9(min(v[a] for v in ev.bound_box)) for a in range(3)],
+                         [r9(max(v[a] for v in ev.bound_box)) for a in range(3)]]}
     ev.to_mesh_clear()
     return out
 

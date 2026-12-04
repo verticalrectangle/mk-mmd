@@ -44,15 +44,17 @@ class Computed(ModelError):
         super().__init__(f"{what}: computed: use {verb}")
 
 
-class NotModelled(ModelError):
-    """A property or call the native model does not hold (yet)."""
+class NotModelled(ModelError, AttributeError):
+    """A property or call the native model does not hold (yet). An AttributeError too: `getattr(x, name, default)`
+    and `hasattr` take it as absent, as code written for Blender without an add-on does."""
 
     def __init__(self, what, why="not modelled"):
         super().__init__(f"{what}: {why}")
 
 
-class NotInScene(ModelError):
-    """A property of a thing read from a scene file that the file does not keep."""
+class NotInScene(ModelError, AttributeError):
+    """A property of a thing read from a scene file that the file does not keep (an AttributeError too, as
+    NotModelled). A computed value (`Computed`) is not: it stays an error a fallback cannot swallow."""
 
     def __init__(self, what):
         super().__init__(f"{what}: not in the scene file (docs/native_build.md, 'The scene file': what it keeps)")
@@ -60,7 +62,7 @@ class NotInScene(ModelError):
 
 # --- the table ---------------------------------------------------------------------------------------------------
 
-KIND_ENUMS = {"owner_space", "instance_type", "fill_mode"}
+KIND_ENUMS = {"owner_space", "instance_type"}
 
 
 class Table:
@@ -72,6 +74,7 @@ class Table:
         self.blender = doc["blender"]
         self.schemas = doc["schemas"]
         self.templates = doc["templates"]
+        self.rules = doc["rules"]
 
     def props(self, struct):
         s = self.schemas.get(struct)
@@ -83,7 +86,7 @@ class Table:
     def enums(self, kind):
         """The enum items an instance of `kind` takes where fewer than its type lists, for the enums whose items
         depend only on the kind (a constraint's owner space on an object, an object kind's instancing, a curve's
-        fill): those depending on its state (a target space on the target's type, a parent type on the parent's)
+        fill follows its dimensions: model_objects.Curve): those depending on its state (a target space on the target's type, a parent type on the parent's)
         keep the type's list."""
         t = self.templates.get(kind)
         e = t.get("enums", {}) if t else {}

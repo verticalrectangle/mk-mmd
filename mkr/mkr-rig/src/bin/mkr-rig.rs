@@ -12,10 +12,13 @@
 //! frame range by default); with `--scope`, the scoped evaluator's time beside the whole one's.
 //!
 //! `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
-//! [--from-truth TRUTH]` (feature `bakerows`): the bake's per-frame rows and by-frame meshes (`bakerows`): the plan
-//! read off SRC_BAKE, the frames from the evaluator (or from Blender's truth dump), written into OUT_BAKE beside
+//! [--from-truth TRUTH] [--clip]` (feature `bakerows`): the bake's per-frame rows and by-frame meshes (`bakerows`): the
+//! plan read off SRC_BAKE, the frames from the evaluator (or from Blender's truth dump), written into OUT_BAKE beside
 //! SRC_BAKE's static files; prints the report with times. `--meshes`: a folder of mesh dumps by object name (the base
-//! meshes of mesh caches); `--remap`: a mesh cache path's prefix OLD read as NEW. Exits 1 on an error.
+//! meshes of mesh caches; with `--clip` every mesh the search may draw); `--remap`: a mesh cache path's prefix OLD read
+//! as NEW. `--clip`: the clip stage's search on the same frames (`bakerows::clipwalk`): the `camera_clip` rows from its
+//! keys instead of the scene's, and beside OUT_BAKE `clip.json` (the keys `Clip.key` writes into the scene, the
+//! stage's report, `Clip.seen`) and `clip.reach.npz` (`Reach.save`'s record). Exits 1 on an error.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -35,7 +38,7 @@ const USAGE: &str = "usage:
                             [--far-tol 2e-4] [--ik-far-tol 5e-4] [--strict] [--scope NAME[,NAME..]]
   mkr-rig time SCENE [--frames A:B[:STEP]] [--threads N] [--scope NAME[,NAME..]]
   mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
-               [--from-truth TRUTH]";
+               [--from-truth TRUTH] [--clip]";
 
 struct Args {
     positional: Vec<String>,
@@ -197,6 +200,17 @@ struct Family {
     /// Of the matrices beyond `tol`: how many, the largest difference in units of the 32-bit spacing (ulp) at the
     /// matrix's world position, where, and the nearest-to-origin world position among them.
     floor: Floor,
+    /// Items (a matrix, a camera's fields, a value) compared, and those whose every entry rounded to 32 bits is the
+    /// truth's float32, bit for bit.
+    bits: [usize; 2],
+}
+
+impl Family {
+    fn diff(&mut self, kind: Kind, name: &str, frame: f64, ours: &[f64], truth: &[f32]) {
+        self.c.diff(kind, name, frame, ours, truth);
+        self.bits[0] += 1;
+        self.bits[1] += ours.iter().zip(truth).all(|(o, t)| (*o as f32).to_bits() == t.to_bits()) as usize;
+    }
 }
 
 #[derive(Default)]
@@ -347,7 +361,7 @@ fn check(a: &Args) -> Result<bool> {
         bail!("no frame of the truth dump is in the range asked");
     }
 
-    let fam = |name, tol| Family { name, tol, c: Comparison::new(a.worst), floor: Floor::default() };
+    let fam = |name, tol| Family { name, tol, c: Comparison::new(a.worst), floor: Floor::default(), bits: [0, 0] };
     // bones 0..4 and objects 4..8: + 2 when IK moves it, + 1 when it is far from the origin.
     let mut fams = [
         fam("bones", a.tol),
@@ -365,6 +379,13 @@ fn check(a: &Args) -> Result<bool> {
         fam("influences", a.tol),
     ];
     let far = |w: mkr_rig::math::DVec3| (w.abs().max_element() >= a.far) as usize;
+    // Objects bit-equal to Blender's matrix: [Blender's arithmetic alone, under a constraint or a bone] x [compared, equal].
+    let exact = ev.exact_objects();
+    let mut obj_bits = [[0usize; 2]; 2];
+    let cams: Vec<bool> = (0..scene.objects.len()).map(|o| layout.cameras.contains(&o)).collect();
+    let exact_bones = ev.exact_bones();
+    let mut bone_bits = [[0usize; 2]; 2];
+    let mut cam_bits = [0usize; 2];
     let pool = rayon::ThreadPoolBuilder::new().build()?;
     let threads = pool.current_num_threads();
     let mut t_eval = 0.0;
@@ -406,7 +427,10 @@ fn check(a: &Args) -> Result<bool> {
                     let f = 2 * ev.ik_bones()[la][*b] as usize + far(world);
                     let fm = &mut fams[f];
                     fm.floor.add(fm.tol, &ours, t, world, name, frame);
-                    fm.c.diff(Kind::Bone, name, frame, &ours, t);
+                    fm.diff(Kind::Bone, name, frame, &ours, t);
+                    let k = &mut bone_bits[!exact_bones[la][*b] as usize];
+                    k[0] += 1;
+                    k[1] += ours.iter().zip(t).all(|(x, y)| (*x as f32).to_bits() == y.to_bits()) as usize;
                 }
             }
             for &(ti, o, name) in &objects {
@@ -415,29 +439,37 @@ fn check(a: &Args) -> Result<bool> {
                 let t = truth.matrix_world.item(fi, ti);
                 let fm = &mut fams[f];
                 fm.floor.add(fm.tol, &ours, t, out.matrix_world[o].w_axis.truncate(), name, frame);
-                fm.c.diff(Kind::MatrixWorld, name, frame, &ours, t);
+                fm.diff(Kind::MatrixWorld, name, frame, &ours, t);
+                let eq = ours.iter().zip(t).all(|(x, y)| (*x as f32).to_bits() == y.to_bits()) as usize;
+                let k = &mut obj_bits[!exact[o] as usize];
+                k[0] += 1;
+                k[1] += eq;
+                if cams[o] {
+                    cam_bits[0] += 1;
+                    cam_bits[1] += eq;
+                }
                 if scope.is_none() {
-                    fams[8].c.diff(Kind::HideRender, name, frame, &[out.hide_render[o] as u8 as f64], &truth.hide_render.frame(fi)[ti..ti + 1]);
+                    fams[8].diff(Kind::HideRender, name, frame, &[out.hide_render[o] as u8 as f64], &truth.hide_render.frame(fi)[ti..ti + 1]);
                 }
             }
             for &(tk, k, ref blocks) in &keys {
                 let values = truth.shape_keys[tk].values.frame(fi);
                 for (i, (j, name)) in blocks.iter().enumerate() {
-                    fams[9].c.diff(Kind::ShapeKey, name, frame, &[out.shape_keys[k][*j]], &values[i..i + 1]);
+                    fams[9].diff(Kind::ShapeKey, name, frame, &[out.shape_keys[k][*j]], &values[i..i + 1]);
                 }
             }
             for &(tc, c) in &cameras {
-                fams[10].c.diff(Kind::Camera, &truth.cameras[tc].0, frame, &out.cameras[c], truth.cameras[tc].1.frame(fi));
+                fams[10].diff(Kind::Camera, &truth.cameras[tc].0, frame, &out.cameras[c], truth.cameras[tc].1.frame(fi));
             }
             for &(tc, c) in &curves {
                 let t = truth.curves[tc].1.frame(fi);
                 if out.curves[c].len() * 4 != t.len() {
                     bail!("curve {:?}: {} points against Blender's {}", truth.curves[tc].0, out.curves[c].len(), t.len() / 4);
                 }
-                fams[11].c.diff(Kind::CurvePoints, &truth.curves[tc].0, frame, out.curves[c].as_flattened(), t);
+                fams[11].diff(Kind::CurvePoints, &truth.curves[tc].0, frame, out.curves[c].as_flattened(), t);
             }
             for (ti, i, name) in &influences {
-                fams[12].c.diff(Kind::Influence, name, frame, &[out.influences[*i]], &truth.influences.frame(fi)[*ti..*ti + 1]);
+                fams[12].diff(Kind::Influence, name, frame, &[out.influences[*i]], &truth.influences.frame(fi)[*ti..*ti + 1]);
             }
         }
         t_cmp += t.elapsed().as_secs_f64();
@@ -455,7 +487,13 @@ fn check(a: &Args) -> Result<bool> {
             ok = false;
             format!("BEYOND {:.0e}", f.tol)
         };
-        println!("{}: {} values, largest difference {max:.3e}: {verdict}", f.name, r.values);
+        let [n, eq] = f.bits;
+        println!(
+            "{}: {} values, largest difference {max:.3e}: {verdict}; bit-equal {eq} of {n} ({:.2} %)",
+            f.name,
+            r.values,
+            if n > 0 { 100.0 * eq as f64 / n as f64 } else { 100.0 }
+        );
         if f.floor.beyond > 0 {
             println!(
                 "  {} beyond {:.0e}, all at |world| >= {:.1} m; the largest is {:.2} ulp of a 32-bit float there ({})",
@@ -468,6 +506,12 @@ fn check(a: &Args) -> Result<bool> {
             }
         }
     }
+    let share = |[n, eq]: [usize; 2]| format!("bit-equal {eq} of {n} matrices ({:.2} %)", if n > 0 { 100.0 * eq as f64 / n as f64 } else { 100.0 });
+    println!("objects by Blender's arithmetic alone: {}", share(obj_bits[0]));
+    println!("objects under a constraint, a bone or IK: {}", share(obj_bits[1]));
+    println!("camera objects: {}", share(cam_bits));
+    println!("bones by Blender's arithmetic alone: {}", share(bone_bits[0]));
+    println!("bones under a constraint or IK: {}", share(bone_bits[1]));
     let n_ik_bones: usize = ev.ik_bones().iter().map(|a| a.iter().filter(|&&x| x).count()).sum();
     let ik_objects: Vec<&str> =
         ev.ik_objects().iter().enumerate().filter(|&(_, &x)| x).map(|(o, _)| scene.objects[o].name.as_str()).collect();
@@ -491,7 +535,8 @@ fn bake(_: &[String]) -> Result<()> {
     bail!("this mkr-rig was built without the feature bakerows")
 }
 
-/// `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--from-truth TRUTH]`.
+/// `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
+/// [--from-truth TRUTH] [--clip]`.
 #[cfg(feature = "bakerows")]
 fn bake(args: &[String]) -> Result<()> {
     use mkr_rig::anim::Animation;
@@ -499,7 +544,7 @@ fn bake(args: &[String]) -> Result<()> {
     use std::collections::HashMap;
 
     let t_start = Instant::now();
-    let (mut pos, mut bones, mut truth_dir, mut meshes, mut remap) = (Vec::new(), None, None, None, Vec::new());
+    let (mut pos, mut bones, mut truth_dir, mut meshes, mut remap, mut clip) = (Vec::new(), None, None, None, Vec::new(), false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -511,6 +556,7 @@ fn bake(args: &[String]) -> Result<()> {
                 remap.push((a.to_string(), b.to_string()));
             }
             "--from-truth" => truth_dir = Some(it.next().ok_or_else(|| anyhow!("--from-truth needs a folder"))?.clone()),
+            "--clip" => clip = true,
             s if s.starts_with("--") => bail!("unknown option {s}\n{USAGE}"),
             s => pos.push(s.to_string()),
         }
@@ -530,7 +576,7 @@ fn bake(args: &[String]) -> Result<()> {
     let t_anim = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let inputs = Inputs { anim: Some(&anim), bone_names: names, meshes, remap };
-    let plan = Plan::from_bake(src, &scene, &inputs)?;
+    let mut plan = Plan::from_bake(src, &scene, &inputs)?;
     let t_plan = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let (report, source, t_source): (Report, &str, f64) = match &truth_dir {
@@ -538,12 +584,18 @@ fn bake(args: &[String]) -> Result<()> {
             let truth = Truth::read(d)?;
             let frames = TruthFrames::new(&truth, &scene, Some(&anim))?;
             let ts = t.elapsed().as_secs_f64();
+            if clip {
+                clip_search(&mut plan, &scene, &inputs, &frames, out.as_ref())?;
+            }
             (bakerows::write(&plan, &scene, &frames, src, out)?, "truth dump", ts)
         }
         None => {
             let ev = Evaluator::new(&scene, false)?;
             print_unsupported(&ev);
             let ts = t.elapsed().as_secs_f64();
+            if clip {
+                clip_search(&mut plan, &scene, &inputs, &ev, out.as_ref())?;
+            }
             (bakerows::write(&plan, &scene, &ev, src, out)?, "evaluator", ts)
         }
     };
@@ -575,5 +627,57 @@ fn bake(args: &[String]) -> Result<()> {
         println!("note: {n}");
     }
     println!("total {:.2} s", t_start.elapsed().as_secs_f64());
+    Ok(())
+}
+
+/// `--clip`: the clip stage's search on `frames`; the plan's `camera_clip` rows from its keys; `clip.json` and
+/// `clip.reach.npz` beside `out`.
+#[cfg(feature = "bakerows")]
+fn clip_search<F: mkr_rig::bakerows::Frames>(
+    plan: &mut mkr_rig::bakerows::Plan,
+    scene: &Scene,
+    inputs: &mkr_rig::bakerows::Inputs,
+    frames: &F,
+    out: &std::path::Path,
+) -> Result<()> {
+    use mkr_rig::bakerows::clipwalk::{self, Meshes};
+    let t = Instant::now();
+    let meshes = Meshes::read(scene, inputs.meshes.as_deref())?;
+    let c = clipwalk::search(scene, inputs, &meshes, frames, &plan.outputs)?;
+    let keyed = c.rows(plan, scene)?;
+    let dir = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    let t_write = Instant::now();
+    std::fs::write(dir.join("clip.json"), c.json("clip.reach.npz")).with_context(|| format!("{}", dir.display()))?;
+    std::fs::write(dir.join("clip.reach.npz"), c.reach_npz()).with_context(|| format!("{}", dir.display()))?;
+    let (tm, n) = (&c.times, c.live.values().map(Vec::len).sum::<usize>());
+    println!(
+        "clip: {n} searches on {} frames, {} cameras keyed, {keyed} of the bake's cameras' rows from them; report {}",
+        c.live.len(),
+        c.run.keys.len(),
+        c.report().text()
+    );
+    println!(
+        "clip times: mesh dumps {:.2} s ({} read), things {:.2} s, the walk {:.2} s on {} threads (summed over threads: \
+         {} frames evaluated {:.2} s; made: {} skinned meshes {:.2} s, {} cached {:.2} s, {} curves {:.2} s), records \
+         {:.2} s; total {:.2} s",
+        meshes.read_s,
+        meshes.dumps,
+        tm.build_s,
+        tm.walk_s,
+        tm.threads,
+        tm.evals,
+        tm.eval_cpu_s,
+        tm.made[0],
+        tm.make_cpu_s[0],
+        tm.made[1],
+        tm.make_cpu_s[1],
+        tm.made[2],
+        tm.make_cpu_s[2],
+        t_write.elapsed().as_secs_f64(),
+        t.elapsed().as_secs_f64()
+    );
     Ok(())
 }

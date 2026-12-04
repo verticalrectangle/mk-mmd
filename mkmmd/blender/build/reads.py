@@ -8,8 +8,7 @@ import contextlib
 import os
 import sys
 
-import bpy
-
+from ... import scn
 from ...core import buildstamp as BS
 
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
@@ -67,27 +66,6 @@ def _hook(event, args):
         pass
 
 
-def _scene_files():
-    """The files the scene points at: what Blender reads itself, not through Python."""
-    out = set()
-    for coll in (bpy.data.images, bpy.data.fonts, bpy.data.libraries, bpy.data.sounds, bpy.data.movieclips,
-                 bpy.data.cache_files, bpy.data.volumes):
-        for idb in coll:
-            fp = getattr(idb, "filepath", "") or ""
-            if not fp or fp == "<builtin>" or getattr(idb, "source", "FILE") in ("GENERATED", "VIEWER"):
-                continue
-            out.add(os.path.abspath(bpy.path.abspath(fp, library=idb.library)))
-    for name in dir(bpy.data):                   # what was appended from a .blend keeps where it came from
-        coll = getattr(bpy.data, name, None)
-        if not isinstance(coll, bpy.types.bpy_prop_collection) or name in ("window_managers", "workspaces", "screens"):
-            continue
-        for idb in coll:
-            ref = getattr(idb, "library_weak_reference", None)
-            if ref is not None and ref.filepath:
-                out.add(os.path.abspath(bpy.path.abspath(ref.filepath)))
-    return out
-
-
 def collect(code=()):
     """What the build read: {files: {path: [size, mtime_ns] when it was first read, or null for a file Blender read},
     dirs: [folders listed, but Python's own and the packages' (the import system lists those)], code: [the files of
@@ -95,9 +73,13 @@ def collect(code=()):
     mk.toml it looked at, or ALL], by: {table: [the stages that looked at it]}, derived: [what it took from mk.toml
     through mkmmd.core.buildstamp.DERIVED]}. The files it wrote are no inputs, nor byte code (a cache of the module
     files, which are)."""
-    blender = os.path.dirname(os.path.realpath(bpy.app.binary_path)) + os.sep
+    sc = scn.current()
+    runtime = sc.runtime_dir
+
+    def own(p):                                   # the backend's own files (Blender's folder), never an input
+        return runtime is not None and os.path.realpath(p).startswith(runtime)
     files = {p: st for p, st in _read.items() if p not in _written and not p.endswith(".pyc")}
-    for p in _scene_files():
+    for p in sc.files():
         if p not in files and p not in _written and os.path.isfile(p):
             files[p] = None
     mods = set(code)
@@ -107,9 +89,9 @@ def collect(code=()):
             mods.add(os.path.abspath(f))
     path = {os.path.abspath(p) for p in sys.path if isinstance(p, str) and p}
     dirs = [d for d in sorted(_listed) if d not in path and not os.path.isfile(os.path.join(d, "__init__.py"))]
-    return {"files": {p: st for p, st in files.items() if not os.path.realpath(p).startswith(blender)},
-            "dirs": [d for d in dirs if not os.path.realpath(d).startswith(blender)],
-            "code": sorted(p for p in mods if not os.path.realpath(p).startswith(blender)),
+    return {"files": {p: st for p, st in files.items() if not own(p)},
+            "dirs": [d for d in dirs if not own(d)],
+            "code": sorted(p for p in mods if not own(p)),
             "tables": sorted(_tables[0].read) if _tables else [BS.ALL],
             "by": {k: sorted(v) for k, v in sorted(_tables[0].by.items())} if _tables else {},
             "derived": sorted(_tables[0].taken) if _tables else []}

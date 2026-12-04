@@ -13,16 +13,16 @@ location and rotation (every frame, or held on the prop's step grid as the paper
 `rest` with it; and for a prop whose card has a `wire` (the dragonfly) the wire from the hand to the belly on every
 frame (each point of its poly curve keyed in the world), with the hand's empty. The report has per flight the legs, the
 least clearance of the prop and of the wire to the target, and how far the wire's middle lags."""
-import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+
+from ... import scn
+from ...scn import Request
+from ...scn.xf import Matrix, Vector
 
 from ...core import flight as FL
 from ...core import paper_theatre as PT
 from .. import scene as S
-from .. import scope as SCOPE
 from ..keys import set_fcurve
-from ..library.props import dragonfly as DFB
 from . import BuildError, targets
 
 CONSTRAINT = "mk_flight"
@@ -66,30 +66,27 @@ def frame_of(ctx, target):
     """The target's frame (3, 3): a cast member's root turn for a cast target, the world's axes otherwise."""
     name = _cast_of(target)
     if name is not None and name in ctx.cast:
-        return np.array(ctx.cast[name].root.matrix_world.to_3x3().normalized())
+        return np.array(ctx.sc.world(ctx.cast[name].root).to_3x3().normalized())
     return np.eye(3)
 
 
-def _home(prop):
-    return [float(v) for v in prop.root.matrix_world.translation]
+def _home(ctx, prop):
+    return [float(v) for v in ctx.sc.world(prop.root).translation]
 
 
 def pivot(ctx, F, prop):
     """The empty `<prop>_pivot` riding the flight's target (its place set on the scene's first frame)."""
+    sc = ctx.sc
     name = f"{prop.name}_pivot"
-    old = bpy.data.objects.get(name)
-    if old is not None:
-        bpy.data.objects.remove(old)
-    pv = bpy.data.objects.new(name, None)
+    colls = list(prop.root.users_collection)
+    pv = sc.make("empty", name, colls[0] if colls else None)
     pv.empty_display_size = 0.05
-    for c in prop.root.users_collection:
+    for c in colls[1:]:
         c.objects.link(pv)
-    target = F["target"] if F["target"] is not None else _home(prop)
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    sc.frame_set(ctx.start)
+    target = F["target"] if F["target"] is not None else _home(ctx, prop)
     try:
-        p = targets.point(ctx, target)
+        got = sc.sample(targets.ask(ctx, target, Request()), [ctx.start])
+        p = Vector(targets.points(ctx, target, got)[0].tolist())
     except BuildError as e:
         raise BuildError(f"{F['where']}.target: {e}") from None
     cast = _cast_of(target)
@@ -109,9 +106,7 @@ def pivot(ctx, F, prop):
     elif isinstance(target, str):
         rides = [o for o in targets.objects(ctx, target) if o is not ctx.props.get(target.partition(":")[0], prop).root]
         pv.parent = rides[0] if rides else ctx.props[target.partition(":")[0]].root
-    bpy.context.view_layer.update()
-    pv.matrix_world = Matrix.Translation(p)
-    sc.frame_set(keep)
+    sc.place(pv, Matrix.Translation(p), frame=ctx.start)
     return pv
 
 
@@ -152,7 +147,7 @@ def run(ctx):
     ts = np.array([ctx.time(f) for f in frames])
     out = {}
     for F, prop in todo:
-        home = prop.root.matrix_world.copy()                 # where it was built: its wire's hand until keyed
+        home = ctx.sc.world(prop.root)                       # where it was built: its wire's hand until keyed
         pv = pivot(ctx, F, prop)
         R = frame_of(ctx, F["target"])
         pr = FL.path(F, ts)
@@ -179,18 +174,9 @@ def _grid(ctx, card):
     return keys, np.clip(shown, 0, ctx.end - ctx.start), interp
 
 
-def _sample(ctx, objs, frames, read):
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    bpy.context.view_layer.update()
-    rows = []
-    with SCOPE.only(objs):
-        for f in frames:
-            sc.frame_set(int(f))
-            rows.append(read())
-    sc.frame_set(keep)
-    return np.array(rows, float)
-
+def _place_of(got, ob):
+    """[F, 3] float64: where the sampled object `ob` is on every frame."""
+    return got.matrix_world(ob)[:, :3, 3].astype(float)
 
 def _anchor(card, name):
     for u in card.get("use", {}).get("anchor", []):
@@ -201,7 +187,7 @@ def _anchor(card, name):
 
 def _key_wire(ob, frames, W, interp):
     ob.parent = None
-    ob.matrix_world = Matrix.Identity(4)
+    scn.current().place(ob, Matrix.Identity(4))
     cu = ob.data
     pts = cu.splines[0].points
     if len(pts) != W.shape[1]:
@@ -222,34 +208,34 @@ def finish(ctx):
     out = {}
     for F, prop in todo:
         rec = done.get(prop.name)
-        pv = bpy.data.objects.get(rec["pivot"]) if rec else None
+        pv = ctx.sc.objects.get(rec["pivot"]) if rec else None
         pv = pv if pv is not None else pivot(ctx, F, prop)
         R = rec["R"] if rec else frame_of(ctx, F["target"])
         root = prop.root
         for c in list(root.constraints):
             if c.name == CONSTRAINT:
                 root.constraints.remove(c)
+        req = Request().world(pv)                            # the walk: the pivot, what it keeps off, the eye
         avoid = []
         for a in F["avoid"]:
             try:
-                objs = targets.objects(ctx, a["at"])
-                avoid.append((a, objs))
+                targets.ask(ctx, a["at"], req)
             except BuildError as e:
                 raise BuildError(f"{F['where']}.avoid: {e}") from None
+            avoid.append(a)
         eye_obj = None
         if F["face"] and isinstance(F["face"]["from"], str):
-            eye_obj = bpy.data.objects.get(F["face"]["from"])
+            eye_obj = ctx.sc.objects.get(F["face"]["from"])
             if eye_obj is None:
                 raise BuildError(f"{F['where']}.face.from: no object {F['face']['from']!r} (a shot camera's object: "
                                  f"`mk q BLEND --list objects`)")
-        objs = [pv] + [o for _a, os in avoid for o in os] + ([eye_obj] if eye_obj else [])
-        cols = _sample(ctx, objs, frames, lambda: [tuple(pv.matrix_world.translation)] +
-                       [tuple(targets.point(ctx, a["at"])) for a, _o in avoid] +
-                       ([tuple(eye_obj.matrix_world.translation)] if eye_obj else []))
-        T = cols[:, 0]
+            req.world(eye_obj)
+        got = ctx.sc.sample(req, ctx.frames)
+        T = _place_of(got, pv)
+        near = [targets.points(ctx, a["at"], got) for a in avoid]
         eye = None
         if F["face"]:
-            eye = cols[:, -1] if eye_obj else np.tile(np.array(F["face"]["from"], float), (len(frames), 1))
+            eye = _place_of(got, eye_obj) if eye_obj else np.tile(np.array(F["face"]["from"], float), (len(frames), 1))
         pr = FL.path(F, ts)
         P = FL.place(F, ts, T, R, pr, eye=eye)
         M = FL.attitude(P, T, ts, R, pr["perch"], F["show"])
@@ -262,7 +248,8 @@ def finish(ctx):
         d = prop.card.get("dragonfly", {})
         if d.get("objects", {}).get("variants"):                      # the wings' film stops shifting perched
             var = d["objects"]["variants"]
-            objs_v = [[bpy.data.objects[names[v]] for names in var.values()] for v in range(len(next(iter(var.values()))))]
+            from ..library.props import dragonfly as DFB             # the library's (a part builder in Blender)
+            objs_v = [[ctx.sc.objects[names[v]] for names in var.values()] for v in range(len(next(iter(var.values()))))]
             DFB.key_films(objs_v, ctx.start, ctx.end, ctx.frame0, ctx.fps, float(d.get("step", 0.0)),
                           float(d.get("step_from", 0.0)), hold=pr["rest"] > 0.5)
         free = pr["perch"] < 0.5
@@ -275,16 +262,16 @@ def finish(ctx):
             belly = np.array(wire["belly"], float)
             D = P + np.einsum("nij,j->ni", M, belly)
             down = -M[:, :, 2]
-            home = rec["home"] if rec else root.matrix_world
+            home = rec["home"] if rec else ctx.sc.world(root)
             rest_hand = np.array(home @ Vector(wire["rest_hand"]))
             H = FL.hand_track(F, ts, rest_hand)
-            spheres = [(T, F["clear"])] + [(cols[:, 1 + k], a["radius"]) for k, (a, _o) in enumerate(avoid)]
+            spheres = [(T, F["clear"])] + [(near[k], a["radius"]) for k, a in enumerate(avoid)]
             capsules = [(eye, T, 0.6 * F["face"]["margin"])] if eye is not None else []
             W = FL.wire(H, D, down, ts, spheres, F["wire"]["freq"], F["wire"]["damp"], int(wire.get("points", FL.POINTS)),
                         capsules=capsules)
             rest = FL.wire_rest(H, D, down, ts, W.shape[1])
-            _key_wire(bpy.data.objects[wire["object"]], keys, W[shown], interp)
-            h = bpy.data.objects[wire["hand"]]
+            _key_wire(ctx.sc.objects[wire["object"]], keys, W[shown], interp)
+            h = ctx.sc.objects[wire["hand"]]
             h.parent = None
             for c in range(3):
                 set_fcurve(h, "location", c, keys, H[shown][:, c], interp=interp)

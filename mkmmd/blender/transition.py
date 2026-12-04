@@ -26,6 +26,7 @@ from mathutils import Vector
 from ..core import shotstyle as SS
 from ..core import transition as TR
 from . import fisheye as FE
+from . import looks_build as LB
 from . import styles as ST
 from .ops_core import _namespace
 
@@ -138,7 +139,7 @@ class Layers:
     def _bare(self, item, paths):
         rs = ST.Restore()
         try:
-            names = SS.select(ST.object_records(self.sc), item["hide"])
+            names = SS.select(LB.object_records(self.sc), item["hide"])
             if not names:
                 print(f"WARNING glitch {item['key']} frame {self.frame}: no object matches {item['hide']}", flush=True)
             for n in names:
@@ -148,7 +149,7 @@ class Layers:
             rs.run()
 
     def _figure(self, item, paths):
-        names = SS.select(ST.object_records(self.sc), item["objects"])
+        names = SS.select(LB.object_records(self.sc), item["objects"])
         a = self.looks.coverage(names)
         ST._save(paths[0], np.repeat(a[..., None], 3, axis=2))          # the coverage as grey, read back as such
         if not names or float(a.max()) <= 0.0:

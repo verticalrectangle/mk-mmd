@@ -18,25 +18,20 @@ pushes smoothed along it; the stage reports how far it moved and the least gap i
 when that is under zero: bodies on both sides closer than the ribbon is fat)."""
 import math
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Vector
 
 from ...core import lanes as LN
 from ...core import ribbon as RB
+from ...scn import Request, Sample, xf
 from ...solvers import geom
 from .. import keys as K
 from .. import scene as S
 from ..library.sets import nightkit as NK
-from . import BuildError, collection, targets
+from . import BuildError, targets
 from . import ribbon_nodes as RN
 
 STRIDE = 2                 # the push measures every second frame; the report measures every frame
 BEND = 0.12                # metres along the ribbon a push is smoothed over (a Gaussian's sigma): it bends round a body
-
-
-def _mat(m):
-    return np.array([list(r) for r in m], float)
 
 
 def _member(ctx, ref, where):
@@ -58,21 +53,29 @@ def _member(ctx, ref, where):
     return m, bone or None
 
 
-def _point(ctx, ref, where):
+def _ask_point(ctx, ref, req, where):
     try:
-        return np.array(tuple(targets.point(ctx, ref)), float)
+        targets.ask(ctx, ref, req)
     except BuildError as e:
         raise BuildError(f"{where}: {e}") from None
 
 
-def _frame_of(ob):
-    """The unscaled world frame (4x4) of an object."""
-    return geom.unscaled(_mat(ob.matrix_world))
+def _point(ctx, ref, got, where):
+    """targets.point of `ref` on the (one) frame of `got`, as a float64 [3]."""
+    try:
+        return targets.points(ctx, ref, got)[0]
+    except BuildError as e:
+        raise BuildError(f"{where}: {e}") from None
+
+
+def _M(got, ob):
+    """`ob`'s world matrix on the (one) frame of `got` (an xf.Matrix: mathutils' own arithmetic on it)."""
+    return xf.Matrix(got.matrix_world(ob)[0].tolist())
 
 
 # ------------------------------------------------------------------------------------------------------ inputs
-def _source(ctx, r, where):
-    """The `from` use point as {prop, point, dir (or None), radius (or None)} in the world at the current frame."""
+def _source(ctx, r, where, req):
+    """The `from` use point resolved (what it rides asked of `req`): {prop, ob, local, dir, radius} or None."""
     src = r["from"]
     if src is None:
         return None
@@ -91,32 +94,76 @@ def _source(ctx, r, where):
     local = entry.get("point", entry.get("center"))
     if local is None:
         raise BuildError(f"{where}: from: {src['prop']}.{src['use']} has no point")
-    M = p.root.matrix_world
-    if entry.get("object") and entry["object"] in bpy.data.objects:
-        M = bpy.data.objects[entry["object"]].matrix_world
+    ob = p.root
+    if entry.get("object") and entry["object"] in ctx.sc.objects:
+        ob = ctx.sc.objects[entry["object"]]
         local = (0.0, 0.0, 0.0) if "point" not in entry else local
-    d = entry.get("dir", entry.get("axis"))
+    req.world(ob)
+    return {"prop": src["prop"], "ob": ob, "local": local, "dir": entry.get("dir", entry.get("axis")),
+            "radius": entry.get("radius")}
+
+
+def _source_at(s, got):
+    """The `from` use point as {prop, point, dir (or None), radius (or None)} in the world on the frame of `got`."""
+    if s is None:
+        return None
+    M = _M(got, s["ob"])
+    d = s["dir"]
     scale = float(np.mean(M.to_scale()))
-    return {"prop": src["prop"], "point": np.array(tuple(M @ Vector(local)), float),
-            "dir": None if d is None else np.array(tuple((M.to_3x3() @ Vector(d)).normalized()), float),
-            "radius": None if entry.get("radius") is None else float(entry["radius"]) * scale}
+    return {"prop": s["prop"], "point": np.array(tuple(M @ xf.Vector(s["local"])), float),
+            "dir": None if d is None else np.array(tuple((M.to_3x3() @ xf.Vector(d)).normalized()), float),
+            "radius": None if s["radius"] is None else float(s["radius"]) * scale}
 
 
-def _axes(ctx, ref, where):
+def _axes(ctx, ref, where, got):
     """The frame a path round `ref` is laid out in: a cast member's (x her left, y her back, z up: her root's turn about
     the vertical), else the world's."""
     m, _ = _member(ctx, ref, where)
     if m is None:
         return np.eye(3)
-    R = _frame_of(m.root)[:3, :3]
+    R = geom.unscaled(got.matrix_world(m.root)[0].astype(float))[:3, :3]
     y = R[:, 1] - R[2, 1] * np.array([0.0, 0.0, 1.0])
     y = y / max(np.linalg.norm(y), 1e-9) if np.linalg.norm(y) > 1e-6 else np.array([0.0, 1.0, 0.0])
     z = np.array([0.0, 0.0, 1.0])
     return np.stack([np.cross(y, z), y, z], 1)
 
 
-def _geometry(ctx, r, where, src):
-    """What mkmmd.core.ribbon.centre_line needs from the scene, at the current frame."""
+def _cast_ref(ctx, m):
+    """The target "cast:<name>" of a member (its eyes)."""
+    return "cast:" + next(n for n, x in ctx.cast.items() if x is m)
+
+
+def _ask_geometry(ctx, r, where, req):
+    """Ask of `req` what `_geometry` reads."""
+    p = r["path"]
+    kind = p["kind"]
+    if kind == "orbit":
+        _ask_point(ctx, p["around"], req, f"{where}: orbit.around")
+        m, _ = _member(ctx, p["around"], where)
+        if m is not None:
+            req.world(m.root)
+    elif kind == "spiral":
+        m, bone = _member(ctx, p["around"], where)
+        if bone or m is None:
+            _ask_point(ctx, p["around"], req, f"{where}: spiral.around")
+        if m is not None:
+            req.world(m.root)
+            targets.ask(ctx, _cast_ref(ctx, m), req)
+    elif kind == "swoop":
+        m = None
+        if p["cast"] is not None:
+            m = ctx.cast.get(p["cast"])
+            if m is None:
+                raise BuildError(f"{where}: swoop.cast: no cast member {p['cast']!r}")
+        for i, q in enumerate(p["points"]):
+            if isinstance(q, list) and m is not None:
+                req.world(m.root)
+            else:
+                _ask_point(ctx, q, req, f"{where}: swoop.points[{i}]")
+
+
+def _geometry(ctx, r, where, src, got):
+    """What mkmmd.core.ribbon.centre_line needs from the scene, on the frame of `got`."""
     p = r["path"]
     kind = p["kind"]
     geo = {}
@@ -125,28 +172,25 @@ def _geometry(ctx, r, where, src):
             raise BuildError(f"{where}: from {src['prop']}: the use point has no direction to fall out along")
         geo["from"] = (src["point"], src["dir"])                      # no direction: it leads out toward the path
     if kind == "orbit":
-        geo["center"] = _point(ctx, p["around"], f"{where}: orbit.around")
-        geo["axes"] = _axes(ctx, p["around"], where)
+        geo["center"] = _point(ctx, p["around"], got, f"{where}: orbit.around")
+        geo["axes"] = _axes(ctx, p["around"], where, got)
     elif kind == "spiral":
         m, bone = _member(ctx, p["around"], where)
-        axis = _point(ctx, p["around"], f"{where}: spiral.around") if bone or m is None else \
-            np.array(tuple(m.root.matrix_world.translation), float)
-        floor = float(m.root.matrix_world.translation.z) if m is not None else float(axis[2])
+        root = got.matrix_world(m.root)[0].astype(float) if m is not None else None
+        axis = _point(ctx, p["around"], got, f"{where}: spiral.around") if bone or m is None else root[:3, 3]
+        floor = float(root[2, 3]) if m is not None else float(axis[2])
         geo["base"] = np.array([axis[0], axis[1], floor])
-        geo["axes"] = _axes(ctx, p["around"], where)
-        geo["top"] = (float(targets.eyes(m).z) - floor + 0.25) if m is not None else 1.8
+        geo["axes"] = _axes(ctx, p["around"], where, got)
+        geo["top"] = (float(targets.points(ctx, _cast_ref(ctx, m), got)[0][2]) - floor + 0.25) if m is not None \
+            else 1.8
     elif kind == "swoop":
-        m = None
-        if p["cast"] is not None:
-            m = ctx.cast.get(p["cast"])
-            if m is None:
-                raise BuildError(f"{where}: swoop.cast: no cast member {p['cast']!r}")
+        m = ctx.cast.get(p["cast"]) if p["cast"] is not None else None
         pts = []
         for i, q in enumerate(p["points"]):
             if isinstance(q, list) and m is not None:
-                pts.append(np.array(tuple(m.root.matrix_world @ Vector(q)), float))
+                pts.append(np.array(tuple(_M(got, m.root) @ xf.Vector(q)), float))
             else:
-                pts.append(_point(ctx, q, f"{where}: swoop.points[{i}]"))
+                pts.append(_point(ctx, q, got, f"{where}: swoop.points[{i}]"))
         geo["points"] = np.array(pts)
     return geo
 
@@ -177,14 +221,19 @@ def _ride(ctx, r, where):
     return ("bone", m.arm.name, bone) if bone else ("object", m.root.name)
 
 
-def _ride_frame(ride, dg=None):
-    """The unscaled world frame (4x4) of what a ribbon rides, as evaluated now."""
+def _ask_ride(req, ride):
     if ride[0] == "bone":
-        arm = bpy.data.objects[ride[1]]
-        ae = arm.evaluated_get(dg) if dg is not None else arm
-        return geom.unscaled(_mat(ae.matrix_world @ ae.pose.bones[ride[2]].matrix))
-    ob = bpy.data.objects[ride[1]]
-    return geom.unscaled(_mat((ob.evaluated_get(dg) if dg is not None else ob).matrix_world))
+        req.world(ride[1]).bones(ride[1], [ride[2]], matrix=True)
+    else:
+        req.world(ride[1])
+
+
+def _ride_frames(ride, got):
+    """The unscaled world frames [F, 4, 4] of what a ribbon rides on the frames of `got`."""
+    if ride[0] == "bone":
+        bs = got.bones(ride[1])
+        return geom.unscaled(xf.matmul(got.matrix_world(ride[1]), bs.matrix[:, bs.index(ride[2])]).astype(float))
+    return geom.unscaled(got.matrix_world(ride[1]).astype(float))
 
 
 def _hits(ctx, r, where):
@@ -240,32 +289,35 @@ class _Scene:
         """The bodies (in `depth`'s order) of these cast members."""
         return np.isin(self.member, list(names)) if self.count else np.zeros(0, bool)
 
-    def sample(self, frames, rides):
-        """Bodies (geom.world) and ride frames on every frame of `frames`."""
-        sc = bpy.context.scene
-        arms = {o.name: o for o in bpy.data.objects if o.type == "ARMATURE"}
+    def sample(self, ctx, frames, rides):
+        """Bodies (geom.world) and ride frames on every frame of `frames` not read yet: one walk (`sample`)."""
         todo = [f for f in frames if f not in self.world]
-        for f in todo:
-            sc.frame_set(int(f))
-            dg = bpy.context.evaluated_depsgraph_get()
-            evald = {}
-            pos, rot = np.zeros((len(self.sources), 3)), np.tile(np.eye(3), (len(self.sources), 1, 1))
-            for j, (kind, owner, bone) in enumerate(self.sources):
-                if kind != "bone":
-                    continue
-                if owner not in evald:
-                    evald[owner] = arms[owner].evaluated_get(dg)
-                ae = evald[owner]
-                M = geom.unscaled(_mat(ae.matrix_world @ ae.pose.bones[bone].matrix))
-                pos[j], rot[j] = M[:3, 3], M[:3, :3]
-            self.world[f] = geom.world(self.P, rot, pos) if self.count else {}
-            for ride in rides:
-                self.rides[(ride, f)] = _ride_frame(ride, dg)
+        new = set(todo)
+        walk = todo + [f for f in frames if f not in new and any((ride, f) not in self.rides for ride in rides)]
+        if not walk:
+            return
+        req = Request()
+        bones = [(j, owner, bone) for j, (kind, owner, bone) in enumerate(self.sources) if kind == "bone"]
+        for _, owner, bone in bones:
+            req.world(owner).bones(owner, [bone], matrix=True)
         for ride in rides:
-            for f in frames:
-                if (ride, f) not in self.rides:
-                    sc.frame_set(int(f))
-                    self.rides[(ride, f)] = _ride_frame(ride, bpy.context.evaluated_depsgraph_get())
+            _ask_ride(req, ride)
+        got = ctx.sc.sample(req, walk) if req else None
+        row = {f: i for i, f in enumerate(walk)}
+        if todo:
+            n = len(self.sources)
+            pos, rot = np.zeros((len(walk), n, 3)), np.tile(np.eye(3), (len(walk), n, 1, 1))
+            for j, owner, bone in bones:
+                bs = got.bones(owner)
+                M = geom.unscaled(xf.matmul(got.matrix_world(owner), bs.matrix[:, bs.index(bone)]).astype(float))
+                pos[:, j], rot[:, j] = M[:, :3, 3], M[:, :3, :3]
+            for f in todo:
+                self.world[f] = geom.world(self.P, rot[row[f]], pos[row[f]]) if self.count else {}
+        for ride in rides:
+            R = _ride_frames(ride, got)
+            for f in walk:
+                if f in new or (ride, f) not in self.rides:
+                    self.rides[(ride, f)] = R[row[f]]
 
     def depth(self, X, rad, f, use=None):
         """(depth (n,): how far each point's sphere of radius `rad` sinks into the nearest body, < 0 the gap; normal (n, 3)
@@ -352,68 +404,43 @@ def _colour(ctx, c, where):
         raise BuildError(f"{where}: colour {c!r}: {e} (palette slots: {', '.join(sorted(ctx.palette))})") from None
 
 
-def _mesh(name, P, F, wscale, s, mats):
-    """The centre-line mesh: a vertex per point, edges between, the point attributes mk_f, mk_w, mk_s."""
-    old = bpy.data.meshes.get(name)
-    if old is not None and old.users == 0:
-        bpy.data.meshes.remove(old)
-    me = bpy.data.meshes.new(name)
-    n = len(P)
-    me.vertices.add(n)
-    me.vertices.foreach_set("co", np.asarray(P, np.float32).ravel())
-    me.edges.add(n - 1)
-    me.edges.foreach_set("vertices", np.stack([np.arange(n - 1), np.arange(1, n)], 1).astype(np.int32).ravel())
-    for key, vals, kind in (("mk_f", F, "FLOAT_VECTOR"), ("mk_w", wscale, "FLOAT"), ("mk_s", s, "FLOAT")):
-        a = me.attributes.new(key, kind, "POINT")
-        a.data.foreach_set("vector" if kind == "FLOAT_VECTOR" else "value", np.asarray(vals, np.float32).ravel())
-    for m in mats:
-        me.materials.append(m)
-    me.update()
-    return me
-
-
-def _drive(md, nt, root):
+def _drive(sc, md, nt, root):
     """The modifier's Grow, Tail, Thick follow the root's grow, tail, thick (one-variable average drivers)."""
     for key, ident in RN.inputs(nt).items():
-        fc = md.driver_add(f'["{ident}"]')
-        d = fc.driver
-        d.type = "AVERAGE"
-        v = d.variables.new()
-        v.name, v.type = key.lower(), "SINGLE_PROP"
-        v.targets[0].id_type, v.targets[0].id, v.targets[0].data_path = "OBJECT", root, f'["{key.lower()}"]'
+        sc.drive(md, f'["{ident}"]', None, "AVERAGE", "", [(key.lower(), root, f'["{key.lower()}"]')])
 
 
-def _surface(name, me, coll, root, nt, shadow):
-    ob = bpy.data.objects.new(name, me)
-    coll.objects.link(ob)
-    ob.parent = root
+def _surface(sc, name, P, F, line, mats, coll, root, nt, shadow):
+    """The centre-line mesh object `name` (a vertex per point, edges between, the point attributes mk_f, mk_w, mk_s)
+    under the ribbon's node group."""
+    ob = sc.ext("g6").centre_line_object(sc, name, P, F, line["wscale"], line["s"], mats, coll, root)
     ob.visible_shadow = shadow
     md = ob.modifiers.new("Ribbon", "NODES")
     md.node_group = nt
-    _drive(md, nt, root)
+    _drive(sc, md, nt, root)
     return ob
 
 
 def _objects(ctx, coll, r, line, w, th, ride, ref, rad1, where):
     """The root, the surface and a neon's glow; the root's properties and stored centre line."""
+    sc = ctx.sc
     name = r["name"]
     for n in (name, f"{name}_ribbon", f"{name}_glow"):
-        if bpy.data.objects.get(n) is not None:
+        if sc.objects.get(n) is not None:
             raise BuildError(f"{where}: an object {n!r} exists already (ribbon names must be new)")
-    root = bpy.data.objects.new(name, None)
+    root = sc.make("empty", name, coll)
     root.empty_display_size = 0.15
-    coll.objects.link(root)
     inv = np.linalg.inv(ref) if ride is not None else np.eye(4)
     P = line["P"] @ inv[:3, :3].T + inv[:3, 3]
     F = line["F"] @ inv[:3, :3].T
     if ride is not None:
         con = root.constraints.new("CHILD_OF")
         con.name = "mk_ribbon_ride"
-        con.target = bpy.data.objects[ride[1]]
+        con.target = sc.objects[ride[1]]
         if ride[0] == "bone":
             con.subtarget = ride[2]
         con.use_scale_x = con.use_scale_y = con.use_scale_z = False
-        con.inverse_matrix = Matrix.Identity(4)
+        con.inverse_matrix = xf.Matrix.Identity(4)
     for key, val, doc in (("grow", 0.0, "0..1: the front, as a share of the ribbon's length"),
                           ("tail", 0.0, "0..1: where it starts showing, as a share of its length"),
                           ("thick", 1.0, "the radius scale (the beat pulses)")):
@@ -422,20 +449,21 @@ def _objects(ctx, coll, r, line, w, th, ride, ref, rad1, where):
     root["mk_ribbon"] = np.concatenate([P, rad1[:, None]], 1).astype(float).ravel().tolist()
     st = r["style"]
     if st == "toothpaste":
-        mats = [RN.paste(f"{name}_stripe{i}", _colour(ctx, c, where)) for i, c in enumerate(r["stripes"])]
+        mats = [sc.part("material", f"{name}_stripe{i}", RN.paste, f"{name}_stripe{i}", _colour(ctx, c, where))
+                for i, c in enumerate(r["stripes"])]
     elif st == "crayon":
-        mats = [RN.crayon(f"{name}_crayon", _colour(ctx, r["color"], where), w)]
+        mats = [sc.part("material", f"{name}_crayon", RN.crayon, f"{name}_crayon", _colour(ctx, r["color"], where), w)]
     else:
-        mats = [RN.neon(f"{name}_neon", _colour(ctx, r["color"], where), r["glow"])]
+        mats = [sc.part("material", f"{name}_neon", RN.neon, f"{name}_neon", _colour(ctx, r["color"], where),
+                        r["glow"])]
     spacing = min(0.01, w / 4.0)                                    # the surface's rings (denser at the domes)
     nt = RN.tree(f"mk_ribbon_{name}", st, 0.5 * w, th / w, spacing, mats)
-    obs = [_surface(f"{name}_ribbon", _mesh(f"{name}_ribbon", P, F, line["wscale"], line["s"], mats), coll, root, nt,
-                    r["shadow"])]
+    obs = [_surface(sc, f"{name}_ribbon", P, F, line, mats, coll, root, nt, r["shadow"])]
     if r["halo"] is not None:
-        glow = RN.halo(f"{name}_glow", _colour(ctx, r["color"], where), r["glow"] * r["halo"]["strength"])
+        glow = sc.part("material", f"{name}_glow", RN.halo, f"{name}_glow", _colour(ctx, r["color"], where),
+                       r["glow"] * r["halo"]["strength"])
         gt = RN.tree(f"mk_ribbon_{name}_glow", "halo", r["halo"]["size"] * 0.5 * w, 1.0, spacing * 2.0, [glow])
-        obs.append(_surface(f"{name}_glow", _mesh(f"{name}_glow", P, F, line["wscale"], line["s"], [glow]), coll, root,
-                            gt, False))
+        obs.append(_surface(sc, f"{name}_glow", P, F, line, [glow], coll, root, gt, False))
     return root, obs
 
 
@@ -471,15 +499,19 @@ def _keys(ctx, r, root, line, src, where):
 def _ribbon(ctx, coll, r, scene, frames):
     name = r["name"]
     where = f"ribbon {name!r}"
-    sc = bpy.context.scene
     f_ref = ctx.frame(r["at"])
-    sc.frame_set(int(math.floor(f_ref)), subframe=f_ref - math.floor(f_ref))
-    src = _source(ctx, r, where)
+    req = Request()                                  # what the ribbon reads where it is laid out (f_ref)
+    src = _source(ctx, r, where, req)
+    _ask_geometry(ctx, r, where, req)
+    ride = _ride(ctx, r, where)
+    if ride is not None:
+        _ask_ride(req, ride)
+    got = ctx.sc.sample(req, [f_ref]) if req else Sample([f_ref], {}, {}, {}, {}, {})   # world points: nothing to read
+    src = _source_at(src, got)
     width = r["width"] or (2.0 * src["radius"] if src is not None and src["radius"] else RB.STYLE[r["style"]]["width"])
     w, th, ds = RB.sizes(r, width)
-    geo = _geometry(ctx, r, where, src)
-    ride = _ride(ctx, r, where)
-    ref = _ride_frame(ride, bpy.context.evaluated_depsgraph_get()) if ride is not None else np.eye(4)
+    geo = _geometry(ctx, r, where, src, got)
+    ref = _ride_frames(ride, got)[0] if ride is not None else np.eye(4)
     try:
         line = RB.centre_line(r, geo, w, ds)
     except RB.RibbonError as e:
@@ -498,7 +530,7 @@ def _ribbon(ctx, coll, r, scene, frames):
         rep["ride"] = ":".join(ride[1:])
     if r["clear"] is not None and scene.count and frames:
         bodies = scene.mask(r["clear"]["cast"] or ctx.cast)
-        scene.sample(frames, [ride] if ride is not None else [])
+        scene.sample(ctx, frames, [ride] if ride is not None else [])
         P, push = _keep_clear(ctx, r, line, rad1 * thick_max, r["clear"]["margin"], scene, bodies, ride, ref, frames)
         line["P"], line["F"], line["wscale"], line["s"] = RB.respace(P, line["F"], line["wscale"], ds)
         rad1 = RB.envelope(r, w, line["wscale"], 1.0)
@@ -544,13 +576,13 @@ def run(ctx):
     scene = _Scene(ctx, members)
     for n in scene.missing:
         ctx.log("WARNING", f"ribbons: cast member {n!r} has no collision bodies (rig.json): ribbons are not kept clear of it")
-    coll = collection("Ribbons")
-    sc = bpy.context.scene
+    sc = ctx.sc
+    coll = sc.make("collection", "Ribbons")
     keep = sc.frame_current
     out = {}
     try:
         for r in checked:
             out[r["name"]] = _ribbon(ctx, coll, r, scene, _frames(ctx, r))
     finally:
-        sc.frame_set(keep)
+        sc.goto(keep)                                # the scene where it was: the ribbons made are evaluated there
     return out

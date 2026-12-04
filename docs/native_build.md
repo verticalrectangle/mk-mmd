@@ -124,7 +124,9 @@ arrays it names under `arrays`, each `{file, dtype, shape}`. `mkr-rig`'s `scene`
   generic settings, points `(x, y, z, w)` with radius, tilt and weight, Bezier points with handles and their types);
   `cameras` and `lights` generically (a camera's `dof` nested).
 - `scene`: frame range and step, current frame, fps and `fps_base`, time remapping, preview range, camera, markers
-  (frame, camera); `collections` with their children, objects and hide flags; view layers' layer collections.
+  (frame, camera), the rigid body world (`enabled`, its collection and cache range); `collections` with their
+  children, objects and hide flags; view layers' layer collections and `hidden`: the scene's objects hidden by the
+  outliner's eye (`hide_get(view_layer=)`), which the view layer's depsgraph leaves out.
 - Generic (a constraint, a modifier, an F-curve modifier, a camera, curve settings, an object's `props`): every
   property in `bl_rna.properties` with a simple value: booleans, integers, floats, strings, enums (a flag enum a
   list), arrays flattened (a matrix row-major), a datablock `{"id_type", "name"}` or `null`, a nested settings struct
@@ -170,11 +172,23 @@ beyond tolerance. `mkr-rig time SCENE` evaluates only. The bench (624 objects, 4
 reading the scene 0.19 s, building the evaluator 0.08 s, evaluating 1.5 s on 12 cores (8.5 s on one: half of it the 130
 IK trees); Blender's frame change is 23 to 26 ms, 69 s for the bake's walk and 186 s over a build's 78,569 frame changes.
 
-What differs from Blender and why: beyond 50 m from the origin a constrained bone passes through world space in
-Blender's 32-bit floats (the bench's rigs at 100, 400 and 430 m: at most 6.3 float steps); an iterative IK solve stops
-where its last step fell under a threshold, so two correct solvers part by up to that step, and a constraint near its
-degenerate line downstream multiplies it (the bench's worst: a forearm 1e-4 off, a Locked Track near its locked line, a
-Limit Rotation, the wrist 8.2e-3 off on one rig 100 m out).
+**Blender's bits.** Blender computes a frame in 32-bit floats, in an order of its own; the evaluator follows it
+operation by operation wherever the result is not iterative, each piece proved bit for bit on cases recorded from
+Blender: an F-curve's value (`fcurve`: a linear segment as `y0 + ((t − x0)(y1 − y0)) / (x1 − x0)`, multiplied before
+divided; extrapolation slope first; the Bezier value in 32 bits, only its parameter solved in 64), an object's matrix
+(`object`), a bone's rest and pose matrices (`bone`: `ParentTransform32`, `pose_matrix_f32`), the constraint spaces
+(`conspace`: a bone with any constraint, muted too, goes to world space and back; a bone target is converted from its
+world matrix), Copy Transforms, Copy Rotation, Copy Location, Transformation (`con_copy`'s `*_f32`: 26,800 cases) and
+Limit Rotation, Damped Track, Locked Track, Track To (`con_track`'s `*_f32`: 25,800 cases). On the bench (3101 frames,
+9.6 M bone matrices), lily_pond and vega_tables every bone and object that IK does not move is Blender's bit for bit
+(100 %, largest difference 0), cameras, `hide_render`, shape keys and influences too.
+
+What differs from Blender and why: IK. An iterative solve stops where its last step fell under a threshold, so two
+correct solvers part by up to that step; ours is 64-bit, Blender's 32-bit, and both start from the same bits. The
+bench's IK bones are within 5.4e-4 near the origin and 1.1e-3 at 400 m, the objects that ride them within 8e-6 and
+9.3e-5; a constraint near its degenerate line downstream multiplies a difference (a Locked Track near its locked line),
+and so does a stage that integrates one (the yarn's rolling ball: 5 times). `con_more`'s kinds and Follow Path are
+computed in 64 bits and rounded.
 
 ## Layer 2: the bake's per-frame rows (`mkr-rig`'s `bakerows`)
 
@@ -691,3 +705,182 @@ curves on the bench, 1.7 million `FCurve.evaluate` calls, 45 s of a build. `held
   `--release ... bench -- --ignored --nocapture`; `bl -b --factory-startup --python
   mkr/mkr-rig/tests/blender/held_cases.py -- --bench 6600`.
 
+### Vectors and matrices: `mkmmd.scn.xf`
+
+A ported stage imports `from mkmmd.scn import xf` (never `mathutils`). In Blender `xf.Vector`, `Matrix`, `Quaternion`,
+`Euler`, `BVHTree`, `KDTree` (`xf.bvhtree`, `xf.kdtree`) are mathutils' own objects; outside it they are
+`mkmmd/scn/_xf.py`'s: the same names, argument forms, errors and results over numpy float64, every rule found from
+Blender's numbers (`tests/blender_scn_xf_cases.py` records 2,603 cases, `tests/test_scn_xf.py` replays them within 1e-6
+of the value's scale, integers, booleans and exception types exactly). A matrix's rows, columns and translation are
+views (writes go through, as Blender's owned values); `Vector.wrap(arr)`, `Matrix.wrap(arr)`, `Quaternion.wrap`,
+`Euler.wrap(arr, order)` make values over storage the native scene keeps. Both sides also give the batched 32-bit forms
+`xf.matvec`, `xf.matmul`, `xf.normalized3`, bit for bit mathutils' `Matrix @ Vector`, `Matrix @ Matrix`,
+`Matrix.normalized()`. Not matched: ties (BVH points on shared edges, KD equal distances: index differs), exactly
+singular matrices' rounding, Vector.slerp of opposite vectors; BVH/KD queries are brute force numpy (find_nearest
+~0.3 ms per 1,000 triangles; mkr-rig's BVH can replace them).
+## The clip stage's search (`mkr-rig`'s `clip`)
+
+The clip stage (docs/design.md: Shots: Clip ranges) keys every shot camera's `clip_start` on every frame it is keyed
+over to half the depth of the nearest geometry in its view widened by a tenth (1 mm at least, 1 m where it sees none;
+a fisheye: half the distance of the nearest geometry whose bounding sphere reaches into its cone). In Blender it rides
+the bake's frame walk (`mkmmd/blender/build/clip.py`, `mkmmd/blender/depth.py`, the search `mkmmd/core/clip.py`):
+25.7 s of the bench's walk for 4134 searches, and the last thing that keeps the walk in Blender. `mkr-rig`'s `clip`
+(feature `clip`) is the same search and the same stage over the frames, without Blender:
+
+- **The search** (`clip::search`, `clip::lens`): `tri_depth`, `box_depth`, `corner_bounds`, `chunks`, `Piece`,
+  `least_depth_of`; `sphere_bounds`, `tri_distance`, `least_distance_of`; `View`, `Cone`, `near`, `near_of`;
+  `Fisheye::from_blender(...).reach()`. Step for step the numpy: chunks of 256 triangles split at the median of the
+  longest extent, objects taken by their boxes' nearest corner, their chunks by theirs, the chunks' triangles 2048 at a
+  time, until no box left can be nearer; in numpy's order of arithmetic (a matrix product as OpenBLAS's chain of fused
+  multiply-adds, `einsum`'s `(p0 + p2) + p1`, sums left to right). Proof: `tests/clip_cases.py` (plain Python, seeded)
+  writes every public function's result on random input at every scale (triangles grazing the view's sides and edges,
+  crossing the camera's plane, enclosing the view, degenerate; boxes round the camera, flat, negatively scaled; soups
+  and grids in chunks; fisheyes of 180 and 360 degrees; 2600 triangles, 300 boxes, 98 whole searches): every result
+  equal to the bit, the object found the same.
+- **The stage over the frames** (`clip::walk`): `run(scene, live) -> Run` behind the `Scene` trait a caller implements
+  (per frame the drawn things: name, box, world matrix, mesh counts; their vertices and triangles on demand; the live
+  cameras' fields), frames in parallel: per live frame and camera the depth, the thing it is of and the clip_start
+  (`Clip.frame`), the keys per camera (`Clip.key`), `Reach` (`Reach.save`'s arrays); `live(shots)` from the shot
+  table; `clip_start_at(keys, frame)` the bake's `camera_clip` value; `report(keys)`. A thing's chunks are made once per
+  run of frames it is drawn with the same counts (`Depth`'s rule: a piece is made again when the vertex or triangle
+  count changes). Proof: a 49-frame animated scene (deforming and re-meshed objects, instances under one name, solid
+  boxes, a camera inside a box, perspective cameras of each fit, fisheyes, an orthographic camera, unprojected panoramas,
+  a short clip_end), against `Clip.frame`/`Clip.key`/`Reach` re-implemented over the same arrays in the case script: the
+  same searches, things and keys, depths within 6e-13 relative (the camera's inverse is LAPACK's there), `Reach` to
+  the bit, the bake's clip_start on every frame.
+- **Times** (12 cores under load from other jobs): one camera's search on 600 objects of 2 million triangles 0.6 to
+  1.2 ms perspective, 1.3 to 1.9 ms fisheye, where `mkmmd.core.clip` takes 5.6 to 21 ms (10 to 12x; the chunks of all
+  600 objects 0.27 s against 1.7 s); the stage over 2,741 frames of that scene moving, three cameras a frame: 1.3 s
+  (11 s on one core), where the Python takes 43 ms a frame (119 s), without Blender's reads.
+- **What is an `Err`**: an unknown camera type, panorama type or sensor fit; a triangle naming a vertex past its
+  mesh; a mesh whose counts are not what `Scene::drawn` said; two keys of one camera on one frame with different
+  values (a camera searched for two outputs on one frame: which one Blender's F-curve gives is not implemented).
+  Orthographic cameras and panoramas mk does not project get no key, as in Blender.
+- **Open**: wiring it to the evaluator and the by-frame meshes (what to supply: `notes/clip.md`); the partial bake's
+  reuse of the last bake's searches (`Clip.frame`'s `kept`/`live`, `redo`) and `inside` (a re-made camera searched
+  with only the objects its view reaches) are not ported.
+
+## The native backend (`mkmmd/native/scn_native.py`, `scn_sync.py`; a stage without Blender: `mkmmd/native/build.py`)
+
+`scn_native.Scene.read(DIR)` (or `Scene(model)`) answers the interface with no Blender: the handles are the model's
+(`mkmmd/native/model*.py`), the verbs compute with `mkr-rig` in the process (`mkmmd.native.rig`) and numpy.
+
+- **The evaluator kept in step** (`scn_sync.Sync`, the model's `mark` / `keys_changed_since`): nothing changed:
+  the evaluator and its samplers as they are; only existing curves' keys: they are appended to the key buffer and
+  handed over with `rig.Scene.set_keys` (a new version; samplers rebuild their evaluator, 0.09 s on the bench);
+  anything else: the model's `scene.json` made and opened again (`rig.open_parts`). Open: a structural patch (new
+  curve, object, constraint) without the whole text (needs scene.rs/anim.rs/eval.rs APIs).
+- **`sample`**: the request's objects, bones (`matrix`; `head` = its translation, `tail` = head + y axis × rest
+  length), shape keys (the object's key datablock), `hide_render`, custom properties (a slot when animated, else the
+  stored value), `basis` (the channels' slots composed, deltas in); float32 out. A requested object the evaluator
+  leaves unsupported (an easing, an armature outside the depsgraph) is refused, not guessed. **The frame change**
+  (lazy): `sample` and `goto` owe it and pin the evaluator's version; before the first stored read or non-key write
+  (the model's `before_read`), `world`, `place` or `save` it is paid in one call (`rig.Scene.settle` on the pinned
+  version: every animated or driven property and object matrix; `model.Scene.store_values`): Blender's order, keys
+  written after the frame change wait for the next; saved bounds of made meshes and moving curves
+  (`curve_bounds`), a curve's auto texspace. A stage that keys and samples never pays it.
+- **`world`, `place`** (object and bone parents, relative ones too; deltas), **`key`** (sorted as `FCurve.update`;
+  Bezier handles by `handles` through the model's `FCurve.update`; the dump's `discrete`/`integer` on a new curve), **`keys`**, **`put`**, **`curve`** (`rig.curve_eval`),
+  **`drive`**, **`make`** (collection, empty, mesh from a `core.shell.Mesh`, curve, camera, light, material,
+  marker, action, strip; Blender's purge of a name before), **`remove`**, **`mesh`** (made meshes from their
+  vertices; a scene mesh through `rig.Scene.skin` and its mesh dump), **`geometry`**, **`save`** (the scene file).
+  **`part`**: `<cache>/parts/<kind>_<name>/` merged (`parts.merge`, placed from the table for sets and models) when
+  `parts.fresh`, its maker's `returns` decoded to this scene's handles; handles held stay valid (`absorb_keys`,
+  `reindex`). Refused, naming what is missing: a missing or stale part, `view`, `key_insert`, `files`, node
+  materials, fonts, node groups.
+- **A stage outside Blender** (`python -m mkmmd.native.build PROJECT SCENE OUT --stage NAME --parts DIR`): a
+  `bpy` that raises on any attribute and xf as `mathutils` until `mkmmd.blender.build` imports without Blender;
+  `Ctx` is Blender's with the native scene; `cast` and `props` from the scene and the part cache (a member's root
+  and armature, a prop's root and its part's card, refused when the part's table is not the project's).
+- **Proof** (bed_a, the golden scene after `wire` → `yarn` natively → `mkr-rig diff` against Blender's after
+  `yarn`, tol 1e-5): every collection, object, curve, action, F-curve and key the same but 13 values: the ball's
+  rolled rotation, one key 1.6e-5 off (proved: with Blender's wrist matrices, which the evaluator's IK gives within
+  3.3e-6, it comes within 9.6e-7); and the saved bounds of 6 threads whose points all merge (an empty bevel mesh:
+  Blender's ring there not derived yet). Tests: `tests/test_scn_native.py` (33, 2 s; the yarn run skips without the
+  bed).
+- **Speed** (bench scene, load ~20): read 0.4 s; a first `sample` of 383 bones × 3101 frames 0.6-0.9 s; again
+  0.14 s; one frame 1 ms; after one existing curve written 0.37-0.41 s (set_keys 0.03, the evaluator rebuilt
+  0.09-0.19, evaluating 0.14) and one frame 0.10-0.15 s; after a structural change (a new object and curve) 0.6-1.0 s
+  (the text 0.3, open 0.15); the write-back when paid 0.35-0.9 s. Before: every change cost 1.9 s (text, reopen,
+  15 k values written back through handles at every sample). bed_a's yarn: 0.24-0.35 s against Blender's 0.37 s.
+
+## The native bake: a whole bake folder without Blender (`mkmmd/native/bake.py`)
+
+`assemble(scene_dir, parts, out_dir, project=, borrow=, base=|maps=, handed=, meshes=, rig_bin=, remap=)` writes a
+`.bake` folder from the scene file the stages left, the parts' captures (merged for their names), the evaluator (which
+records exist: `hide_render` and shape-key values over the clip, frame0's matrices and driven sockets) and `mkr-rig
+bake` for the rows, which reads its plan off the static bake.json written here (names, kinds, placeholder offsets in
+Blender's layout order; no other Plan constructor needed). Until native, taken from a Blender bake and named in the
+report: what stages make or change after their parts (iii: perform's strings, yarn, wear's strap; `stage_work` finds
+them in the scene file), the bend fit (v), the LUTs and scene-level records (vi), scene.glb (vii). The sorted table of
+every record, the stages' work order, the plan for (v)-(vii): `~/mk-scratch/native/specs/native_bake.md`.
+
+- **Proof**: bed_a (parts dumped in one build of the bed): bake.json without a JSON difference, lit.bin's static part
+  byte for byte Blender's (64.5 MB; 511 arrays from the parts), rows SAME with the clip's keys and Rows' tolerances
+  (6289 entries). Bench (the parts proof's 29 parts): lit.bin's static part byte for byte (227 MB, 1040 arrays from
+  parts), 31183 equal + 451 within Rows' tolerances; only the 18 material-morph sockets differ (mmd_tools' per-run
+  node names: parts and bench scene of two builds).
+- **Speed** (load 15-22): bed_a static 0.6-1.7 s, whole folder 1.0-3.0 s (Blender's bake stage 21-23 s); bench static
+  6.4-8.4 s (half the evaluator's membership pass, which belongs in `mkr-rig bake`'s walk), whole folder 12-14 s
+  (Blender: static part 34-90 s, the stage 225 s).
+- Rerun: `~/mk-scratch/native/nativebake/run_assemble.py SCENE_DUMP OUT`, `run_bench.py OUT`, then
+  `python -m mkmmd.bakediff GOLDEN OUT`; `tests/test_native_bake.py`.
+
+### The clip search on the bake's inputs (`bakerows::clipwalk`, `mkr-rig bake --clip`)
+
+`mkr-rig bake SCENE SRC OUT --meshes DIR --clip` runs the clip stage's search (`clip::walk`) on the bake's own inputs
+and writes the `camera_clip/*` rows from its keys instead of the scene's; beside OUT it writes `clip.json` (the keys as
+`Clip.key` writes them into the scene: camera, `owner` `["cameras", data]`, `clip_start`, CONSTANT, frames, values;
+the stage's report; `Clip.seen`) and `clip.reach.npz` (`Reach.save`'s record, read by `np.load` / `Reach.kept`).
+`--meshes DIR`: every mesh object's dump by object name (`~/mk-scratch/native/clipwire/dump_meshes.py`: the bench's
+332 in 10 s inside Blender, 698 MB; a shared mesh is dumped once, the other objects' folders symlink to it).
+
+- **The scene the search sees** (Blender 4.2's numbers, probes in `clipwire/`): the viewport depsgraph's objects
+  (`hide_viewport`, eye-hidden (`view_layers[].hidden`), excluded or `hide_viewport` collections and their children
+  out), in the view layer's order (children before a collection's own objects, an object in several where it comes
+  last); a mesh or curve itself when not `hide_render` and in a drawn collection; and **a bevelled curve's mesh as an
+  instance of it on every frame, hidden or not, which the stage takes as a solid box** (Blender lists a curve object
+  twice). Geometry: static meshes from their dumps; shape keys and Armature modifiers by `skin`; mesh caches by
+  `meshcache`; curves by `curvemesh` (own box `Tube::bounds`; a poly spline collapsed to a point is Blender's single
+  bevel ring, which curvemesh does not make). Cameras from the frame's row, the rest from the scene file or slots.
+- **Proof** (bench, evaluator frames): every `camera_clip` row of 25 cameras × 2741 frames within 2.4e-6 relative
+  (5.4e-7 m; from the truth dump 4.3e-7: the rest is the evaluator's bones), none above 1e-4; `seen` the same object on
+  all 4134 searches; Reach's names, blocks and indices identical, boxes within 9.2e-5 m; the report Blender's; keys
+  equal to the F-curves Blender keyed. Test: `cargo test -p mkr-rig --features bakerows --test bakerows clip_search`;
+  bench: `... bench_clip -- --ignored --nocapture`.
+- **Times** (12 cores, load 9–25): the bake 3.8 s, with `--clip` 13.7–14.3 s (the clip 9.7–10.1 s: summed over
+  threads 5495 frame evaluations ~50 s, 28 k skinned meshes 33 s, 116 k curve meshes 14 s, the search ~12 s); Blender
+  spent 25.7 s in the search on top of its frame changes.
+- **Open**: every live frame is evaluated twice (the walk's counts pass) and a third time by the rows' walk; skin
+  computes world positions unused here; the partial bake's `kept`/`redo` and `inside`.
+
+## Corner normals of a deforming mesh with custom normals (`meshcache::Normals`)
+
+`Normals::new(&mesh)` takes a mesh dump (`mesh_dump.py`); `corner_normals(&positions, &mut work, &mut out)` gives
+Blender 4.2's corner normals of any shape of it. Rules, learned from Blender's numbers (cases in
+`tests/data/meshcache/`, the bench's and bed_a's bending meshes):
+
+- Face normal: Newell's sum in 32-bit floats from the last corner. Corner angle: Blender's approximate `acos`
+  (`acos_approx`, a cubic in |x| times sqrt(1 - |x|), within 4.5e-5 rad of the exact one). Fan sums in 32-bit floats.
+- Fans: corners round a vertex joined across edges of exactly two faces, both smooth, wound alike, not `sharp_edge`.
+- Custom normals live in each fan's space: `lnor` (the fan's normal), `ra` (mean angle of its edges to `lnor`), the
+  reference edge `r` flattened (closed fan: the edge to the next vertex from its first corner; open fan: a boundary
+  edge), `o = lnor x r`, `span` (the angle from `r` to the other boundary edge; whole turn for a closed fan, and for
+  an open fan whose two boundary edges point one way, dot >= 1 - 1e-6: a seam of doubled vertices). A corner keeps
+  `alpha` (angle from `lnor` in units of `ra`; beyond `ra` negative: `2pi + alpha(2pi - ra)`) and `beta` (angle round
+  `lnor` from `r` in units of `span`; beyond `span` negative: `2pi + beta(2pi - span)`).
+- The stored values are read from Blender's rest corner normals, unrounded (Blender keeps them in 1/32767 steps, but
+  our rest space differs from Blender's by its 32-bit rounding: the unrounded reading rebuilds the rest exactly and the
+  deformed shapes better). A corner whose rest normal Blender gives as zero (fans closed but for one sharp edge) stays
+  zero. The dump's probe shapes are not used (they pull doubled seam vertices apart).
+
+Measured (positions from Blender's `to_mesh`, so only the normals): bench 36 bending meshes × 8 fit frames, bed_a 12 ×
+8: at rest every corner within 1e-6; on the frames 0.013 % (bench) and 0.007 % (bed_a) of corners above 1e-4,
+0.0007 % above 1e-2, none flipped. All in open fans: a boundary running straight (span near half a turn: Blender's
+span carries its 32-bit rounding, up to 4e-4 rad) and fans closed but for one sharp edge (Blender's normal there
+differs from the fan model on some frames, cause unknown). Time: 1.3-1.45 s for the bench's 36 × 8 on one core
+(the 129 k-vertex body 32-37 ms a frame).
+
+Test: `cargo test --release -p mkr-rig --no-default-features --features meshcache --offline --test meshcache bending
+-- --ignored --nocapture` on `~/mk-scratch/native/cache/bend/{bench,bed_a}` (written by
+`~/mk-scratch/native/cache/bend_dump.py`).

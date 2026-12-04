@@ -8,6 +8,8 @@
 //! - Arrays are the caller's, C-contiguous, native-endian (little); their lengths are arguments. A scene made by
 //!   [`mkr_rig_open_parts`] BORROWS its key arrays (no copy): the caller keeps them alive and unchanged until the scene
 //!   and every sampler of it are freed (the binding holds references).
+//! - A mesh object's evaluated vertices on many frames ([`mkr_rig_skin`]: `skin::SceneSkin` fed by the scene's whole
+//!   evaluator, built once per scene on first need) and a mesh dump's counts ([`mkr_rig_mesh_counts`]).
 //! - Matrices are written as the crate's files hold them: 16 numbers in row-major order.
 //! - Text in is UTF-8 with its length; text out is a NUL-terminated string owned by its handle (or the thread, for
 //!   errors), valid until the handle is freed (the next failure).
@@ -26,7 +28,7 @@ use std::cell::RefCell;
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rayon::prelude::*;
@@ -35,8 +37,14 @@ use serde_json::json;
 
 use crate::eval::{Evaluator, Scope};
 use crate::fcurve::{Curve, Extrapolation, Interpolation, Key, ValueKind};
-use crate::math::rows_mat4;
-use crate::scene::{self, Keys, Scene, Shared};
+use crate::curvemesh::Tube;
+use crate::handles::{self, CurveRange, Ends, HandleType, Smoothing};
+use crate::held;
+use crate::math::{DVec3, rows_mat4};
+use crate::meshcache::{Mesh, Normals};
+use crate::skin::SceneSkin;
+use crate::skin::bvh::Bvh;
+use crate::scene::{self, Generic, Keys, Scene, Shared};
 
 pub const OK: i32 = 0;
 pub const ERR: i32 = 1;
@@ -108,9 +116,62 @@ unsafe fn put<T>(out: *mut *mut T, v: T) -> Result<()> {
 
 // --- Scenes -------------------------------------------------------------------------------------------------------
 
-/// A scene, shared with its samplers.
-pub struct SceneHandle {
+/// A scene, shared with its samplers and skins: its current version ([`mkr_rig_scene_set_keys`] makes a new one;
+/// samplers and skins move to it on their next call).
+pub struct SceneHandle(Arc<Versions>);
+
+struct Versions {
+    current: RwLock<Arc<SceneCore>>,
+    /// Every version made, while anything still holds it (for [`mkr_rig_scene_oldest_version`]).
+    made: Mutex<Vec<(u64, Weak<SceneCore>)>>,
+}
+
+impl Versions {
+    fn current(&self) -> Arc<SceneCore> {
+        self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn push(&self, scene: Scene) -> u64 {
+        let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
+        let version = made.last().map_or(0, |m| m.0 + 1);
+        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), scene: Arc::new(scene), version });
+        made.retain(|(_, w)| w.strong_count() > 0);
+        made.push((version, Arc::downgrade(&core)));
+        *self.current.write().unwrap_or_else(|e| e.into_inner()) = core;
+        version
+    }
+}
+
+struct SceneCore {
+    // Declared before `scene`: dropped first, while the scene it borrows lives.
+    /// The whole evaluator (not strict), built on first need ([`mkr_rig_skin`]).
+    whole: OnceLock<Evaluator<'static>>,
+    /// [`mkr_rig_settle_info`]'s text.
+    settle: OnceLock<CString>,
     scene: Arc<Scene>,
+    version: u64,
+}
+
+impl SceneHandle {
+    fn new(scene: Scene) -> SceneHandle {
+        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), scene: Arc::new(scene), version: 0 });
+        let made = Mutex::new(vec![(0, Arc::downgrade(&core))]);
+        SceneHandle(Arc::new(Versions { current: RwLock::new(core), made }))
+    }
+}
+
+impl SceneCore {
+    fn whole(&self) -> Result<&Evaluator<'static>> {
+        if let Some(ev) = self.whole.get() {
+            return Ok(ev);
+        }
+        // SAFETY: the evaluator borrows the scene the `Arc` keeps alive; `whole` is dropped before `scene`.
+        let sc: &'static Scene = unsafe { &*Arc::as_ptr(&self.scene) };
+        let ev = Evaluator::new(sc, false)?;
+        // Two threads may both build it: one is kept.
+        let _ = self.whole.set(ev);
+        Ok(self.whole.get().unwrap())
+    }
 }
 
 /// The caller's memory as a scene array: the caller keeps it alive (module doc).
@@ -140,7 +201,7 @@ pub unsafe extern "C" fn mkr_rig_open(dir: *const u8, dir_len: usize, out: *mut 
     guard(|| {
         let dir = unsafe { text(dir, dir_len, "open: the folder")? };
         let scene = Scene::read(dir)?;
-        unsafe { put(out, SceneHandle { scene: Arc::new(scene) }) }
+        unsafe { put(out, SceneHandle::new(scene)) }
     })
 }
 
@@ -174,7 +235,7 @@ pub unsafe extern "C" fn mkr_rig_open_parts(
             ext_u8: unsafe { foreign(ext_u8 as *const [u8; 3], n_ext, "open_parts: key_ext_u8")? },
         };
         let scene = Scene::from_json(Path::new(dir), json, keys)?;
-        unsafe { put(out, SceneHandle { scene: Arc::new(scene) }) }
+        unsafe { put(out, SceneHandle::new(scene)) }
     })
 }
 
@@ -185,9 +246,181 @@ pub unsafe extern "C" fn mkr_rig_scene_free(scene: *mut SceneHandle) {
     }
 }
 
+/// A new version of the scene whose key arrays are the caller's (`frame`, `value`, `interp` `[n_keys]`; `ext_f32`
+/// `[n_ext, 7]`, `ext_u8` `[n_ext, 3]`; borrowed as [`mkr_rig_open_parts`]' are) and whose F-curves
+/// `curve_index[c]` (indices into the scene file's `fcurves`) now have the keys `key_start[c]..key_start[c] +
+/// key_count[c]` and the handle rows from `ext_start[c]` (-1: none), `flags[c]` ([`DISCRETE`], [`INTEGER`]) and
+/// `extrapolation[c]` (0 CONSTANT, 1 LINEAR); every other curve keeps its ranges, which must hold in the new arrays.
+/// The structure is the current version's (copied, not parsed); samplers and skins build their evaluators again on
+/// their next call. Writes the new version's number.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_scene_set_keys(
+    scene: *const SceneHandle,
+    frame: *const f32,
+    value: *const f32,
+    interp: *const u8,
+    n_keys: usize,
+    ext_f32: *const f32,
+    ext_u8: *const u8,
+    n_ext: usize,
+    n_curves: usize,
+    curve_index: *const u32,
+    key_start: *const u64,
+    key_count: *const u64,
+    ext_start: *const i64,
+    flags: *const u8,
+    extrapolation: *const u8,
+    version: *mut u64,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "set_keys: a null scene");
+        let versions = &unsafe { &*scene }.0;
+        let keys = Keys {
+            frame: unsafe { foreign(frame, n_keys, "set_keys: key_frame")? },
+            value: unsafe { foreign(value, n_keys, "set_keys: key_value")? },
+            interp: unsafe { foreign(interp, n_keys, "set_keys: key_interp")? },
+            ext_f32: unsafe { foreign(ext_f32 as *const [f32; 7], n_ext, "set_keys: key_ext_f32")? },
+            ext_u8: unsafe { foreign(ext_u8 as *const [u8; 3], n_ext, "set_keys: key_ext_u8")? },
+        };
+        let ci = unsafe { slice(curve_index, n_curves, "set_keys: curve_index")? };
+        let ks = unsafe { slice(key_start, n_curves, "set_keys: key_start")? };
+        let kc = unsafe { slice(key_count, n_curves, "set_keys: key_count")? };
+        let es = unsafe { slice(ext_start, n_curves, "set_keys: ext_start")? };
+        let fl = unsafe { slice(flags, n_curves, "set_keys: flags")? };
+        let ex = unsafe { slice(extrapolation, n_curves, "set_keys: extrapolation")? };
+        let mut sc: Scene = (*versions.current().scene).clone();
+        for c in 0..n_curves {
+            let i = ci[c] as usize;
+            let nf = sc.fcurves.len();
+            let fc = sc.fcurves.get_mut(i).ok_or_else(|| anyhow!("set_keys: F-curve {i} of {nf}"))?;
+            fc.keys = [ks[c] as usize, kc[c] as usize];
+            fc.ext = match es[c] {
+                -1 => None,
+                e => Some(usize::try_from(e).map_err(|_| anyhow!("set_keys: curve {c}: ext_start {e}"))?),
+            };
+            ensure!(fl[c] & !(DISCRETE | INTEGER) == 0, "set_keys: curve {c}: unknown flags {:#x}", fl[c]);
+            fc.discrete = Some(fl[c] & DISCRETE != 0);
+            fc.integer = Some(fl[c] & INTEGER != 0);
+            fc.extrapolation = match ex[c] {
+                0 => "CONSTANT".into(),
+                1 => "LINEAR".into(),
+                e => bail!("set_keys: curve {c}: unknown extrapolation code {e}"),
+            };
+        }
+        // As `Scene::read` checks them: every curve's ranges within the new arrays.
+        for (i, fc) in sc.fcurves.iter().enumerate() {
+            let [s, n] = fc.keys;
+            ensure!(s + n <= n_keys, "set_keys: F-curve {i} '{}' keys {s}..{} of {n_keys}", fc.data_path, s + n);
+            if let Some(e) = fc.ext {
+                ensure!(e + n <= n_ext, "set_keys: F-curve {i} '{}' handle rows {e}..{} of {n_ext}", fc.data_path, e + n);
+            }
+        }
+        sc.keys = keys;
+        let v = versions.push(sc);
+        if !version.is_null() {
+            unsafe { *version = v };
+        }
+        Ok(())
+    })
+}
+
+/// The scene's current version, pinned: a scene handle of its own that keeps that version (its structure, key arrays
+/// and evaluator, built on first need) while the original moves on with [`mkr_rig_scene_set_keys`]. Every call on a
+/// scene takes it (`sample`, `skin`, `settle`, `curve_bounds`); it is freed with [`mkr_rig_scene_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_scene_pin(scene: *const SceneHandle, out: *mut *mut SceneHandle) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "pin: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let made = Mutex::new(vec![(core.version, Arc::downgrade(&core))]);
+        unsafe { put(out, SceneHandle(Arc::new(Versions { current: RwLock::new(core), made }))) }
+    })
+}
+
+/// The number of the scene's current version (0 when opened; [`mkr_rig_scene_set_keys`] counts on).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_scene_version(scene: *const SceneHandle) -> u64 {
+    if scene.is_null() { 0 } else { unsafe { &*scene }.0.current().version }
+}
+
+/// The oldest version of the scene anything still holds (a sampler or skin not yet moved on, a call in flight): the
+/// key arrays of older versions may be freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_scene_oldest_version(scene: *const SceneHandle) -> u64 {
+    if scene.is_null() {
+        return 0;
+    }
+    let versions = &unsafe { &*scene }.0;
+    let mut made = versions.made.lock().unwrap_or_else(|e| e.into_inner());
+    made.retain(|(_, w)| w.strong_count() > 0);
+    made.first().map_or(0, |m| m.0)
+}
+
+/// What [`mkr_rig_settle`] writes (JSON, owned by the scene's current version: valid until its next version):
+/// `{"version", "slots": [[collection, name, embedded, path, index]...], "objects": [names, `Scene::objects` order]}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_settle_info(scene: *const SceneHandle, out: *mut *const c_char) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null() && !out.is_null(), "settle_info: a null pointer");
+        let core = unsafe { &*scene }.0.current();
+        let text = match core.settle.get() {
+            Some(t) => t,
+            None => {
+                let ev = core.whole()?;
+                let sc = &core.scene;
+                let slots: Vec<serde_json::Value> = ev
+                    .anim()
+                    .slots()
+                    .iter()
+                    .map(|s| {
+                        let o = &sc.anim[s.owner].owner;
+                        json!([o.collection, o.name, o.embedded, s.path, s.index])
+                    })
+                    .collect();
+                let objects: Vec<&str> = sc.objects.iter().map(|o| o.name.as_str()).collect();
+                let t = CString::new(json!({"version": core.version, "slots": slots, "objects": objects}).to_string())?;
+                let _ = core.settle.set(t);
+                core.settle.get().unwrap()
+            }
+        };
+        // The text lives as long as the core, which the scene's current version holds.
+        unsafe { *out = text.as_ptr() };
+        Ok(())
+    })
+}
+
+/// Every slot of the property store (`[S]` f64, [`mkr_rig_settle_info`]'s order) and every object's `matrix_world`
+/// (`[N, 16]` f64, row-major) on `frame`: the whole evaluator, one frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_settle(scene: *const SceneHandle, frame: f64, slots: *mut f64, n_slots: usize, matrices: *mut f64, n_matrices: usize) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "settle: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let ev = core.whole()?;
+        let mut fr = ev.new_frame();
+        ev.eval(frame, &mut fr)?;
+        ensure!(n_slots == fr.slots.len(), "settle: slots hold {n_slots}, the store has {}", fr.slots.len());
+        ensure!(n_matrices == 16 * fr.matrix_world.len(), "settle: matrices hold {n_matrices}, {} objects need {}", fr.matrix_world.len(), 16 * fr.matrix_world.len());
+        for (p, n) in [(slots, n_slots), (matrices, n_matrices)] {
+            ensure!(n == 0 || (!p.is_null() && p.is_aligned()), "settle: a null or misaligned output");
+        }
+        if n_slots > 0 {
+            unsafe { std::slice::from_raw_parts_mut(slots, n_slots) }.copy_from_slice(&fr.slots);
+        }
+        if n_matrices > 0 {
+            let m = unsafe { std::slice::from_raw_parts_mut(matrices, n_matrices) };
+            for (r, w) in m.chunks_exact_mut(16).zip(&fr.matrix_world) {
+                r.copy_from_slice(&rows_mat4(w));
+            }
+        }
+        Ok(())
+    })
+}
+
 // --- Sampling ------------------------------------------------------------------------------------------------------
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields, default)]
 struct Request {
     /// Objects whose `matrix_world` is wanted.
@@ -201,7 +434,7 @@ struct Request {
     slots: Vec<SlotRequest>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct ArmatureRequest {
     name: String,
@@ -211,7 +444,7 @@ struct ArmatureRequest {
 
 /// An animated or driven property: its datablock (`bpy.data.<collection>[name]`, `embedded`: its node tree), its
 /// data path from there and array index.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct SlotRequest {
     collection: String,
@@ -244,22 +477,50 @@ impl Out {
     }
 }
 
+/// A request on a scene: its evaluator, built for the scene's current version (again on the first call after a
+/// new version).
 pub struct Sampler {
-    // Declared before `_scene`: dropped first, while the scene it borrows lives.
+    versions: Arc<Versions>,
+    req: Request,
+    strict: bool,
+    info: CString,
+    built: Mutex<Arc<Built>>,
+}
+
+/// A sampler's evaluator on one version of the scene.
+struct Built {
+    // Declared before `_core`: dropped first, while the scene it borrows lives.
     ev: Evaluator<'static>,
     outs: Vec<Out>,
-    info: CString,
-    _scene: Arc<Scene>,
+    _core: Arc<SceneCore>,
+}
+
+impl Sampler {
+    /// The evaluator of the scene's current version.
+    fn built(&self) -> Result<Arc<Built>> {
+        let core = self.versions.current();
+        let mut b = self.built.lock().unwrap_or_else(|e| e.into_inner());
+        if !Arc::ptr_eq(&b._core, &core) {
+            let (nb, _) = Built::new(core, &self.req, self.strict)?;
+            ensure!(
+                nb.outs.len() == b.outs.len() && nb.outs.iter().zip(&b.outs).all(|(x, y)| x.row() == y.row()),
+                "sample: the scene's new version changes this request's outputs: make a new sampler"
+            );
+            *b = Arc::new(nb);
+        }
+        Ok(b.clone())
+    }
 }
 
 fn object_index(scene: &Scene, name: &str) -> Result<usize> {
     scene.objects.iter().position(|o| o.name == name).ok_or_else(|| anyhow!("sample: no object '{name}'"))
 }
 
-impl Sampler {
-    fn new(scene: Arc<Scene>, req: &Request, strict: bool) -> Result<Sampler> {
-        // SAFETY: the evaluator borrows the scene the `Arc` keeps alive; `ev` is dropped before `_scene`.
-        let sc: &'static Scene = unsafe { &*Arc::as_ptr(&scene) };
+impl Built {
+    /// The evaluator and outputs, and the outputs' description (JSON).
+    fn new(core: Arc<SceneCore>, req: &Request, strict: bool) -> Result<(Built, serde_json::Value)> {
+        // SAFETY: the evaluator borrows the scene the core's `Arc` keeps alive; `ev` is dropped before `_core`.
+        let sc: &'static Scene = unsafe { &*Arc::as_ptr(&core.scene) };
         // Shape keys and `hide_render` are the whole evaluator's outputs; matrices and slots alone are a scope's.
         let scoped = req.shape_keys.is_empty() && req.hide_render.is_empty();
         let resolve = |anim: &crate::anim::Animation| -> Result<(Vec<usize>, Vec<String>)> {
@@ -353,8 +614,7 @@ impl Sampler {
         }
         let unsupported: Vec<String> = ev.unsupported().iter().map(|u| format!("{}: {}", u.what, u.why)).collect();
         let info = json!({"outputs": info, "unsupported": unsupported, "scoped": scoped});
-        let info = CString::new(info.to_string())?;
-        Ok(Sampler { ev, outs, info, _scene: scene })
+        Ok((Built { ev, outs, _core: core }, info))
     }
 
     /// Every frame into `outs` (one pointer per output, each `frames.len() * row` scalars).
@@ -427,10 +687,11 @@ pub unsafe extern "C" fn mkr_rig_sampler(
 ) -> i32 {
     guard(|| {
         ensure!(!scene.is_null(), "sampler: a null scene");
-        let scene = unsafe { &*scene }.scene.clone();
+        let versions = unsafe { &*scene }.0.clone();
         let req: Request = serde_json::from_str(unsafe { text(request, request_len, "sampler: the request")? })
             .context("sampler: the request")?;
-        let s = Sampler::new(scene, &req, strict)?;
+        let (built, info) = Built::new(versions.current(), &req, strict)?;
+        let s = Sampler { versions, req, strict, info: CString::new(info.to_string())?, built: Mutex::new(Arc::new(built)) };
         unsafe { put(out, s) }
     })
 }
@@ -458,7 +719,7 @@ pub unsafe extern "C" fn mkr_rig_sample(
 ) -> i32 {
     guard(|| {
         ensure!(!sampler.is_null(), "sample: a null sampler");
-        let s = unsafe { &*sampler };
+        let s = unsafe { &*sampler }.built()?;
         let frames = unsafe { slice(frames, n_frames, "sample: frames")? };
         let ptrs = unsafe { slice(outs, n_outs, "sample: outputs")? };
         let lens = unsafe { slice(lens, n_outs, "sample: output lengths")? };
@@ -480,6 +741,741 @@ pub unsafe extern "C" fn mkr_rig_sampler_free(sampler: *mut Sampler) {
     if !sampler.is_null() {
         drop(unsafe { Box::from_raw(sampler) });
     }
+}
+
+// --- Meshes ---------------------------------------------------------------------------------------------------------
+
+/// A mesh dump's (`mesh_dir`, `meshcache::Mesh::read`) vertex and triangle counts.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_mesh_counts(mesh_dir: *const u8, mesh_dir_len: usize, vertices: *mut usize, triangles: *mut usize) -> i32 {
+    guard(|| {
+        let dir = unsafe { text(mesh_dir, mesh_dir_len, "mesh_counts: the folder")? };
+        let mesh = Mesh::read(dir)?;
+        ensure!(!vertices.is_null() && !triangles.is_null(), "mesh_counts: a null pointer for the counts");
+        unsafe {
+            *vertices = mesh.vertex_count();
+            *triangles = mesh.tri_corners.len();
+        }
+        Ok(())
+    })
+}
+
+/// A mesh object of a scene, evaluated on any frames ([`mkr_rig_skin_eval`]): `skin::SceneSkin` fed by the scene's
+/// whole evaluator, and the mesh's corner normals (`meshcache::Normals`, built on first need).
+pub struct SkinHandle {
+    sk: SceneSkin,
+    normals: OnceLock<std::result::Result<Normals, String>>,
+    mesh: Mesh,
+    scene: Arc<Versions>,
+}
+
+/// The counts of a [`SkinHandle`]'s mesh, as [`mkr_rig_skin_counts`] writes them.
+#[repr(C)]
+pub struct SkinCounts {
+    pub vertices: usize,
+    pub corners: usize,
+    pub faces: usize,
+    pub triangles: usize,
+}
+
+/// Mesh object `object` of `scene`, its mesh dump in `mesh_dir`. `Err` names what `skin` does not implement (absolute
+/// keys, envelopes...).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_skin(
+    scene: *const SceneHandle,
+    object: *const u8,
+    object_len: usize,
+    mesh_dir: *const u8,
+    mesh_dir_len: usize,
+    out: *mut *mut SkinHandle,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "skin: a null scene");
+        let versions = unsafe { &*scene }.0.clone();
+        let core = versions.current();
+        let object = unsafe { text(object, object_len, "skin: the object")? };
+        let dir = unsafe { text(mesh_dir, mesh_dir_len, "skin: the mesh folder")? };
+        let mesh = Mesh::read(dir)?;
+        let ev = core.whole()?;
+        let sk = SceneSkin::new(&core.scene, ev.layout(), object, &mesh).with_context(|| format!("skin: mesh object '{object}'"))?;
+        ensure!(sk.skin.vertex_count() == mesh.vertex_count(), "skin: '{object}': the skin's vertices are not the mesh dump's");
+        unsafe { put(out, SkinHandle { sk, normals: OnceLock::new(), mesh, scene: versions }) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_skin_counts(skin: *const SkinHandle, out: *mut SkinCounts) -> i32 {
+    guard(|| {
+        ensure!(!skin.is_null() && !out.is_null(), "skin_counts: a null pointer");
+        let m = &unsafe { &*skin }.mesh;
+        let c = SkinCounts { vertices: m.vertex_count(), corners: m.corner_count(), faces: m.face_count(), triangles: m.tri_corners.len() };
+        unsafe { *out = c };
+        Ok(())
+    })
+}
+
+/// The mesh's topology: `face_offsets` `[faces + 1]` u32, `corner_verts` `[corners]` u32 (each may be null).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_skin_topology(skin: *const SkinHandle, face_offsets: *mut u32, n_offsets: usize, corner_verts: *mut u32, n_corners: usize) -> i32 {
+    guard(|| {
+        ensure!(!skin.is_null(), "skin_topology: a null skin");
+        let m = &unsafe { &*skin }.mesh;
+        for (src, dst, n, what) in [(&m.face_offsets, face_offsets, n_offsets, "face_offsets"), (&m.corner_verts, corner_verts, n_corners, "corner_verts")] {
+            if dst.is_null() {
+                continue;
+            }
+            ensure!(n == src.len(), "skin_topology: {what} holds {n}, the mesh {}", src.len());
+            ensure!(dst.is_aligned(), "skin_topology: {what} misaligned");
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, n) };
+        }
+        Ok(())
+    })
+}
+
+/// One output of [`mkr_rig_skin_eval`]: null (not wanted) or `len` scalars.
+fn out_ptr<T>(p: *mut T, len: usize, want: usize, what: &str) -> Result<Option<SyncPtr>> {
+    if p.is_null() {
+        ensure!(len == 0, "skin_eval: {what}: a null pointer for {len} scalars");
+        return Ok(None);
+    }
+    ensure!(len == want, "skin_eval: {what} holds {len}, it needs {want}");
+    ensure!(p.is_aligned(), "skin_eval: {what} misaligned");
+    Ok(Some(SyncPtr(p as *mut u8)))
+}
+
+/// The mesh on `n_frames` frames, in parallel, into whichever outputs are not null: `positions` `[F, V, 3]` f32
+/// (object space, as Blender's evaluated mesh holds them), `world` `[F, V, 3]` f64 (`matrix_world · positions`),
+/// `bound_box` `[F, 8, 3]` f32 (object space, Blender's corner order), `normals` `[F, corners, 3]` f32 (Blender's
+/// corner normals of the evaluated positions); each `*_len` the scalars it holds.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_skin_eval(
+    skin: *const SkinHandle,
+    frames: *const f64,
+    n_frames: usize,
+    positions: *mut f32,
+    positions_len: usize,
+    world: *mut f64,
+    world_len: usize,
+    bound_box: *mut f32,
+    bound_len: usize,
+    normals: *mut f32,
+    normals_len: usize,
+) -> i32 {
+    guard(|| {
+        ensure!(!skin.is_null(), "skin_eval: a null skin");
+        let h = unsafe { &*skin };
+        let frames = unsafe { slice(frames, n_frames, "skin_eval: frames")? };
+        let n = frames.len();
+        let (nv, nl) = (h.mesh.vertex_count(), h.mesh.corner_count());
+        let pos = out_ptr(positions, positions_len, n * nv * 3, "positions")?;
+        let wor = out_ptr(world, world_len, n * nv * 3, "world")?;
+        let bb = out_ptr(bound_box, bound_len, n * 24, "bound_box")?;
+        let nrm = out_ptr(normals, normals_len, n * nl * 3, "normals")?;
+        let nm = match nrm {
+            None => None,
+            Some(_) => Some(
+                h.normals
+                    .get_or_init(|| Normals::new(&h.mesh).map_err(|e| format!("{e:#}")))
+                    .as_ref()
+                    .map_err(|e| anyhow!("skin_eval: normals: {e}"))?,
+            ),
+        };
+        let core = h.scene.current();
+        let ev = core.whole()?;
+        let threads = rayon::current_num_threads().max(1);
+        let run = n.div_ceil(threads * 4).max(1);
+        frames.par_chunks(run).enumerate().try_for_each(|(c, chunk)| -> Result<()> {
+            let (mut st, mut fr) = (ev.state(), ev.new_frame());
+            let (mut work, mut out) = (h.sk.skin.work(), h.sk.skin.evaluated());
+            let mut nwork = nm.map(|m| (m.work(), vec![DVec3::ZERO; nl]));
+            for (j, &f) in chunk.iter().enumerate() {
+                let fi = c * run + j;
+                ev.eval_with(&mut st, f, &mut fr)?;
+                h.sk.deform_frame(&fr, &mut work, &mut out)?;
+                // SAFETY: frame `fi`'s rows of each output, written by this frame only; lengths checked above.
+                unsafe {
+                    if let Some(p) = pos {
+                        std::ptr::copy_nonoverlapping(out.positions.as_ptr() as *const f32, (p.0 as *mut f32).add(fi * nv * 3), nv * 3);
+                    }
+                    if let Some(p) = wor {
+                        std::ptr::copy_nonoverlapping(out.world.as_ptr() as *const f64, (p.0 as *mut f64).add(fi * nv * 3), nv * 3);
+                    }
+                    if let Some(p) = bb {
+                        std::ptr::copy_nonoverlapping(out.bound_box.as_ptr() as *const f32, (p.0 as *mut f32).add(fi * 24), 24);
+                    }
+                }
+                if let (Some(p), Some(m), Some((w, cn))) = (nrm, nm, nwork.as_mut()) {
+                    m.corner_normals(&out.positions, w, cn)?;
+                    let row = unsafe { std::slice::from_raw_parts_mut((p.0 as *mut f32).add(fi * nl * 3), nl * 3) };
+                    for (r, v) in row.chunks_exact_mut(3).zip(cn.iter()) {
+                        r.copy_from_slice(&[v.x as f32, v.y as f32, v.z as f32]);
+                    }
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
+/// One curve object's bounds as [`mkr_rig_curve_bounds`] computes them: its tube, where its points and bevel depth
+/// come from, and per thread its mesh buffers.
+struct CurveBox {
+    name: String,
+    tube: Tube,
+    /// Its index in the evaluator's `Frame::curves`.
+    at: usize,
+    depth_slot: Option<usize>,
+    depth: f64,
+}
+
+/// A thread's mesh buffers for [`CurveBox::bounds`] of kind 0.
+type CurveMesh = (crate::curvemesh::Work, Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[u32; 3]>);
+
+impl CurveBox {
+    fn new(sc: &Scene, ev: &Evaluator, object: &str, kind: u8) -> Result<CurveBox> {
+        ensure!(kind <= 1, "curve_bounds: kind {kind} (0 the object's mesh, 1 its points)");
+        let o = object_index(sc, object)?;
+        let ob = &sc.objects[o];
+        ensure!(ob.kind == "CURVE", "curve_bounds: object '{object}' is a {}, not a curve", ob.kind);
+        let cu = sc.curve(ob.data.as_deref().ok_or_else(|| anyhow!("curve_bounds: '{object}' has no data"))?)?;
+        let tube = Tube::new(cu).with_context(|| format!("curve_bounds: '{object}'"))?;
+        let at = ev.layout().curves.iter().position(|&c| c == o).ok_or_else(|| anyhow!("curve_bounds: '{object}' is not a curve of the evaluator"))?;
+        let owner = scene::Owner { collection: "curves".into(), name: cu.name.clone(), embedded: None };
+        let depth_slot = ev.anim().slot(&owner, "bevel_depth", 0);
+        let depth = match (kind, depth_slot) {
+            (0, None) => cu.f64("bevel_depth").with_context(|| format!("curve_bounds: '{object}'"))?,
+            _ => 0.0,
+        };
+        Ok(CurveBox { name: object.to_string(), tube, at, depth_slot, depth })
+    }
+
+    fn mesh(&self) -> CurveMesh {
+        let t = &self.tube;
+        (t.work(), vec![[0f32; 3]; t.max_vertices()], vec![[0f32; 3]; t.max_vertices()], vec![[0u32; 3]; t.max_triangles()])
+    }
+
+    /// The box's 8 corners on the frame `fr` holds: the mesh's bounds (`mesh` given) or the points' widened.
+    fn bounds(&self, fr: &crate::frame::Frame, mesh: Option<&mut CurveMesh>) -> Result<[[f32; 3]; 8]> {
+        let at = || format!("curve_bounds: '{}' on frame {}", self.name, fr.frame);
+        let points = &fr.curves[self.at];
+        let (lo, hi) = match mesh {
+            None => self.tube.bounds(points).with_context(at)?,
+            Some((work, p, nm, t)) => {
+                let depth = self.depth_slot.map_or(self.depth, |s| fr.slots[s]);
+                let shape = self.tube.eval(points, depth, work, p, nm, t).with_context(at)?;
+                ensure!(shape.vertices > 0, "{}: its mesh is empty (every point merged): Blender's bounds there are not implemented", at());
+                let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                for v in &p[..shape.vertices] {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(v[k] as f64);
+                        hi[k] = hi[k].max(v[k] as f64);
+                    }
+                }
+                (lo, hi)
+            }
+        };
+        let (x, y, z) = ([lo[0] as f32, hi[0] as f32], [lo[1] as f32, hi[1] as f32], [lo[2] as f32, hi[2] as f32]);
+        Ok([
+            [x[0], y[0], z[0]], [x[0], y[0], z[1]], [x[0], y[1], z[1]], [x[0], y[1], z[0]],
+            [x[1], y[0], z[0]], [x[1], y[0], z[1]], [x[1], y[1], z[1]], [x[1], y[1], z[0]],
+        ])
+    }
+}
+
+/// Curve object `object`'s bounds on `n_frames` frames (`[F, 8, 3]` f32, object space, Blender's corner order), in
+/// parallel, the scene's whole evaluator giving its control points (after keys and hooks) and bevel depth:
+/// - `kind` 0 (`ob.bound_box`, so `ob.dimensions`, of the scene's object): the bounds of the mesh its bevel makes
+///   (`curvemesh::Tube::eval`); a curve whose mesh is empty (every point merged) is an `Err`: Blender's bounds there
+///   are not implemented;
+/// - `kind` 1 (`ob.evaluated_get(depsgraph).bound_box`, and an auto texture space's extent): `Tube::bounds`, the
+///   control points each widened by its radius.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_curve_bounds(
+    scene: *const SceneHandle,
+    object: *const u8,
+    object_len: usize,
+    frames: *const f64,
+    n_frames: usize,
+    bound_box: *mut f32,
+    bound_len: usize,
+    kind: u8,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "curve_bounds: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let object = unsafe { text(object, object_len, "curve_bounds: the object")? };
+        let frames = unsafe { slice(frames, n_frames, "curve_bounds: frames")? };
+        let n = frames.len();
+        let bb = out_ptr(bound_box, bound_len, n * 24, "bound_box")?.ok_or_else(|| anyhow!("curve_bounds: a null bound_box"))?;
+        let ev = core.whole()?;
+        let cb = CurveBox::new(&core.scene, ev, object, kind)?;
+        let threads = rayon::current_num_threads().max(1);
+        let run = n.div_ceil(threads * 4).max(1);
+        frames.par_chunks(run).enumerate().try_for_each(|(c, chunk)| -> Result<()> {
+            let (mut st, mut fr) = (ev.state(), ev.new_frame());
+            let mut mesh = (kind == 0).then(|| cb.mesh());
+            for (j, &f) in chunk.iter().enumerate() {
+                let fi = c * run + j;
+                ev.eval_with(&mut st, f, &mut fr)?;
+                let corners = cb.bounds(&fr, mesh.as_mut())?;
+                let b = bb;
+                // SAFETY: frame `fi`'s row, written by this frame only; length checked above.
+                unsafe { std::ptr::copy_nonoverlapping(corners.as_ptr() as *const f32, (b.0 as *mut f32).add(fi * 24), 24) };
+            }
+            Ok(())
+        })
+    })
+}
+
+thread_local! {
+    static REFUSED: RefCell<CString> = RefCell::new(CString::default());
+}
+
+/// Many curve objects' bounds ([`mkr_rig_curve_bounds`]' `kind`) on `n_frames` frames in one evaluation of each
+/// frame: `names` a JSON array of object names; `bound_box` `[F, C, 8, 3]` f32. A curve refused (not a curve, an
+/// empty mesh...) gets NaN rows and a line in `*refused` (JSON `[[index, message]...]`, the calling thread's text,
+/// valid until its next call); only an error of the whole (a null pointer, a frame the evaluator fails) is an `Err`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_curves_bounds(
+    scene: *const SceneHandle,
+    names: *const u8,
+    names_len: usize,
+    frames: *const f64,
+    n_frames: usize,
+    kind: u8,
+    bound_box: *mut f32,
+    bound_len: usize,
+    refused: *mut *const c_char,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null() && !refused.is_null(), "curves_bounds: a null pointer");
+        ensure!(kind <= 1, "curves_bounds: kind {kind} (0 the object's mesh, 1 its points)");
+        let core = unsafe { &*scene }.0.current();
+        let names: Vec<String> = serde_json::from_str(unsafe { text(names, names_len, "curves_bounds: names")? }).context("curves_bounds: names")?;
+        let frames = unsafe { slice(frames, n_frames, "curves_bounds: frames")? };
+        let (n, nc) = (frames.len(), names.len());
+        let bb = out_ptr(bound_box, bound_len, n * nc * 24, "bound_box")?;
+        let ev = core.whole()?;
+        let boxes: Vec<Result<CurveBox>> = names.iter().map(|o| CurveBox::new(&core.scene, ev, o, kind)).collect();
+        // Per curve, the first failure (by frame order of the runs).
+        let fails: Vec<Mutex<Option<(f64, String)>>> = (0..nc).map(|_| Mutex::new(None)).collect();
+        let threads = rayon::current_num_threads().max(1);
+        let run = n.div_ceil(threads * 4).max(1);
+        frames.par_chunks(run).enumerate().try_for_each(|(c, chunk)| -> Result<()> {
+            let (mut st, mut fr) = (ev.state(), ev.new_frame());
+            let mut meshes: Vec<Option<CurveMesh>> = boxes.iter().map(|b| b.as_ref().ok().filter(|_| kind == 0).map(|b| b.mesh())).collect();
+            for (j, &f) in chunk.iter().enumerate() {
+                let fi = c * run + j;
+                ev.eval_with(&mut st, f, &mut fr)?;
+                for (k, (b, m)) in boxes.iter().zip(meshes.iter_mut()).enumerate() {
+                    let corners = match b {
+                        Ok(b) => b.bounds(&fr, m.as_mut()).unwrap_or_else(|e| {
+                            let mut g = fails[k].lock().unwrap_or_else(|e| e.into_inner());
+                            if g.as_ref().is_none_or(|(at, _)| f < *at) {
+                                *g = Some((f, format!("{e:#}")));
+                            }
+                            [[f32::NAN; 3]; 8]
+                        }),
+                        Err(_) => [[f32::NAN; 3]; 8],
+                    };
+                    if let Some(p) = bb {
+                        // SAFETY: frame `fi`'s row of curve `k`, written by this frame only; length checked above.
+                        unsafe { std::ptr::copy_nonoverlapping(corners.as_ptr() as *const f32, (p.0 as *mut f32).add((fi * nc + k) * 24), 24) };
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        let list: Vec<serde_json::Value> = boxes
+            .iter()
+            .zip(fails)
+            .enumerate()
+            .filter_map(|(k, (b, f))| match b {
+                Err(e) => Some(json!([k, format!("{e:#}")])),
+                Ok(_) => f.into_inner().unwrap_or_else(|e| e.into_inner()).map(|(_, m)| json!([k, m])),
+            })
+            .collect();
+        let text = CString::new(serde_json::Value::Array(list).to_string())?;
+        REFUSED.with(|r| {
+            *r.borrow_mut() = text;
+            unsafe { *refused = r.borrow().as_ptr() };
+        });
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_skin_free(skin: *mut SkinHandle) {
+    if !skin.is_null() {
+        drop(unsafe { Box::from_raw(skin) });
+    }
+}
+
+// --- BVH ------------------------------------------------------------------------------------------------------------
+
+/// A BVH over polygons or triangles (`skin::bvh`): Blender's `BVHTree.FromPolygons` answers.
+pub struct BvhHandle(Bvh);
+
+/// Over `vertices` (`[V, 3]` f64) and polygons: `face_offsets` (`[P + 1]` u32 from 0) into `corner_verts`; or, with
+/// `face_offsets` null, triangles: `corner_verts` `[T, 3]` (`n_corners` = 3 T).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_bvh(
+    vertices: *const f64,
+    n_vertices: usize,
+    face_offsets: *const u32,
+    n_offsets: usize,
+    corner_verts: *const u32,
+    n_corners: usize,
+    out: *mut *mut BvhHandle,
+) -> i32 {
+    guard(|| {
+        let v = unsafe { slice(vertices as *const DVec3, n_vertices, "bvh: vertices")? };
+        let corners = unsafe { slice(corner_verts, n_corners, "bvh: corners")? };
+        if let Some(&c) = corners.iter().find(|&&c| c as usize >= n_vertices) {
+            bail!("bvh: corner vertex {c} of {n_vertices} vertices");
+        }
+        let tree = if face_offsets.is_null() {
+            ensure!(n_corners % 3 == 0, "bvh: {n_corners} triangle corners, not a multiple of 3");
+            let tris = unsafe { slice(corner_verts as *const [u32; 3], n_corners / 3, "bvh: triangles")? };
+            Bvh::from_triangles(v, tris)?
+        } else {
+            let off = unsafe { slice(face_offsets, n_offsets, "bvh: face_offsets")? };
+            ensure!(off.first() == Some(&0) && off.windows(2).all(|w| w[0] <= w[1]), "bvh: face_offsets must start at 0 and not decrease");
+            ensure!(*off.last().unwrap() as usize == n_corners, "bvh: face_offsets end at {}, {n_corners} corners", off.last().unwrap());
+            Bvh::from_polygons(v, off, corners)?
+        };
+        unsafe { put(out, BvhHandle(tree)) }
+    })
+}
+
+/// Queries in parallel: `rays` null: `find_nearest(points[q], distance[q])`; else `ray_cast(points[q], rays[q],
+/// distance[q])`. Per query: `location`, `normal` `[Q, 3]` f64, `index` i64 (-1: no hit; the others then NaN),
+/// `distance` f64. `distance` `[Q]` (infinity: no limit).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_bvh_query(
+    bvh: *const BvhHandle,
+    points: *const f64,
+    rays: *const f64,
+    distance: *const f64,
+    n_queries: usize,
+    location: *mut f64,
+    normal: *mut f64,
+    index: *mut i64,
+    hit_distance: *mut f64,
+) -> i32 {
+    guard(|| {
+        ensure!(!bvh.is_null(), "bvh_query: a null tree");
+        let t = &unsafe { &*bvh }.0;
+        let n = n_queries;
+        let p = unsafe { slice(points as *const DVec3, n, "bvh_query: points")? };
+        let r = if rays.is_null() { None } else { Some(unsafe { slice(rays as *const DVec3, n, "bvh_query: rays")? }) };
+        let d = unsafe { slice(distance, n, "bvh_query: distance")? };
+        for (ptr, what) in [(location as *const u8, "location"), (normal as *const u8, "normal"), (index as *const u8, "index"), (hit_distance as *const u8, "distance")] {
+            ensure!(n == 0 || (!ptr.is_null() && (ptr as usize) % 8 == 0), "bvh_query: {what}: a null or misaligned pointer");
+        }
+        let (loc, nor, idx, dis) = if n == 0 {
+            (&mut [][..], &mut [][..], &mut [][..], &mut [][..])
+        } else {
+            unsafe {
+                (
+                    std::slice::from_raw_parts_mut(location as *mut [f64; 3], n),
+                    std::slice::from_raw_parts_mut(normal as *mut [f64; 3], n),
+                    std::slice::from_raw_parts_mut(index, n),
+                    std::slice::from_raw_parts_mut(hit_distance, n),
+                )
+            }
+        };
+        (loc, nor, idx, dis).into_par_iter().enumerate().with_min_len(256).for_each(|(q, (l, nn, i, dd))| {
+            let hit = match r {
+                None => t.find_nearest(p[q], d[q]),
+                Some(r) => t.ray_cast(p[q], r[q], d[q]),
+            };
+            match hit {
+                Some(h) => {
+                    *l = h.location.to_array();
+                    *nn = h.normal.to_array();
+                    *i = h.index as i64;
+                    *dd = h.distance;
+                }
+                None => {
+                    *l = [f64::NAN; 3];
+                    *nn = [f64::NAN; 3];
+                    *i = -1;
+                    *dd = f64::NAN;
+                }
+            }
+        });
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_bvh_triangle_count(bvh: *const BvhHandle) -> usize {
+    if bvh.is_null() { 0 } else { unsafe { &*bvh }.0.triangle_count() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_bvh_free(bvh: *mut BvhHandle) {
+    if !bvh.is_null() {
+        drop(unsafe { Box::from_raw(bvh) });
+    }
+}
+
+// --- Handles --------------------------------------------------------------------------------------------------------
+
+/// `handles::normalise_keys`: the keys `FCurve.update()` leaves from `n` frames as written. Writes `kept` (`*n_kept`
+/// of them, at most `n`): `from` (u64, the key whose data each takes) and `frame` (f64).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_normalise_keys(frames: *const f64, n: usize, from: *mut u64, frame: *mut f64, n_kept: *mut usize) -> i32 {
+    guard(|| {
+        let fr = unsafe { slice(frames, n, "normalise_keys: frames")? };
+        let kept = handles::normalise_keys(fr)?;
+        ensure!(!n_kept.is_null(), "normalise_keys: a null count");
+        ensure!(kept.is_empty() || (!from.is_null() && !frame.is_null() && from.is_aligned() && frame.is_aligned()), "normalise_keys: a null or misaligned output");
+        for (i, k) in kept.iter().enumerate() {
+            unsafe {
+                *from.add(i) = k.from as u64;
+                *frame.add(i) = k.frame;
+            }
+        }
+        unsafe { *n_kept = kept.len() };
+        Ok(())
+    })
+}
+
+/// `handles::recalc_handles_many`: many curves' handles as `FCurve.update()` leaves them, in parallel. Curve `c`'s keys
+/// are `key_start[c]..key_start[c + 1]` (`[C + 1]` u64 from 0) of `frames`, `values` (f64, normalised keys, Blender's
+/// 32-bit numbers), `left_types`, `right_types` (u8, RNA's: FREE 0, AUTO 1, VECTOR 2, ALIGNED 3, AUTO_CLAMPED 4) and
+/// `handles` (`[N, 4]` f64: left frame, value, right frame, value; read for FREE and ALIGNED, written for all);
+/// per curve `smoothing` (0 NONE, 1 CONT_ACCEL), `extrapolation` (0 CONSTANT, 1 LINEAR), `cyclic` (0, 1).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_recalc_handles(
+    n_curves: usize,
+    key_start: *const u64,
+    frames: *const f64,
+    values: *const f64,
+    left_types: *const u8,
+    right_types: *const u8,
+    smoothing: *const u8,
+    extrapolation: *const u8,
+    cyclic: *const u8,
+    handles_io: *mut f64,
+) -> i32 {
+    guard(|| {
+        let ks = unsafe { slice(key_start, n_curves + 1, "recalc_handles: key_start")? };
+        let n = *ks.last().unwrap() as usize;
+        check_offsets(ks, n, "recalc_handles: key_start")?;
+        let fr = unsafe { slice(frames, n, "recalc_handles: frames")? };
+        let va = unsafe { slice(values, n, "recalc_handles: values")? };
+        let types = |p: *const u8, what: &str| -> Result<Vec<HandleType>> {
+            unsafe { slice(p, n, what)? }.iter().map(|&t| HandleType::from_rna(t)).collect()
+        };
+        let (lt, rt) = (types(left_types, "recalc_handles: left types")?, types(right_types, "recalc_handles: right types")?);
+        let sm = unsafe { slice(smoothing, n_curves, "recalc_handles: smoothing")? };
+        let ex = unsafe { slice(extrapolation, n_curves, "recalc_handles: extrapolation")? };
+        let cy = unsafe { slice(cyclic, n_curves, "recalc_handles: cyclic")? };
+        let curves = (0..n_curves)
+            .map(|c| {
+                let smoothing = match sm[c] {
+                    0 => Smoothing::None,
+                    1 => Smoothing::ContAccel,
+                    s => bail!("recalc_handles: curve {c}: unknown smoothing code {s} (0 NONE, 1 CONT_ACCEL)"),
+                };
+                ensure!(ex[c] <= 1 && cy[c] <= 1, "recalc_handles: curve {c}: extrapolation {} or cyclic {} not 0 or 1", ex[c], cy[c]);
+                Ok(CurveRange { start: ks[c] as usize, count: (ks[c + 1] - ks[c]) as usize, smoothing, ends: Ends { linear: ex[c] == 1, cyclic: cy[c] == 1 } })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(n == 0 || (!handles_io.is_null() && handles_io.is_aligned()), "recalc_handles: a null or misaligned handles array");
+        let h = if n == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(handles_io as *mut [f64; 4], n) } };
+        handles::recalc_handles_many(fr, va, &lt, &rt, &curves, h)
+    })
+}
+
+// --- Holds (the stepped stage) ------------------------------------------------------------------------------------
+
+/// The curves and windows of [`mkr_rig_held_counts`] and [`mkr_rig_hold`]. Curve `c`'s keys are
+/// `key_start[c]..key_start[c + 1]` (`[C + 1]` u64 from 0) of `frame`, `value` (f32) and `interp` (u8, the scene file's
+/// codes); its handle rows, when `ext_start` is not null and `ext_start[c] >= 0`, rows `ext_start[c]..` (as many as
+/// its keys) of `ext_f32` (`[M, 7]`: left x, y, right x, y, back, amplitude, period) and `ext_u8` (`[M, 3]`: left
+/// type, right type, easing). Per curve: `extrapolation` (0 CONSTANT, 1 LINEAR), `flags` ([`DISCRETE`],
+/// [`INTEGER`]), `smoothing` (0 NONE, 1 CONT_ACCEL), and its windows `win_first[c]..win_first[c] + win_count[c]` (in
+/// time order; curves may share them). Window `w`'s steps are `steps[step_start[w]..step_start[w + 1]]`
+/// (`step_start` `[W + 1]` u64 from 0), its end `to[w]`.
+#[repr(C)]
+pub struct HoldIn {
+    pub n_curves: usize,
+    pub key_start: *const u64,
+    pub frame: *const f32,
+    pub value: *const f32,
+    pub interp: *const u8,
+    pub ext_start: *const i64,
+    pub ext_f32: *const f32,
+    pub ext_u8: *const u8,
+    pub n_ext: usize,
+    pub extrapolation: *const u8,
+    pub flags: *const u8,
+    pub smoothing: *const u8,
+    pub win_first: *const u64,
+    pub win_count: *const u64,
+    pub n_windows: usize,
+    pub step_start: *const u64,
+    pub steps: *const f64,
+    pub to: *const f64,
+}
+
+/// Held keys' columns: `n` keys of `frame`, `value` (f32), `interp` (u8), `ext_f32` (`[n, 7]` f32), `ext_u8`
+/// (`[n, 3]` u8).
+#[repr(C)]
+pub struct KeysOut {
+    pub n: usize,
+    pub frame: *mut f32,
+    pub value: *mut f32,
+    pub interp: *mut u8,
+    pub ext_f32: *mut f32,
+    pub ext_u8: *mut u8,
+}
+
+impl KeysOut {
+    unsafe fn keys<'a>(&self) -> Result<held::KeysMut<'a>> {
+        let n = self.n;
+        let m = |p: *mut u8, align: usize, what: &str| -> Result<()> {
+            ensure!(n == 0 || (!p.is_null() && (p as usize) % align == 0), "held: out {what}: a null or misaligned pointer");
+            Ok(())
+        };
+        m(self.frame as *mut u8, 4, "frame")?;
+        m(self.value as *mut u8, 4, "value")?;
+        m(self.interp, 1, "interp")?;
+        m(self.ext_f32 as *mut u8, 4, "ext_f32")?;
+        m(self.ext_u8, 1, "ext_u8")?;
+        let s = |p: *mut u8, len: usize| if n == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(p, len) } };
+        Ok(held::KeysMut {
+            frame: bytemuck::cast_slice_mut(s(self.frame as *mut u8, 4 * n)),
+            value: bytemuck::cast_slice_mut(s(self.value as *mut u8, 4 * n)),
+            interp: s(self.interp, n),
+            ext_f32: bytemuck::cast_slice_mut(s(self.ext_f32 as *mut u8, 28 * n)),
+            ext_u8: bytemuck::cast_slice_mut(s(self.ext_u8, 3 * n)),
+        })
+    }
+}
+
+/// [`HoldIn`] read: the windows, and per curve its keys, setting and window range.
+struct Holds<'a> {
+    windows: Vec<held::Window<'a>>,
+    curves: Vec<(held::Keys<'a>, held::Setting, std::ops::Range<usize>)>,
+}
+
+impl<'a> Holds<'a> {
+    unsafe fn read(h: *const HoldIn) -> Result<Holds<'a>> {
+        ensure!(!h.is_null(), "held: a null input");
+        let h = unsafe { &*h };
+        let nc = h.n_curves;
+        let ks = unsafe { slice(h.key_start, nc + 1, "held: key_start")? };
+        let n = *ks.last().unwrap() as usize;
+        check_offsets(ks, n, "held: key_start")?;
+        let frame = unsafe { slice(h.frame, n, "held: frame")? };
+        let value = unsafe { slice(h.value, n, "held: value")? };
+        let interp = unsafe { slice(h.interp, n, "held: interp")? };
+        let ext_f32 = unsafe { slice(h.ext_f32 as *const [f32; 7], h.n_ext, "held: ext_f32")? };
+        let ext_u8 = unsafe { slice(h.ext_u8 as *const [u8; 3], h.n_ext, "held: ext_u8")? };
+        let ext_start = if h.ext_start.is_null() { None } else { Some(unsafe { slice(h.ext_start, nc, "held: ext_start")? }) };
+        let ex = unsafe { slice(h.extrapolation, nc, "held: extrapolation")? };
+        let fl = unsafe { slice(h.flags, nc, "held: flags")? };
+        let sm = unsafe { slice(h.smoothing, nc, "held: smoothing")? };
+        let wf = unsafe { slice(h.win_first, nc, "held: win_first")? };
+        let wc = unsafe { slice(h.win_count, nc, "held: win_count")? };
+        let nw = h.n_windows;
+        let ss = unsafe { slice(h.step_start, nw + 1, "held: step_start")? };
+        let ns = *ss.last().unwrap() as usize;
+        check_offsets(ss, ns, "held: step_start")?;
+        let steps = unsafe { slice(h.steps, ns, "held: steps")? };
+        let to = unsafe { slice(h.to, nw, "held: to")? };
+        let windows = (0..nw).map(|w| held::Window { steps: &steps[ss[w] as usize..ss[w + 1] as usize], to: to[w] }).collect();
+        let curves = (0..nc)
+            .map(|c| {
+                let k = ks[c] as usize..ks[c + 1] as usize;
+                let ext = match ext_start.map(|e| e[c]) {
+                    None | Some(-1) => None,
+                    Some(e) => {
+                        let e = usize::try_from(e).map_err(|_| anyhow!("held: curve {c}: ext_start {e}"))?;
+                        ensure!(e + k.len() <= h.n_ext, "held: curve {c}: handle rows {e}..{} of {}", e + k.len(), h.n_ext);
+                        Some((&ext_f32[e..e + k.len()], &ext_u8[e..e + k.len()]))
+                    }
+                };
+                let keys = held::Keys { frame: &frame[k.clone()], value: &value[k.clone()], interp: &interp[k], ext };
+                let extrapolation = match ex[c] {
+                    0 => Extrapolation::Constant,
+                    1 => Extrapolation::Linear,
+                    e => bail!("held: curve {c}: unknown extrapolation code {e}"),
+                };
+                ensure!(fl[c] & !(DISCRETE | INTEGER) == 0, "held: curve {c}: unknown flags {:#x}", fl[c]);
+                let kind = ValueKind { discrete: fl[c] & DISCRETE != 0, integer: fl[c] & INTEGER != 0 };
+                let smoothing = match sm[c] {
+                    0 => Smoothing::None,
+                    1 => Smoothing::ContAccel,
+                    s => bail!("held: curve {c}: unknown smoothing code {s}"),
+                };
+                let (a, b) = (wf[c] as usize, wf[c] as usize + wc[c] as usize);
+                ensure!(b <= nw, "held: curve {c}: windows {a}..{b} of {nw}");
+                Ok((keys, held::Setting { extrapolation, kind, smoothing }, a..b))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Holds { windows, curves })
+    }
+
+    fn batch(&self) -> Vec<held::HoldCurve<'_>> {
+        self.curves.iter().map(|(keys, setting, w)| held::HoldCurve { keys: *keys, setting: *setting, windows: &self.windows[w.clone()] }).collect()
+    }
+}
+
+/// The first pass of the stepped stage's holds: each curve's number of held keys into `counts` (`[C]` u64).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_held_counts(input: *const HoldIn, counts: *mut u64) -> i32 {
+    guard(|| {
+        let h = unsafe { Holds::read(input)? };
+        let n = held::held_counts(&h.batch())?;
+        ensure!(n.is_empty() || (!counts.is_null() && counts.is_aligned()), "held_counts: a null or misaligned counts");
+        for (i, &c) in n.iter().enumerate() {
+            unsafe { *counts.add(i) = c as u64 };
+        }
+        Ok(())
+    })
+}
+
+/// The second pass, in parallel: every curve's held keys into `out` (curve after curve, curve `c` `counts[c]` keys).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_hold(input: *const HoldIn, counts: *const u64, out: *const KeysOut) -> i32 {
+    guard(|| {
+        let h = unsafe { Holds::read(input)? };
+        let counts: Vec<usize> = unsafe { slice(counts, h.curves.len(), "hold: counts")? }.iter().map(|&c| c as usize).collect();
+        ensure!(!out.is_null(), "hold: a null out");
+        let keys = unsafe { (*out).keys()? };
+        held::hold_batch(&h.batch(), &counts, keys)
+    })
+}
+
+/// `held::clock`: the two keys `_clock` writes on an NLA strip, from `start` to `end` (`[frame, time]`) under auto
+/// smoothing `smoothing` (0 NONE, 1 CONT_ACCEL), into `out` (`n` = 2).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_clock(start: *const f32, end: *const f32, smoothing: u8, out: *const KeysOut) -> i32 {
+    guard(|| {
+        let s = unsafe { slice(start, 2, "clock: start")? };
+        let e = unsafe { slice(end, 2, "clock: end")? };
+        let sm = match smoothing {
+            0 => Smoothing::None,
+            1 => Smoothing::ContAccel,
+            x => bail!("clock: unknown smoothing code {x}"),
+        };
+        let rows = held::clock([s[0], s[1]], [e[0], e[1]], sm)?;
+        ensure!(!out.is_null() && unsafe { (*out).n } == 2, "clock: out must hold 2 keys");
+        let mut keys = unsafe { (*out).keys()? };
+        keys.write(&rows);
+        Ok(())
+    })
 }
 
 // --- Curves without a scene ----------------------------------------------------------------------------------------
@@ -692,6 +1688,23 @@ mod tests {
     }
 
     #[test]
+    fn mesh_counts_and_a_mesh_refused() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/skin/mesh_body");
+        let (mut v, mut t) = (0usize, 0usize);
+        assert_eq!(unsafe { mkr_rig_mesh_counts(dir.as_ptr(), dir.len(), &mut v, &mut t) }, OK, "{}", last_error());
+        assert_eq!((v, t), (90, 176));
+        let sdir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval/cross_armature/scene");
+        let mut sc = null_mut();
+        assert_eq!(unsafe { mkr_rig_open(sdir.as_ptr(), sdir.len(), &mut sc) }, OK, "{}", last_error());
+        let ob = "RigA";
+        let mut sk = null_mut();
+        let s = unsafe { mkr_rig_skin(sc, ob.as_ptr(), ob.len(), dir.as_ptr(), dir.len(), &mut sk) };
+        assert_eq!(s, ERR);
+        assert!(last_error().contains("not a mesh"), "{}", last_error());
+        unsafe { mkr_rig_scene_free(sc) };
+    }
+
+    #[test]
     fn a_scene_sampled() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/eval/cross_armature/scene");
         let mut sc = null_mut();
@@ -723,4 +1736,27 @@ mod tests {
             mkr_rig_scene_free(sc);
         }
     }
+
+    /// What a rebuild after a change costs on the bench: the scene cloned (its parsed structure, keys shared) and
+    /// the whole evaluator built again. `cargo test --release ... --lib cabi::tests::bench_rebuild -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_rebuild() {
+        let dir = format!("{}/mk-scratch/native/scenes/bench13", std::env::var("HOME").unwrap());
+        let t = std::time::Instant::now();
+        let scene = Scene::read(&dir).unwrap();
+        let read = t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        let copy = scene.clone();
+        let clone = t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        let ev = Evaluator::new(&copy, false).unwrap();
+        let build = t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        let mut f = ev.new_frame();
+        ev.eval(100.0, &mut f).unwrap();
+        let one = t.elapsed().as_secs_f64();
+        eprintln!("bench: read {read:.3} s, clone {clone:.3} s, evaluator {build:.3} s, one frame {:.1} ms", one * 1e3);
+    }
+
 }

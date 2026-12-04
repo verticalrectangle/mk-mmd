@@ -250,6 +250,44 @@ for base in [1000.0, 10000.0, 100000.0]:
         cases.append(record(f"high_{int(base)}_{i}", fc, sorted(frames)))
 groups["high"] = cases
 
+
+def f32_bits(x):
+    import struct
+
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+# Bit equality: Blender's value as float32 bits, for each interpolation alone and mixed, keys at whole and fractional
+# frames (near 0 and near 1000), values small and large, both extrapolations, at whole, quarter and random frames
+# and beyond both ends. Its own generator.
+brng = random.Random(20261206)
+cases = []
+for kind in ["LINEAR", "CONSTANT", "BEZIER", "MIXED"]:
+    for i in range(12):
+        n = brng.randint(2, 5)
+        whole = i % 2 == 0
+        x = (1000.0 if i % 4 >= 2 else 1.0) + (0.0 if whole else brng.uniform(0.0, 1.0))
+        xs = []
+        for _ in range(n):
+            xs.append(f32(x))
+            x += float(brng.randint(1, 30)) if whole else brng.uniform(0.7, 30.0)
+        amp = brng.choice([0.2, 3.0, 80.0])
+        ys = [f32(brng.uniform(-amp, amp)) for _ in range(n)]
+        if i % 6 == 5:
+            ys[0] = 0.0
+        interps = [brng.choice(INTERPOLATIONS) if kind == "MIXED" else kind for _ in range(n)]
+        types = [(brng.choice(HANDLE_TYPES[:3]), brng.choice(HANDLE_TYPES[:3])) for _ in range(n)]
+        fc = build(xs, ys, interps, types, "LINEAR" if i % 3 != 0 else "CONSTANT")
+        lo, hi = xs[0], xs[-1]
+        frames = [float(f) for f in range(int(lo), int(hi) + 2)][:60]
+        frames += [lo + 0.25 * k for k in range(int(min(hi - lo, 15.0) * 4))]
+        frames += [brng.uniform(lo, hi) for _ in range(30)]
+        frames += [lo - brng.uniform(0.1, 20.0) for _ in range(4)] + [hi + brng.uniform(0.1, 20.0) for _ in range(4)]
+        c = record(f"bits_{kind.lower()}_{i}", fc, sorted(frames))
+        c["bits"] = [f32_bits(v) for v in c["values"]]
+        cases.append(c)
+groups["bits"] = cases
+
 for name, cs in groups.items():
     with open(os.path.join(OUT, f"{name}.json"), "w") as f:
         json.dump({"cases": cs}, f, separators=(",", ":"))

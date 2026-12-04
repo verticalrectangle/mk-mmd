@@ -241,3 +241,152 @@ fn blend_matches_blender() {
     }
     println!("blend: largest difference {worst:.2e}");
 }
+
+// Bit equality with Blender's 32-bit numbers: `bits_<family>_<k>.json` (see the case script for the layout).
+
+mod bits {
+    use super::*;
+    use glam::Mat4;
+    use mkr_rig::bone::{BoneRest32, Channels, Parent32, ParentTransform32, Rotation, matrix_basis_f32, mul_f32, pose_matrix_f32};
+    use mkr_rig::conspace::{BoneSpaces32, blend_f32, convert_bone_f32};
+    use mkr_rig::math::DVec3;
+
+    const INHERIT: [&str; 6] = ["FULL", "FIX_SHEAR", "ALIGNED", "AVERAGE", "NONE", "NONE_LEGACY"];
+    const SPACES: [Space; 4] = [Space::World, Space::Pose, Space::LocalWithParent, Space::Local];
+
+    #[derive(Deserialize)]
+    struct Bits {
+        world: String,
+        parent: Vec<i64>,
+        inherit: Vec<usize>,
+        flags: Vec<u32>,
+        kind: Vec<u32>,
+        target: Vec<i64>,
+        bones: String,
+        conv_bone: Vec<usize>,
+        conv_from: Vec<usize>,
+        conv_to: Vec<usize>,
+        conv: String,
+    }
+
+    fn hex_floats(s: &str) -> Vec<f32> {
+        (0..s.len() / 8)
+            .map(|i| {
+                let b: Vec<u8> = (0..4).map(|k| u8::from_str_radix(&s[i * 8 + k * 2..i * 8 + k * 2 + 2], 16).unwrap()).collect();
+                f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            })
+            .collect()
+    }
+
+    fn rows32(r: &[f32]) -> Mat4 {
+        Mat4::from_cols_array(&r[..16].try_into().unwrap()).transpose()
+    }
+
+    fn steps(a: &Mat4, b: &Mat4) -> u32 {
+        a.to_cols_array()
+            .iter()
+            .zip(b.to_cols_array().iter())
+            .map(|(x, y)| (x.to_bits() as i32 as i64 - y.to_bits() as i32 as i64).unsigned_abs() as u32)
+            .max()
+            .unwrap()
+    }
+
+    /// Per family: each conversion pair, and each kind of constrained bone (Blender's own parent and target matrices
+    /// fed in, so each case is one step), bit-compared.
+    #[test]
+    fn spaces_and_blend_bit_equal_blender() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/conspace");
+        let mut tally: std::collections::BTreeMap<String, (usize, usize, u32)> = Default::default();
+        let mut count = |key: String, s: u32| {
+            let e = tally.entry(key).or_default();
+            e.0 += (s == 0) as usize;
+            e.1 += 1;
+            e.2 = e.2.max(s);
+        };
+        for family in ["near", "far", "scaled"] {
+            for k in 0.. {
+                let path = dir.join(format!("bits_{family}_{k}.json"));
+                if !path.exists() {
+                    break;
+                }
+                let f: Bits = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                let world = rows32(&hex_floats(&f.world));
+                let floats = hex_floats(&f.bones);
+                let per = floats.len() / f.parent.len();
+                let row = |i: usize| &floats[i * per..(i + 1) * per];
+                let d = |s: &[f32]| s.iter().map(|&v| v as f64).collect::<Vec<_>>();
+                let rests: Vec<BoneRest32> = (0..f.parent.len())
+                    .map(|i| {
+                        let r = row(i);
+                        let rest = BoneRest {
+                            matrix_local: mat4_rows(&d(&r[13..29]).try_into().unwrap()),
+                            length: r[12] as f64,
+                            inherit_rotation: f.flags[i] & 1 != 0,
+                            inherit_scale: InheritScale::from_name(INHERIT[f.inherit[i]]).unwrap(),
+                            local_location: f.flags[i] & 2 != 0,
+                            connected: f.flags[i] & 4 != 0,
+                        };
+                        BoneRest32::new(&rest, &d(&r[0..9]).try_into().unwrap(), d(&r[9..12]).try_into().unwrap())
+                    })
+                    .collect();
+                let blender = |i: usize| rows32(&row(i)[40..56]);
+                let blender_poses: Vec<Mat4> = (0..f.parent.len()).map(blender).collect();
+                let parent_of = |i: usize| {
+                    (f.parent[i] >= 0).then(|| {
+                        let p = f.parent[i] as usize;
+                        Parent32 { rest: &rests[p], pose: &blender_poses[p] }
+                    })
+                };
+                let spaces = |i: usize| {
+                    BoneSpaces32::new(world, rests[i].matrix_local, ParentTransform32::new(&rests[i], parent_of(i)))
+                };
+                for i in 0..f.parent.len() {
+                    let r = row(i);
+                    let channels = Channels {
+                        location: DVec3::new(r[29] as f64, r[30] as f64, r[31] as f64),
+                        rotation: Rotation::Quaternion([r[32] as f64, r[33] as f64, r[34] as f64, r[35] as f64]),
+                        scale: DVec3::new(r[36] as f64, r[37] as f64, r[38] as f64),
+                    };
+                    let before = pose_matrix_f32(&rests[i], parent_of(i), &matrix_basis_f32(&channels, rests[i].connected));
+                    let sp = spaces(i);
+                    // The constraint stack's input (world) and its result taken back to pose space.
+                    let owner_world = mul_f32(&world, &before);
+                    let result_world = match f.kind[i] {
+                        0 | 1 => owner_world,
+                        2 => {
+                            let t = f.target[i] as usize;
+                            blend_f32(&owner_world, &mul_f32(&world, &blender_poses[t]), r[39])
+                        }
+                        _ => {
+                            let t = f.target[i] as usize;
+                            let target = convert_bone_f32(&spaces(t), None, &mul_f32(&world, &blender_poses[t]), Space::World, Space::Pose).unwrap();
+                            convert_bone_f32(&sp, None, &target, Space::Pose, Space::World).unwrap()
+                        }
+                    };
+                    let mut pose = if f.kind[i] == 0 { before } else { mul_f32(&sp.armature_world_inverse, &result_world) };
+                    if f.kind[i] != 0 && rests[i].connected {
+                        pose.w_axis = before.w_axis.truncate().extend(pose.w_axis.w);
+                    }
+                    let kind = ["no constraint", "muted constraint", "Copy Transforms world, influence < 1", "Copy Transforms pose"];
+                    count(format!("{family}: {}", kind[f.kind[i] as usize]), steps(&pose, &blender(i)));
+                }
+                let conv = hex_floats(&f.conv);
+                for (n, &b) in f.conv_bone.iter().enumerate() {
+                    let (from, to) = (SPACES[f.conv_from[n]], SPACES[f.conv_to[n]]);
+                    let m = rows32(&conv[n * 32..]);
+                    let want = rows32(&conv[n * 32 + 16..]);
+                    let got = convert_bone_f32(&spaces(b), None, &m, from, to).unwrap();
+                    count(format!("{family}: {from:?} -> {to:?}"), steps(&got, &want));
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        for (key, (eq, n, worst)) in &tally {
+            println!("{key}: {eq} of {n} bit-equal (largest difference {worst} float steps)");
+            if eq != n {
+                bad.push(key.clone());
+            }
+        }
+        assert!(bad.is_empty(), "not bit-equal: {bad:?}");
+    }
+}

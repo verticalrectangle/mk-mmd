@@ -1,5 +1,5 @@
 """What the build does faster must come out the same (probed in Blender, skipped without it): the sim's sampling reads
-every bone of an armature at once and makes their world matrices as mathutils does (`sim._matmul`), to the bit; the
+every bone of an armature at once and makes their world matrices as mathutils does (`xf.matmul`), to the bit; the
 stepped stage holds all the windows of a curve without Bezier segments in one write (`stepped.hold_all`) where `hold`
 wrote it once a window: the same keys, interpolation and easing, the same value on every quarter frame (the handles,
 which nothing reads there, are left to one update), and a curve with a Bezier segment held as before, to the bit."""
@@ -39,6 +39,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 sys.path.insert(0, ROOT)
 from mkmmd.blender.build import sim
+from mkmmd.scn import xf
 
 rng = np.random.default_rng(7)
 pairs = 0
@@ -46,7 +47,7 @@ for _ in range(3000):
     a = (rng.normal(size=(4, 4)) * rng.choice([1e-3, 1.0, 40.0])).astype(np.float32)
     b = rng.normal(size=(4, 4)).astype(np.float32)
     ref = np.array([list(r) for r in (Matrix(a.tolist()) @ Matrix(b.tolist()))])
-    pairs += np.array_equal(ref, sim._matmul(a, b).astype(np.float64))
+    pairs += np.array_equal(ref, xf.matmul(a, b).astype(np.float64))
 bpy.ops.object.armature_add()
 arm = bpy.context.object
 bpy.ops.object.mode_set(mode="EDIT")
@@ -88,6 +89,7 @@ import json, sys
 import bpy
 import numpy as np
 sys.path.insert(0, ROOT)
+from mkmmd import scn
 from mkmmd.blender.build import stepped as STP
 
 rng = np.random.default_rng(3)
@@ -101,7 +103,9 @@ windows = [
      {"from": 47, "to": 80, "steps": [47, 52, 60, 70]}],
     [{"from": 5, "to": 9, "steps": [5, 7]}, {"from": 9, "to": 12, "steps": [9, 11]}, {"from": 70, "to": 99, "steps": [70, 90]}],
 ]
-rows = [n for n, _ in STP.KEY_ROWS]
+rows = ["frame", "value", "handle_left", "handle_right", "interpolation", "handle_left_type", "handle_right_type",
+        "easing"]
+sc = scn.current()
 one_by_one = STP.hold
 diff, batched = 0, 0
 for case in range(60):
@@ -124,13 +128,13 @@ for case in range(60):
             fc.update()
         ws = windows[case % len(windows)]
         for w in ws:
-            STP.hold(fcs[0], w)
+            STP.hold(ob, fcs[0].data_path, 0, w)
         calls = []
-        STP.hold = lambda fc, w: (calls.append(w), one_by_one(fc, w))
-        STP.hold_all(fcs[1], ws)
+        STP.hold = lambda *a: (calls.append(a), one_by_one(*a))
+        STP.hold_all(ob, fcs[1].data_path, 0, ws)
         STP.hold = one_by_one
         batched += not calls
-        a, b = STP._keys(fcs[0].keyframe_points), STP._keys(fcs[1].keyframe_points)
+        a, b = (vars(sc.keys(ob, fc.data_path, 0)) for fc in fcs)
         bezier = (interp == 2).any()
         same = all(np.array_equal(a[n], b[n]) for n in rows if bezier or not n.startswith("handle_"))
         ts = np.arange(-2.0, 104.0, 0.25)

@@ -13,6 +13,9 @@ struct Case {
     keys: Vec<(f64, f64, f64, f64, f64, f64, String)>,
     frames: Vec<f64>,
     values: Vec<f64>,
+    /// Blender's values as float32 bits (the `bits` cases).
+    #[serde(default)]
+    bits: Vec<u32>,
 }
 
 #[derive(Deserialize)]
@@ -55,8 +58,8 @@ fn curve(c: &Case) -> Curve {
 fn agrees_with_blender() {
     // Per group (the case name before its number): the largest difference relative to the range, and where.
     let mut worst: std::collections::BTreeMap<String, (f64, String)> = Default::default();
-    // At high frame numbers, the largest difference in steps of a 32-bit float at the value: Blender's 32-bit time
-    // cubic, followed, keeps us within 6; solved from 64-bit coefficients it was 4.4e-5 at a value of 40 (12 steps).
+    // At high frame numbers, the largest difference in steps of a 32-bit float at the value: Blender's 32-bit order,
+    // followed, gives 0; the time cubic solved from 64-bit coefficients was 4.4e-5 at a value of 40 (12 steps).
     let (mut high_ulps, mut high_abs) = (0.0f64, 0.0f64);
     for c in cases() {
         let cu = curve(&c);
@@ -89,6 +92,48 @@ fn agrees_with_blender() {
         println!("{group:<24} largest difference {err:.2e}: {at}");
     }
     println!("high frames: largest difference {high_abs:.2e} ({high_ulps:.1} f32 steps)");
+}
+
+/// The `bits` cases: our value, as a float32, has Blender's bits, on every frame of every interpolation. Prints the
+/// share bit-equal by what the frame falls on (a segment's interpolation, the extrapolation, a key), and the same for
+/// the other cases (Blender's values there are float32 too), which are held to `agrees_with_blender` only.
+#[test]
+fn bit_equal_with_blender() {
+    let mut tally: std::collections::BTreeMap<(bool, &str), (usize, usize)> = Default::default();
+    let mut misses = Vec::new();
+    for c in cases() {
+        let cu = curve(&c);
+        let keys = cu.keys();
+        let held = !c.bits.is_empty();
+        let bits: Vec<u32> = if held { c.bits.clone() } else { c.values.iter().map(|&v| (v as f32).to_bits()).collect() };
+        for (&f, &bits) in c.frames.iter().zip(&bits) {
+            let got = cu.eval(f) as f32;
+            let i = keys.partition_point(|k| k.frame <= f);
+            let class = if keys.iter().any(|k| ((f as f32) - k.frame as f32).abs() <= 1e-4) {
+                "on a key"
+            } else if i == 0 || i == keys.len() {
+                "extrapolation"
+            } else {
+                match keys[i - 1].interpolation {
+                    Interpolation::Linear => "linear",
+                    Interpolation::Constant => "constant",
+                    Interpolation::Bezier => "Bezier",
+                }
+            };
+            let t = tally.entry((held, class)).or_default();
+            t.1 += 1;
+            if got.to_bits() == bits {
+                t.0 += 1;
+            } else if held {
+                misses.push(format!("{} at {f} ({class}): ours {got:e}, Blender {:e}", c.name, f32::from_bits(bits)));
+            }
+        }
+    }
+    for ((held, class), (equal, all)) in tally.iter().rev() {
+        let set = if *held { "bits cases" } else { "other cases" };
+        println!("{set:<12} {class:<14} bit-equal {equal} of {all} ({:.2} %)", 100.0 * *equal as f64 / *all as f64);
+    }
+    assert!(misses.is_empty(), "{} values not bit-equal: {:#?}", misses.len(), &misses[..misses.len().min(20)]);
 }
 
 #[test]

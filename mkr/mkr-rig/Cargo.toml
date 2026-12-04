@@ -36,11 +36,11 @@ eval = ["frame", "anim", "values", "bone", "object", "conspace", "con_copy", "co
 # The bake's by-frame meshes and per-frame rows (docs/native_build.md, layer 2).
 curvemesh = ["scene"]
 meshcache = ["scene", "dep:memmap2"]
-bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "dep:memmap2"]
+bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "skin", "clip", "dep:memmap2"]
 # Layer 3: two scene files compared; a mesh's evaluated vertices; the C interface Python calls.
 scenediff = ["scene"]
 skin = ["meshcache", "frame"]
-cabi = ["eval", "scene", "fcurve"]
+cabi = ["eval", "scene", "fcurve", "skin", "curvemesh", "handles", "held"]
 # The clip stage's depth search; the stepped stage's holds of curves.
 clip = []
 handles = []

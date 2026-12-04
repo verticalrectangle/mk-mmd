@@ -16,14 +16,11 @@ look (mkmmd.core.lookspan), the scene's view settings keyed CONSTANT so that eac
 import json
 import math
 
-import bpy
-import numpy as np
-from mathutils import Matrix, Vector
-
 from ...core import lookspan as LS
 from ...core.palette import linear, resolve
 from .. import keys as K
-from . import BuildError, collection, targets
+from ...scn import Request, Sample, xf
+from . import BuildError, targets
 from .shots import _mount
 
 KINDS = {"point": "POINT", "spot": "SPOT", "area": "AREA", "sun": "SUN"}
@@ -37,7 +34,7 @@ def _contrast(vs, name):
 
 def colour_management(ctx):
     look = ctx.data.get("look", {})
-    vs = bpy.context.scene.view_settings
+    vs = ctx.sc.scene.view_settings
     vs.view_transform = look.get("view", "AgX")
     if look.get("contrast"):
         vs.look = _contrast(vs, look["contrast"])
@@ -64,7 +61,7 @@ def _spans(ctx, specs):
         raise BuildError(str(e)) from None
     if not spans:
         return []
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     vs = sc.view_settings
     base = {k: getattr(vs, k) for k in VIEW}
     looks = []
@@ -90,7 +87,7 @@ def _spans(ctx, specs):
         for f in frames:
             if steps[f][k] != was:
                 setattr(vs, k, steps[f][k])
-                vs.keyframe_insert(k, frame=f)
+                ctx.sc.key_insert(vs, k, f)
                 was = steps[f][k]
         for p in sc.animation_data.action.fcurves.find(f"view_settings.{k}").keyframe_points:
             p.interpolation = "CONSTANT"
@@ -103,15 +100,21 @@ def _spans(ctx, specs):
 
 def run(ctx):
     out = {"look": colour_management(ctx)}
-    coll = collection("Lights")
-    sc = bpy.context.scene
-    sc.frame_set(ctx.frame0)
+    coll = ctx.sc.make("collection", "Lights")
+    f0 = ctx.frame0
+    ctx.sc.goto(f0)
+    req = Request()                               # what the lights aim at, read where they are placed (frame0)
+    for spec in ctx.data.get("light", []):
+        if spec.get("look") is not None:
+            targets.ask(ctx, spec["look"], req)
+    got = ctx.sc.sample(req, [f0]) if req else Sample([f0], {}, {}, {}, {}, {})
     for spec in ctx.data.get("light", []):
         name = spec["name"]
         kind = spec.get("kind", "point")
         if kind not in KINDS:
             raise BuildError(f"light {name!r}: kind must be one of {sorted(KINDS)}")
-        ld = bpy.data.lights.new(name, KINDS[kind])
+        ob = ctx.sc.make("light", name, coll, light_type=KINDS[kind])
+        ld = ob.data
         ld.color = linear(resolve(spec.get("color", "text"), ctx.palette))
         ld.energy = float(spec.get("power", 40.0))
         ld.use_shadow = bool(spec.get("shadow", True))
@@ -133,20 +136,18 @@ def run(ctx):
                 ld.size = float(size)
         if kind == "sun":
             ld.angle = math.radians(float(spec.get("angle", 1.0)))
-        ob = bpy.data.objects.new(name, ld)
-        coll.objects.link(ob)
         mount = _mount(ctx, spec.get("mount"))
-        at = Vector(spec.get("at", (0.0, 0.0, 3.0)))
-        world_at = (mount.matrix_world @ at) if mount is not None else at
+        at = xf.Vector(spec.get("at", (0.0, 0.0, 3.0)))
+        world_at = (ctx.sc.world(mount) @ at) if mount is not None else at
         if spec.get("look") is not None:
-            aim = targets.point(ctx, spec["look"])
+            aim = xf.Vector(targets.points(ctx, spec["look"], got)[0].tolist())
             q = (aim - world_at).to_track_quat("-Z", "Y")
         else:
-            q = Vector((0, 0, -1)).to_track_quat("-Z", "Y")
-        mw = Matrix.Translation(world_at) @ q.to_matrix().to_4x4()   # explicit: matrix_world lags .location until a
-        if mount is not None:                                         # depsgraph update, so never copy it back
+            q = xf.Vector((0, 0, -1)).to_track_quat("-Z", "Y")
+        mw = xf.Matrix.Translation(world_at) @ q.to_matrix().to_4x4()   # explicit: matrix_world lags .location until
+        if mount is not None:                                            # a depsgraph update, so never copy it back
             ob.parent = mount
-        ob.matrix_world = mw
+        ctx.sc.place(ob, mw)
         if spec.get("keys"):
             pts = sorted(spec["keys"])
             K.set_fcurve(ld, "energy", 0, [ctx.frame(t) for t, _ in pts], [ld.energy * m for _, m in pts])

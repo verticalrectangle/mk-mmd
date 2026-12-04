@@ -13,10 +13,14 @@
 //! A frame, as Blender evaluates it:
 //! - The property store (`anim`): every slot (its transform drivers left at their stored values).
 //! - The nodes in order:
-//!   - An object: its basis from its channels (`object::matrix_basis`), under its parent (`object::parent_matrix`
-//!     times `matrix_parent_inverse`), then its constraints.
-//!   - A pose bone: `bone::pose_matrix` from its rest, its parent's final pose and its basis, then its constraints;
-//!     a connected bone with constraints gets its head back where it was before them.
+//!   - An object: its basis from its channels under its parent and `matrix_parent_inverse`, formed in Blender's own
+//!     32-bit arithmetic (`object::world_matrix_f32`, bit for bit Blender's) and widened exactly, so children chain on
+//!     Blender's bits; then its constraints (in 64 bits, from that matrix; their spaces from the 64-bit frames).
+//!   - A pose bone, in Blender's own 32-bit arithmetic (`bone::pose_matrix_f32` from the stored 32-bit rest, its
+//!     parent's final pose and its basis; bit for bit Blender's): a bone with any constraint (even muted) goes to world
+//!     space and back in 32 bits, each active constraint's spaces and blend in 32 bits (`conspace::convert_bone_f32`,
+//!     `blend_f32`), the constraint's own maths in 64 bits from and back to 32; a connected bone with constraints gets
+//!     its head back where it was before them. `Frame::bones` holds the 32-bit results (IK's rounded to 32 bits).
 //!   - A constraint (not muted, influence above 0, valid, with a target where it needs one): the owner's matrix in
 //!     its owner space and the target's in its target space (`conspace`; a bone target moved along the bone by
 //!     `head_tail`), the constraint's result back in world space, then `conspace::blend` of the owner's world matrix
@@ -53,14 +57,15 @@ mod order;
 use anyhow::{Result, anyhow, bail};
 
 use crate::anim::{self, Animation};
-use crate::bone::{self, InheritScale, ParentTransform};
+use crate::bone::{self, InheritScale, Parent32, ParentTransform32};
 use crate::con_copy;
 use crate::con_more;
 use crate::con_track;
 use crate::follow_path;
-use crate::conspace::{self, BoneSpaces, ObjectSpaces, Space};
+use crate::conspace::{self, BoneSpaces32, ObjectSpaces, Space};
 use crate::frame::{Frame, Layout, Unsupported};
 use crate::math::{DMat4, DQuat, DVec3, RotationMode};
+use glam::Mat4;
 use crate::object::{self, BoneParent, Parent};
 use crate::scene::Scene;
 use crate::shapes;
@@ -182,12 +187,14 @@ struct Aside {
 /// A thread's scratch: the property store's key cursors and what a frame's later steps read of its earlier ones.
 pub struct State {
     anim: anim::State,
-    /// Per armature, per bone: the bone's parent transform this frame (its `LOCAL` space as a target).
-    parent_tf: Vec<Vec<ParentTransform>>,
+    /// Per armature, per bone: the bone's parent transform this frame, in 32 bits (its `LOCAL` space as a target).
+    parent_tf: Vec<Vec<ParentTransform32>>,
     /// Per object: its `LOCAL` space this frame.
     obj_space: Vec<ObjectSpaces>,
     /// Per armature: the inverse of its object's world matrix this frame.
     arm_inv: Vec<DMat4>,
+    /// Per armature: its object's world matrix in 32 bits and its 32-bit inverse (`bone::inverse_f32`) this frame.
+    arm32: Vec<(Mat4, Mat4)>,
     /// An IK tree's bones and goals, reused.
     ik_bones: Vec<crate::ik::Bone>,
     ik_goals: Vec<crate::ik::Goal>,
@@ -471,6 +478,47 @@ impl<'a> Evaluator<'a> {
         false
     }
 
+    /// Per scene object: whether its matrix is Blender's arithmetic alone (`object::world_matrix_f32`, bit for bit
+    /// Blender's): evaluated, no active constraint and not under a bone, up its chain of object parents.
+    pub fn exact_objects(&self) -> Vec<bool> {
+        let mut exact = vec![false; self.objects.len()];
+        for &s in &self.graph_steps_objects() {
+            let n = &self.objects[s];
+            exact[s] = n.constraints.is_empty()
+                && match n.parent {
+                    None => true,
+                    Some(ObjParent::Object(p)) => exact[p],
+                    Some(ObjParent::Bone { .. }) => false,
+                };
+        }
+        exact
+    }
+
+    /// Per armature of the layout, per bone: whether its pose is Blender's arithmetic alone (bit for bit Blender's):
+    /// no active constraint, not moved by IK, its parent's likewise, its armature object [`Evaluator::exact_objects`].
+    pub fn exact_bones(&self) -> Vec<Vec<bool>> {
+        let objects = self.exact_objects();
+        self.arms
+            .iter()
+            .enumerate()
+            .map(|(a, arm)| {
+                let mut exact = vec![false; arm.bones.len()];
+                for (b, bn) in arm.bones.iter().enumerate() {
+                    exact[b] = objects[arm.object]
+                        && bn.constraints.is_empty()
+                        && !self.graph.ik_bones[a][b]
+                        && bn.parent.is_none_or(|p| exact[p]);
+                }
+                exact
+            })
+            .collect()
+    }
+
+    /// The evaluated objects in order (parents first).
+    fn graph_steps_objects(&self) -> Vec<usize> {
+        self.graph.steps().into_iter().filter_map(|s| if let Step::Object(o) = s { Some(o) } else { None }).collect()
+    }
+
     /// How many IK trees the scene has.
     pub fn ik_trees(&self) -> usize {
         self.trees.len()
@@ -501,13 +549,14 @@ impl<'a> Evaluator<'a> {
 
     /// A thread's scratch for [`Evaluator::eval_with`].
     pub fn state(&self) -> State {
-        let tf = ParentTransform { linear: DMat4::IDENTITY, origin: DMat4::IDENTITY, axis_scale: DVec3::ONE };
+        let tf = ParentTransform32 { linear: Mat4::IDENTITY, origin: Mat4::IDENTITY, axis_scale: glam::Vec3::ONE };
         State {
             anim: self.anim.state(),
             parent_tf: self.arms.iter().map(|a| vec![tf; a.bones.len()]).collect(),
             obj_space: self.objects.iter().map(|o| ObjectSpaces::Free(o.saved)).collect(),
             // An armature object outside the depsgraph keeps its saved matrix.
             arm_inv: self.arms.iter().map(|a| self.objects[a.object].saved.inverse()).collect(),
+            arm32: self.arms.iter().map(|a| Self::world32(&self.objects[a.object].saved)).collect(),
             ik_bones: Vec::new(),
             ik_goals: Vec::new(),
             targets: Vec::new(),
@@ -650,6 +699,7 @@ impl<'a> Evaluator<'a> {
         st.obj_space[o] = c.space;
         if let Some(a) = self.objects[o].arm {
             st.arm_inv[a] = c.matrix.inverse();
+            st.arm32[a] = Self::world32(&c.matrix);
         }
         Ok(())
     }
@@ -660,33 +710,35 @@ impl<'a> Evaluator<'a> {
             // Not evaluated on this frame (its keyed `hide_viewport`): its last shown frame's matrix.
             return self.keep(st, self.kept_of[o] as usize, out);
         }
-        let basis = object::matrix_basis(&self.object_channels(n, &out.slots));
-        let (mut m, space) = match n.parent {
-            None => (basis, ObjectSpaces::Free(basis)),
-            Some(p) => {
-                let pm = match p {
-                    ObjParent::Object(i) => out.matrix_world[i],
-                    ObjParent::Bone { object, arm, bone } => {
-                        let b = &self.arms[arm].bones[bone];
-                        object::parent_matrix(&Parent::Bone {
-                            armature: out.matrix_world[object],
-                            bone: BoneParent {
-                                matrix: out.bones[arm][bone],
-                                length: b.rest.length,
-                                use_relative_parent: b.use_relative_parent,
-                                matrix_local: b.rest.matrix_local,
-                            },
-                        })
-                    }
-                };
-                let frame = pm * n.parent_inverse;
-                // An object's LOCAL space under a bone is its armature OBJECT's (conspace's measure).
-                let local = match p {
-                    ObjParent::Bone { object, .. } => out.matrix_world[object] * n.parent_inverse,
-                    ObjParent::Object(_) => frame,
-                };
-                (frame * basis, ObjectSpaces::Parented(local))
+        let ch = self.object_channels(n, &out.slots);
+        let basis = object::matrix_basis(&ch);
+        let parent = n.parent.map(|p| match p {
+            ObjParent::Object(i) => Parent::Object(out.matrix_world[i]),
+            ObjParent::Bone { object, arm, bone } => {
+                let b = &self.arms[arm].bones[bone];
+                Parent::Bone {
+                    armature: out.matrix_world[object],
+                    bone: BoneParent {
+                        matrix: out.bones[arm][bone],
+                        length: b.rest.length,
+                        use_relative_parent: b.use_relative_parent,
+                        matrix_local: b.rest.matrix_local,
+                    },
+                }
             }
+        });
+        // The matrix as Blender forms it, bit for bit (its 32-bit arithmetic: `object::world_matrix_f32`), widened
+        // exactly, so that children chain on its very bits; the 64-bit frames below are the constraints' spaces.
+        let mut m = object::world_matrix_f32(&object::matrix_basis_f32(&ch), parent.as_ref().map(|p| (p, &n.parent_inverse))).as_dmat4();
+        let space = match (n.parent, &parent) {
+            (Some(p), Some(pm)) => {
+                // An object's LOCAL space under a bone is its armature OBJECT's (conspace's measure).
+                ObjectSpaces::Parented(match p {
+                    ObjParent::Bone { object, .. } => out.matrix_world[object] * n.parent_inverse,
+                    ObjParent::Object(_) => object::parent_matrix(pm) * n.parent_inverse,
+                })
+            }
+            _ => ObjectSpaces::Free(basis),
         };
         st.obj_space[o] = space;
         for con in &n.constraints {
@@ -694,64 +746,72 @@ impl<'a> Evaluator<'a> {
             if inf <= 0.0 {
                 continue;
             }
-            let owner = conspace::convert_object(&space, &m, Space::World, con.owner_space)?;
             let target = self.target(st, out, con, None)?;
-            let res = solve(con, &owner, &target, &out.slots)?;
-            let new = if con.kind.world_result() { res } else { conspace::convert_object(&space, &res, con.owner_space, Space::World)? };
-            m = conspace::blend(&m, &new, inf);
+            let new = if con.owner_space == Space::World && !con.kind.world_result() {
+                // Its owner is its world matrix: Blender's 32-bit forms where a kind has one.
+                solve32(con, &m.as_mat4(), &target, &out.slots)?.as_dmat4()
+            } else {
+                let owner = conspace::convert_object(&space, &m, Space::World, con.owner_space)?;
+                let res = solve(con, &owner, &target.as_dmat4(), &out.slots)?;
+                if con.kind.world_result() { res } else { conspace::convert_object(&space, &res, con.owner_space, Space::World)? }
+            };
+            m = if inf >= 1.0 { new } else { conspace::blend_f32(&m.as_mat4(), &new.as_mat4(), inf as f32).as_dmat4() };
         }
         out.matrix_world[o] = m;
         if let Some(a) = n.arm {
             st.arm_inv[a] = m.inverse();
+            st.arm32[a] = Self::world32(&m);
         }
         Ok(())
     }
 
+    /// An armature object's world matrix in 32 bits and its 32-bit inverse.
+    fn world32(m: &DMat4) -> (Mat4, Mat4) {
+        let w = m.as_mat4();
+        (w, bone::inverse_f32(&w))
+    }
+
+    /// A pose bone in Blender's own 32-bit arithmetic (bit for bit Blender's where its inputs are): its basis, its
+    /// parent transform from the stored 32-bit rest; a bone with any constraint (even muted or at influence 0) goes
+    /// to world space and back (`W pose`, then `W⁻¹ ·` the result, `W⁻¹` Blender's 32-bit inverse), each active
+    /// constraint's owner and target converted in 32 bits (`conspace::convert_bone_f32`), its own maths in 64 bits
+    /// from and back to 32 bits, the blend in 32 bits (`conspace::blend_f32`); a connected bone then gets its
+    /// location back. `Frame::bones` holds the 32-bit results widened exactly.
     fn bone(&self, st: &mut State, a: usize, b: usize, out: &mut Frame) -> Result<()> {
         let arm = &self.arms[a];
         let bn = &arm.bones[b];
-        let parent = bn.parent.map(|p| bone::Parent { rest: &arm.bones[p].rest.matrix_local, pose: &out.bones[a][p] });
-        let tf = ParentTransform::new(&bn.rest, parent);
+        let parent_pose = bn.parent.map(|p| out.bones[a][p].as_mat4());
+        let parent = bn.parent.zip(parent_pose.as_ref()).map(|(p, pose)| Parent32 { rest: &arm.bones[p].rest32, pose });
+        let tf = ParentTransform32::new(&bn.rest32, parent);
         st.parent_tf[a][b] = tf;
         if arm.rest_position {
             out.bones[a][b] = bn.rest.matrix_local;
             return Ok(());
         }
-        let basis = bone::matrix_basis(&Self::bone_channels(bn, &out.slots), bn.rest.connected);
+        let basis = bone::matrix_basis_f32(&Self::bone_channels(bn, &out.slots), bn.rest.connected);
         let mut pose = tf.apply(&basis);
         if bn.has_constraints {
             let head = pose.w_axis;
-            let world = out.matrix_world[arm.object];
-            let inv = st.arm_inv[a];
-            let spaces = BoneSpaces { armature_world: world, rest: bn.rest.matrix_local, parent: tf };
+            let (w, wi) = st.arm32[a];
+            let spaces = BoneSpaces32 { armature_world: w, armature_world_inverse: wi, rest: bn.rest32.matrix_local, parent: tf };
+            let mut world = bone::mul_f32(&w, &pose);
             for con in &bn.constraints {
                 let inf = con.influence.get(&out.slots);
                 if inf <= 0.0 {
                     continue;
                 }
-                let owner = match con.owner_space {
-                    Space::World => world * pose,
-                    Space::Pose => pose,
-                    s => conspace::convert_bone(&spaces, None, &pose, Space::Pose, s)?,
-                };
-                let target = self.target(st, out, con, Some(&bn.rest.matrix_local))?;
-                let res = solve(con, &owner, &target, &out.slots)?;
-                let new = if con.kind.world_result() {
-                    inv * res
-                } else {
-                    match con.owner_space {
-                    Space::World => inv * res,
-                    Space::Pose => res,
-                        s => conspace::convert_bone(&spaces, None, &res, s, Space::Pose)?,
-                    }
-                };
-                pose = if inf >= 1.0 { new } else { inv * conspace::blend(&(world * pose), &(world * new), inf) };
+                let owner = conspace::convert_bone_f32(&spaces, None, &world, Space::World, con.owner_space)?;
+                let target = self.target(st, out, con, Some(&bn.rest32.matrix_local))?;
+                let res = solve32(con, &owner, &target, &out.slots)?;
+                let new = if con.kind.world_result() { res } else { conspace::convert_bone_f32(&spaces, None, &res, con.owner_space, Space::World)? };
+                world = if inf >= 1.0 { new } else { conspace::blend_f32(&world, &new, inf as f32) };
             }
+            pose = bone::mul_f32(&wi, &world);
             if bn.rest.connected {
                 pose.w_axis = head;
             }
         }
-        out.bones[a][b] = pose;
+        out.bones[a][b] = pose.as_dmat4();
         Ok(())
     }
 
@@ -803,35 +863,28 @@ impl<'a> Evaluator<'a> {
         self.anim.eval_transform_driver(i, &mut st.anim, frame, &st.targets, &mut out.slots)
     }
 
-    /// A constraint's target matrix in its target space. `owner_rest`: the owner bone's rest, for
-    /// `LOCAL_OWNER_ORIENT` (`None` for an object owner).
-    fn target(&self, st: &State, out: &Frame, con: &Con, owner_rest: Option<&DMat4>) -> Result<DMat4> {
-        let Some(t) = con.target else { return Ok(DMat4::IDENTITY) };
+    /// A constraint's target matrix in its target space, in 32 bits (an object's spaces formed in 64 bits, rounded).
+    /// `owner_rest`: the owner bone's rest, for `LOCAL_OWNER_ORIENT` (`None` for an object owner).
+    fn target(&self, st: &State, out: &Frame, con: &Con, owner_rest: Option<&Mat4>) -> Result<Mat4> {
+        let Some(t) = con.target else { return Ok(Mat4::IDENTITY) };
         match t {
             Target::Object(i) => {
                 let w = out.matrix_world[i];
-                match con.target_space {
-                    Space::World => Ok(w),
-                    s => conspace::convert_object(&st.obj_space[i], &w, Space::World, s),
+                Ok(match con.target_space {
+                    Space::World => w,
+                    s => conspace::convert_object(&st.obj_space[i], &w, Space::World, s)?,
                 }
+                .as_mat4())
             }
             Target::Bone { arm, bone, head_tail } => {
                 let b = &self.arms[arm].bones[bone];
-                let pose = &out.bones[arm][bone];
-                let m = if con.kind.tracks() {
-                    con_track::bone_target_matrix(pose, b.rest.length, head_tail, false)?
-                } else {
-                    con_copy::bone_target_at(pose, b.rest.length, head_tail, false, 0)?
-                };
-                let world = out.matrix_world[self.arms[arm].object];
-                match con.target_space {
-                    Space::World => Ok(world * m),
-                    Space::Pose => Ok(m),
-                    s => {
-                        let spaces = BoneSpaces { armature_world: world, rest: b.rest.matrix_local, parent: st.parent_tf[arm][bone] };
-                        conspace::convert_bone(&spaces, owner_rest, &m, Space::Pose, s)
-                    }
-                }
+                // The point along the bone in 32 bits, taken to world space and converted from there (as Blender
+                // converts a bone target: a POSE-space target is `W⁻¹ (W t)`).
+                let pose = out.bones[arm][bone].as_mat4();
+                let t = con_copy::bone_target_at_f32(&pose, b.rest32.length, head_tail as f32, false, 0)?;
+                let (w, wi) = st.arm32[arm];
+                let spaces = BoneSpaces32 { armature_world: w, armature_world_inverse: wi, rest: b.rest32.matrix_local, parent: st.parent_tf[arm][bone] };
+                conspace::convert_bone_f32(&spaces, owner_rest, &bone::mul_f32(&w, &t), Space::World, con.target_space)
             }
         }
     }
@@ -861,6 +914,22 @@ impl DriverTarget {
             DriverTarget::Bone { a, b, .. } => Target::Bone { arm: a, bone: b, head_tail: 0.0 },
         }
     }
+}
+
+/// A constraint's result at influence 1 from 32-bit matrices, in Blender's own 32-bit arithmetic for the kinds that
+/// have it (`con_copy`'s and `con_track`'s `*_f32`), else in 64 bits rounded back.
+fn solve32(con: &Con, owner: &Mat4, target: &Mat4, slots: &[f64]) -> Result<Mat4> {
+    Ok(match &con.kind {
+        ConKind::CopyTransforms(c) => con_copy::copy_transforms_f32(owner, target, c),
+        ConKind::CopyRotation(c, order) => con_copy::copy_rotation_f32(owner, target, c, *order),
+        ConKind::CopyLocation(c) => con_copy::copy_location_f32(owner, target, c),
+        ConKind::Transformation(c, order) => con_copy::transformation_f32(owner, target, c, *order),
+        ConKind::LimitRotation(c, order) => con_track::limit_rotation_f32(owner, c, *order)?,
+        ConKind::DampedTrack(track) => con_track::damped_track_f32(owner, target.w_axis.truncate(), *track),
+        ConKind::LockedTrack(track, lock) => con_track::locked_track_f32(owner, target.w_axis.truncate(), *track, *lock),
+        ConKind::TrackTo(track, up, z) => con_track::track_to_f32(owner, target, *track, *up, *z),
+        _ => solve(con, &owner.as_dmat4(), &target.as_dmat4(), slots)?.as_mat4(),
+    })
 }
 
 /// A constraint's result at influence 1: in owner space, or in world space for [`ConKind::world_result`].

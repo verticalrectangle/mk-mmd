@@ -37,6 +37,8 @@ pub struct Plan {
     pub frame0: f64,
     /// Rows a per-frame array has (bake.json `frames`).
     pub frames: usize,
+    /// The project's outputs (bake.json `outputs`): name and picture size (w, h px) where it has one.
+    pub outputs: Vec<(String, Option<[f64; 2]>)>,
     pub armatures: Vec<Joints>,
     pub nodes: Vec<Node>,
     pub cameras: Vec<Camera>,
@@ -89,6 +91,9 @@ pub struct Camera {
     pub name: String,
     pub object: usize,
     pub order: u64,
+    /// `clip_start` per frame where the clip stage's search keyed the camera's data (`bakerows::clipwalk`): its
+    /// `camera_clip` row's first column; `None`: the scene's own clip_start on each frame.
+    pub clip: Option<Vec<f32>>,
 }
 
 /// What a plan is made with besides the bake and the scene ([`Plan::from_bake`]).
@@ -485,6 +490,15 @@ impl Plan {
             frames: doc.u64_at("frames", "the bake")? as usize,
             ..Plan::default()
         };
+        for o in doc.get("outputs").and_then(J::as_arr).into_iter().flatten() {
+            let name = o.str_at("name", "an output")?;
+            let size = match o.get("size").and_then(J::as_arr).map(|s| s.iter().map(J::as_f64).collect::<Option<Vec<f64>>>()) {
+                Some(Some(s)) if s.len() == 2 => Some([s[0], s[1]]),
+                None => None,
+                _ => bail!("bake.json: output '{name}': size is not [w, h]"),
+            };
+            plan.outputs.push((name.to_string(), size));
+        }
         let n = plan.frames;
 
         for a in doc.arr_at("armatures", "the bake")? {
@@ -540,7 +554,12 @@ impl Plan {
         }
         for c in doc.arr_at("cameras", "the bake")? {
             let name = c.str_at("name", "a camera")?;
-            plan.cameras.push(Camera { name: name.into(), object: obj(name, Some("CAMERA"))?, order: offsets(c, &["offset", "clip_at"]) });
+            plan.cameras.push(Camera {
+                name: name.into(),
+                object: obj(name, Some("CAMERA"))?,
+                order: offsets(c, &["offset", "clip_at"]),
+                clip: None,
+            });
         }
         for b in doc.arr_at("by_frame", "the bake")? {
             let name = b.str_at("name", "a by-frame object")?;

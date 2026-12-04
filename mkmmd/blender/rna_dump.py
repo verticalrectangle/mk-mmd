@@ -15,6 +15,11 @@ The first file (`rna_defaults.json`):
   `marker`, `collection`, `armature`, `bone`, `pose_bone`, `shape_keys`, `key_block`, `keyframe`...): the record the
   scene file (`scene_dump.py`) holds for a new one, and `struct`: its RNA struct.
 
+- `rules`: what a write changes besides the property written, as Blender did it: `curve_dimensions` (a curve's fill
+  mode after its `dimensions` change, by the fill mode before; `fill_items`, the fill modes each dimension takes).
+- `addons`: the add-ons enabled first, as a build enables them (their registered properties, mmd_tools' `mmd_type`,
+  `hide`, `select` on every object, are in a new instance's record as the scene dump writes them).
+
 The second (optional) is the test data of `tests/test_native_model.py`: Blender's answers to the model's rules.
 """
 
@@ -29,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import scene_dump as sd  # noqa: E402
 
 CONSTRAINT_SKIP = set()
+ADDONS = ["bl_ext.user_default.mmd_tools"]  # as mkmmd.blender.runtime enables it (mk.toml `mmd_addon`'s default)
 MODIFIERS = ["ARMATURE", "MESH_CACHE", "HOOK", "SURFACE_DEFORM", "DISPLACE", "TRIANGULATE", "COLLISION", "CLOTH", "NODES"]
 LIGHTS = ["POINT", "SUN", "SPOT", "AREA"]
 SPLINES = ["POLY", "NURBS", "BEZIER"]
@@ -146,7 +152,36 @@ class NoKeys(sd.Keys):
         pass
 
 
+def enable_addons():
+    import addon_utils
+    for a in ADDONS:
+        addon_utils.enable(a, default_set=True)  # fails loudly: a table without them is not the build's
+    return ADDONS
+
+
+def curve_rules():
+    """A curve's fill mode after a change of `dimensions`, from each fill mode the old dimension takes."""
+    out = {"fill_items": {}, "after": {}}
+    for dims in ("2D", "3D"):
+        cu = bpy.data.curves.new("rules", "CURVE")
+        cu.dimensions = dims
+        out["fill_items"][dims] = enums(cu).get("fill_mode") or [e.identifier for e in
+                                                                 cu.bl_rna.properties["fill_mode"].enum_items]
+        bpy.data.curves.remove(cu)
+    for old, new in (("2D", "3D"), ("3D", "2D")):
+        out["after"][f"{old}->{new}"] = {}
+        for fill in out["fill_items"][old]:
+            cu = bpy.data.curves.new("rules", "CURVE")
+            cu.dimensions = old
+            cu.fill_mode = fill
+            cu.dimensions = new
+            out["after"][f"{old}->{new}"][fill] = cu.fill_mode
+            bpy.data.curves.remove(cu)
+    return out
+
+
 def make(out, cases_path):
+    addons = enable_addons()
     clear()
     S = Schemas()
     T = {}
@@ -276,9 +311,27 @@ def make(out, cases_path):
     tpl("collection", {"name": c.name, "children": [], "objects": [], "hide_render": c.hide_render,
                        "hide_viewport": c.hide_viewport, "hide_select": c.hide_select}, c)
     S.add(scene, depth=0)
-    S.add(scene.render, depth=0)
+    # the scene's settings (scene_dump.settings) to the depth the dump walks them, and a world
+    S.add(scene.render, depth=5)
+    S.add(scene.view_settings, depth=3)
+    S.add(scene.display_settings)
+    S.add(scene.sequencer_colorspace_settings)
+    S.add(scene.eevee, depth=2)
+    S.add(scene.display, depth=2)
+    S.add(scene.unit_settings)
+    sl = bpy.context.preferences.studio_lights.get(scene.display.shading.studio_light)
+    if sl is not None:
+        S.add(sl, depth=1)
+    w = bpy.data.worlds.new("world")
+    tpl("world", sd.world(w), w)
+    mat = bpy.data.materials.new("material")
+    tpl("material", {"name": mat.name, "use_nodes": mat.use_nodes, **sd.custom(mat)}, mat)
+    # ID's own properties (what the bake leaves out of a datablock's record)
+    S.out["ID"] = {"base": None, "props": {p.identifier: {"type": p.type, "readonly": bool(p.is_readonly)}
+                                           for p in bpy.types.ID.bl_rna.properties if p.identifier != "rna_type"}}
 
-    doc = {"blender": bpy.app.version_string, "refused": refused, "templates": T, "schemas": S.out}
+    doc = {"blender": bpy.app.version_string, "addons": addons, "refused": refused, "templates": T, "schemas": S.out,
+           "rules": {"curve_dimensions": curve_rules()}}
     with open(out, "w") as f:
         json.dump(doc, f, indent=None, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False)
     print(f"RNA DEFAULTS {out}: {len(T)} templates, {len(S.out)} structs, refused {sorted(refused)}")
@@ -481,6 +534,44 @@ def cases(path):
     C["strip_new"] = {"name": st.name, "frame_start": st.frame_start, "frame_end": st.frame_end,
                       "action_frame_start": st.action_frame_start, "action_frame_end": st.action_frame_end}
     C["strip_overlap"] = attempt(lambda: tr.strips.new("again", 20, act2).name)
+    # matrix_basis written: the channels Blender decomposes it into (deltas, every rotation mode, negative scale)
+    import math
+    import random
+    from mathutils import Euler, Matrix, Quaternion
+    rnd = random.Random(7)
+    mb = []
+    for mode in ("QUATERNION", "AXIS_ANGLE", "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"):
+        for k in range(4):
+            ob = D.objects.new(f"mb_{mode}_{k}", None)
+            ob.rotation_mode = mode
+            if k >= 2:  # deltas
+                ob.delta_location = [rnd.uniform(-2, 2) for _ in range(3)]
+                ob.delta_scale = [rnd.uniform(0.5, 2) for _ in range(3)]
+                ob.delta_rotation_euler = [rnd.uniform(-3, 3) for _ in range(3)]
+                ob.delta_rotation_quaternion = Quaternion([rnd.uniform(-1, 1) for _ in range(4)]).normalized()
+            if k == 1:  # a previous rotation (whether the decomposition follows it)
+                ob.rotation_euler = (4.0, -5.0, 7.0)
+                ob.rotation_quaternion = (-0.5, 0.5, -0.5, 0.5)
+            q = Quaternion([rnd.uniform(-1, 1) for _ in range(4)]).normalized()
+            if k == 3:
+                q = Quaternion((0, 0, 0, 1))  # a half turn
+            sc_ = [rnd.uniform(0.3, 3) for _ in range(3)]
+            if k == 2:
+                sc_[1] = -sc_[1]  # a negative determinant
+            M = Matrix.LocRotScale([rnd.uniform(-50, 50) for _ in range(3)], q, sc_)
+            before = {c: list(getattr(ob, c)) for c in ("location", "rotation_euler", "rotation_quaternion",
+                                                       "rotation_axis_angle", "scale")}
+            ob.matrix_basis = M
+            mb.append({
+                "mode": mode,
+                "delta_location": list(ob.delta_location), "delta_scale": list(ob.delta_scale),
+                "delta_rotation_euler": list(ob.delta_rotation_euler),
+                "delta_rotation_quaternion": list(ob.delta_rotation_quaternion),
+                "before": before, "matrix": [x for row in M for x in row],
+                "after": {c: list(getattr(ob, c)) for c in ("location", "rotation_euler", "rotation_quaternion",
+                                                            "rotation_axis_angle", "scale")},
+            })
+    C["matrix_basis_set"] = mb
     # the rounding of a float write
     import numpy as np
     C["f32"] = {"influence=0.3": float(c.influence), "float32(0.3)": float(np.float32(0.3))}

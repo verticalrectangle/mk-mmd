@@ -27,6 +27,8 @@ class Struct:
     PROPS = "props"
     COMPUTED = {}
     REFUSED = {}  # name -> why: what the model does not hold
+    KEYS = False  # a write to it is a write of keys (no `before_read`)
+    HOOKED = True  # a read of it calls `before_read` (False: nothing of it is written back by a frame change)
 
     def __init__(self, sc, rec):
         object.__setattr__(self, "_sc", sc)
@@ -64,6 +66,8 @@ class Struct:
         return self._get(name)
 
     def _get(self, name):
+        if self.HOOKED and self._sc.before_read is not None:
+            self._sc._reading()
         if name in self.COMPUTED:
             raise Computed(self._what(name), self.COMPUTED[name])
         if name in self.REFUSED:
@@ -117,9 +121,11 @@ class Struct:
             object.__setattr__(self, "_arr", {})
         self._arr[name] = a
         self._sc._kept.add(self)
+        self._sc._watch(a, self._rec)
 
     # writes
     def __setattr__(self, name, v):
+        self._sc._changed(self._rec, keys=self.KEYS)  # every write a change (Scene.generation); a refused one too
         if hasattr(type(self), name):
             object.__setattr__(self, name, v)  # a property of the class (its setter), or refused by Python
             return
@@ -339,25 +345,38 @@ class RecList:
     def __iter__(self):
         return (self._h(r) for r in list(self._recs))
 
+    def _find(self, k):
+        """The index of the first record named `k`, or -1: a name index per list, kept by the scene and checked on
+        use (the list's length, the name at the index found; rebuilt on a miss or a mismatch)."""
+        recs = self._recs
+        c = self._sc._rl_names.get(id(recs))
+        if c is not None and c[0] is recs and c[1] == len(recs):
+            i = c[2].get(k, -1)
+            if i >= 0 and recs[i].get("name") == k:
+                return i
+        m = {}
+        for i, r in enumerate(recs):
+            m.setdefault(r.get("name"), i)
+        self._sc._rl_names[id(recs)] = (recs, len(recs), m)
+        return m.get(k, -1)
+
     def __getitem__(self, k):
         if isinstance(k, (int, np.integer)):
             return self._h(self._recs[k])
         if isinstance(k, slice):
             return [self._h(r) for r in self._recs[k]]
-        for r in self._recs:
-            if r.get("name") == k:
-                return self._h(r)
-        raise KeyError(f'bpy_prop_collection[key]: key "{k}" not found')
+        i = self._find(k)
+        if i < 0:
+            raise KeyError(f'bpy_prop_collection[key]: key "{k}" not found')
+        return self._h(self._recs[i])
 
     def get(self, k, default=None):
-        for r in self._recs:
-            if r.get("name") == k:
-                return self._h(r)
-        return default
+        i = self._find(k)
+        return default if i < 0 else self._h(self._recs[i])
 
     def __contains__(self, k):
         if isinstance(k, str):
-            return any(r.get("name") == k for r in self._recs)
+            return self._find(k) >= 0
         return isinstance(k, Struct) and any(r is k._rec for r in self._recs)
 
     def keys(self):
@@ -370,10 +389,7 @@ class RecList:
         return [(r.get("name"), self._h(r)) for r in self._recs]
 
     def find(self, k):
-        for i, r in enumerate(self._recs):
-            if r.get("name") == k:
-                return i
-        return -1
+        return self._find(k)
 
     def _index(self, h, what):
         for i, r in enumerate(self._recs):
@@ -458,9 +474,10 @@ class UI:
     """`id_properties_ui(name)`: `update(**kw)`, `as_dict()`, `clear()`. Kept in the record (`custom_ui`; the scene
     file's `custom_ranges` and `custom_defaults` follow `min`, `max` and `default`)."""
 
-    __slots__ = ("_rec", "_k")
+    __slots__ = ("_sc", "_rec", "_k")
 
-    def __init__(self, rec, k):
+    def __init__(self, sc, rec, k):
+        self._sc = sc
         self._rec = rec
         self._k = k
 
@@ -488,6 +505,7 @@ class UI:
         return d
 
     def update(self, **kw):
+        self._sc._changed(self._rec)
         d = self.as_dict()
         d.update(kw)
         if "min" in d and "soft_min" in d and "soft_min" not in kw:  # the soft range kept inside the hard one
@@ -504,6 +522,7 @@ class UI:
             self._rec.setdefault("custom_defaults", {})[self._k] = d["default"]
 
     def clear(self):
+        self._sc._changed(self._rec)
         self._rec.get("custom_ui", {}).pop(self._k, None)
 
 
@@ -515,6 +534,8 @@ class IDProps:
     __slots__ = ()
 
     def _custom(self):
+        if self._sc.before_read is not None:
+            self._sc._reading()
         c = self._rec.get("custom")
         if c is None:
             c = self._rec["custom"] = {}
@@ -529,6 +550,7 @@ class IDProps:
     def __setitem__(self, k, v):
         if not isinstance(k, str):
             raise TypeError("bpy_struct[key] = val: only strings are allowed as keys of ID properties")
+        self._sc._changed(self._rec)
         c = self._custom()
         raw = _idp_in(v, f"{self._what(k)}")
         old = c.get(k)
@@ -573,6 +595,7 @@ class IDProps:
             defaults[k] = ""
 
     def __delitem__(self, k):
+        self._sc._changed(self._rec)
         c = self._custom()
         if k not in c:
             raise KeyError(f'bpy_struct[key]: key "{k}" not found')
@@ -608,7 +631,7 @@ class IDProps:
     def id_properties_ui(self, k):
         if k not in self._custom():
             raise KeyError(f'Property "{k}" not found')
-        return UI(self._rec, k)
+        return UI(self._sc, self._rec, k)
 
 
 PATH = re.compile(r'\.?([A-Za-z_]\w*)|\[("(?:[^"\\]|\\.)*"|-?\d+)\]')
@@ -629,3 +652,30 @@ def resolve(h, path):
             v = v[int(m[2])]
         pos = m.end()
     return v
+
+
+def _subject(self, *a, **k):
+    """What a change made by a method of a list or handle touches: its list of records, else its record."""
+    r = getattr(self, "_recs", None)
+    return r if r is not None else self._rec
+
+
+def mutating(cls, *names, subject=_subject, keys=False):
+    """Each named method of `cls` counts as a change of the scene (`Scene.generation`, `Scene.changes_since`),
+    logged before it runs (`keys`: a write of keys, which does not call `before_read`) on what `subject(self, *args)`
+    names (a record, a list of records, or a tuple of them); a
+    handle it returns is filed under the same datablock."""
+    for n in names:
+        f = getattr(cls, n)
+
+        def bump(self, *a, _f=f, **k):
+            sub = subject(self, *a, **k)
+            self._sc._changed(*(sub if isinstance(sub, tuple) else (sub,)), keys=keys)
+            r = _f(self, *a, **k)
+            if isinstance(r, Struct):
+                self._sc._adopt(r._rec, sub[0] if isinstance(sub, tuple) else sub)
+            return r
+
+        bump.__name__ = bump.__qualname__ = n
+        bump.__doc__ = f.__doc__
+        setattr(cls, n, bump)

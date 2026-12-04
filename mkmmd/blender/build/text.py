@@ -82,9 +82,8 @@ import json
 import math
 import os
 
-import bpy
-import numpy as np
-from mathutils import Matrix
+from ...scn import current
+from ...scn.xf import Matrix
 
 from ...core import crafttype as CRT
 from ...core import glyphs as GL
@@ -95,7 +94,7 @@ from ...core import typeset as T
 from .. import keys as K
 from ..library.sets import highway as HIGHWAY
 from ..library.sets import nightkit as NK
-from . import BuildError, collection
+from . import BuildError
 from . import textring as RG
 
 KNOWN = {"name", "on", "mount", "at", "facing", "up", "box", "text", "value", "font", "size", "fit", "align", "valign",
@@ -134,7 +133,7 @@ class _G:
         return n
 
     def put(self, sock, v):
-        if isinstance(v, bpy.types.NodeSocket):
+        if _is_socket(v):
             self.nt.links.new(v, sock)
         else:
             sock.default_value = v
@@ -147,11 +146,13 @@ class _G:
         return n.outputs[0]
 
 
+def _is_socket(v):
+    """A node socket (a link to make), not a value to set."""
+    return hasattr(v, "is_output")
+
+
 def _new_tree(name):
-    old = bpy.data.node_groups.get(name)
-    if old is not None:
-        bpy.data.node_groups.remove(old)
-    nt = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    nt = current().make("node_group", name, tree_type="GeometryNodeTree")
     nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     return nt
 
@@ -193,9 +194,7 @@ class _Measure:
         g.put(stc.inputs["Line Spacing"], gin.outputs["Line Spacing"])
         out = g.node("NodeGroupOutput")
         g.put(out.inputs[0], _filled(g, stc.outputs["Curve Instances"]))
-        self.me = bpy.data.meshes.new(f"mk_text_measure_{tag}")
-        self.ob = bpy.data.objects.new(f"mk_text_measure_{tag}", self.me)
-        coll.objects.link(self.ob)
+        self.ob = current().make("mesh", f"mk_text_measure_{tag}", coll, data=None)
         self.mod = self.ob.modifiers.new("Measure", "NODES")
         self.mod.node_group = self.nt
         self._cache = {}
@@ -208,17 +207,10 @@ class _Measure:
             return self._cache[key]
         self.mod[self.s_id] = s
         self.mod[self.l_id] = float(line_spacing)
-        self.ob.update_tag()
-        ev = self.ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
-        me = ev.to_mesh()
-        n = len(me.vertices)
+        co = current().mesh(self.ob, tag=True).vertices
         res = None
-        if n:
-            co = np.empty(n * 3, np.float32)
-            me.vertices.foreach_get("co", co)
-            co = co.reshape(-1, 3)
+        if len(co):
             res = (float(co[:, 0].min()), float(co[:, 1].min()), float(co[:, 0].max()), float(co[:, 1].max()))
-        ev.to_mesh_clear()
         self._cache[key] = res
         return res
 
@@ -236,8 +228,9 @@ class _Measure:
         return self.cap
 
     def close(self):
-        for coll, item in ((bpy.data.objects, self.ob), (bpy.data.meshes, self.me), (bpy.data.node_groups, self.nt)):
-            coll.remove(item)
+        sc = current()
+        sc.remove(self.ob)
+        sc.remove(self.nt)
 
 
 # ------------------------------------------------------------------------------------------------------ inputs
@@ -269,9 +262,7 @@ def _font(ctx, ref, cache):
         path = e["path"] if os.path.isabs(e["path"]) else os.path.join(root, e["path"])
     if not os.path.exists(path):
         raise BuildError(f"font {ref!r}: {path} does not exist")
-    vf = bpy.data.fonts.load(path, check_existing=True)
-    if vf.packed_file is None:
-        vf.pack()
+    vf = ctx.sc.make("font", None, path=path)
     try:                                        # what it draws itself: Blender quietly draws the rest in a fallback face
         cover = GL.codepoints(path)
     except GL.FontError as e:
@@ -289,7 +280,7 @@ def _mount(ctx, name):
         return ctx.props[name].root
     if name in ctx.sets:
         return ctx.sets[name].root
-    ob = bpy.data.objects.get(name)
+    ob = ctx.sc.objects.get(name)
     if ob is None:
         raise BuildError(f"mount {name!r}: no prop, set or object of that name")
     return ob
@@ -300,7 +291,7 @@ def _output_size(ctx, output):
     for o in ctx.project.get("outputs") or []:
         if o["name"] == output:
             return int(o["size"][0]), int(o["size"][1])
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     return int(sc.render.resolution_x), int(sc.render.resolution_y)
 
 
@@ -347,7 +338,7 @@ def _place(ctx, spec):
         F = T.surface_matrix(s["center"], normal, s.get("up", (0.0, 0.0, 1.0)), lift)
         panel = tuple(float(v) for v in (spec.get("box") or s["size"]))
         parent, inverse = o.root, None
-        carrier = bpy.data.objects.get(s["object"]) if s.get("object") else None
+        carrier = ctx.sc.objects.get(s["object"]) if s.get("object") else None
         if carrier is not None and carrier.parent == o.root:     # the surface rides an object of its own
             parent = carrier
             inverse = (carrier.matrix_parent_inverse @ carrier.matrix_basis).inverted()
@@ -404,7 +395,8 @@ def _haze(ctx, spec, owner):
 def _material(name, rgb, glow, haze, gains=("Gain",), lit=1.0):
     """Principled + emission, strength = glow x one keyable Value node per name in `gains` (Gain: blink and flicker,
     Fade: a ramp), faded into the haze with distance."""
-    m, nb = NK.new_material(name)
+    m = current().make("node_material", name)
+    nb = NK.NB(m.node_tree)
     strength = float(glow)
     for gname in gains:
         v = nb.node("ShaderNodeValue")
@@ -421,7 +413,8 @@ def _material(name, rgb, glow, haze, gains=("Gain",), lit=1.0):
 def _additive(name, rgb, glow, gains=()):
     """Light added on top of whatever is behind (nothing is hidden, nothing written to depth): the unlit segments of a
     display. Strength = glow x one keyable Value node per name in `gains`."""
-    m, nb = NK.new_material(name, blended=True)
+    m = current().make("node_material", name, blended=True)
+    nb = NK.NB(m.node_tree)
     m.use_backface_culling = False
     strength = float(glow)
     for gname in gains:
@@ -444,7 +437,8 @@ def _kinetic_material(cache, rgb, glow, to_rgb, haze, lit=1.0, alpha=1.0):
     m = cache["kmats"].get(key)
     if m is not None:
         return m
-    m, nb = NK.new_material(f"mk_text_kinetic_{len(cache['kmats'])}")
+    m = current().make("node_material", f"mk_text_kinetic_{len(cache['kmats'])}")
+    nb = NK.NB(m.node_tree)
     m.surface_render_method = "DITHERED"
     col = rgb
     if to_rgb is not None:
@@ -787,7 +781,7 @@ def _outline(g, P, mesh, reach):
     of `reach`. Every band's middle and every disc's centre lie on the rim's vertices, where they are welded on, so a
     letter's outline is one piece with it (the bake keeps a word as pieces each moving its own way: build/bake_lit.py)
     and carries its attributes (`mk_alpha`)."""
-    keyed = isinstance(reach, bpy.types.NodeSocket)
+    keyed = _is_socket(reach)
     r = g.math("MULTIPLY", reach, P["em"]) if keyed else float(reach) * P["em"]
     line = g.node("GeometryNodeCurvePrimitiveLine")                 # the bands' profile: across the rim, in the plane
     g.put(line.inputs["Start"], _xyz(g, g.math("MULTIPLY", r, -1.0) if keyed else -r, 0.0, 0.0))
@@ -862,7 +856,8 @@ def _tape_material(name, b, rgb, pat_rgb, w, h):
     """Paper in `rgb` with a stripe / dot / check pattern in `pat_rgb` from the strip's own UV (so the pattern is fixed to
     the paper however the word moves), lit by the scene plus a little emission so it never goes dark; alpha is the word's
     `mk_alpha`."""
-    m, nb = NK.new_material(name)
+    m = current().make("node_material", name)
+    nb = NK.NB(m.node_tree)
     m.surface_render_method = "DITHERED"
     col = rgb + (1.0,)
     if b["pattern"] != "plain":
@@ -1096,7 +1091,7 @@ def _one(ctx, coll, spec, cache):
         raise BuildError(f"text {name!r}: the name takes {nbytes} bytes (UTF-8: a kana or kanji takes 3), over {MAX_NAME} "
                          "(Blender keeps 63 of an object's and its node group adds a prefix); a lyric word's is "
                          "<name>_l<line>w<word>[_<shot>][@<output>], a call's <name>_c<hit>[@<output>]")
-    if bpy.data.objects.get(name) is not None:
+    if ctx.sc.objects.get(name) is not None:
         raise BuildError(f"text {name!r}: an object of that name exists already")
     kin = FX.kinetic_spec(spec)
     backing = FX.backing_spec(spec)
@@ -1198,14 +1193,12 @@ def _one(ctx, coll, spec, cache):
         nt = _tree_kinetic(f"mk_text_{name}", P, strings[0], mats["lit"])
     else:
         nt = _tree(f"mk_text_{name}", P, strings[0] if number is None else number, mats)
-    ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
-    coll.objects.link(ob)
+    ob = ctx.sc.make("mesh", name, coll, parent, data=None)
     ob.modifiers.new("Text", "NODES").node_group = nt
     M = Matrix([list(map(float, r)) for r in F])
     if parent is None:
-        ob.matrix_world = M
+        ctx.sc.place(ob, M)
     else:
-        ob.parent = parent
         if inverse is not None:
             ob.matrix_parent_inverse = inverse
         ob.matrix_basis = M
@@ -1328,7 +1321,7 @@ def run(ctx):
     specs = [s for s in specs if not CRT.is_craft(s)]   # craft type is drawn by mk post (mkmmd/crafttype.py)
     if not specs:
         return {}
-    coll = collection("Text")
+    coll = ctx.sc.make("collection", "Text")
     cache = {"fonts": {}, "measure": {}, "kmats": {}, "cover": {}}
     outputs = _outputs(ctx)
     out = {}
@@ -1376,7 +1369,7 @@ def run(ctx):
                     try:
                         out[name] = _one(ctx, coll, sub, cache)
                         if sub.get("_path"):                  # a lyric bullet: the panel flies past its mark
-                            _fly(ctx, bpy.data.objects[name], sub["_path"])
+                            _fly(ctx, ctx.sc.objects[name], sub["_path"])
                     except T.TextError as e:
                         raise BuildError(f"text {name!r}: {e}") from None
                     except BuildError as e:
@@ -1388,5 +1381,5 @@ def run(ctx):
     finally:
         for m in cache["measure"].values():
             m.close()
-    bpy.context.view_layer.update()
+    ctx.sc.update()
     return out

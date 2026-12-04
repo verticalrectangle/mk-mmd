@@ -40,8 +40,8 @@ def enable_mmd(addon):
 
 def revalidate_drivers():
     """Recompile the drivers Blender marked invalid. A job Blender loads the scene before it enables mmd_tools, so the
-    drivers of bound morph sliders (mkmmd.blender.build.cast.bind_morphs), which read `mmd_root` (a group morph's member
-    factors), fail on load, and Blender never tries an invalid driver again by itself: the vowels, a blush or a smile
+    drivers of bound morph sliders (mkmmd.blender.scn_ext_parts.bind_morphs), which read `mmd_root` (a group morph's
+    member factors), fail on load, and Blender never tries an invalid driver again by itself: the vowels, a blush or a smile
     of a group morph would stay at 0. Returns how many were recompiled."""
     import bpy
     n = 0

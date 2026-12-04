@@ -187,3 +187,15 @@ def test_references_are_what_the_fragment_names_but_lacks(tmp_path):
     doc["objects"][1]["constraints"][0]["target"] = "elsewhere"
     doc["objects"][1]["constraints"][0]["props"]["target"]["name"] = "elsewhere"
     assert NP.references(doc) == {"objects": ["elsewhere"]}
+
+
+def test_a_makers_return_value_comes_back_by_the_merged_names(tmp_path):
+    returns = {"$tuple": [{"$id": ["objects", "root"]}, {"$id": ["collections", "p"]},
+                          {"card": [1, 2], "meshes": [{"$id": ["objects", "x"]}]}]}
+    sc, _ = NP.merge(base(), make_part(tmp_path / "a", 1.0))
+    sc, m = NP.merge(sc, make_part(tmp_path / "b", 1.0))
+    objs, colls = by_name(sc.doc, "objects"), by_name(sc.doc, "collections")
+    got = NP.decode(returns, lambda coll, name: {"objects": objs, "collections": colls}[coll][name], m)
+    assert isinstance(got, tuple) and got[0]["name"] == "root.001" and got[1]["name"] == "p.001"
+    assert got[2]["card"] == [1, 2] and got[2]["meshes"][0]["name"] == "x.001"
+    assert NP.rename_refs(returns, {"objects": {"x": "y"}})["$tuple"][2]["meshes"] == [{"$id": ["objects", "y"]}]

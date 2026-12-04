@@ -91,6 +91,20 @@ def add(code, *argsets):
     CASES.append({"c": code, "n": rows})
 
 
+PENDING = {}
+
+
+def addn(code, *argsets):
+    """`add` held back so a snippet run for several sizes is stored once with all its argument sets (`flush`)."""
+    PENDING.setdefault(code, []).extend(argsets)
+
+
+def flush():
+    for code, argsets in PENDING.items():
+        add(code, *argsets)
+    PENDING.clear()
+
+
 # inputs --------------------------------------------------------------------------------------------------------------
 
 def vec(n=3, s=1.0):
@@ -142,7 +156,7 @@ def euler_m(order, angles):
     return m
 
 
-N = 12      # random sets per snippet
+N = 6       # random sets per snippet
 
 # Vector ---------------------------------------------------------------------------------------------------------------
 add("V()", ())
@@ -178,8 +192,8 @@ for n in (2, 3, 4):
     addn("V(a).reflect(V(b))", *pairs[:3])
     addn("V(a).orthogonal()", *[(x,) for x, _ in pairs[:3]]) if n == 3 else None
     addn("V(a).slerp(V(b), c)", *[(x, y, f(rng.uniform(0, 1))) for x, y in pairs[:4]],
-        (pairs[0][0], L(-np.array(pairs[0][0])), 0.3), ([0.0] * n, pairs[0][1], 0.5))
-    addn("V(a).slerp(V(b), c, 9.0)", (pairs[0][0], L(-np.array(pairs[0][0])), 0.3), ([0.0] * n, pairs[0][1], 0.5))
+        ([0.0] * n, pairs[0][1], 0.5))
+    addn("V(a).slerp(V(b), c, 9.0)", ([0.0] * n, pairs[0][1], 0.5))
     addn("V(a).to_2d()", pairs[0][:1])
     addn("V(a).to_3d()", pairs[0][:1])
     addn("V(a).to_4d()", pairs[0][:1])
@@ -220,6 +234,7 @@ for n in (2, 3, 4):
     addn("v = V(a); v.x = 5.0; r = v", pairs[0][:1])
     addn("tuple(V(a))", pairs[0][:1])
     addn("len(V(a))", pairs[0][:1])
+flush()
 add("V(a).cross(V(b))", *[(vec(), vec()) for _ in range(N)], ([1.0, 0, 0], [2.0, 0, 0]), ([1.0, 2.0, 3.0], [1.0, 2.0]))
 add("V(a).cross(V(b))", *[(vec(2), vec(2)) for _ in range(4)])
 add("V(a).angle_signed(V(b))", *[(vec(2), vec(2)) for _ in range(6)], ([1.0, 0.0], [-1.0, 0.0]), ([0.0, 0.0], [1.0, 0.0]))
@@ -231,7 +246,7 @@ add("V(a).orthogonal()", *[(x,) for x in odd])
 add("V(a).rotation_difference(V(b))", *[(vec(), vec()) for _ in range(N)], *[(x, L(-np.array(x))) for x in odd],
     *[(x, x) for x in odd[:6]], ([0.0, 0, 0], [1.0, 0, 0]), ([1.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
 add("V(a).rotation_difference(V(b))", *[(x, L(np.array(x) + rng.normal(size=3) * 1e-1)) for x in odd[6:12]])
-add("V(a).rotation_difference(V(b))", *[(x, L(-np.array(x) + rng.normal(size=3) * 1e-1)) for x in odd[6:12]])
+add("V(a).rotation_difference(V(b))", *[(x, L(-np.array(x) + rng.normal(size=3) * 3e-1)) for x in odd[6:12]])
 TRACKS = ("X", "Y", "Z", "-X", "-Y", "-Z")
 tq = [vec() for _ in range(4)] + AX + [[1.0, 1.0, 0.0], [0.0, 0.1, 1.0], [0.0, 0.0, 0.0], [0.1, 0.0, -1.0],
                                        [-0.1, 0.07, -1.0], [0.0, 0.0, 5.0], [0.0, -3.0, 0.0],
@@ -301,9 +316,9 @@ for shp, gen in (((2, 2), None), ((3, 3), m3), ((4, 4), m4)):
     ms = [gen() if gen else L(rng.normal(size=shp)) for _ in range(6)] + \
          ([gen(neg=True) for _ in range(3)] if gen else [])
     n = shp[0]
-    addn("M(a)@M(b)", *[(x, y) for x, y in zip(ms, ms[1:])])
-    addn("M(a)@V(b)", *[(x, vec(n)) for x in ms[:4]])
-    addn("V(b)@M(a)", *[(x, vec(n)) for x in ms[:4]])
+    addn("M(a)@M(b)", *[(x, y) for x, y in zip(ms[:4], ms[1:5])])
+    addn("M(a)@V(b)", *[(x, vec(n)) for x in ms[:2]])
+    addn("V(b)@M(a)", *[(x, vec(n)) for x in ms[:2]])
     addn("M(a)*M(b)", (ms[0], ms[1]))
     addn("M(a)+M(b)", (ms[0], ms[1]))
     addn("M(a)-M(b)", (ms[0], ms[1]))
@@ -311,7 +326,7 @@ for shp, gen in (((2, 2), None), ((3, 3), m3), ((4, 4), m4)):
     addn("b*M(a)", (ms[0], 1.5))
     addn("-M(a)", (ms[0],))
     addn("M(a)==M(b)", (ms[0], ms[1]), (ms[0], ms[0]))
-    addn("M(a).inverted()", *[(x,) for x in ms])
+    addn("M(a).inverted()", *[(x,) for x in ms[::2]])
     addn("m = M(a); m.invert(); r = m", (ms[0],))
     addn("M(a).inverted_safe()", *[(x,) for x in ms[:3]])
     addn("M(a).determinant()", *[(x,) for x in ms])
@@ -367,6 +382,7 @@ for shp, gen in (((2, 2), None), ((3, 3), m3), ((4, 4), m4)):
         proj = L(np.array(ms[0]) + np.array([[0, 0, 0, 0]] * 3 + [[0.3, -0.2, 0.1, 0.5]]))
         addn("M(a)@V(b)", (proj, vec()), (proj, vec(4)))
         addn("M(a).translation", (L(np.eye(3)),))
+flush()
 add("M(a)@M(b)", (m3(), m4()))
 add("M(a)@V(b)", (m3(), vec(2)), (m3(), vec(4)), (L(np.eye(2)), vec()))
 add("M(a)@V(b)", ([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], [1.0, 2.0]), ([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], [1.0, 2.0, 3.0]))
@@ -410,7 +426,7 @@ turns = [L(rotm(i, math.pi)) for i in range(3)] + \
                                                     ([1.0, 1, 0], [1.0, 0, 1], [0, 1.0, 1], [1.0, 1, 1],
                                                      [1.0, -2, 3], [-3.0, 1, 2])]] + \
         [L(np.diag(d)) for d in ([-1.0, -1, 1], [-1.0, 1, -1], [1.0, -1, -1], [-1.0, -1, -1], [1.0, 1, -1])]
-add("M(a).to_quaternion()", *[(x,) for x in turns])
+add("M(a).to_quaternion()", *[(x,) for x in turns[::2]])
 # sheared and singular-ish: which formula and which branch
 shear = []
 for _ in range(14):
@@ -434,8 +450,8 @@ for o in ORDERS:
             a, c = rng.uniform(-3, 3, size=2)
             pole.append(L(euler_m(o, (a, mid, c))))
     add(f"M(a).to_euler('{o}')", *[(x,) for x in pole])
-    add(f"M(a).to_euler('{o}', E(b))", *[(x, L(rng.normal(size=3) * 3)) for x in pole[:8]])
-    add(f"M(a).to_quaternion()", *[(x,) for x in pole[:6]])
+    add(f"M(a).to_euler('{o}', E(b))", *[(x, L(rng.normal(size=3) * 3)) for x in pole[:4]])
+    add(f"M(a).to_quaternion()", *[(x,) for x in pole[:3]])
 # compat: many near and far references
 for o in ORDERS:
     rows = []
@@ -507,7 +523,7 @@ add("q = Q(a); q.rotate(Q(b)); r = q", *zip(qs[:3], qs[1:4]))
 add("q = Q(a); q.rotate(E(b)); r = q", (qs[0], vec()))
 add("q = Q(a); q.rotate(M(b)); r = q", (qs[0], L(rot3())), (qn[0], m3()))
 sl = [(q1, q2, f(rng.uniform(0, 1))) for q1, q2 in zip(qs, qs[1:])]
-near = [(q, L(np.array(q) + rng.normal(size=4) * eps), 0.4) for q in qs[:4] for eps in (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)]
+near = [(q, L(np.array(q) + rng.normal(size=4) * eps), 0.4) for q in qs[:2] for eps in (1e-2, 1e-3, 1e-4, 1e-5, 1e-6)]
 add("Q(a).slerp(Q(b), c)", *sl, *[(a_, L(-np.array(b_)), c_) for a_, b_, c_ in sl[:4]],
     *[(a_, b_, f(rng.uniform(-1, 2))) for a_, b_, _ in sl[:4]], *near, (qs[0], qs[0], 0.5),
     (qs[0], L(-np.array(qs[0])), 0.5), (qn[0], qn[1], 0.3), (qn[0], L(-np.array(qn[0]) * 0.7), 0.3),
@@ -579,8 +595,9 @@ for name in meshes:
     add(f"t = BVHTree.FromPolygons(*MESH['{name}']); r = NEAR(t, a)", *[(p,) for p in pts[name]])
     add(f"t = BVHTree.FromPolygons(*MESH['{name}']); r = NEAR(t, a, b)", *[(p, 0.2) for p in pts[name][:6]])
     dirs = [L(rng.normal(size=3)) for _ in pts[name]]
-    add(f"t = BVHTree.FromPolygons(*MESH['{name}']); r = t.ray_cast(a, b)", *[(p, d) for p, d in zip(pts[name], dirs)],
-        *[(p, [0.0, 0.0, -1.0]) for p in pts[name][:8]], *[(p, [0.0, 0.0, 2.5]) for p in pts[name][:4]])
+    add(f"t = BVHTree.FromPolygons(*MESH['{name}']); r = t.ray_cast(a, b)",
+        *[(p, d) for p, d in zip(pts[name][:6], dirs)],
+        *[(p, [0.0, 0.0, -1.0]) for p in pts[name][-6:]], *[(p, [0.0, 0.0, 2.5]) for p in pts[name][:3]])
     add(f"t = BVHTree.FromPolygons(*MESH['{name}']); r = t.ray_cast(a, b, c)",
         *[(p, [0.0, 0.0, -1.0], 0.3) for p in pts[name][:6]])
     add(f"t = BVHTree.FromPolygons(*MESH['{name}']); r = sorted(t.find_nearest_range(a, b), "

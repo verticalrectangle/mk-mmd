@@ -116,7 +116,7 @@ class Scene:
             self._taken = {k: {e["name"] for e in d.get(k, [])} for k in LISTED}
             self._taken["collections"] = {c["name"] for c in d.get("collections", [])}
             for k in ("materials", "node_groups", "images"):
-                self._taken[k] = set(d.get(k, []))
+                self._taken[k] = {_name(x) for x in d.get(k, [])}
             for a in d.get("anim", []):
                 kind = a["owner"]["collection"]
                 if kind in ("materials", "node_groups"):
@@ -181,10 +181,17 @@ class Part:
         d = self.scene.doc
         out = {k: [e["name"] for e in d.get(k, [])] for k in LISTED}
         out["collections"] = [c["name"] for c in d.get("collections", []) if c.get("own")]
-        out["materials"] = list(d.get("materials", []))
+        out["materials"] = [_name(x) for x in d.get("materials", [])]
         out["node_groups"] = list(d.get("node_groups", []))
         out["images"] = list(d.get("images", []))
-        return {k: sorted(v, key=_order) for k, v in out.items()}
+        order = self.meta.get("order") or {}            # the order Blender made them in (part_dump: session_uid)
+        return {k: ([n for n in order[k] if n in set(v)] + sorted(set(v) - set(order[k]), key=_order)
+                    if k in order else sorted(v, key=_order)) for k, v in out.items()}
+
+
+def _name(x):
+    """A datablock's name in a list of names or of records (the scene file's materials)."""
+    return x["name"] if isinstance(x, dict) else x
 
 
 def _order(name):
@@ -253,6 +260,8 @@ def rename(doc, names):
             cons += pb.get("constraints", [])
         for c in cons:
             c["target"] = rn("objects", c.get("target"))
+        for s in o.get("material_slots", []):
+            s["material"] = rn("materials", s.get("material"))
     for kind in LISTED[1:]:
         for e in doc.get(kind, []):
             e["name"] = rn(kind, e["name"])
@@ -280,8 +289,8 @@ def rename(doc, names):
         for m in sc.get("markers", []):
             m["camera"] = rn("objects", m.get("camera"))
     for k in ("materials", "node_groups", "images"):
-        if k in doc:
-            doc[k] = [rn(k, x) for x in doc[k]]
+        if k in doc:                                    # names, or records (the scene file's materials)
+            doc[k] = [dict(x, name=rn(k, x["name"])) if isinstance(x, dict) else rn(k, x) for x in doc[k]]
     if "root" in doc:
         doc["root"] = rn("objects", doc["root"])
 
@@ -302,13 +311,42 @@ def rename(doc, names):
     return doc
 
 
+def rename_refs(value, names):
+    """A maker's encoded return value (part.json `returns`: `{"$id": [collection, name]}` for a datablock, `{"$tuple":
+    [...]}`) with its datablocks renamed (`names` {kind: {old: new}}, the kinds being bpy.data's collections)."""
+    if isinstance(value, dict):
+        if "$id" in value and len(value) == 1:
+            coll, n = value["$id"]
+            return {"$id": [coll, names.get(coll, {}).get(n, n)]}
+        return {k: rename_refs(v, names) for k, v in value.items()}
+    if isinstance(value, list):
+        return [rename_refs(v, names) for v in value]
+    return value
+
+
+def decode(value, get, names=None):
+    """A maker's return value from part.json `returns`: each `{"$id": [collection, name]}` is `get(collection, name)`
+    after `names` (a merge's mapping {kind: {part name: scene name}}), `{"$tuple": [...]}` a tuple, lists and dicts
+    kept: the native backend's `sc.part` answers with it what Blender's maker answered."""
+    if isinstance(value, dict):
+        if "$id" in value and len(value) == 1:
+            coll, n = value["$id"]
+            return get(coll, (names or {}).get(coll, {}).get(n, n))
+        if "$tuple" in value and len(value) == 1:
+            return tuple(decode(v, get, names) for v in value["$tuple"])
+        return {k: decode(v, get, names) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decode(v, get, names) for v in value]
+    return value
+
+
 def references(doc):
     """{kind: sorted names} a fragment names but does not hold (a constraint aiming at another part's object, a
     driver reading one): what must be in the scene before the part is merged."""
     held = {k: {e["name"] for e in doc.get(k, [])} for k in LISTED}
     held["collections"] = {c["name"] for c in doc.get("collections", [])}
     for k in ("materials", "node_groups", "images"):
-        held[k] = set(doc.get(k, []))
+        held[k] = {_name(x) for x in doc.get(k, [])}
     out = {}
 
     def need(kind, n):
@@ -320,6 +358,8 @@ def references(doc):
         need(DATA_KINDS.get(o.get("type")), o.get("data"))
         for c in o.get("constraints", []) + [c for pb in (o.get("pose") or {}).get("bones", []) for c in pb["constraints"]]:
             need("objects", c.get("target"))
+        for s in o.get("material_slots", []):
+            need("materials", s.get("material"))
 
     def walk(x):
         if isinstance(x, dict):
@@ -529,8 +569,8 @@ def _append(scene, frag):
     for k in ("materials", "node_groups", "images"):
         if k in f:
             have = d.setdefault(k, [])
-            seen = set(have)
-            have.extend(x for x in f[k] if x not in seen)
+            seen = {_name(x) for x in have}
+            have.extend(x for x in f[k] if _name(x) not in seen)       # one shared by name: the scene's stays
 
 
 def merge_all(base, items):
@@ -593,7 +633,8 @@ def code_of(reached, root=None, memo=None):
 
 
 # A table's keys that place the part: the stage's, not the part's.
-PLACING = {"set": {"at", "yaw"}, "prop": {"at", "yaw", "rot", "place", "parent"}, "cast": {"at", "yaw", "parent", "shows"}}
+PLACING = {"set": {"at", "yaw"}, "prop": {"at", "yaw", "rot", "place", "parent"}, "cast": {"at", "yaw", "parent", "shows"},
+           "model": {"at", "yaw", "parent", "shows"}}
 
 
 def key(kind, table, code, files=(), palette=None, clock=None, versions=None, memo=None):
@@ -618,12 +659,29 @@ def key(kind, table, code, files=(), palette=None, clock=None, versions=None, me
     return CA.key("part", FORMAT, kind, t, ids, code, palette or {}, clock or {}, versions or {})
 
 
-def fresh(meta, table, files=(), palette=None, clock=None, versions=None, root=None, memo=None):
+def fresh(meta, table, files=(), palette=None, clock=None, versions=None, root=None, memo=None, parts_dir=None):
     """Whether the part `meta` (part.json) is what Blender would make now for `table`: its code read again from the
-    source (`code_of` its `code_reach`) and the key made again equal its key. `memo`: `code_of`'s, kept by the
-    caller between builds."""
+    source (`code_of` its `code_reach`) and the key made again equal its key, and every part it was made on top of
+    (`deps` {"<kind>_<name>": key}: a motion made on its model) still the one in `parts_dir` with that key. `memo`:
+    `code_of`'s, kept by the caller between builds."""
     code = code_of(meta.get("code_reach") or [], root, memo)
-    return code is not None and key(meta["kind"], table, code, files, palette, clock, versions, memo) == meta.get("key")
+    if code is None or key(meta["kind"], table, code, files, palette, clock, versions, memo) != meta.get("key"):
+        return False
+    for dep, k in (meta.get("deps") or {}).items():
+        p = os.path.join(parts_dir, dep, "part.json") if parts_dir else None
+        if p is None or not os.path.exists(p):
+            return False
+        with open(p, encoding="utf-8") as fh:
+            if json.load(fh).get("key") != k:
+                return False
+    return True
+
+
+def folder(cache):
+    """The build's part cache: `$MK_PARTS` when set (a test, a bed), else `<cache>/parts` (`cache` the build's
+    `ctx.cache`, the project's `<root>/.mk/cache`). A part is `folder(cache)/<kind>_<name>/`."""
+    return os.environ.get("MK_PARTS") or os.path.join(cache, "parts")
+
 
 
 # ------------------------------------------------------------------------------------------------- comparing scenes

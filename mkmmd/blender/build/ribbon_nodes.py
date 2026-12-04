@@ -19,7 +19,7 @@ A neon's glow is a second object with the same mesh and a tree of its own: a rou
 radius whose additive emission falls off as a Gaussian of the distance from its axis as the camera sees it."""
 import math
 
-import bpy
+from ... import scn
 
 from ..library.sets import nightkit as NK
 
@@ -48,7 +48,7 @@ class _G:
     def put(self, sock, v):
         if v is None:
             return
-        if isinstance(v, bpy.types.NodeSocket):
+        if hasattr(v, "is_output"):                                # a socket (another node's output): a link
             self.nt.links.new(v, sock)
         else:
             sock.default_value = v
@@ -69,10 +69,7 @@ def tree(name, style, half, aspect, spacing, mats, cap=1.0):
     profile's resolution ("halo" for a neon's glow shell), `half` is the half width (m), `aspect` the thickness over the
     width (the profile's x), `spacing` the resample distance (m), `mats` the materials (a toothpaste's stripes in
     order; one otherwise), `cap` the length of the rounded ends in radii."""
-    old = bpy.data.node_groups.get(name)
-    if old is not None:
-        bpy.data.node_groups.remove(old)
-    nt = bpy.data.node_groups.new(name, "GeometryNodeTree")
+    nt = scn.current().make("node_group", name, tree_type="GeometryNodeTree")
     nt.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
     nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     for k, dv in zip(INPUTS, (1.0, 0.0, 1.0)):

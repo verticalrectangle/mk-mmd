@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use anyhow::{Result, anyhow, bail};
 
 use crate::anim::Animation;
-use crate::bone::{BoneRest, InheritScale};
+use crate::bone::{BoneRest, BoneRest32, InheritScale};
 use crate::con_copy::{self, CopyLocation, CopyRotation, CopyTransforms, Transformation};
 use crate::con_more::{ChildOf, CopyScale, LimitDistance, Limits};
 use crate::con_track::{LimitRotation, LockAxis, TrackAxis, UpAxis};
@@ -83,12 +83,6 @@ pub(super) struct FollowCurve {
 }
 
 impl ConKind {
-    /// The aiming constraints read a bone target through `con_track::bone_target_matrix`, the copying ones through
-    /// `con_copy::bone_target_at`.
-    pub fn tracks(&self) -> bool {
-        matches!(self, ConKind::DampedTrack(..) | ConKind::LockedTrack(..) | ConKind::TrackTo(..))
-    }
-
     /// Its result is the owner's world matrix whatever its owner space (Child Of, measured; Follow Path).
     pub fn world_result(&self) -> bool {
         matches!(self, ConKind::ChildOf(..) | ConKind::FollowPath(..))
@@ -141,6 +135,8 @@ pub(super) enum RotSrc {
 pub(super) struct BoneNode {
     pub parent: Option<usize>,
     pub rest: BoneRest,
+    /// The rest as Blender stores it in 32 bits (`bone.matrix`, `bone.head`): the bit-exact path's.
+    pub rest32: BoneRest32,
     pub use_relative_parent: bool,
     pub location: [Src; 3],
     pub rotation: RotSrc,
@@ -684,6 +680,7 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
             }
             bones.push(BoneNode {
                 parent,
+                rest32: BoneRest32::new(&rest, &db.matrix, db.head),
                 rest,
                 use_relative_parent: db.use_relative_parent,
                 location,

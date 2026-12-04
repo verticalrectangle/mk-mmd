@@ -18,19 +18,17 @@ Marionette, set free; tails). mkmmd.core.marionette_free plans her (perform keys
 The ropes run on her motion as it was before it was stepped (each held pose's span filled in from it to the next) and
 are drawn held on her steps, so they move with her on twos without the jolts of her steps. Her body's collision shapes
 (rig.json, not her hair's, ears', skirt's or hands') keep them off her."""
-import json
-import math
-
-import bpy
 import numpy as np
-from mathutils import Matrix, Quaternion, Vector
+
+from ... import scn
+from ...scn import Request, xf
+from ...scn.xf import Matrix, Quaternion, Vector
 
 from ...core import marionette as MR
 from ...core import marionette_free as MF
 from ...core import marionette_tails as MT
 from ...solvers import geom
 from .. import keys as K
-from .. import scope as SCOPE
 from .. import scene as S
 from . import BuildError
 from . import marionette as MAR
@@ -120,43 +118,40 @@ def _sample(ctx, m, prop, card, frames, sources, control):
     arm = m.arm
     smap = S.semantic_map(arm)
     n = len(frames)
-    anchors = [bpy.data.objects[card["anchors"][p]["object"]] for p in MR.PARTS] if control else []
-    ends = [bpy.data.objects[f"{prop.name}_end_{p}"] for p in MR.PARTS]
-    bars = [bpy.data.objects[v] for v in card["bars"].values()]
-    grab = bpy.data.objects.get(f"{prop.name}_grab")
+    sc = ctx.sc
+    anchors = [sc.objects[card["anchors"][p]["object"]] for p in MR.PARTS] if control else []
+    ends = [sc.objects[f"{prop.name}_end_{p}"] for p in MR.PARTS]
+    grab = sc.objects.get(f"{prop.name}_grab")
     hb = {(k, s): smap.get(f"{k}.{s}") for k in HAND_BONES for s in ("L", "R")}
     missing = sorted({f"{k}.{s}" for (k, s), b in hb.items() if not b})
     if missing:
         raise BuildError(f"perform.{m.name}.marionette: the model has no {', '.join(missing)} bone (her hands hold "
                          f"the threads and the scissors)")
     body_b = {k: smap[k] for k in ("head", "neck", "upper_body2", "center") if k in smap}
-    out = {"A": np.zeros((n, 6, 3)), "B": np.empty((n, 6, 3)), "hand": {k: np.empty((n, 3)) for k in hb},
-           "body": {k: np.empty((n, 3)) for k in body_b}, "axes": np.empty((n, 3, 3)), "grab": np.zeros((n, 3)),
+    req = Request()                                               # the walk: one sample of every frame
+    for o in anchors + ends:
+        req.world(o)
+    req.world(arm).bones(arm, list(hb.values()) + list(body_b.values()), head=True)
+    if sources:
+        req.bones(arm, [name for _kind, _owner, name in sources], matrix=True)
+    if grab is not None:
+        req.world(grab)
+    got = sc.sample(req, frames)
+    Wa = got.matrix_world(arm)
+    bs = got.bones(arm)
+
+    def head(b):
+        return xf.matvec(Wa, bs.head[:, bs.index(b)]).astype(float)
+
+    out = {"A": MAR._places(got, anchors) if control else np.zeros((n, 6, 3)), "B": MAR._places(got, ends),
+           "hand": {k: head(b) for k, b in hb.items()}, "body": {k: head(b) for k, b in body_b.items()},
+           "axes": xf.normalized3(Wa[:, :3, :3]).astype(float),
+           "grab": MAR._places(got, [grab])[:, 0] if grab is not None else np.zeros((n, 3)),
            "src_pos": np.zeros((n, len(sources), 3)), "src_rot": np.tile(np.eye(3), (n, len(sources), 1, 1))}
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    bpy.context.view_layer.update()
-    with SCOPE.only(anchors + ends + bars + [arm, m.root, prop.root] + ([grab] if grab else [])):
-        for i, f in enumerate(frames):
-            sc.frame_set(int(f))
-            dg = bpy.context.evaluated_depsgraph_get()
-            ae = arm.evaluated_get(dg)
-            Mw = ae.matrix_world
-            for j in range(6):
-                if control:
-                    out["A"][i, j] = anchors[j].evaluated_get(dg).matrix_world.translation
-                out["B"][i, j] = ends[j].evaluated_get(dg).matrix_world.translation
-            for key, b in hb.items():
-                out["hand"][key][i] = Mw @ ae.pose.bones[b].head
-            for key, b in body_b.items():
-                out["body"][key][i] = Mw @ ae.pose.bones[b].head
-            out["axes"][i] = np.array(Mw.to_3x3().normalized())
-            if grab is not None:
-                out["grab"][i] = grab.evaluated_get(dg).matrix_world.translation
-            for j, (_kind, _owner, name) in enumerate(sources):
-                M = geom.unscaled(np.array(Mw @ ae.pose.bones[name].matrix))
-                out["src_pos"][i, j], out["src_rot"][i, j] = M[:3, 3], M[:3, :3]
-    sc.frame_set(keep)
+    if sources:
+        at = [bs.index(name) for _kind, _owner, name in sources]
+        M = geom.unscaled(xf.matmul(Wa[:, None], bs.matrix[:, at]).astype(float))
+        out["src_pos"], out["src_rot"] = M[..., :3, 3], M[..., :3, :3]
     return out
 
 
@@ -225,8 +220,9 @@ def _rope(ts, sl, idx, roots, lengths, init, pins, shapes, gravity, air, drag, s
 def _draw(prop, part, kind, frames, pts, shown, npts):
     """Key a thread's curve (`kind` thread or cut) on every frame from `pts` (n, m, 3) world points (resampled to the
     curve's points) and its visibility."""
-    ob = bpy.data.objects[f"{prop.name}_{kind}_{part}"]
-    Ri = np.array(prop.root.matrix_world.inverted())
+    sc = scn.current()
+    ob = sc.objects[f"{prop.name}_{kind}_{part}"]
+    Ri = np.array(sc.world(prop.root).inverted())
     P = np.array([MT.resample(p, npts) for p in pts])
     local = P @ Ri[:3, :3].T + Ri[:3, 3]
     for q in range(npts):
@@ -237,19 +233,20 @@ def _draw(prop, part, kind, frames, pts, shown, npts):
 
 def run(ctx, name, m, P, prop, card, held_curves):
     """The stage for a marionette set free (`world.free`) or wearing tails alone (no control). Returns the report."""
-    sc = bpy.context.scene
+    sc = ctx.sc
     f1 = MAR._last(ctx, m)
     frames = np.arange(ctx.start, f1 + 1)
     ts = np.array([ctx.time(f) for f in frames])
     idx = _held_from(frames, MAR._windows(ctx, name))
     shown = _shown(ctx, m, frames)
     npts = int(card["thread"]["points"])
-    if not P["control"] and bpy.data.objects[f"{prop.name}_end_head"].parent is not m.arm:
-        keep = sc.frame_current                                   # perform kept her body to her motion (body = false):
-        sc.frame_set(int(ctx.start + ctx.settle))                 # tie the threads on here
-        F, _rot = MAR._frame(m)
-        MAR._tie(prop, m.arm, MAR._ends(m, S.semantic_map(m.arm), F.inverted(), f"perform.{name}.marionette"), F)
-        sc.frame_set(keep)
+    if not P["control"] and sc.objects[f"{prop.name}_end_head"].parent is not m.arm:
+        f_s = int(ctx.start + ctx.settle)                         # perform kept her body to her motion (body = false):
+        smap = S.semantic_map(m.arm)                              # tie the threads on where she has settled
+        got = sc.sample(MAR._ask_settled(m, smap, Request()), [f_s])
+        F, _rot = MAR._frame(MAR._m(got.matrix_world(m.root)[0]))
+        MAR._end_bones(smap, f"perform.{name}.marionette")
+        MAR._tie(prop, m.arm, MAR._ends(smap, MAR._her(got, m.arm, smap, F.inverted(), 0)), F, f_s)
     shapes = _body_shapes(m)
     D = _sample(ctx, m, prop, card, frames, shapes.sources, P["control"])
     packed = shapes.pack()
@@ -273,7 +270,7 @@ def _tails_alone(ctx, m, P, prop, card, frames, ts, idx, shown, D, B, world, air
     """Six tails on a member with no control: `tails.length` long (default half her height), run over each span she is
     shown in, each settled on its first frame; the control and the whole threads never drawn."""
     n = len(frames)
-    for ob in [bpy.data.objects[v] for v in card["bars"].values()] + [bpy.data.objects[f"{prop.name}_thread_{p}"]
+    for ob in [ctx.sc.objects[v] for v in card["bars"].values()] + [ctx.sc.objects[f"{prop.name}_thread_{p}"]
                                                                       for p in MR.PARTS]:
         MAR._key_hidden(ob, frames, np.ones(n, bool))
     i0 = int(np.clip(np.searchsorted(frames, ctx.start + ctx.settle), 0, n - 1))
@@ -313,14 +310,14 @@ def _scissors(ctx, m, P, frames, ts, idx, D, M):
     g = next((u for u in grips if u.get("name") == "hold"), grips[0] if grips else None)
     h_local = Vector(g["point"]) if g and "point" in g else Vector((0.0, 0.0, 0.0))
     looks = {u["name"]: u for u in card.get("use", {}).get("look", [])}
-    cut_ob = bpy.data.objects.get((looks.get("cut") or {}).get("object") or f"{sp.name}_cut")
+    cut_ob = ctx.sc.objects.get((looks.get("cut") or {}).get("object") or f"{sp.name}_cut")
     if cut_ob is not None:
-        c_local = root.matrix_world.inverted() @ cut_ob.matrix_world.translation
+        c_local = ctx.sc.world(root).inverted() @ ctx.sc.world(cut_ob).translation
     elif "cut" in looks and "point" in looks["cut"]:
         c_local = Vector(looks["cut"]["point"])
     else:
         c_local = Vector((0.0, 0.0, 0.035))
-    M0 = root.matrix_world.copy()
+    M0 = ctx.sc.world(root)
     side = hold["side"]
     Wr, along, palm = _hand_frame(D, side, _palm_sign(m, side))
     Rh = np.stack([np.cross(-palm, along), -palm, along], axis=2)      # columns x, y, z: the blades along her fingers,
@@ -361,7 +358,7 @@ def _scissors(ctx, m, P, frames, ts, idx, D, M):
     step = np.where(free & free[idx], idx, np.arange(n))          # (her arms move between her steps); let go, on her
     loc, rot = loc[step], rot[step]                               # steps from the first that begins after it
     cut = loc + np.einsum("nij,j->ni", rot, np.array(c_local))
-    Pw = root.parent.matrix_world @ root.matrix_parent_inverse if root.parent else Matrix.Identity(4)
+    Pw = ctx.sc.world(root.parent) @ root.matrix_parent_inverse if root.parent else Matrix.Identity(4)
     Pi = np.array(Pw.inverted())
     scale = root.matrix_basis.to_scale()
     root.rotation_mode = "QUATERNION"
@@ -511,18 +508,17 @@ def _set_free(ctx, name, m, P, prop, card, frames, ts, idx, shown, D, B, world, 
             snip_at[sl, j] = tails[:, j, -1]
         rep["tails"].append({"haul": round(h, 3), "frames": [int(frames[i_a]), int(frames[i_e - 1])],
                              "lengths_m": [round(x, 3) for x in L], **(MT.report(tails[vis], L) if vis.any() else {})})
-    Ri = np.array(prop.root.matrix_world.inverted())
+    Ri = np.array(ctx.sc.world(prop.root).inverted())
     exist = set(card.get("threads", MR.PARTS))                  # the prop's `threads`: the others never drawn
     for j, p in enumerate(MR.PARTS):
         for kind, pts, vis in (("thread", main[:, j], show_main[:, j]), ("cut", low[:, j], show_low[:, j])):
             _draw(prop, p, kind, frames, pts, vis & shown & (p in exist), npts)
-        sn = bpy.data.objects[f"{prop.name}_snip_{p}"]
+        sn = ctx.sc.objects[f"{prop.name}_snip_{p}"]
         K.key_vec(sn, "location", frames, [tuple(v) for v in snip_at[:, j] @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")
     for key, v in card["bars"].items():                          # the control only while she is shown, the leg bar
-        ob = bpy.data.objects[v]                                 # never without knee threads
-        fc = ob.animation_data.action.fcurves.find("hide_render") if ob.animation_data and ob.animation_data.action \
-            else None
-        was = np.array([fc.evaluate(float(f)) for f in frames]) >= 0.5 if fc else np.zeros(n, bool)
+        ob = ctx.sc.objects[v]                                    # never without knee threads
+        hv = ctx.sc.curve(ob, "hide_render", 0, frames.astype(float))
+        was = hv >= 0.5 if hv is not None else np.zeros(n, bool)
         gone = key == "leg" and not exist & {"knee_L", "knee_R"}
         MAR._key_hidden(ob, frames, was | ~shown | gone)
     MAR._key_width(P, prop, frames, ts)

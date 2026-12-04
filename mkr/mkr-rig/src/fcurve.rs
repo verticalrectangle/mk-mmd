@@ -20,15 +20,15 @@
 //! Handles are taken as the scene stores them: Blender recomputes auto and aligned handles when keys are edited, not
 //! when it evaluates.
 //!
-//! Rounding: Blender evaluates at a 32-bit frame and forms a Bezier segment in 32-bit floats; at frames beyond ~1000
-//! a frame's step (6e-5 at 1000, 8e-3 at 100,000) makes that rounding move a steep segment's value by 5e-5 and more.
-//! So we take the frame as a 32-bit float, form the Bezier time cubic's coefficients (`bezier_time_cubic`) and the
-//! value's cubic in 32-bit floats as Blender does, and solve for the parameter in 64 bits (Blender's solve is in
-//! double too), keeping it as a 32-bit float. Constant and linear segments and extrapolation are computed in 64 bits.
-//! Largest difference over the cases: 6 steps of a 32-bit float at the value at high frame numbers (3.7e-5 at a
-//! value of 760), 1e-7 of the value range elsewhere, but 3.4e-6 of it at a triple root of the time cubic (two
-//! handles shortened to the span, time flat at mid-segment), where the root is ill-conditioned and Blender's
-//! closed-form solve and our bisection part.
+//! Rounding: Blender evaluates at a 32-bit frame, in 32-bit floats; the order of its operations decides the last bit
+//! (a linear segment in 64 bits, or in 32 bits in another order, rounds one float step off it on about 1 value in 6;
+//! a Bezier's time cubic formed in 64 bits moves a steep segment's value by 5e-5 at frames beyond ~1000). So we take
+//! the frame as a 32-bit float and compute each value in 32-bit floats in Blender's order (`linear_value`,
+//! `extrapolated_value`, `integer_value`, `bezier_time_cubic`, `bezier_value_at`); only the Bezier parameter is
+//! solved in 64 bits (Blender's solve is in double too) and kept as a 32-bit float. The values are then bit-equal to
+//! Blender's on every case of every interpolation but for Bezier segments with handles shortened to the span (99 %
+//! of those frames): at a triple root of the time cubic (both handles shortened, time flat at mid-segment) the root is
+//! ill-conditioned and Blender's closed-form solve and our bisection part, by up to 3.4e-6 of the value range.
 //! Not implemented (an `Err` when the curve is made): the easing interpolations (sine, quad, cubic, quart, quint,
 //! expo, circ, back, bounce, elastic) and curve modifiers (cyclic extrapolation is one).
 
@@ -157,7 +157,7 @@ impl Curve {
 
     fn rounded(&self, v: f64) -> f64 {
         if self.kind.integer {
-            (v + 0.5).floor()
+            integer_value(v)
         } else {
             v
         }
@@ -183,9 +183,7 @@ impl Curve {
             (_, true) => end.left,
             (_, false) => end.right,
         };
-        let run = toward[0] - end.frame;
-        let v = if run == 0.0 { end.value } else { end.value + (toward[1] - end.value) * ((frame - end.frame) / run) };
-        self.rounded(v)
+        self.rounded(extrapolated_value(frame, [end.frame, end.value], toward))
     }
 
     /// A frame strictly between key `i` and key `i + 1`.
@@ -203,13 +201,37 @@ impl Curve {
         }
         match a.interpolation {
             Interpolation::Constant => a.value,
-            Interpolation::Linear => {
-                let s = (frame - a.frame) / (b.frame - a.frame);
-                a.value + s * (b.value - a.value)
-            }
+            Interpolation::Linear => linear_value(frame, [a.frame, a.value], [b.frame, b.value]),
             Interpolation::Bezier => bezier_value(frame, a, b),
         }
     }
+}
+
+/// An integer-valued curve's value rounded half up, in 32-bit floats as Blender rounds it.
+pub fn integer_value(v: f64) -> f64 {
+    (v as f32 + 0.5).floor() as f64
+}
+
+/// A linear segment from key `a` to key `b` (`[frame, value]`) at `frame`, in 32-bit floats in Blender's order:
+/// `y0 + ((t - x0) (y1 - y0)) / (x1 - x0)`, bit-equal to Blender (the same line in 64 bits rounds one float step
+/// off it on 1 value in 6). A zero-length segment is `a`'s value.
+pub fn linear_value(frame: f64, a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (t, x0, y0, x1, y1) = (frame as f32, a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32);
+    if x1 == x0 {
+        return a[1];
+    }
+    (y0 + ((t - x0) * (y1 - y0)) / (x1 - x0)) as f64
+}
+
+/// Linear extrapolation from the end key `end` along the line to `toward` (its neighbouring key, or its outer handle
+/// for a Bezier key), all `[frame, value]`, at `frame`; in 32-bit floats in Blender's order: the slope first, then
+/// `y - slope (x - t)`. A line of no length in time holds the key's value.
+pub fn extrapolated_value(frame: f64, end: [f64; 2], toward: [f64; 2]) -> f64 {
+    let (t, x, y, nx, ny) = (frame as f32, end[0] as f32, end[1] as f32, toward[0] as f32, toward[1] as f32);
+    if nx == x {
+        return end[1];
+    }
+    (y - ((ny - y) / (nx - x)) * (x - t)) as f64
 }
 
 /// The Bezier segment from key `a` to key `b` at `frame`.

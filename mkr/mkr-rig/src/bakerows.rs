@@ -18,6 +18,9 @@
 //!   by-frame meshes ([`ByFrame`]: bevelled curves by `curvemesh`, meshes played from a point cache by `meshcache`)
 //!   are made per frame and stored as the bake stores them (bake.bin's `by_frame/*`, lit.bin's by-frame parts and
 //!   both `frames` lists); one neither piece makes is copied from the source bake and named in the report.
+//! - [`clipwalk`]: the clip stage's depth search on the same inputs (`clip::walk` over the frames, the skinned,
+//!   cached and curve meshes, the mesh dumps); its keys make the `camera_clip` rows ([`Camera::clip`]) instead of the
+//!   scene's own clip_start, and its records are what the stage keeps (clip.json, the `Reach` record).
 //!
 //! Where ours differs from Blender's bake: the bake reads Blender's float32 values and computes in numpy float64,
 //! which this does too; the inverses (numpy's LU against glam's cofactors) and the products' summation order differ
@@ -30,6 +33,7 @@
 //! exactly at the boundary could be called otherwise).
 
 mod byframe;
+pub mod clipwalk;
 mod json;
 mod plan;
 mod source;

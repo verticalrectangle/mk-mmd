@@ -1,0 +1,2845 @@
+{
+ "prefix": "mk_ring",
+ "settings": {
+  "surface_render_method": "BLENDED",
+  "blend_method": "BLEND",
+  "shadow_method": "HASHED"
+ },
+ "nodes": [
+  {
+   "name": "mk_ring_mk_u",
+   "type": "ATTRIBUTE",
+   "bl_idname": "ShaderNodeAttribute",
+   "label": "mk_ring_mk_u",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "attribute_type": "GEOMETRY",
+    "attribute_name": "mk_u"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [],
+   "outputs": [
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Alpha",
+     "name": "Alpha",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_mk_u0",
+   "type": "ATTRIBUTE",
+   "bl_idname": "ShaderNodeAttribute",
+   "label": "mk_ring_mk_u0",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "attribute_type": "OBJECT",
+    "attribute_name": "mk_u0"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [],
+   "outputs": [
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Alpha",
+     "name": "Alpha",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_mk_amp",
+   "type": "ATTRIBUTE",
+   "bl_idname": "ShaderNodeAttribute",
+   "label": "mk_ring_mk_amp",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "attribute_type": "OBJECT",
+    "attribute_name": "mk_amp"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [],
+   "outputs": [
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Alpha",
+     "name": "Alpha",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_mk_r",
+   "type": "ATTRIBUTE",
+   "bl_idname": "ShaderNodeAttribute",
+   "label": "mk_ring_mk_r",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "attribute_type": "OBJECT",
+    "attribute_name": "mk_r"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [],
+   "outputs": [
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Alpha",
+     "name": "Alpha",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_mk_phase",
+   "type": "ATTRIBUTE",
+   "bl_idname": "ShaderNodeAttribute",
+   "label": "mk_ring_mk_phase",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "attribute_type": "OBJECT",
+    "attribute_name": "mk_phase"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [],
+   "outputs": [
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Alpha",
+     "name": "Alpha",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_subtract_5",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_subtract_5",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "SUBTRACT",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_subtract_6",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_subtract_6",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "SUBTRACT",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value_001",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_maximum_7",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_maximum_7",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MAXIMUM",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 9.999999747378752e-05
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_divide_8",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_divide_8",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "DIVIDE",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_greater_than_9",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_greater_than_9",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "GREATER_THAN",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": -9.999999974752427e-07
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_less_than_10",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_less_than_10",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "LESS_THAN",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0000009536743164
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_11",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_11",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_maximum_12",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_maximum_12",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MAXIMUM",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.0
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_minimum_13",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_minimum_13",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MINIMUM",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_14",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_14",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 3.1415927410125732
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_sine_15",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_sine_15",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "SINE",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_16",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_16",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_17",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_17",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_geometry",
+   "type": "NEW_GEOMETRY",
+   "bl_idname": "ShaderNodeNewGeometry",
+   "label": "mk_ring_geometry",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {},
+   "ramp": null,
+   "curves": null,
+   "inputs": [],
+   "outputs": [
+    {
+     "identifier": "Position",
+     "name": "Position",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Normal",
+     "name": "Normal",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Tangent",
+     "name": "Tangent",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "True Normal",
+     "name": "True Normal",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Incoming",
+     "name": "Incoming",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Parametric",
+     "name": "Parametric",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Backfacing",
+     "name": "Backfacing",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Pointiness",
+     "name": "Pointiness",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Random Per Island",
+     "name": "Random Per Island",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_facing",
+   "type": "VECT_MATH",
+   "bl_idname": "ShaderNodeVectorMath",
+   "label": "mk_ring_facing",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "DOT_PRODUCT"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": true,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "Vector_001",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": true,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "Vector_002",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "Scale",
+     "name": "Scale",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 1.0
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": null
+    },
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Vector",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_absolute_20",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_absolute_20",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "ABSOLUTE",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_subtract_21",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_subtract_21",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "SUBTRACT",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value_001",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_rim",
+   "type": "MAP_RANGE",
+   "bl_idname": "ShaderNodeMapRange",
+   "label": "mk_ring_rim",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "clamp": true,
+    "interpolation_type": "SMOOTHSTEP",
+    "data_type": "FLOAT"
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 1.0
+    },
+    {
+     "identifier": "From Min",
+     "name": "From Min",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.30000001192092896
+    },
+    {
+     "identifier": "From Max",
+     "name": "From Max",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.9200000166893005
+    },
+    {
+     "identifier": "To Min",
+     "name": "To Min",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.0
+    },
+    {
+     "identifier": "To Max",
+     "name": "To Max",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Steps",
+     "name": "Steps",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 4.0
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "From_Min_FLOAT3",
+     "name": "From Min",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "From_Max_FLOAT3",
+     "name": "From Max",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "identifier": "To_Min_FLOAT3",
+     "name": "To Min",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "To_Max_FLOAT3",
+     "name": "To Max",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "identifier": "Steps_FLOAT3",
+     "name": "Steps",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": [
+      4.0,
+      4.0,
+      4.0
+     ]
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Result",
+     "name": "Result",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": false,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Result"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_23",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_23",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.6366197466850281
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_add_24",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_add_24",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "ADD",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0000000116860974e-07
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_divide_25",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_divide_25",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "DIVIDE",
+    "use_clamp": true
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_subtract_26",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_subtract_26",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "SUBTRACT",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value_001",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_27",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_27",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_add_28",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_add_28",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY_ADD",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.8500000238418579
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_shimmer",
+   "type": "TEX_NOISE",
+   "bl_idname": "ShaderNodeTexNoise",
+   "label": "mk_ring_shimmer",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "texture_mapping": {
+     "vector_type": "POINT",
+     "translation": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "rotation": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "scale": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "min": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "max": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "use_min": false,
+     "use_max": false,
+     "mapping_x": "X",
+     "mapping_y": "Y",
+     "mapping_z": "Z",
+     "mapping": "FLAT"
+    },
+    "color_mapping": {
+     "use_color_ramp": false,
+     "brightness": 1.0,
+     "contrast": 1.0,
+     "saturation": 1.0,
+     "blend_type": "MIX",
+     "blend_color": [
+      0.800000011920929,
+      0.800000011920929,
+      0.800000011920929
+     ],
+     "blend_factor": 0.0
+    },
+    "noise_dimensions": "4D",
+    "noise_type": "FBM",
+    "normalize": true
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": true,
+     "value": [
+      0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "identifier": "W",
+     "name": "W",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.0
+    },
+    {
+     "identifier": "Scale",
+     "name": "Scale",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Detail",
+     "name": "Detail",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Roughness",
+     "name": "Roughness",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.5
+    },
+    {
+     "identifier": "Lacunarity",
+     "name": "Lacunarity",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 2.0
+    },
+    {
+     "identifier": "Offset",
+     "name": "Offset",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.0
+    },
+    {
+     "identifier": "Gain",
+     "name": "Gain",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Distortion",
+     "name": "Distortion",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.0
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_shimmer_at",
+   "type": "COMBXYZ",
+   "bl_idname": "ShaderNodeCombineXYZ",
+   "label": "mk_ring_shimmer_at",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {},
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "X",
+     "name": "X",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.0
+    },
+    {
+     "identifier": "Y",
+     "name": "Y",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.0
+    },
+    {
+     "identifier": "Z",
+     "name": "Z",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.0
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Vector",
+     "name": "Vector",
+     "type": "VECTOR",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "X",
+     "Vector"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_31",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_31",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 40.0
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_add_32",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_add_32",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY_ADD",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 0.75
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_less_than_33",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_less_than_33",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "LESS_THAN",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 9.999999974752427e-07
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_34",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_34",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": true
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_subtract_35",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_subtract_35",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "SUBTRACT",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": false,
+     "value": 1.0
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value_001",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_multiply_36",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_multiply_36",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MULTIPLY",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_maximum_37",
+   "type": "MATH",
+   "bl_idname": "ShaderNodeMath",
+   "label": "mk_ring_maximum_37",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {
+    "operation": "MAXIMUM",
+    "use_clamp": false
+   },
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_001",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Value_002",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.5
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Value",
+     "name": "Value",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Value",
+     "Value"
+    ]
+   ]
+  },
+  {
+   "name": "mk_ring_clear",
+   "type": "BSDF_TRANSPARENT",
+   "bl_idname": "ShaderNodeBsdfTransparent",
+   "label": "mk_ring_clear",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {},
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Color",
+     "name": "Color",
+     "type": "RGBA",
+     "enabled": true,
+     "linked": false,
+     "value": [
+      1.0,
+      1.0,
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "identifier": "Weight",
+     "name": "Weight",
+     "type": "VALUE",
+     "enabled": false,
+     "linked": false,
+     "value": 0.0
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "BSDF",
+     "name": "BSDF",
+     "type": "SHADER",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": []
+  },
+  {
+   "name": "mk_ring_mix",
+   "type": "MIX_SHADER",
+   "bl_idname": "ShaderNodeMixShader",
+   "label": "mk_ring_mix",
+   "mute": false,
+   "parent": null,
+   "group": null,
+   "image": null,
+   "props": {},
+   "ramp": null,
+   "curves": null,
+   "inputs": [
+    {
+     "identifier": "Fac",
+     "name": "Fac",
+     "type": "VALUE",
+     "enabled": true,
+     "linked": true,
+     "value": 0.5
+    },
+    {
+     "identifier": "Shader",
+     "name": "Shader",
+     "type": "SHADER",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    },
+    {
+     "identifier": "Shader_001",
+     "name": "Shader",
+     "type": "SHADER",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "outputs": [
+    {
+     "identifier": "Shader",
+     "name": "Shader",
+     "type": "SHADER",
+     "enabled": true,
+     "linked": true,
+     "value": null
+    }
+   ],
+   "internal_links": [
+    [
+     "Shader",
+     "Shader"
+    ]
+   ]
+  }
+ ],
+ "links": [
+  [
+   "mk_ring_mk_u",
+   "Fac",
+   "mk_ring_subtract_5",
+   "Value"
+  ],
+  [
+   "mk_ring_mk_u0",
+   "Fac",
+   "mk_ring_subtract_5",
+   "Value_001"
+  ],
+  [
+   "mk_ring_mk_u0",
+   "Fac",
+   "mk_ring_subtract_6",
+   "Value_001"
+  ],
+  [
+   "mk_ring_subtract_6",
+   "Value",
+   "mk_ring_maximum_7",
+   "Value"
+  ],
+  [
+   "mk_ring_subtract_5",
+   "Value",
+   "mk_ring_divide_8",
+   "Value"
+  ],
+  [
+   "mk_ring_maximum_7",
+   "Value",
+   "mk_ring_divide_8",
+   "Value_001"
+  ],
+  [
+   "mk_ring_divide_8",
+   "Value",
+   "mk_ring_greater_than_9",
+   "Value"
+  ],
+  [
+   "mk_ring_divide_8",
+   "Value",
+   "mk_ring_less_than_10",
+   "Value"
+  ],
+  [
+   "mk_ring_greater_than_9",
+   "Value",
+   "mk_ring_multiply_11",
+   "Value"
+  ],
+  [
+   "mk_ring_less_than_10",
+   "Value",
+   "mk_ring_multiply_11",
+   "Value_001"
+  ],
+  [
+   "mk_ring_divide_8",
+   "Value",
+   "mk_ring_maximum_12",
+   "Value"
+  ],
+  [
+   "mk_ring_maximum_12",
+   "Value",
+   "mk_ring_minimum_13",
+   "Value"
+  ],
+  [
+   "mk_ring_minimum_13",
+   "Value",
+   "mk_ring_multiply_14",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_14",
+   "Value",
+   "mk_ring_sine_15",
+   "Value"
+  ],
+  [
+   "mk_ring_sine_15",
+   "Value",
+   "mk_ring_multiply_16",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_11",
+   "Value",
+   "mk_ring_multiply_16",
+   "Value_001"
+  ],
+  [
+   "mk_ring_mk_amp",
+   "Fac",
+   "mk_ring_multiply_17",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_16",
+   "Value",
+   "mk_ring_multiply_17",
+   "Value_001"
+  ],
+  [
+   "mk_ring_geometry",
+   "Normal",
+   "mk_ring_facing",
+   "Vector"
+  ],
+  [
+   "mk_ring_geometry",
+   "Incoming",
+   "mk_ring_facing",
+   "Vector_001"
+  ],
+  [
+   "mk_ring_facing",
+   "Value",
+   "mk_ring_absolute_20",
+   "Value"
+  ],
+  [
+   "mk_ring_absolute_20",
+   "Value",
+   "mk_ring_subtract_21",
+   "Value_001"
+  ],
+  [
+   "mk_ring_subtract_21",
+   "Value",
+   "mk_ring_rim",
+   "Value"
+  ],
+  [
+   "mk_ring_mk_r",
+   "Fac",
+   "mk_ring_multiply_23",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_17",
+   "Value",
+   "mk_ring_add_24",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_23",
+   "Value",
+   "mk_ring_divide_25",
+   "Value"
+  ],
+  [
+   "mk_ring_add_24",
+   "Value",
+   "mk_ring_divide_25",
+   "Value_001"
+  ],
+  [
+   "mk_ring_divide_25",
+   "Value",
+   "mk_ring_subtract_26",
+   "Value_001"
+  ],
+  [
+   "mk_ring_subtract_26",
+   "Value",
+   "mk_ring_multiply_27",
+   "Value"
+  ],
+  [
+   "mk_ring_rim",
+   "Result",
+   "mk_ring_multiply_27",
+   "Value_001"
+  ],
+  [
+   "mk_ring_multiply_27",
+   "Value",
+   "mk_ring_multiply_add_28",
+   "Value"
+  ],
+  [
+   "mk_ring_divide_25",
+   "Value",
+   "mk_ring_multiply_add_28",
+   "Value_002"
+  ],
+  [
+   "mk_ring_mk_u",
+   "Fac",
+   "mk_ring_multiply_31",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_31",
+   "Value",
+   "mk_ring_shimmer_at",
+   "X"
+  ],
+  [
+   "mk_ring_shimmer_at",
+   "Vector",
+   "mk_ring_shimmer",
+   "Vector"
+  ],
+  [
+   "mk_ring_mk_phase",
+   "Fac",
+   "mk_ring_shimmer",
+   "W"
+  ],
+  [
+   "mk_ring_shimmer",
+   "Fac",
+   "mk_ring_multiply_add_32",
+   "Value"
+  ],
+  [
+   "mk_ring_mk_amp",
+   "Fac",
+   "mk_ring_less_than_33",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_add_28",
+   "Value",
+   "mk_ring_multiply_34",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_add_32",
+   "Value",
+   "mk_ring_multiply_34",
+   "Value_001"
+  ],
+  [
+   "mk_ring_geometry",
+   "Backfacing",
+   "mk_ring_subtract_35",
+   "Value_001"
+  ],
+  [
+   "mk_ring_multiply_34",
+   "Value",
+   "mk_ring_multiply_36",
+   "Value"
+  ],
+  [
+   "mk_ring_subtract_35",
+   "Value",
+   "mk_ring_multiply_36",
+   "Value_001"
+  ],
+  [
+   "mk_ring_less_than_33",
+   "Value",
+   "mk_ring_maximum_37",
+   "Value"
+  ],
+  [
+   "mk_ring_multiply_36",
+   "Value",
+   "mk_ring_maximum_37",
+   "Value_001"
+  ],
+  [
+   "mk_ring_maximum_37",
+   "Value",
+   "mk_ring_mix",
+   "Fac"
+  ],
+  [
+   "mk_ring_clear",
+   "BSDF",
+   "mk_ring_mix",
+   "Shader"
+  ],
+  [
+   "@surface",
+   "@surface",
+   "mk_ring_mix",
+   "Shader_001"
+  ],
+  [
+   "mk_ring_mix",
+   "Shader",
+   "Material Output",
+   "Surface"
+  ]
+ ]
+}

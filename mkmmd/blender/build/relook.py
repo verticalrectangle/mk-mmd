@@ -13,8 +13,6 @@ import json
 import os
 import time
 
-import bpy
-
 from ..runtime import CTX
 
 
@@ -27,7 +25,6 @@ def run(args):
     t0 = time.time()
     RD.start(CTX["project"])
     ctx = Ctx({"project": CTX["project"], "config": CTX["config"], "args": args})
-    sc = bpy.context.scene
     seconds, report = {}, {}
     t = time.time()
     RD.stage("shots")
@@ -38,7 +35,7 @@ def run(args):
     for check in ctx.before_save:                  # the looks' patterns and rules, on the finished scene
         check()
     seconds["shots"] = round(time.time() - t, 2)
-    blend = bpy.data.filepath
+    blend = ctx.sc.filepath
     bake = os.path.splitext(blend)[0] + ".bake"
     if "bake" in ctx.stages and os.path.isdir(bake):
         t = time.time()
@@ -50,8 +47,7 @@ def run(args):
         seconds["bake"] = round(time.time() - t, 2)
     t = time.time()
     RD.stage("save")
-    sc.frame_set(ctx.frame0)
-    bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
+    ctx.sc.save(blend, frame=ctx.frame0)
     if "bake" in report:                           # the bake is this scene's: `mk render` draws from a bake that is
         os.utime(os.path.join(bake, "bake.json"))  # as new as its scene, and the scene was saved after it
     seconds["save"] = round(time.time() - t, 2)

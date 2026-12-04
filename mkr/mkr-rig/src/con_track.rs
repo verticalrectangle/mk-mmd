@@ -36,8 +36,9 @@
 //!   straight above or below). The up axis the same as the track axis leaves the owner as it is (Blender marks the
 //!   constraint invalid).
 //!
-//! Ours is in 64-bit floats; the cases agree with Blender within 2e-5 (the near-degenerate cases are placed so that
-//! Blender's 32-bit rounding does not decide the result).
+//! The 64-bit functions agree with Blender within 2e-5 (the near-degenerate cases are placed so that Blender's 32-bit
+//! rounding does not decide the result). The `*_f32` functions do Blender's own 32-bit arithmetic and give its bits,
+//! degenerate cases included (see the comment above [`limit_rotation_f32`]'s section).
 
 use anyhow::{bail, Result};
 
@@ -359,3 +360,362 @@ pub fn track_to(owner: &DMat4, target: &DMat4, track: TrackAxis, up: UpAxis, use
     let frame = complete_frame(cols, 3 - t - u);
     with_location(scale_cols(DMat3::from_cols(frame[0], frame[1], frame[2]), lengths), loc)
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The 32-bit path: Blender's own float32 arithmetic, bit for bit, found from its numbers alone
+// (`tests/data/con_track/bits_*`: on objects every option of the four constraints near the origin and 400 m out, Limit
+// Rotation also within a hair of gimbal lock; on bones the bench's six Limit Rotation settings in LOCAL space and its
+// Locked Track TRACK_X LOCK_Y in WORLD space). Inputs and outputs are Blender's stored float32 numbers. The steps, each
+// rounded to 32 bits as written:
+// - a dot product `(a.x b.x + a.y b.y) + a.z b.z`; a unit vector `v · (1 / √(v·v))`, zero when `v·v <= 1e-35`; a cross
+//   product in 32 bits, but Damped Track's first one formed in 64 bits and rounded once;
+// - a 3x3 product sums each entry's three terms in order (zero terms included: they set the sign of a zero); a 3x3
+//   inverse is the adjugate times `1 / det` (the adjugate alone for a zero determinant);
+// - Euler angles from `atan2`/`hypot` in 32 bits, switching to the gimbal-lock form (third angle 0) when the cosine of
+//   the middle angle is at or below about 3.75e-5 (not `16 ε`); the rotation of angles in 64 bits, rounded once;
+// - Limit Rotation wraps an angle as `((frac(b) - 1/2) · 2π)` in 64 bits, `b = (a / 2π + 1/2)` rounded to 32 bits, and
+//   returns the angle plus the wrapped offset of the nearer end;
+// - Limit Rotation (when an axis is limited) and Damped Track build their result afresh (fourth row `0 0 0 1`); Locked
+//   Track, Track To and Limit Rotation with no axis limited change the owner's 3x3 part in place (its fourth row kept:
+//   a bone's matrix in another space can carry `0.99999994` there).
+
+use glam::{Mat3, Mat4, Vec3};
+
+fn dot32(a: Vec3, b: Vec3) -> f32 {
+    (a.x * b.x + a.y * b.y) + a.z * b.z
+}
+
+/// The unit vector and the length; zero and 0 for a vector too short.
+fn unit32(v: Vec3) -> (Vec3, f32) {
+    let d = dot32(v, v);
+    if d > 1e-35 {
+        let len = d.sqrt();
+        (v * (1.0 / len), len)
+    } else {
+        (Vec3::ZERO, 0.0)
+    }
+}
+
+fn cross32(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+/// The cross product formed in 64 bits, rounded once.
+fn cross_wide(a: Vec3, b: Vec3) -> Vec3 {
+    cross_wide64(a, b).as_vec3()
+}
+
+fn cross_wide64(a: Vec3, b: Vec3) -> DVec3 {
+    let (a, b) = (a.as_dvec3(), b.as_dvec3());
+    DVec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+/// `m · v` of a 3x3 matrix, the terms summed in order.
+fn mat3_vec32(m: &Mat3, v: Vec3) -> Vec3 {
+    (m.x_axis * v.x + m.y_axis * v.y) + m.z_axis * v.z
+}
+
+/// `a · b`, each entry's terms summed in order.
+fn mul3_32(a: &Mat3, b: &Mat3) -> Mat3 {
+    Mat3::from_cols(mat3_vec32(a, b.x_axis), mat3_vec32(a, b.y_axis), mat3_vec32(a, b.z_axis))
+}
+
+/// A 4x4 matrix of a 3x3 part and the location of `like`, its fourth row `(0, 0, 0, 1)` (a matrix built afresh).
+fn rebuilt32(m3: Mat3, like: &Mat4) -> Mat4 {
+    Mat4::from_cols(m3.x_axis.extend(0.0), m3.y_axis.extend(0.0), m3.z_axis.extend(0.0), like.w_axis.truncate().extend(1.0))
+}
+
+/// `like` with its 3x3 part replaced (its fourth row kept: a matrix changed in place).
+fn with_location32(m3: Mat3, like: &Mat4) -> Mat4 {
+    Mat4::from_cols(
+        m3.x_axis.extend(like.x_axis.w),
+        m3.y_axis.extend(like.y_axis.w),
+        m3.z_axis.extend(like.z_axis.w),
+        like.w_axis,
+    )
+}
+
+fn det3_32(m: &Mat3) -> f32 {
+    let (a, b, c) = (m.x_axis, m.y_axis, m.z_axis);
+    a.x * (b.y * c.z - b.z * c.y) - b.x * (a.y * c.z - a.z * c.y) + c.x * (a.y * b.z - a.z * b.y)
+}
+
+/// The inverse as the adjugate over the determinant (the adjugate alone when the determinant is zero).
+fn inverse3_32(m: &Mat3) -> Mat3 {
+    let (a, b, c) = (m.x_axis, m.y_axis, m.z_axis);
+    // Columns of the adjugate (entry [col][row]).
+    let mut adj = Mat3::from_cols(
+        Vec3::new(b.y * c.z - b.z * c.y, -a.y * c.z + a.z * c.y, a.y * b.z - a.z * b.y),
+        Vec3::new(-b.x * c.z + b.z * c.x, a.x * c.z - a.z * c.x, -a.x * b.z + a.z * b.x),
+        Vec3::new(b.x * c.y - b.y * c.x, -a.x * c.y + a.y * c.x, a.x * b.y - a.y * b.x),
+    );
+    let det = det3_32(m);
+    if det != 0.0 {
+        let r = 1.0 / det;
+        adj = Mat3::from_cols(adj.x_axis * r, adj.y_axis * r, adj.z_axis * r);
+    }
+    adj
+}
+
+/// The owner's 3x3 part made orthogonal as Limit Rotation does, in 32 bits: Y kept; X and Z less their parts along Y;
+/// then, unless they are within 1e-4 of perpendicular (or parallel), X turned in their plane from Z to the angle
+/// `θ + (π/2 - θ) / 2` (θ their angle), Z rebuilt perpendicular to it, both scaled to `√sin θ` times their lengths.
+fn orthogonal_keeping_y32(m: &Mat3) -> Mat3 {
+    let y = m.y_axis;
+    let (mut x, mut z) = (m.x_axis, m.z_axis);
+    let yy = dot32(y, y);
+    if yy > 0.0 {
+        x += y * (-dot32(x, y) / yy);
+        z += y * (-dot32(z, y) / yy);
+    }
+    let (mut nx, lx) = unit32(x);
+    let (nz, lz) = unit32(z);
+    let cos = dot32(nx, nz);
+    if cos.abs() > 1e-4 && cos.abs() < 1.0 - f32::EPSILON {
+        let angle = cos.acos();
+        let turned = angle + (std::f32::consts::FRAC_PI_2 - angle) / 2.0;
+        nx += nz * -cos;
+        nx *= turned.sin() / dot32(nx, nx).sqrt();
+        nx += nz * turned.cos();
+        let nz = unit32(cross32(cross32(nx, nz), nx)).0;
+        let f = angle.sin().sqrt();
+        x = nx * (f * lx);
+        z = nz * (f * lz);
+    }
+    Mat3::from_cols(x, y, z)
+}
+
+/// Where Blender's 32-bit Euler reading switches to its gimbal-lock form (the third angle 0): the cosine of the middle
+/// angle at or below this. Found from its numbers between 3.7475e-5 and 3.7507e-5 (`bits_limit_object_gimbal_*`),
+/// not the `16 ε` of its documentation's form.
+const GIMBAL_COS32: f32 = 3.749e-5;
+
+/// Euler angles of a 3x3 matrix in 32 bits: its columns made unit, then as [`EulerOrder::angles`] with `atan2` and
+/// `hypot` in 32 bits.
+fn euler_angles32(m: &Mat3, order: EulerOrder) -> [f32; 3] {
+    let m = Mat3::from_cols(unit32(m.x_axis).0, unit32(m.y_axis).0, unit32(m.z_axis).0);
+    let axes = order.axes();
+    let r = |row: usize, col: usize| m.col(axes[col])[axes[row]];
+    let cb = r(0, 0).hypot(r(1, 0));
+    let (first, second) = if cb > GIMBAL_COS32 {
+        (
+            [r(2, 1).atan2(r(2, 2)), (-r(2, 0)).atan2(cb), r(1, 0).atan2(r(0, 0))],
+            [(-r(2, 1)).atan2(-r(2, 2)), (-r(2, 0)).atan2(-cb), (-r(1, 0)).atan2(-r(0, 0))],
+        )
+    } else {
+        let t = [(-r(1, 2)).atan2(r(1, 1)), (-r(2, 0)).atan2(cb), 0.0];
+        (t, t)
+    };
+    let size = |t: &[f32; 3]| (t[0].abs() + t[1].abs()) + t[2].abs();
+    let pick = if size(&first) > size(&second) { second } else { first };
+    let odd = matches!(order, EulerOrder::Xzy | EulerOrder::Yxz | EulerOrder::Zyx);
+    let mut out = [0.0f32; 3];
+    for (k, &axis) in axes.iter().enumerate() {
+        out[axis] = if odd { -pick[k] } else { pick[k] };
+    }
+    out
+}
+
+/// The rotation of Euler angles, formed in 64 bits and rounded once. With the axes renamed so that the order's are
+/// x, y, z (angles `a`, `b`, `h`; an odd order negates them), `Rz(h) Ry(b) Rx(a)` multiplied out, each product
+/// bracketed as written.
+fn euler_mat3_32(e: [f32; 3], order: EulerOrder) -> Mat3 {
+    let [i, j, k] = order.axes();
+    let odd = matches!(order, EulerOrder::Xzy | EulerOrder::Yxz | EulerOrder::Zyx);
+    let angle = |axis: usize| if odd { -f64::from(e[axis]) } else { f64::from(e[axis]) };
+    let ((sa, ca), (sb, cb), (sh, ch)) = (angle(i).sin_cos(), angle(j).sin_cos(), angle(k).sin_cos());
+    let mut cols = [[0.0f64; 3]; 3]; // [column][row]
+    cols[i][i] = cb * ch;
+    cols[j][i] = sb * (sa * ch) - ca * sh;
+    cols[k][i] = sb * (ca * ch) + sa * sh;
+    cols[i][j] = cb * sh;
+    cols[j][j] = sb * (sa * sh) + ca * ch;
+    cols[k][j] = sb * (ca * sh) - sa * ch;
+    cols[i][k] = -sb;
+    cols[j][k] = cb * sa;
+    cols[k][k] = cb * ca;
+    DMat3::from_cols_array_2d(&cols).as_mat3()
+}
+
+/// An angle wrapped into `[-π, π)` as Blender does it: the angle in turns plus a half, rounded to 32 bits; its
+/// fractional part less a half, times 2π in 64 bits, rounded.
+fn wrap_angle32(a: f32) -> f32 {
+    use std::f64::consts::TAU;
+    let b = (f64::from(a) / TAU + 0.5) as f32;
+    let frac = b - b.floor();
+    ((f64::from(frac) - 0.5) * TAU) as f32
+}
+
+/// [`clamp_angle`] in 32 bits: the angle plus the wrapped offset to the nearer end (each end's offset from the angle
+/// wrapped by [`wrap_angle32`]).
+fn clamp_angle32(a: f32, min: f32, max: f32) -> f32 {
+    if max - min >= std::f32::consts::TAU {
+        return a;
+    }
+    if max <= min {
+        return min;
+    }
+    let lo = wrap_angle32(min - a);
+    let hi = wrap_angle32(max - a);
+    if lo < hi {
+        return a + 0.0f32.max(lo).min(hi);
+    }
+    if hi >= 0.0 || lo <= 0.0 {
+        return a;
+    }
+    if -hi < lo { a + hi } else { a + lo }
+}
+
+/// [`limit_rotation`] in Blender's 32-bit arithmetic, bit for bit.
+pub fn limit_rotation_f32(owner: &Mat4, s: &LimitRotation, owner_order: EulerOrder) -> Result<Mat4> {
+    let ortho = orthogonal_keeping_y32(&Mat3::from_mat4(*owner));
+    if !s.use_limit.contains(&true) {
+        return Ok(with_location32(ortho, owner));
+    }
+    let lengths = Vec3::new(
+        dot32(ortho.x_axis, ortho.x_axis).sqrt(),
+        dot32(ortho.y_axis, ortho.y_axis).sqrt(),
+        dot32(ortho.z_axis, ortho.z_axis).sqrt(),
+    );
+    if lengths.cmpeq(Vec3::ZERO).any() {
+        bail!("Limit Rotation of a flat owner matrix is not implemented");
+    }
+    let order = s.euler_order.unwrap_or(owner_order);
+    let mut angles = euler_angles32(&ortho, order);
+    for i in 0..3 {
+        if s.use_limit[i] {
+            let (min, max) = (s.min[i] as f32, s.max[i] as f32);
+            angles[i] = if s.use_legacy_behavior {
+                if angles[i] > max {
+                    max
+                } else if angles[i] < min {
+                    min
+                } else {
+                    angles[i]
+                }
+            } else {
+                clamp_angle32(angles[i], min, max)
+            };
+        }
+    }
+    let rot = euler_mat3_32(angles, order);
+    let scaled = mul3_32(&rot, &Mat3::from_diagonal(lengths));
+    Ok(rebuilt32(scaled, owner))
+}
+
+fn track_vec32(track: TrackAxis) -> Vec3 {
+    track.vector().as_vec3()
+}
+
+/// [`damped_track`] in Blender's 32-bit arithmetic, bit for bit.
+pub fn damped_track_f32(owner: &Mat4, target: Vec3, track: TrackAxis) -> Mat4 {
+    let m3 = Mat3::from_mat4(*owner);
+    let (dir, len) = unit32(target - owner.w_axis.truncate());
+    if len == 0.0 {
+        return *owner;
+    }
+    let (mut axis, alen) = unit32(mat3_vec32(&m3, track_vec32(track)));
+    if alen == 0.0 {
+        axis = track_vec32(track);
+    }
+    let (mut pivot, sin) = unit32(cross_wide(axis, dir));
+    let mut angle = dot32(axis, dir).clamp(-1.0, 1.0).acos();
+    if sin < f32::EPSILON {
+        if f64::from(angle.abs()) < std::f64::consts::PI - f64::from(0.01f32) {
+            return *owner;
+        }
+        angle = std::f32::consts::PI;
+        let next = [TrackAxis::X, TrackAxis::Y, TrackAxis::Z, TrackAxis::NegX, TrackAxis::NegY, TrackAxis::NegZ]
+            [(track.index() + 1) % 6];
+        let (p, plen) = unit32(cross32(axis, mat3_vec32(&m3, track_vec32(next))));
+        if plen == 0.0 {
+            return *owner;
+        }
+        pivot = p;
+    } else if sin < 0.1 {
+        // Near 0 and π the angle from its sine.
+        let asin = f64::from(sin.asin());
+        angle = if f64::from(angle) > std::f64::consts::FRAC_PI_2 {
+            (std::f64::consts::PI - asin) as f32
+        } else {
+            asin as f32
+        };
+    }
+    let turn = axis_angle_mat3_32(pivot, angle);
+    rebuilt32(mul3_32(&turn, &m3), owner)
+}
+
+/// The rotation by `angle` about a unit axis in 32 bits.
+fn axis_angle_mat3_32(u: Vec3, angle: f32) -> Mat3 {
+    let (s, c) = (angle.sin(), angle.cos());
+    let t = 1.0 - c;
+    let (sx, sy, sz) = (u.x * s, u.y * s, u.z * s);
+    let (xy, xz, yz) = ((u.x * u.y) * t, (u.x * u.z) * t, (u.y * u.z) * t);
+    let (xx, yy, zz) = ((u.x * u.x) * t, (u.y * u.y) * t, (u.z * u.z) * t);
+    Mat3::from_cols(
+        Vec3::new(xx + c, xy + sz, xz - sy),
+        Vec3::new(xy - sz, yy + c, yz + sx),
+        Vec3::new(xz + sy, yz - sx, zz + c),
+    )
+}
+
+/// [`locked_track`] in Blender's 32-bit arithmetic, bit for bit.
+pub fn locked_track_f32(owner: &Mat4, target: Vec3, track: TrackAxis, lock: LockAxis) -> Mat4 {
+    let (t, sign) = track.axis();
+    let l = lock as usize;
+    if t == l {
+        return *owner;
+    }
+    let m3 = Mat3::from_mat4(*owner);
+    let lock_col = m3.col(l);
+    let to = target - owner.w_axis.truncate();
+    let along = lock_col * (dot32(to, lock_col) / dot32(lock_col, lock_col));
+    let mut cols = [Vec3::ZERO; 3];
+    let across = unit32(to - along).0;
+    cols[t] = if sign < 0.0 { -across } else { across };
+    cols[l] = unit32(lock_col).0;
+    let third = 3 - t - l;
+    cols[third] = cross32(cols[(third + 1) % 3], cols[(third + 2) % 3]);
+    let frame = Mat3::from_cols(cols[0], cols[1], cols[2]);
+    let dirs = Mat3::from_cols(unit32(m3.x_axis).0, unit32(m3.y_axis).0, unit32(m3.z_axis).0);
+    let turn = mul3_32(&frame, &inverse3_32(&dirs));
+    if det3_32(&turn) == 0.0 {
+        return *owner;
+    }
+    with_location32(mul3_32(&turn, &m3), owner)
+}
+
+/// [`track_to`] in Blender's 32-bit arithmetic, bit for bit.
+pub fn track_to_f32(owner: &Mat4, target: &Mat4, track: TrackAxis, up: UpAxis, use_target_z: bool) -> Mat4 {
+    let (t, sign) = track.axis();
+    let u = up as usize;
+    if t == u {
+        return *owner;
+    }
+    let m3 = Mat3::from_mat4(*owner);
+    let lengths = Vec3::new(dot32(m3.x_axis, m3.x_axis).sqrt(), dot32(m3.y_axis, m3.y_axis).sqrt(), dot32(m3.z_axis, m3.z_axis).sqrt());
+    // The direction from the target to the owner, unit; its negation for a positive axis.
+    let (mut n, len) = unit32(owner.w_axis.truncate() - target.w_axis.truncate());
+    if len == 0.0 {
+        n = Vec3::Z;
+    }
+    if sign > 0.0 {
+        n = -n;
+    }
+    let up_vec = if use_target_z { target.z_axis.truncate() } else { Vec3::Z };
+    let along = n * (dot32(up_vec, n) / dot32(n, n));
+    let (mut p, plen) = unit32(up_vec - along);
+    if plen == 0.0 {
+        p = Vec3::Y;
+    }
+    let right = unit32(cross32(p, n)).0;
+    let third = 3 - t - u;
+    let mut cols = [Vec3::ZERO; 3];
+    cols[t] = n;
+    cols[u] = p;
+    // The third axis completes a right-handed frame: `p × n` or its negation.
+    cols[third] = if (t + 3 - u) % 3 == 1 { right } else { -right };
+    let frame = Mat3::from_cols(cols[0], cols[1], cols[2]);
+    with_location32(mul3_32(&frame, &Mat3::from_diagonal(lengths)), owner)
+}
+

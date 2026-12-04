@@ -286,6 +286,72 @@ def fields(s, names):
     return {k: simple(props[k], getattr(s, k)) for k in names}
 
 
+def _bake_lit():
+    """mkmmd's bake_lit (its `graph` is the one format of a node graph: the bake's and the parts'), importable in a
+    build; a dump run as a script puts the repository holding this file on the path."""
+    try:
+        from mkmmd.blender.build import bake_lit
+    except ImportError:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+        from mkmmd.blender.build import bake_lit
+    return bake_lit
+
+
+def settings(scene):
+    """The scene's render, colour management, EEVEE, viewport shading and unit settings (generic: every value, nested
+    structs within), and the preferences' studio light its shading names (what Workbench draws with)."""
+    return {
+        "render": generic(scene.render, depth=5),
+        "view_settings": generic(scene.view_settings, depth=3),
+        "display_settings": generic(scene.display_settings),
+        "sequencer_colorspace_settings": generic(scene.sequencer_colorspace_settings),
+        "eevee": generic(scene.eevee, depth=2),
+        "display": generic(scene.display, depth=2),
+        "studio_light": studio_light(scene.display.shading.studio_light),
+        "unit_settings": generic(scene.unit_settings),
+    }
+
+
+def studio_light(name):
+    """The preferences' studio light `name` (None when Blender has none of that name): its solid lights and ambient."""
+    sl = bpy.context.preferences.studio_lights.get(name)
+    if sl is None:
+        return None
+    return {
+        "name": name,
+        "type": sl.type,
+        "light_ambient": [num(x) for x in sl.light_ambient],
+        "solid_lights": [generic(L) for L in sl.solid_lights],
+    }
+
+
+def world(w):
+    """A world: every value (generic), its node graph in bake_lit's GRAPH format (None without nodes) and what the
+    graph uses: the node groups' records (`interface`, `tree`, as the bake's `groups`), images and objects by name."""
+    BL = _bake_lit()
+    used = {"groups": set(), "images": set(), "objects": set()}
+    tree = BL.graph(w.node_tree, used) if w.use_nodes and w.node_tree is not None else None
+    groups, todo = {}, sorted(used["groups"])
+    while todo:
+        g = todo.pop()
+        if g in groups:
+            continue
+        ng = bpy.data.node_groups[g]
+        groups[g] = {"interface": BL._interface(ng), "tree": BL.graph(ng, used)}
+        todo.extend(sorted(used["groups"] - set(groups)))
+    return {
+        "name": w.name,
+        "use_nodes": w.use_nodes,
+        "color": [num(x) for x in w.color],
+        "props": generic(w, skip={"node_tree"}),
+        "tree": tree,
+        "groups": groups,
+        "images": sorted(used["images"]),
+        "objects": sorted(used["objects"]),
+        **custom(w),
+    }
+
+
 def rigidbody_world(w):
     """A scene's rigid body world (None without one): the evaluator refuses an enabled one."""
     if w is None:
@@ -570,6 +636,8 @@ def obj(o, in_scene):
         "parent_vertices": list(o.parent_vertices),
         "in_scene": o.name in in_scene,
         "collections": [c.name for c in o.users_collection],
+        # its material slots: where each takes its material from (`OBJECT` or `DATA`) and the material's name
+        "material_slots": [{"link": s.link, "material": name(s.material)} for s in o.material_slots],
     }
     d.update(fields(o, OBJECT_FIELDS))
     d["constraints"] = [constraint(c) for c in o.constraints]
@@ -691,6 +759,7 @@ def dump(out):
             **custom(scene),
             "other_scenes": [s.name for s in bpy.data.scenes if s != scene],
             "rigidbody_world": rigidbody_world(scene.rigidbody_world),
+            **settings(scene),
         },
         "collections": [
             {
@@ -704,7 +773,13 @@ def dump(out):
             for c in [scene.collection, *bpy.data.collections]
         ],
         "view_layers": [
-            {"name": v.name, "use": v.use, "layer_collections": layer_collections(v.layer_collection, {})}
+            {
+                "name": v.name,
+                "use": v.use,
+                "layer_collections": layer_collections(v.layer_collection, {}),
+                # The eye in the outliner (`hide_set`): such an object is left out of the view layer's depsgraph.
+                "hidden": [o.name for o in scene.objects if o.hide_get(view_layer=v)],
+            }
             for v in scene.view_layers
         ],
     }
@@ -731,6 +806,9 @@ def dump(out):
     ]
     doc["cameras"] = [{"name": c.name, "props": generic(c), **custom(c)} for c in bpy.data.cameras]
     doc["lights"] = [{"name": c.name, "props": generic(c, depth=1), **custom(c)} for c in bpy.data.lights]
+    doc["worlds"] = [world(w) for w in bpy.data.worlds]
+    # materials by name (their settings and graphs are the parts' captures)
+    doc["materials"] = [{"name": m.name, "use_nodes": m.use_nodes, **custom(m)} for m in bpy.data.materials]
     t1 = time.perf_counter()
     animated = []  # (owner, the datablock or embedded node tree with animation data)
     for coll in ANIMATED:

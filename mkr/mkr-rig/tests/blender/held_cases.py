@@ -5,7 +5,7 @@ Run: bl -b --factory-startup --python held_cases.py -- OUTDIR
      bl -b --factory-startup --python held_cases.py -- --bench N   (times hold_all on N curves of the bench's shape)
 
 Seeded: writes the same cases again. Each OUTDIR/<group>.json is {"cases": [case, ...]}, a case being
-{"name", "extrapolation", "discrete", "integer", "windows": [{"from", "to", "steps"}], "before": keys, "after": keys},
+{"name", "extrapolation", "smoothing", "discrete", "integer", "windows": [{"from", "to", "steps"}], "before": keys, "after": keys},
 keys being rows [frame, value, left_x, left_y, right_x, right_y, interpolation, left_type, right_type, easing, back,
 amplitude, period] (Blender's codes: interpolation CONSTANT 0, LINEAR 1, BEZIER 2; handle types FREE 0, AUTO 1,
 VECTOR 2, ALIGNED 3, AUTO_CLAMPED 4) as Blender stores them before and after `hold_all(fc, windows)`. A strip clock
@@ -55,7 +55,7 @@ def clear():
         action.fcurves.remove(fc)
 
 
-def build(xs, ys, interps, types, extrapolation, path="location", index=0):
+def build(xs, ys, interps, types, extrapolation, path="location", index=0, smoothing=None):
     """A curve written as the stage and `keys.set_fcurve` write one; handles of FREE and ALIGNED keys set off the key."""
     fc = action.fcurves.new(path, index=index)
     kp = fc.keyframe_points
@@ -69,6 +69,8 @@ def build(xs, ys, interps, types, extrapolation, path="location", index=0):
         p.back, p.amplitude, p.period = rng.uniform(0.5, 2.0), rng.uniform(0.5, 2.0), rng.uniform(0.5, 2.0)
         p.easing = rng.choice(list(EASING))
     fc.extrapolation = extrapolation
+    if smoothing is not None:
+        fc.auto_smoothing = smoothing
     fc.update()
     return fc
 
@@ -80,7 +82,8 @@ def window(f0, f1, on=()):
 def case(name, fc, windows, discrete=False, integer=False):
     before = rows(fc)
     stepped.hold_all(fc, windows)
-    return {"name": name, "extrapolation": fc.extrapolation, "discrete": discrete, "integer": integer,
+    return {"name": name, "extrapolation": fc.extrapolation, "smoothing": fc.auto_smoothing, "discrete": discrete,
+            "integer": integer,
             "windows": [{"from": w["from"], "to": w["to"], "steps": list(map(float, w["steps"]))} for w in windows],
             "before": before, "after": rows(fc)}
 
@@ -138,7 +141,9 @@ def groups():
             for e, ext in enumerate(["CONSTANT", "LINEAR"]):
                 for wi, ws in enumerate(windows_for(xs)):
                     clear()
-                    fc = build(xs, ys, interps, types, ext)
+                    # The build's curves: CONT_ACCEL, AUTO_CLAMPED (c 0); every handle type without smoothing (c 1 to 4);
+                    # CONT_ACCEL with mixed types (c 5: `handles` refuses it).
+                    fc = build(xs, ys, interps, types, ext, smoothing="CONT_ACCEL" if c in (0, 5) else "NONE")
                     cases.append(case(f"{label}_{c}_{ext.lower()}_{wi}", fc, ws))
         g[label] = cases
 

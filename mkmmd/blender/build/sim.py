@@ -45,22 +45,21 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-import bpy
 import numpy as np
 
 from ... import cache as CA
+from ... import scn
 from ...core import cast as CN
 from ...core import families as FAM
 from ...core import tables as TB
+from ...scn import Request, xf
 from ...solvers import card
 from ...solvers import geom
 from ...solvers import strands as ST
 from ...solvers import strands_gpu as GPU
 from .. import keys as K
-from .. import scope as SCOPE
-from ..ops_sample import resolve_collider
+from ..scene_shapes import resolve_collider
 from . import BuildError
-from . import walkmemo as WM
 
 DEFAULT_FAMILIES = sorted(FAM.HAIR_FAMILIES | {"ears", "tail"})
 
@@ -70,93 +69,53 @@ def _mat(m):
 
 
 def _quats(R):
-    """(F, S, 3, 3) rotations -> (F, S, 4) unit w x y z quaternions, sign-continuous along F."""
+    """(F, S, 3, 3) rotations -> (F, S, 4) unit w x y z quaternions, sign-continuous along F (each frame's turned to
+    the side of the one before: its sign flips where the dot of the two is negative, and starts again where it is
+    neither negative nor positive)."""
     F, S = R.shape[:2]
     q = geom.mat_to_quat(R.reshape(-1, 3, 3)).reshape(F, S, 4)
-    for k in range(1, F):
-        flip = np.einsum("sj,sj->s", q[k], q[k - 1]) < 0
-        q[k, flip] *= -1.0
+    if F > 1:
+        d = np.einsum("fsj,fsj->fs", q[1:], q[:-1])
+        neg = np.concatenate([np.zeros((1, S), np.int64), np.cumsum(d < 0, axis=0)])
+        reset = np.concatenate([np.ones((1, S), bool), ~((d < 0) | (d > 0))])
+        base = np.maximum.accumulate(np.where(reset, neg, 0), axis=0)
+        q[(neg - base) % 2 == 1] *= -1.0
     return q
 
 
-def _matmul(A, B):
-    """A @ B for (..., 4, 4) float32 arrays as mathutils' Matrix @ Matrix computes it (each float product summed in
-    double, rounded to float): the same values to the bit, many at once."""
-    P = (A[..., :, :, None] * B[..., None, :, :]).astype(np.float64)
-    return (((P[..., 0, :] + P[..., 1, :]) + P[..., 2, :]) + P[..., 3, :]).astype(np.float32)
-
-
 def sample_sources(sources, frames, memo=None):
-    """Posed world frames (unscaled) of shape sources on every frame: positions (F, S, 3), rotations (F, S, 3, 3). Only
-    the sources and what they depend on are evaluated (scope.only). A bone's world matrix is its armature's world
-    matrix @ its pose matrix, as mathutils makes it (`_matmul`), every bone of an armature read at once. `memo`
-    (walkmemo.Memo): each armature's bones and each object read are kept by what they depend on, and those it finds
-    are not walked."""
-    sc = bpy.context.scene
+    """Posed world frames (unscaled) of shape sources on every frame: positions (F, S, 3), rotations (F, S, 3, 3), in
+    one `sample` of the scene (mkmmd.scn.current()) that leaves it as the walk leaves it, on the last frame. A bone's
+    world matrix is its armature's world matrix @ its pose matrix, as mathutils makes it (xf.matmul), every bone of an
+    armature read at once. `memo`: the walk's name for the backend's memo. Nothing is walked when no source is a bone
+    or an object (the scene goes to the last frame)."""
+    sc = scn.current()
     F, S = len(frames), len(sources)
-    pos, rot = np.zeros((F, S, 3)), np.tile(np.eye(3), (F, S, 1, 1))
-    buf = np.tile(np.eye(4), (S, 1, 1))                   # one frame's matrices; the world's stays the identity
-    arms = {o.name: o for o in bpy.data.objects if o.type == "ARMATURE"}
-    bones = {}                                            # armature -> (columns, its pose bones' indices, a buffer)
+    req = Request()
+    for kind, owner, name in sources:
+        if kind == "bone":
+            req.world(owner).bones(owner, [name], matrix=True)
+        elif kind == "object":
+            req.world(name)
+    B = np.tile(np.eye(4), (F, S, 1, 1))                  # the world's stays the identity
+    if not req:
+        if F:                                             # where a walk leaves the scene
+            sc.goto(int(frames[-1]))
+        return B[..., :3, 3], B[..., :3, :3]
+    got = sc.sample(req, frames, memo=memo, then="last")      # left as the walk leaves it, on the last frame
+    cols = {}
     for j, (kind, owner, name) in enumerate(sources):
         if kind == "bone":
-            if owner not in bones:
-                order = {pb.name: k for k, pb in enumerate(arms[owner].pose.bones)}
-                bones[owner] = (order, [], [], np.empty(16 * len(order), np.float32))
-            bones[owner][1].append(j)
-            bones[owner][2].append(bones[owner][0][name])
-    objects = [(j, name) for j, (kind, owner, name) in enumerate(sources) if kind == "object"]
-    flist = [int(f) for f in frames]
-    raw, keys = {}, {}                                    # ("arm", name) -> {W, P}; ("obj", j) -> {M}
-    if memo is not None:
-        for owner, (_, cols, at, _) in bones.items():
-            k = ("arm", owner)
-            keys[k] = memo.key("sim.bones", [arms[owner]], (owner, list(at), flist))
-            got = memo.get(keys[k])
-            if got is not None:
-                raw[k] = got
-        for j, name in objects:
-            k = ("obj", j)
-            keys[k] = memo.key("sim.object", [bpy.data.objects[name]], (name, flist))
-            got = memo.get(keys[k])
-            if got is not None:
-                raw[k] = got
-    walk_bones = {o: v for o, v in bones.items() if ("arm", o) not in raw}
-    walk_objects = [(j, name) for j, name in objects if ("obj", j) not in raw]
-    for owner, (_, _, at, _) in walk_bones.items():
-        raw[("arm", owner)] = {"W": np.empty((F, 4, 4), np.float32), "P": np.empty((F, len(at), 4, 4), np.float32)}
-    for j, _ in walk_objects:
-        raw[("obj", j)] = {"M": np.empty((F, 4, 4))}
-    reads = [arms[o] for o in walk_bones] + [bpy.data.objects[name] for _, name in walk_objects]
-    if reads:
-        with SCOPE.only(reads):
-            for i, f in enumerate(frames):
-                sc.frame_set(int(f))
-                dg = bpy.context.evaluated_depsgraph_get()
-                for owner, (_, cols, at, pose) in walk_bones.items():
-                    ae = arms[owner].evaluated_get(dg)
-                    ae.pose.bones.foreach_get("matrix", pose)    # column by column
-                    r = raw[("arm", owner)]
-                    r["W"][i] = np.array(ae.matrix_world, np.float32)
-                    r["P"][i] = pose.reshape(-1, 4, 4)[at].transpose(0, 2, 1)
-                for j, name in walk_objects:
-                    raw[("obj", j)]["M"][i] = bpy.data.objects[name].evaluated_get(dg).matrix_world
-        if memo is not None:
-            for owner in walk_bones:
-                memo.put(keys[("arm", owner)], raw[("arm", owner)])
-            for j, _ in walk_objects:
-                memo.put(keys[("obj", j)], raw[("obj", j)])
-    elif len(frames):                                     # where a walk leaves the scene
-        sc.frame_set(int(frames[-1]))
-    for i in range(F):
-        for owner, (_, cols, at, _) in bones.items():
-            r = raw[("arm", owner)]
-            buf[cols] = _matmul(r["W"][i], r["P"][i])
-        for j, _ in objects:
-            buf[j] = raw[("obj", j)]["M"][i]
-        M = geom.unscaled(buf)
-        pos[i], rot[i] = M[:, :3, 3], M[:, :3, :3]
-    return pos, rot
+            js, names = cols.setdefault(owner, ([], []))
+            js.append(j)
+            names.append(name)
+        elif kind == "object":
+            B[:, j] = got.matrix_world(name)
+    for owner, (js, names) in cols.items():
+        bs = got.bones(owner)
+        B[:, js] = xf.matmul(got.matrix_world(owner)[:, None], bs.matrix[:, [bs.index(n) for n in names]])
+    M = geom.unscaled(B)
+    return M[..., :3, 3], M[..., :3, :3]
 
 
 def collider_items(ctx, spec, arm, floor):
@@ -191,12 +150,13 @@ def gravity_scale(keys, ts, where):
     return np.interp(np.asarray(ts, float), [t for t, _ in pts], [g for _, g in pts])
 
 
-def _keyed_quats(arm, bone, frames):
+def _keyed_quats(sc, arm, bone, frames):
     """The bone-local rotation (n, 4) w x y z a bone's keys give on `frames` (identity where it has no curve)."""
-    act = arm.animation_data.action if arm.animation_data else None
     path = f'pose.bones["{bone}"].rotation_quaternion'
-    fcs = [act.fcurves.find(path, index=c) if act else None for c in range(4)]
-    q = np.array([[fc.evaluate(f) if fc is not None else float(c == 0) for c, fc in enumerate(fcs)] for f in frames])
+    q = np.empty((len(frames), 4))
+    for c in range(4):
+        v = sc.curve(arm, path, c, frames)
+        q[:, c] = float(c == 0) if v is None else v
     return q / np.linalg.norm(q, axis=1, keepdims=True)
 
 
@@ -303,7 +263,7 @@ class _Pass:
         rest_R, rest_p = np.tile(np.eye(3), (len(sources), 1, 1)), np.zeros((len(sources), 3))
         for j, (kind, owner, bone) in enumerate(sources):
             if kind == "bone":
-                M = geom.unscaled(A0 @ _mat(bpy.data.objects[owner].data.bones[bone].matrix_local))
+                M = geom.unscaled(A0 @ _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local))
                 rest_R[j], rest_p[j] = M[:3, :3], M[:3, 3]
         cols = [where[tuple(s)] for s in sources]
         arrays = {"head": geom.apply(A0, ch.head), "end": geom.apply(A0, ch.end),
@@ -348,20 +308,20 @@ class _Pass:
         for i, b in enumerate(self.chains.bones):
             q = res["quats"][:, i]
             if b in self.m.twitched:
-                q = _over(q, _keyed_quats(arm, b, frames))
+                q = _over(q, _keyed_quats(self.ctx.sc, arm, b, frames))
             K.key_bone_quats(arm, b, frames, q, interp="LINEAR")
 
 
 def _sample(ctx, passes, before=None):
     """Sample the sources every pass may read in one go over the frames (each armature's world matrix on the first
-    frame first, which a pass reads its rest frames in) and return (each pass's solver call (`_Pass.take`), the
-    samples). `before`: (the samples of the level before, the bones keyed since as (armature, bone) pairs): a source
-    sampled there whose `_support` none of those keys move is taken from them, the others are sampled again."""
+    frame first, which a pass reads its rest frames in: the scene goes there) and return (each pass's solver call
+    (`_Pass.take`), the samples). `before`: (the samples of the level before, the bones keyed since as (armature, bone)
+    pairs): a source sampled there whose `_support` none of those keys move is taken from them, the others are sampled
+    again."""
     frames = ctx.frames
-    bpy.context.scene.frame_set(int(frames[0]))
-    dg = bpy.context.evaluated_depsgraph_get()
+    ctx.sc.goto(int(frames[0]))
     for p in passes:
-        p.A0 = geom.unscaled(_mat(p.m.arm.evaluated_get(dg).matrix_world))
+        p.A0 = geom.unscaled(_mat(ctx.sc.world(p.m.arm)))
     union = list(dict.fromkeys(s for p in passes for s in p.reads))
     old, keyed = before if before is not None else ({}, set())
     kept = [s for s in union if s in old["where"] and not _support([s]) & keyed] if old else []
@@ -374,7 +334,7 @@ def _sample(ctx, passes, before=None):
         pos[:, cols], rot[:, cols] = old["pos"][:, src], old["rot"][:, src]
     if fresh:
         cols = [where[s] for s in fresh]
-        pos[:, cols], rot[:, cols] = sample_sources(fresh, frames, WM.of(ctx))
+        pos[:, cols], rot[:, cols] = sample_sources(fresh, frames, "sim")
     return [p.take(where, pos, rot) for p in passes], {"where": where, "pos": pos, "rot": rot}
 
 
@@ -383,9 +343,10 @@ def _support(sources):
     the bone an object hangs from (through the object's parents) and the target bones of their constraints, followed
     through."""
     out = set()
+    objects = scn.current().objects
 
     def bone(arm_name, name):
-        arm = bpy.data.objects.get(arm_name)
+        arm = objects.get(arm_name)
         b = arm.data.bones.get(name) if arm is not None and arm.type == "ARMATURE" else None
         while b is not None and (arm_name, b.name) not in out:
             out.add((arm_name, b.name))
@@ -402,7 +363,7 @@ def _support(sources):
     for kind, owner, name in sources:
         if kind == "bone":
             bone(owner, name)
-        o = bpy.data.objects.get(name) if kind == "object" else None
+        o = objects.get(name) if kind == "object" else None
         while o is not None:
             if o.parent is not None and o.parent_type == "BONE":
                 bone(o.parent.name, o.parent_bone)
@@ -488,7 +449,7 @@ def run(ctx):
         except TB.TableError as e:
             raise BuildError(str(e)) from None
         if len(members) == 1:            # the members after the first resolved their colliders (an object's scale and
-            bpy.context.scene.frame_set(int(ctx.frames[-1]))    # bounds) on the last frame, where sampling left the scene
+            ctx.sc.goto(int(ctx.frames[-1]))                # bounds) on the last frame, where sampling left the scene
         items = collider_items(ctx, spec, m.arm, floor)
         out[name] = info = {"families": fams, "colliders": len(items), "floor_z": floor, "passes": [], "bones": 0}
         members.append({"name": name, "m": m, "spec": spec, "fams": fams, "levels": levels, "bodies": bodies,
@@ -550,7 +511,7 @@ def cable_jobs(ctx):
         m = ctx.cast[worn["cast"]]
         anchors = {a["name"]: a for a in prop.card.get("use", {}).get("anchor", [])}
         a = anchors.get(cs.get("anchor", "jack"))
-        obj = bpy.data.objects.get(cs.get("object", f"{pname}_cable"))
+        obj = ctx.sc.objects.get(cs.get("object", f"{pname}_cable"))
         if a is None or obj is None or obj.type != "CURVE" or not obj.data.splines:
             raise BuildError(f"prop {pname!r}: the cable to swing is missing (its anchor or its curve; the pose stage "
                              f"hangs it)")
@@ -572,7 +533,7 @@ def cable_jobs(ctx):
 def _cable_calls(ctx, jobs):
     """Every cord's solve (Ctx.solve_all's calls), its sources sampled in one pass over the frames: on the card where
     mkr-solve is built (as the hair's engine "auto")."""
-    pos, rot = sample_sources([s for job in jobs for s in job[3]], ctx.frames, WM.of(ctx))
+    pos, rot = sample_sources([s for job in jobs for s in job[3]], ctx.frames, "sim.cables")
     module = "mkmmd.solvers.cable_gpu" if gpu_solver() else "mkmmd.solvers.cable"
     calls, at = [], 0
     for pname, obj, shape, sources, spec in jobs:            # each cord's columns, as its own pass gave them
@@ -645,22 +606,6 @@ STRAP_SUBSTEPS = 8
 STRAP_SETTLE_S = 1.0
 
 
-def _skinned_points(arm, points, bones, weights):
-    """A helper mesh of loose points (the armature's rest frame) skinned to `arm` with `weights` (n, len(bones)):
-    evaluated on a frame, it is where her skin takes each point. The caller removes it."""
-    me = bpy.data.meshes.new("mk_strap_points")
-    me.from_pydata([tuple(float(c) for c in p) for p in points], [], [])
-    ob = bpy.data.objects.new("mk_strap_points", me)
-    bpy.context.scene.collection.objects.link(ob)
-    ob.parent = arm                                              # it rides the armature object as her meshes do
-    for j, b in enumerate(bones):
-        vg = ob.vertex_groups.new(name=b)
-        for i in np.flatnonzero(weights[:, j] > 0.0):
-            vg.add([int(i)], float(weights[i, j]), "REPLACE")
-    ob.modifiers.new("armature", "ARMATURE").object = arm
-    return ob
-
-
 def simulate_straps(ctx):
     """Let the strap of every worn prop whose wear `strap` has not `sim = false` move as a band does (docs/design.md:
     Playing a worn guitar) with mkmmd.solvers.strap_gpu where mkr-solve is built (as the hair's engine "auto"), else
@@ -672,7 +617,7 @@ def simulate_straps(ctx):
     from . import cloth as CLOTH
     from . import wear as WEAR
     out, jobs = {}, []
-    sc = bpy.context.scene
+    sc = ctx.sc
     F = len(ctx.frames)
     try:
         for pname, prop in ctx.props.items():
@@ -682,31 +627,25 @@ def simulate_straps(ctx):
             m = ctx.cast[prop.worn["cast"]]
             path, normals = st["path"], st["normals"]
             real = np.isfinite(st["under"]).all(1)
-            probe = _skinned_points(m.arm, np.vstack([path, path + 0.02 * normals,
-                                                      np.where(real[:, None], st["under"], path)]),
-                                    st["bones"], np.tile(st["weights"], (3, 1)))
-            jobs.append({"pname": pname, "prop": prop, "m": m, "st": st, "obj": bpy.data.objects[st["object"]],
-                         "n": len(path), "real": real, "probe": probe, "skinned": np.zeros((F, 3 * len(path), 3)),
-                         "W": np.zeros((F, 4, 4)), "co": np.empty(9 * len(path))})
+            probe = sc.ext("cloth").strap_probe(sc, m.arm, np.vstack([path, path + 0.02 * normals,
+                                                                      np.where(real[:, None], st["under"], path)]),
+                                                st["bones"], np.tile(st["weights"], (3, 1)))
+            jobs.append({"pname": pname, "prop": prop, "m": m, "st": st, "obj": sc.objects[st["object"]],
+                         "n": len(path), "real": real, "probe": probe, "skinned": np.zeros((F, 3 * len(path), 3))})
         if not jobs:
             return out
-        bpy.context.view_layer.update()
-        with SCOPE.only([x for j in jobs for x in (j["m"].arm, j["prop"].root, j["obj"], j["probe"])]):
-            for i, f in enumerate(ctx.frames):
-                sc.frame_set(int(f))
-                dg = bpy.context.evaluated_depsgraph_get()
-                for j in jobs:
-                    pe = j["probe"].evaluated_get(dg)
-                    pe.to_mesh().vertices.foreach_get("co", j["co"])
-                    pe.to_mesh_clear()
-                    M = np.array(pe.matrix_world)
-                    j["skinned"][i] = j["co"].reshape(-1, 3) @ M[:3, :3].T + M[:3, 3]
-                    j["W"][i] = np.array(j["obj"].evaluated_get(dg).matrix_world)
+        req = Request()                                          # every strap in one walk
+        for j in jobs:
+            req.world(j["obj"]).world(j["probe"]).mesh(j["probe"])
+        got = sc.sample(req, ctx.frames, then="last")
+        for j in jobs:                                           # where her skin takes each point, in the world
+            V, M = got.mesh(j["probe"]), got.matrix_world(j["probe"]).astype(np.float64)
+            for i in range(F):                                   # a frame's (n, 3) @ (3, 3) as before: the same bits
+                j["skinned"][i] = V[i].astype(np.float64) @ M[i, :3, :3].T + M[i, :3, 3]
+            j["W"] = got.matrix_world(j["obj"]).astype(np.float64)
     finally:
         for j in jobs:
-            me = j["probe"].data
-            bpy.data.objects.remove(j["probe"])
-            bpy.data.meshes.remove(me)
+            sc.remove(j["probe"])
     unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)   # noqa: E731
     gpu = gpu_solver()
     module, calls = "mkmmd.solvers.strap_gpu" if gpu else "mkmmd.solvers.strap", []
@@ -729,6 +668,7 @@ def simulate_straps(ctx):
             ctx.log(f"strap {j['pname']}: solved on the CPU ({rep.get('engine')}): past the GPU solver's limits or the "
                     f"card failed (the solve's log says which)")
         st, obj, W = j["st"], j["obj"], j["W"]
+        nv = len(sc.geometry(obj).vertices)
         Wi = np.linalg.inv(W)                                    # the band on every frame, in the strap object's frame
         x = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["x"], float)) + Wi[:, None, :3, 3]
         nr = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["n"], float))
@@ -736,11 +676,11 @@ def simulate_straps(ctx):
         os.makedirs(side, exist_ok=True)
         pc2 = os.path.join(side, f"{obj.name}.pc2")
         key = hashlib.sha256(np.ascontiguousarray(x).tobytes() + np.ascontiguousarray(nr).tobytes() + json.dumps(
-            [st["width"], st["thick"], len(obj.data.vertices), CA.code(WEAR, "band_mesh")]).encode()).hexdigest()
-        if not _band_kept(pc2, key, F, len(obj.data.vertices)):
+            [st["width"], st["thick"], nv, CA.code(WEAR, "band_mesh")]).encode()).hexdigest()
+        if not _band_kept(pc2, key, F, nv):
             X = np.stack([WEAR.band_mesh(x[i], nr[i], st["width"], st["thick"]).V for i in range(F)])
-            if X.shape[1] != len(obj.data.vertices):
-                raise BuildError(f"prop {j['pname']!r}: the strap's mesh has {len(obj.data.vertices)} points, its "
+            if X.shape[1] != nv:
+                raise BuildError(f"prop {j['pname']!r}: the strap's mesh has {nv} points, its "
                                  f"frames {X.shape[1]}")
             if os.path.exists(pc2 + ".key"):
                 os.unlink(pc2 + ".key")

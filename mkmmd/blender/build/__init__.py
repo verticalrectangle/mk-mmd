@@ -31,10 +31,10 @@ import os
 import subprocess
 import time
 
-import bpy
 import numpy as np
 
 from ... import memory as MEM
+from ... import scn
 from ...core import tables as TB
 from ..runtime import CTX, op
 
@@ -73,7 +73,9 @@ class Member:
 
 
 class Ctx:
-    def __init__(self, job):
+    def __init__(self, job, scene=None):
+        """`job`: {project, config, args} (mkmmd.blender.runtime's); `scene`: the scene the stages talk to (mkmmd.scn), by
+        default Blender's backend on Blender's scene."""
         self.project = job["project"] or {}
         self.data = self.project.get("data", {})
         self.root = self.project.get("root") or os.getcwd()
@@ -106,13 +108,14 @@ class Ctx:
         self.clip_reach = None                   # where the objects the clip search saw were (clip.Reach)
         self.member = job["args"].get("member")   # the cast member whose tables alone changed: its bake (partial.py)
         self.camera_states = self.camera_facts = None   # for a camera made again on the built scene (recamera.py)
-        self.start_file = bpy.data.filepath      # the file the job's Blender started from (a probe starts from it too)
         self.log_lines = []
         self.before_save = []          # checks on the finished scene (a pattern that must match what later stages make)
         self.t0 = time.time()
-        from ... import scn
-        from ..scn_bpy import Scene
-        self.sc = scn.use(Scene(self))   # the scene the stages talk to (mkmmd.scn): Blender's backend
+        if scene is None:
+            from ..scn_bpy import Scene
+            scene = Scene(self)
+        self.sc = scn.use(scene)            # the scene the stages talk to (mkmmd.scn)
+        self.start_file = scene.filepath    # the file the job's Blender started from (a probe starts from it too)
 
     # time
     def frame(self, t):
@@ -137,6 +140,25 @@ class Ctx:
     def section(self, name, cast_name=None):
         s = self.data.get(name, {})
         return s.get(cast_name, {}) if cast_name is not None else s
+
+    def files(self, table, *more):
+        """The files a table names (its strings that are files from the project's folder; `pmx:PATH` too) and `more`,
+        sorted: what a part made from the table depends on besides the table (sc.part's `files`)."""
+        out = set(more)
+
+        def walk(x):
+            if isinstance(x, dict):
+                for v in x.values():
+                    walk(v)
+            elif isinstance(x, list):
+                for v in x:
+                    walk(v)
+            elif isinstance(x, str) and len(x) < 400:
+                p = self.path(x.split(":", 1)[1] if x.startswith("pmx:") else x)
+                if os.path.isfile(p):
+                    out.add(p)
+        walk(table)
+        return sorted(out)
 
     def check_tables(self, section):
         """Refuse the project's `[<section>.<name>]` tables that name no cast member (the project's [[cast]], so a build that
@@ -395,24 +417,9 @@ def _legacy_files(module):
     return _LEGACY[module]
 
 
-def clear_scene():
-    for o in list(bpy.data.objects):
-        bpy.data.objects.remove(o, do_unlink=True)
-    for c in list(bpy.data.collections):
-        bpy.data.collections.remove(c)
-    for coll in (bpy.data.meshes, bpy.data.armatures, bpy.data.materials, bpy.data.actions, bpy.data.cameras,
-                 bpy.data.lights, bpy.data.curves, bpy.data.images):
-        for item in list(coll):
-            if item.users == 0:
-                coll.remove(item)
-
-
 def collection(name):
-    c = bpy.data.collections.get(name)
-    if c is None:
-        c = bpy.data.collections.new(name)
-        bpy.context.scene.collection.children.link(c)
-    return c
+    """The collection `name` (made under the scene's collection when there is none): `sc.make("collection", name)`."""
+    return scn.current().make("collection", name)
 
 
 def link(obj, coll):
@@ -449,8 +456,7 @@ def build(args):
             for check in ctx.before_save:
                 check()
             RC.facts(ctx)
-            bpy.context.scene.frame_set(ctx.frame0)
-            ctx.sc.save(out)
+            ctx.sc.save(out, frame=ctx.frame0)
             report["save"] = {"out": out}
         else:
             report[st] = importlib.import_module(f"{__name__}.{st}").run(ctx) or {}

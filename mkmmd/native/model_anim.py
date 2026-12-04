@@ -3,7 +3,7 @@ written, then the curve's own small arrays), F-curve modifiers, animation data, 
 
 import numpy as np
 
-from .model_base import RecList, Struct
+from .model_base import RecList, Struct, mutating
 from .model_objects import ID, _fill
 from .model_rna import Computed, NotInScene, NotModelled, f32, num_in, num_out, scalar, table, unique_in, wrap
 
@@ -33,6 +33,28 @@ class Own:
 
     def __len__(self):
         return len(self.ip)
+
+    @classmethod
+    def from_columns(cls, sc, frame, value, ip, ext_f=None, ext_u=None):
+        """A curve's keys from columns (`frame`, `value` 32-bit, `ip` codes; handle rows `[n, 7]`, `[n, 3]` or None:
+        the handles at the keys with a new key's types)."""
+        o = cls.__new__(cls)
+        n = len(ip)
+        o.co = np.empty((n, 2))
+        o.co[:, 0] = frame
+        o.co[:, 1] = value
+        o.ip = np.array(ip, np.uint8)
+        if ext_f is not None:
+            f = np.asarray(ext_f, np.float64)
+            o.hl, o.hr, o.bap = f[:, 0:2].copy(), f[:, 2:4].copy(), f[:, 4:7].copy()
+            u = np.asarray(ext_u, np.uint8)
+            o.hlt, o.hrt, o.ease = u[:, 0].copy(), u[:, 1].copy(), u[:, 2].copy()
+        else:
+            o.hl, o.hr = o.co.copy(), o.co.copy()
+            o.bap = np.zeros((n, 3))
+            o.hlt, o.hrt, o.ease = (np.empty(n, np.uint8) for _ in range(3))
+            o._defaults(sc, slice(None), co=False)
+        return o
 
     @classmethod
     def from_store(cls, sc, rec):
@@ -106,6 +128,10 @@ class KeyPoints:
 
     def __init__(self, fc):
         self._fc = fc
+
+    @property
+    def _sc(self):
+        return self._fc._sc
 
     def __len__(self):
         o = self._fc._own_or_none()
@@ -199,7 +225,9 @@ class Keyframe(Struct):
     """One key of a curve (its own arrays: reading one gives the curve its own copy, so writes go through)."""
 
     __slots__ = ("_fc", "_i")
+    HOOKED = False
     STRUCT = "Keyframe"
+    KEYS = True
     PROPS = None
 
     def __init__(self, fc, i):
@@ -215,7 +243,11 @@ class Keyframe(Struct):
         p = self._schema().get(name)
         if name in FLOAT_ATTRS:
             k, col = FLOAT_ATTRS[name]
-            return wrap(p, getattr(o, k)[self._i]) if col is None else float(o.bap[self._i, col])
+            if col is not None:
+                return float(o.bap[self._i, col])
+            row = getattr(o, k)[self._i]
+            self._sc._watch(row, self._fc._rec)  # an in-place write to it is a change (Scene.generation)
+            return wrap(p, row)
         if name in ENUM_ATTRS:
             k, enum = ENUM_ATTRS[name]
             return self._sc._names[enum][int(getattr(o, k)[self._i])]
@@ -259,7 +291,9 @@ class Group:
 
 class FCurve(Struct):
     __slots__ = ()
+    HOOKED = False
     STRUCT = "FCurve"
+    KEYS = True
     PROPS = None
     COMPUTED = {"evaluate": "sc.curve", "range": KEYS}
     REFUSED = {"sampled_points": "baked samples are kept as linear keys (`sampled`)",
@@ -326,25 +360,65 @@ class FCurve(Struct):
         return None if d is None else self._sc._handle(d, Driver)
 
     def update(self):
-        """Sorts the keys by frame (stable) and marks the curve's handles for recalculation (`recalc_handles` in
-        the scene file: the handle types are kept; positions are computed by the writer's handle step)."""
+        """What Blender's `FCurve.update()` does, through `mkr-rig` (`rig.normalise_keys`, `rig.recalc_handles`):
+        the keys sorted by frame and those nearer than 0.01 merged (each kept key takes its source key's value,
+        types, interpolation and stored handles, moved with it), then every handle recalculated by its type (FREE
+        and ALIGNED keep theirs), with the curve's auto smoothing, extrapolation and whether it is cyclic (its
+        first modifier a Cycles one, on, unrestricted, without influence, repeating without a count), stored in 32
+        bits."""
+        from . import rig
         o = self._own()
-        o.take(np.argsort(o.co[:, 0], kind="stable"))
-        self._rec["recalc_handles"] = True
+        if not len(o):
+            return
+        src, fr = rig.normalise_keys(o.co[:, 0])
+        shift = fr - o.co[src, 0]
+        o.take(src)
+        o.co[:, 0] = fr
+        o.hl[:, 0] += shift
+        o.hr[:, 0] += shift
+        r = self._rec
+        h = rig.recalc_handles(o.co[:, 0], o.co[:, 1], o.hlt, o.hrt, smoothing=r["auto_smoothing"],
+                               extrapolation=r["extrapolation"], cyclic=_cyclic(r), handles=np.hstack([o.hl, o.hr]))
+        h = h.astype(np.float32).astype(np.float64)
+        o.hl[...] = h[:, 0:2]
+        o.hr[...] = h[:, 2:4]
+        r.pop("recalc_handles", None)
+
+    @property
+    def index(self):
+        """Its position in the scene file's F-curve table (`doc["fcurves"]`): what `key_columns`, `put_keys`,
+        `keys_changed_since` and `changes_since` name it by."""
+        return self._sc._fc_map()[id(self._rec)]
 
     def key_arrays(self):
         """(frame, value, interpolation) of every key: views into the scene file's arrays (float32) for a curve not
         written, the curve's own arrays (float64 holding 32-bit values) once written. No copy."""
         o = self._own_or_none()
         if o is not None:
-            return o.co[:, 0], o.co[:, 1], o.ip
+            out = o.co[:, 0], o.co[:, 1], o.ip[:]
+            for v in out:
+                v.flags.writeable = False  # read-only views: writes go through keyframe_points
+            return out
         s, n = self._rec["keys"]
         K = self._sc._keys
         return K["key_frame"][s:s + n], K["key_value"][s:s + n], K["key_interp"][s:s + n]
 
 
+def _cyclic(rec):
+    """A curve Blender treats as cyclic for its handles: its first modifier Cycles, not muted, without a restricted
+    range or influence, repeating (not NONE) on both sides without a count."""
+    m = rec["modifiers"]
+    if not m:
+        return False
+    c = m[0]
+    return (c.get("type") == "CYCLES" and not c.get("mute") and not c.get("use_restricted_range")
+            and not c.get("use_influence") and c.get("mode_before", "NONE") != "NONE"
+            and c.get("mode_after", "NONE") != "NONE" and not c.get("cycles_before") and not c.get("cycles_after"))
+
+
 class FModifier(Struct):
     __slots__ = ()
+    HOOKED = False
     PROPS = None
 
     def _struct(self):
@@ -439,6 +513,7 @@ class Action(ID):
     (handles left out; (0, 0) without keys), as Blender gives it."""
 
     __slots__ = ()
+    HOOKED = False
     STRUCT = "Action"
     ID_TYPE = "ACTION"
     KIND = "actions"
@@ -486,6 +561,7 @@ class Action(ID):
 
 class AnimData(Struct):
     __slots__ = ("_id",)
+    HOOKED = False
     STRUCT = "AnimData"
     PROPS = None
 
@@ -549,6 +625,7 @@ class NlaTracks(RecList):
 
 class NlaTrack(Struct):
     __slots__ = ("_ad",)
+    HOOKED = False
     STRUCT = "NlaTrack"
     PROPS = None
 
@@ -689,6 +766,7 @@ class Driver(Struct):
     Blender's own evaluator takes it is Blender's parse, not the model's."""
 
     __slots__ = ()
+    HOOKED = False
     STRUCT = "Driver"
     PROPS = None
 
@@ -728,6 +806,7 @@ TARGETS = {"SINGLE_PROP": 1, "TRANSFORMS": 1, "CONTEXT_PROP": 1, "ROTATION_DIFF"
 
 class Variable(Struct):
     __slots__ = ()
+    HOOKED = False
     STRUCT = "DriverVariable"
     PROPS = None
 
@@ -753,6 +832,7 @@ class Target(Struct):
     dump keeps) is re-resolved from the model on `Scene.write` once the target changes."""
 
     __slots__ = ()
+    HOOKED = False
     STRUCT = "DriverTarget"
     PROPS = None
 
@@ -788,3 +868,12 @@ class Target(Struct):
         super()._store(name, raw)
         self._rec["value"] = None
         self._sc._stale_targets.add(id(self._rec))
+
+
+mutating(KeyPoints, "add", "clear", "remove", "foreach_set", subject=lambda self, *a, **k: self._fc._rec, keys=True)
+mutating(FCurve, "update", keys=True)
+mutating(FModifiers, "new", "remove")
+mutating(ActionFCurves, "new", "remove", "clear", subject=lambda self, *a, **k: self._owner._rec, keys=True)
+mutating(NlaTracks, "new", "remove")
+mutating(NlaStrips, "new", "remove")
+mutating(Variables, "new", "remove")

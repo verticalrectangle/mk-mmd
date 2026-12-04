@@ -8,6 +8,9 @@ Python too. Every failure of the library raises `RigError` with its message.
     sc = rig.open_parts(json_bytes, keys)         # or the structure's text and the key arrays (borrowed, no copy)
     s = sc.sampler(objects=[...], armatures={"Rig": None}, shape_keys=[...], hide_render=[...], slots=[...])
     out = s.sample(frames)                        # {"objects": [F, N, 4, 4], "bones": {"Rig": [F, B, 4, 4]}, ...}
+    sk = sc.skin("Body", mesh_dir)                # a mesh object: sk.positions(frames) [F, V, 3], bound_box, normals
+    rig.Bvh(vertices, face_offsets, corner_verts).find_nearest_many(points)   # BVHTree's answers, batched
+    rig.recalc_handles_many(key_start, frames, values, left, right, handles)  # FCurve.update()'s handles
     rig.curve_eval(frames, values, interp, at=...)          # one F-curve
     rig.curves_eval(key_start, frames, values, interp, ...) # many, in parallel
 """
@@ -65,15 +68,39 @@ def lib() -> C.CDLL:
         "mkr_rig_open": [_P, _SZ, _P],
         "mkr_rig_open_parts": [_P, _SZ, _P, _SZ, _P, _P, _P, _SZ, _P, _P, _SZ, _P],
         "mkr_rig_sampler": [_P, _P, _SZ, C.c_bool, _P],
+        "mkr_rig_scene_set_keys": [_P, _P, _P, _P, _SZ, _P, _P, _SZ, _SZ, _P, _P, _P, _P, _P, _P, _P],
+        "mkr_rig_settle_info": [_P, _P],
+        "mkr_rig_scene_pin": [_P, _P],
+        "mkr_rig_settle": [_P, C.c_double, _P, _SZ, _P, _SZ],
         "mkr_rig_sample": [_P, _P, _SZ, _P, _P, _SZ],
         "mkr_rig_curves_eval": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _SZ, _P, _SZ],
         "mkr_rig_curve_eval": [_SZ, _P, _P, _P, _P, C.c_uint8, C.c_uint8, _P, _SZ, _P],
+        "mkr_rig_mesh_counts": [_P, _SZ, _P, _P],
+        "mkr_rig_skin": [_P, _P, _SZ, _P, _SZ, _P],
+        "mkr_rig_skin_counts": [_P, _P],
+        "mkr_rig_skin_topology": [_P, _P, _SZ, _P, _SZ],
+        "mkr_rig_skin_eval": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ],
+        "mkr_rig_bvh": [_P, _SZ, _P, _SZ, _P, _SZ, _P],
+        "mkr_rig_bvh_query": [_P, _P, _P, _P, _SZ, _P, _P, _P, _P],
+        "mkr_rig_normalise_keys": [_P, _SZ, _P, _P, _P],
+        "mkr_rig_recalc_handles": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P],
+        "mkr_rig_curve_bounds": [_P, _P, _SZ, _P, _SZ, _P, _SZ, C.c_uint8],
+        "mkr_rig_curves_bounds": [_P, _P, _SZ, _P, _SZ, C.c_uint8, _P, _SZ, _P],
+        "mkr_rig_held_counts": [_P, _P],
+        "mkr_rig_hold": [_P, _P, _P],
+        "mkr_rig_clock": [_P, _P, C.c_uint8, _P],
     }
     for name, args in sig.items():
         f = getattr(L, name)
         f.argtypes = args
         f.restype = C.c_int32
-    for name in ("mkr_rig_scene_free", "mkr_rig_sampler_free"):
+    L.mkr_rig_scene_version.argtypes = [_P]
+    L.mkr_rig_scene_version.restype = C.c_uint64
+    L.mkr_rig_scene_oldest_version.argtypes = [_P]
+    L.mkr_rig_scene_oldest_version.restype = C.c_uint64
+    L.mkr_rig_bvh_triangle_count.argtypes = [_P]
+    L.mkr_rig_bvh_triangle_count.restype = _SZ
+    for name in ("mkr_rig_scene_free", "mkr_rig_sampler_free", "mkr_rig_skin_free", "mkr_rig_bvh_free"):
         getattr(L, name).argtypes = [_P]
         getattr(L, name).restype = None
     L.mkr_rig_sampler_info.argtypes = [_P]
@@ -106,9 +133,12 @@ def _text(s: str | bytes) -> bytes:
 class Scene:
     """A scene in the library; frees itself. `keep`: the arrays it borrows."""
 
-    def __init__(self, handle: int, keep: tuple = ()):
+    def __init__(self, handle: int, keep: tuple = (), version: int = 0, infos: dict | None = None):
         self._h = handle
-        self._keep = keep
+        # The arrays each live version of the scene borrows, by version.
+        self._keep = {version: keep}
+        # `settle_info` by version, shared with this scene's pins.
+        self._infos = {} if infos is None else infos
 
     def __del__(self):
         h, self._h = getattr(self, "_h", None), None
@@ -150,6 +180,114 @@ class Scene:
         """`self.sampler(**request).sample(frames)`."""
         return self.sampler(**request).sample(frames)
 
+    def set_keys(self, keys: dict, curves, key_start, key_count, ext_start=None, discrete=False, integer=False,
+                 extrapolation="CONSTANT") -> int:
+        """A new version of the scene: its key arrays are now `keys` (as `open_parts` takes them; borrowed, kept
+        alive here while a version uses them), and F-curves `curves` (indices into the scene file's `fcurves`) have
+        keys `key_start[c]:key_start[c] + key_count[c]`, handle rows from `ext_start[c]` (-1 or None: none),
+        `discrete`, `integer` and `extrapolation` (one, or one per curve). Every other curve keeps its ranges. The
+        structure is copied, not parsed again; samplers and skins move to the new version on their next call (their
+        evaluator built again). Returns the version."""
+        k = _key_arrays(keys)
+        ci = _arr(curves, np.uint32, "curves", 1)
+        n = len(ci)
+        ks = np.ascontiguousarray(np.broadcast_to(np.asarray(key_start, dtype=np.uint64), (n,)))
+        kc = np.ascontiguousarray(np.broadcast_to(np.asarray(key_count, dtype=np.uint64), (n,)))
+        es = np.full(n, -1, np.int64) if ext_start is None else np.ascontiguousarray(
+            np.broadcast_to(np.asarray([-1 if e is None else e for e in np.atleast_1d(ext_start)], dtype=np.int64), (n,)))
+        fl = _flags(discrete, integer, n)
+        ex = _per_curve(extrapolation, EXTRAPOLATION, n, "extrapolation")
+        v = C.c_uint64()
+        _check(lib().mkr_rig_scene_set_keys(
+            self._h, _ptr(k["key_frame"]), _ptr(k["key_value"]), _ptr(k["key_interp"]), len(k["key_frame"]),
+            _ptr(k["key_ext_f32"]), _ptr(k["key_ext_u8"]), len(k["key_ext_f32"]), n, ci.ctypes.data, ks.ctypes.data,
+            kc.ctypes.data, es.ctypes.data, fl.ctypes.data, ex.ctypes.data, C.byref(v)))
+        self._keep[v.value] = tuple(k.values())
+        self._prune()
+        return v.value
+
+    def _prune(self) -> None:
+        """Lets go of the arrays of versions nothing holds any more."""
+        if len(self._keep) > 1:
+            oldest = lib().mkr_rig_scene_oldest_version(self._h)
+            for old in [x for x in self._keep if x < oldest]:
+                del self._keep[old]
+
+    @property
+    def version(self) -> int:
+        """The current version's number (0 when opened; each `set_keys` counts on)."""
+        return lib().mkr_rig_scene_version(self._h)
+
+    def pin(self) -> "Scene":
+        """The current version, held: a scene of its own (every verb: `sampler`, `skin`, `settle`, `curve_bounds`)
+        that keeps this version's structure and key arrays while this scene moves on with `set_keys`. Its evaluator
+        is built on its first use only. Dropping it lets the version go."""
+        out = C.c_void_p()
+        _check(lib().mkr_rig_scene_pin(self._h, C.byref(out)))
+        v = self.version
+        return Scene(out.value, keep=self._keep[v], version=v, infos=self._infos)
+
+    def settle_info(self) -> dict:
+        """What `settle` writes, in its order: `{"version", "slots": [[collection, name, embedded, path, index]...],
+        "objects": [names]}` (every animated or driven property; every object)."""
+        v = self.version
+        info = self._infos.get(v)
+        if info is None:
+            p = C.c_char_p()
+            _check(lib().mkr_rig_settle_info(self._h, C.byref(p)))
+            info = self._infos[v] = json.loads(p.value.decode())
+        return info
+
+    def settle(self, frame: float) -> tuple[np.ndarray, np.ndarray]:
+        """Every slot `[S]` and every object's `matrix_world` `[N, 4, 4]` on `frame` (`settle_info`'s order)."""
+        info = self.settle_info()
+        slots = np.empty(len(info["slots"]))
+        mats = np.empty((len(info["objects"]), 4, 4))
+        _check(lib().mkr_rig_settle(self._h, float(frame), slots.ctypes.data, slots.size, mats.ctypes.data, mats.size))
+        return slots, mats
+
+    def skin(self, obj: str, mesh_dir) -> "Skin":
+        """Mesh object `obj` evaluated (its relative shape keys and Armature modifiers, from the scene's whole
+        evaluator; `mesh_dir`: its mesh dump), built once: `Skin.positions(frames)` and the rest."""
+        o, d = _text(obj), _text(os.fspath(mesh_dir))
+        out = C.c_void_p()
+        _check(lib().mkr_rig_skin(self._h, o, len(o), d, len(d), C.byref(out)))
+        return Skin(out.value, self)
+
+
+    def curve_bounds(self, obj: str, frames, of: str = "mesh") -> np.ndarray:
+        """Curve object `obj`'s bounds on `frames`: `[F, 8, 3]` float32, object space, Blender's corner order.
+        `of="mesh"`: the scene object's `bound_box` (and so `dimensions`): the bounds of the mesh its bevel makes;
+        `of="points"`: the evaluated object's `bound_box` (`evaluated_get(depsgraph)`) and an auto texture space's
+        extent: its control points each widened by its radius."""
+        kinds = {"mesh": 0, "points": 1}
+        if of not in kinds:
+            raise RigError(f"curve_bounds: of={of!r}, not 'mesh' or 'points'")
+        fr = _arr(frames, np.float64, "frames", 1)
+        out = np.empty((len(fr), 8, 3), dtype=np.float32)
+        o = _text(obj)
+        _check(lib().mkr_rig_curve_bounds(self._h, o, len(o), fr.ctypes.data, len(fr), out.ctypes.data, out.size,
+                                          kinds[of]))
+        return out
+
+
+    def curves_bounds(self, objs, frames, of: str = "mesh") -> tuple[np.ndarray, dict]:
+        """`curve_bounds` of many curve objects in one evaluation of each frame: `([C, 8, 3]` for one frame, else
+        `[F, C, 8, 3]`, a refused curve's rows NaN; `{name: why}` of the refused)."""
+        kinds = {"mesh": 0, "points": 1}
+        if of not in kinds:
+            raise RigError(f"curves_bounds: of={of!r}, not 'mesh' or 'points'")
+        objs = list(objs)
+        one = np.ndim(frames) == 0
+        fr = _arr(np.atleast_1d(frames), np.float64, "frames", 1)
+        out = np.empty((len(fr), len(objs), 8, 3), dtype=np.float32)
+        names = json.dumps(objs).encode()
+        p = C.c_char_p()
+        _check(lib().mkr_rig_curves_bounds(self._h, names, len(names), fr.ctypes.data, len(fr), kinds[of],
+                                           out.ctypes.data, out.size, C.byref(p)))
+        refused = {objs[k]: why for k, why in json.loads(p.value.decode())}
+        return (out[0] if one else out), refused
+
 
 class Sampler:
     """A request on a scene; `sample(frames)` evaluates them on all cores."""
@@ -180,6 +318,7 @@ class Sampler:
         ptrs = (C.c_void_p * len(arrays))(*[a.ctypes.data for a in arrays])
         lens = (C.c_size_t * len(arrays))(*[a.size for a in arrays])
         _check(lib().mkr_rig_sample(self._h, fr.ctypes.data, n, ptrs, lens, len(arrays)))
+        self.scene._prune()
         out: dict = {}
         for o, a in zip(self.outputs, arrays):
             k = o["kind"]
@@ -192,6 +331,137 @@ class Sampler:
         return out
 
 
+class _SkinCounts(C.Structure):
+    _fields_ = [("vertices", C.c_size_t), ("corners", C.c_size_t), ("faces", C.c_size_t), ("triangles", C.c_size_t)]
+
+
+class Skin:
+    """A scene's mesh object evaluated on any frames, in parallel (`Scene.skin`)."""
+
+    def __init__(self, handle: int, scene: Scene):
+        self._h = handle
+        self.scene = scene
+        c = _SkinCounts()
+        _check(lib().mkr_rig_skin_counts(handle, C.byref(c)))
+        self.vertex_count, self.corner_count, self.face_count, self.triangle_count = (
+            c.vertices, c.corners, c.faces, c.triangles)
+        self.face_offsets = np.empty(self.face_count + 1, dtype=np.uint32)
+        self.corner_verts = np.empty(self.corner_count, dtype=np.uint32)
+        _check(lib().mkr_rig_skin_topology(handle, self.face_offsets.ctypes.data, self.face_offsets.size,
+                                           self.corner_verts.ctypes.data, self.corner_verts.size))
+
+    def __del__(self):
+        h, self._h = getattr(self, "_h", None), None
+        if h and _lib is not None:
+            _lib.mkr_rig_skin_free(h)
+
+    def evaluate(self, frames, positions=True, world=False, bound_box=False, corner_normals=False) -> dict:
+        """What is asked on every frame, in one pass: `positions` `[F, V, 3]` float32 (object space, as Blender's
+        evaluated mesh holds them), `world` `[F, V, 3]` float64 (`matrix_world @ positions`), `bound_box`
+        `[F, 8, 3]` float32 (object space, Blender's corner order), `corner_normals` `[F, corners, 3]` float32."""
+        fr = _arr(frames, np.float64, "frames", 1)
+        n, nv = len(fr), self.vertex_count
+        want = {
+            "positions": (positions, (n, nv, 3), np.float32),
+            "world": (world, (n, nv, 3), np.float64),
+            "bound_box": (bound_box, (n, 8, 3), np.float32),
+            "corner_normals": (corner_normals, (n, self.corner_count, 3), np.float32),
+        }
+        out = {k: np.empty(shape, dtype=dt) for k, (on, shape, dt) in want.items() if on}
+        args = []
+        for k in want:
+            a = out.get(k)
+            args += [None, 0] if a is None else [a.ctypes.data, a.size]
+        _check(lib().mkr_rig_skin_eval(self._h, fr.ctypes.data, n, *args))
+        self.scene._prune()
+        return out
+
+    def positions(self, frames) -> np.ndarray:
+        return self.evaluate(frames)["positions"]
+
+    def world(self, frames) -> np.ndarray:
+        return self.evaluate(frames, positions=False, world=True)["world"]
+
+    def bound_box(self, frames) -> np.ndarray:
+        return self.evaluate(frames, positions=False, bound_box=True)["bound_box"]
+
+    def corner_normals(self, frames) -> np.ndarray:
+        return self.evaluate(frames, positions=False, corner_normals=True)["corner_normals"]
+
+    def bvh(self, frame: float, world: bool = False) -> "Bvh":
+        """A BVH over the mesh's polygons on `frame` (object space, or world space), as
+        `BVHTree.FromPolygons(vertices, polygons)` of the evaluated mesh."""
+        v = self.evaluate([frame], positions=not world, world=world)["world" if world else "positions"][0]
+        return Bvh(v, self.face_offsets, self.corner_verts)
+
+
+class Bvh:
+    """A BVH over polygons (`face_offsets` `[P + 1]` into `corner_verts`) or, with `face_offsets` None, triangles
+    (`corner_verts` `[T, 3]`): `mathutils.bvhtree.BVHTree.FromPolygons` answers, batched."""
+
+    def __init__(self, vertices, face_offsets, corner_verts):
+        v = _arr(vertices, np.float64, "vertices", 2)
+        if v.shape[1:] != (3,):
+            raise RigError(f"bvh: vertices {v.shape}, not [V, 3]")
+        fo = None if face_offsets is None else _arr(face_offsets, np.uint32, "face_offsets", 1)
+        cv = _arr(corner_verts, np.uint32, "corner_verts").ravel()
+        out = C.c_void_p()
+        _check(lib().mkr_rig_bvh(v.ctypes.data, len(v), _ptr(fo), 0 if fo is None else len(fo), cv.ctypes.data,
+                                 len(cv), C.byref(out)))
+        self._h = out.value
+        self.triangle_count = lib().mkr_rig_bvh_triangle_count(self._h)
+
+    @classmethod
+    def from_polygons(cls, vertices, polygons) -> "Bvh":
+        """From a list of polygons (vertex index lists), as `BVHTree.FromPolygons(vertices, polygons)`."""
+        sizes = np.fromiter((len(p) for p in polygons), dtype=np.uint32, count=len(polygons))
+        offsets = np.concatenate([[0], np.cumsum(sizes)]).astype(np.uint32)
+        corners = np.fromiter((i for p in polygons for i in p), dtype=np.uint32, count=int(offsets[-1]))
+        return cls(vertices, offsets, corners)
+
+    def __del__(self):
+        h, self._h = getattr(self, "_h", None), None
+        if h and _lib is not None:
+            _lib.mkr_rig_bvh_free(h)
+
+    def _query(self, points, rays, distance) -> dict:
+        p = _arr(points, np.float64, "points").reshape(-1, 3)
+        n = len(p)
+        r = None if rays is None else _arr(rays, np.float64, "directions").reshape(-1, 3)
+        if r is not None and len(r) != n:
+            raise RigError(f"bvh: {n} origins, {len(r)} directions")
+        d = np.ascontiguousarray(np.broadcast_to(np.asarray(distance, dtype=np.float64), (n,)))
+        out = {"location": np.empty((n, 3)), "normal": np.empty((n, 3)), "index": np.empty(n, dtype=np.int64),
+               "distance": np.empty(n)}
+        _check(lib().mkr_rig_bvh_query(self._h, p.ctypes.data, _ptr(r), d.ctypes.data, n,
+                                       *(out[k].ctypes.data for k in ("location", "normal", "index", "distance"))))
+        return out
+
+    def find_nearest_many(self, points, distance=np.inf) -> dict:
+        """Per point (`[Q, 3]`): the nearest point of the polygons within `distance` (one, or one per point):
+        `{location [Q, 3], normal [Q, 3], index [Q] (-1: none within; the others NaN), distance [Q]}`."""
+        return self._query(points, None, distance)
+
+    def ray_cast_many(self, origins, directions, distance=np.inf) -> dict:
+        """Per ray: its first crossing within `distance` (along the normalised direction), as `find_nearest_many`."""
+        return self._query(origins, directions, distance)
+
+    @staticmethod
+    def _one(r: dict):
+        i = int(r["index"][0])
+        if i < 0:
+            return None, None, None, None
+        return r["location"][0], r["normal"][0], i, float(r["distance"][0])
+
+    def find_nearest(self, point, distance=np.inf):
+        """`(location, normal, index, distance)`, or four Nones: `BVHTree.find_nearest`'s answer."""
+        return self._one(self._query([point], None, distance))
+
+    def ray_cast(self, origin, direction, distance=np.inf):
+        """`(location, normal, index, distance)`, or four Nones: `BVHTree.ray_cast`'s answer."""
+        return self._one(self._query([origin], [direction], distance))
+
+
 def open(directory) -> Scene:  # noqa: A001 (the module's verb)
     """The scene file in `directory` (`scene.json` and its arrays)."""
     d = _text(os.fspath(directory))
@@ -200,11 +470,16 @@ def open(directory) -> Scene:  # noqa: A001 (the module's verb)
     return Scene(out.value)
 
 
-def open_parts(scene_json: bytes | str, keys: dict, directory="") -> Scene:
-    """A scene from `scene.json`'s text and its key arrays in memory: `keys` maps `key_frame`, `key_value` (`[N]`
-    float32), `key_interp` (`[N]` uint8), `key_ext_f32` (`[M, 7]` float32), `key_ext_u8` (`[M, 3]` uint8). The scene
-    borrows them (no copy when they are already C-contiguous of those types; they must not change while it lives)."""
-    text = _text(scene_json)
+def mesh_counts(mesh_dir) -> tuple[int, int]:
+    """A mesh dump's vertex and triangle counts."""
+    d = _text(os.fspath(mesh_dir))
+    v, t = C.c_size_t(), C.c_size_t()
+    _check(lib().mkr_rig_mesh_counts(d, len(d), C.byref(v), C.byref(t)))
+    return v.value, t.value
+
+
+def _key_arrays(keys: dict) -> dict:
+    """The five key arrays as the library borrows them (no copy when they already are so)."""
     k = {
         "key_frame": _arr(keys["key_frame"], np.float32, "key_frame", 1),
         "key_value": _arr(keys["key_value"], np.float32, "key_value", 1),
@@ -214,7 +489,16 @@ def open_parts(scene_json: bytes | str, keys: dict, directory="") -> Scene:
     }
     for a, b in (("key_value", "key_frame"), ("key_interp", "key_frame"), ("key_ext_u8", "key_ext_f32")):
         if len(k[a]) != len(k[b]):
-            raise RigError(f"open_parts: {a} has {len(k[a])} rows, {b} {len(k[b])}")
+            raise RigError(f"keys: {a} has {len(k[a])} rows, {b} {len(k[b])}")
+    return k
+
+
+def open_parts(scene_json: bytes | str, keys: dict, directory="") -> Scene:
+    """A scene from `scene.json`'s text and its key arrays in memory: `keys` maps `key_frame`, `key_value` (`[N]`
+    float32), `key_interp` (`[N]` uint8), `key_ext_f32` (`[M, 7]` float32), `key_ext_u8` (`[M, 3]` uint8). The scene
+    borrows them (no copy when they are already C-contiguous of those types; they must not change while it lives)."""
+    text = _text(scene_json)
+    k = _key_arrays(keys)
     d = _text(os.fspath(directory))
     out = C.c_void_p()
     _check(lib().mkr_rig_open_parts(
@@ -295,4 +579,145 @@ def curves_eval(key_start, frames, values, interpolation, at, sample_start=None,
     _check(lib().mkr_rig_curves_eval(nc, ks.ctypes.data, fr.ctypes.data, va.ctypes.data, ip.ctypes.data, _ptr(h),
                                      ex.ctypes.data, fl.ctypes.data, _ptr(ss), t.ctypes.data, len(t),
                                      out.ctypes.data, out.size))
+    return out
+
+
+# Handles: `FCurve.update()`.
+HANDLE_TYPE = {"FREE": 0, "AUTO": 1, "VECTOR": 2, "ALIGNED": 3, "AUTO_CLAMPED": 4}
+SMOOTHING = {"NONE": 0, "CONT_ACCEL": 1}
+
+
+def normalise_keys(frames) -> tuple[np.ndarray, np.ndarray]:
+    """The keys `FCurve.update()` leaves from keys at `frames` (as written): `(source, frame)`, the index of the key
+    whose value, types, interpolation and stored handles each kept key takes (its stored handles moved by
+    `frame - frames[source]`), and its frame; sorted, keys nearer than 0.01 merged."""
+    fr = _arr(frames, np.float64, "frames", 1)
+    src = np.empty(len(fr), dtype=np.uint64)
+    out = np.empty(len(fr))
+    k = C.c_size_t()
+    _check(lib().mkr_rig_normalise_keys(fr.ctypes.data, len(fr), src.ctypes.data, out.ctypes.data, C.byref(k)))
+    return src[:k.value].astype(np.intp), out[:k.value]
+
+
+def _per_curve(a, table: dict, n: int, what: str) -> np.ndarray:
+    return np.ascontiguousarray(np.broadcast_to(_codes(a, table, what), (n,)))
+
+
+def recalc_handles_many(key_start, frames, values, left_types, right_types, handles, smoothing="CONT_ACCEL",
+                        extrapolation="CONSTANT", cyclic=False) -> np.ndarray:
+    """Many curves' handles as `FCurve.update()` leaves them, in parallel, written into `handles` (`[N, 4]` float64:
+    left frame, value, right frame, value; read for FREE and ALIGNED handles; returned). Curve `c`'s keys are rows
+    `key_start[c]:key_start[c + 1]` (as `normalise_keys` leaves them; Blender's 32-bit numbers); `left_types`,
+    `right_types`: names or RNA's codes; `smoothing` (`NONE`, `CONT_ACCEL`), `extrapolation`, `cyclic` (the curve's
+    first modifier a Cycles modifier repeating both ways without limits, `handles::Ends::new`): one, or one per
+    curve. An unimplemented case is a `RigError` naming it and the curve."""
+    ks = _arr(key_start, np.uint64, "key_start", 1)
+    nc = len(ks) - 1
+    fr = _arr(frames, np.float64, "frames", 1)
+    n = len(fr)
+    va = _arr(values, np.float64, "values", 1)
+    lt = np.ascontiguousarray(np.broadcast_to(_codes(left_types, HANDLE_TYPE, "left_types"), (n,)))
+    rt = np.ascontiguousarray(np.broadcast_to(_codes(right_types, HANDLE_TYPE, "right_types"), (n,)))
+    if not (isinstance(handles, np.ndarray) and handles.dtype == np.float64 and handles.flags.c_contiguous
+            and handles.shape == (n, 4)):
+        raise RigError(f"recalc_handles: handles must be a C-contiguous float64 [{n}, 4] array")
+    if len(va) != n:
+        raise RigError(f"recalc_handles: {n} frames, {len(va)} values")
+    sm = _per_curve(smoothing, SMOOTHING, nc, "smoothing")
+    ex = _per_curve(extrapolation, EXTRAPOLATION, nc, "extrapolation")
+    cy = np.ascontiguousarray(np.broadcast_to(np.asarray(cyclic, dtype=bool), (nc,)).astype(np.uint8))
+    _check(lib().mkr_rig_recalc_handles(nc, ks.ctypes.data, fr.ctypes.data, va.ctypes.data, lt.ctypes.data,
+                                        rt.ctypes.data, sm.ctypes.data, ex.ctypes.data, cy.ctypes.data,
+                                        handles.ctypes.data))
+    return handles
+
+
+def recalc_handles(frames, values, left_types, right_types, smoothing="CONT_ACCEL", extrapolation="CONSTANT",
+                   cyclic=False, handles=None) -> np.ndarray:
+    """One curve's handles as `FCurve.update()` leaves them: `[N, 4]` (left frame, value, right frame, value);
+    `handles`: the stored ones (FREE and ALIGNED keep theirs; zeros when None). See `recalc_handles_many`."""
+    fr = _arr(frames, np.float64, "frames", 1)
+    h = np.zeros((len(fr), 4)) if handles is None else np.array(handles, dtype=np.float64).reshape(len(fr), 4)
+    return recalc_handles_many([0, len(fr)], fr, values, left_types, right_types, h, smoothing, extrapolation, cyclic)
+
+
+# Holds: the stepped stage's (`held`).
+class _HoldIn(C.Structure):
+    _fields_ = [(n, t) for n, t in (
+        ("n_curves", C.c_size_t), ("key_start", _P), ("frame", _P), ("value", _P), ("interp", _P),
+        ("ext_start", _P), ("ext_f32", _P), ("ext_u8", _P), ("n_ext", C.c_size_t),
+        ("extrapolation", _P), ("flags", _P), ("smoothing", _P), ("win_first", _P), ("win_count", _P),
+        ("n_windows", C.c_size_t), ("step_start", _P), ("steps", _P), ("to", _P))]
+
+
+class _KeysOut(C.Structure):
+    _fields_ = [("n", C.c_size_t), ("frame", _P), ("value", _P), ("interp", _P), ("ext_f32", _P), ("ext_u8", _P)]
+
+
+def _keys_out(n: int) -> tuple[dict, _KeysOut]:
+    k = {"key_frame": np.empty(n, np.float32), "key_value": np.empty(n, np.float32),
+         "key_interp": np.empty(n, np.uint8), "key_ext_f32": np.empty((n, 7), np.float32),
+         "key_ext_u8": np.empty((n, 3), np.uint8)}
+    return k, _KeysOut(n, *(a.ctypes.data for a in k.values()))
+
+
+def windows(wins) -> dict:
+    """Windows as `hold` takes them, from `[(steps, to), ...]`: `{"step_start", "steps", "to"}`."""
+    steps = [np.asarray(s, dtype=np.float64) for s, _ in wins]
+    return {"step_start": np.concatenate([[0], np.cumsum([len(s) for s in steps])]).astype(np.uint64),
+            "steps": np.concatenate(steps) if steps else np.empty(0), "to": np.array([t for _, t in wins], np.float64)}
+
+
+def hold(key_start, key_frame, key_value, key_interp, win_first, win_count, step_start, steps, to,
+         ext_start=None, key_ext_f32=None, key_ext_u8=None, extrapolation="CONSTANT", discrete=False, integer=False,
+         smoothing="CONT_ACCEL") -> dict:
+    """The stepped stage's holds on many curves at once (`held`: `hold_all` on each, `FCurve.update()` after each
+    write), in parallel. Curve `c`'s keys are rows `key_start[c]:key_start[c + 1]` of the scene file's columns
+    (`key_frame`, `key_value` float32, `key_interp` uint8); its handle rows from `ext_start[c]` of `key_ext_f32`
+    (`[M, 7]`) and `key_ext_u8` (`[M, 3]`), -1 or `ext_start` None for none. Its windows are
+    `win_first[c]:win_first[c] + win_count[c]` (curves may share them), window `w` holding at
+    `steps[step_start[w]:step_start[w + 1]]` until `to[w]` (`windows()` makes these three). `extrapolation`,
+    `discrete`, `integer`, `smoothing`: one, or one per curve. Returns the held keys as the same columns (every key
+    with its handle rows) and their `key_start`."""
+    ks = _arr(key_start, np.uint64, "key_start", 1)
+    nc = len(ks) - 1
+    a = {
+        "frame": _arr(key_frame, np.float32, "key_frame", 1), "value": _arr(key_value, np.float32, "key_value", 1),
+        "interp": _arr(key_interp, np.uint8, "key_interp", 1),
+        "ext_start": None if ext_start is None else np.ascontiguousarray(
+            np.broadcast_to(np.asarray(ext_start, dtype=np.int64), (nc,))),
+        "ext_f32": np.zeros((0, 7), np.float32) if key_ext_f32 is None else _arr(key_ext_f32, np.float32, "ext").reshape(-1, 7),
+        "ext_u8": np.zeros((0, 3), np.uint8) if key_ext_u8 is None else _arr(key_ext_u8, np.uint8, "ext").reshape(-1, 3),
+        "extrapolation": _per_curve(extrapolation, EXTRAPOLATION, nc, "extrapolation"),
+        "flags": _flags(discrete, integer, nc), "smoothing": _per_curve(smoothing, SMOOTHING, nc, "smoothing"),
+        "win_first": np.ascontiguousarray(np.broadcast_to(np.asarray(win_first, dtype=np.uint64), (nc,))),
+        "win_count": np.ascontiguousarray(np.broadcast_to(np.asarray(win_count, dtype=np.uint64), (nc,))),
+        "step_start": _arr(step_start, np.uint64, "step_start", 1), "steps": _arr(steps, np.float64, "steps", 1),
+        "to": _arr(to, np.float64, "to", 1),
+    }
+    n = len(a["frame"])
+    if not (len(a["value"]) == len(a["interp"]) == n) or len(a["ext_f32"]) != len(a["ext_u8"]):
+        raise RigError("hold: key columns of different lengths")
+    if len(a["step_start"]) != len(a["to"]) + 1:
+        raise RigError(f"hold: {len(a['to'])} windows, step_start of {len(a['step_start'])}")
+    h = _HoldIn(nc, ks.ctypes.data, a["frame"].ctypes.data, a["value"].ctypes.data, a["interp"].ctypes.data,
+                _ptr(a["ext_start"]), a["ext_f32"].ctypes.data, a["ext_u8"].ctypes.data, len(a["ext_f32"]),
+                a["extrapolation"].ctypes.data, a["flags"].ctypes.data, a["smoothing"].ctypes.data,
+                a["win_first"].ctypes.data, a["win_count"].ctypes.data, len(a["to"]), a["step_start"].ctypes.data,
+                a["steps"].ctypes.data, a["to"].ctypes.data)
+    counts = np.empty(nc, dtype=np.uint64)
+    _check(lib().mkr_rig_held_counts(C.byref(h), counts.ctypes.data))
+    out, ko = _keys_out(int(counts.sum()))
+    _check(lib().mkr_rig_hold(C.byref(h), counts.ctypes.data, C.byref(ko)))
+    out["key_start"] = np.concatenate([[0], np.cumsum(counts)]).astype(np.uint64)
+    return out
+
+
+def clock(start, end, smoothing="CONT_ACCEL") -> dict:
+    """The two keys the stepped stage writes on an NLA strip's time (`_clock`): from `start` to `end`
+    (`[frame, time]`), as `hold`'s columns."""
+    s, e = _arr(start, np.float32, "start", 1), _arr(end, np.float32, "end", 1)
+    out, ko = _keys_out(2)
+    sm = int(_codes(smoothing, SMOOTHING, "smoothing").ravel()[0])
+    _check(lib().mkr_rig_clock(s.ctypes.data, e.ctypes.data, sm, C.byref(ko)))
     return out

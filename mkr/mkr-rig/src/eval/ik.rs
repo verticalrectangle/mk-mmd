@@ -99,13 +99,15 @@ impl Evaluator<'_> {
             .map(|p| ik::RootParent { rest: arm.bones[p].rest.matrix_local, pose: out.bones[a][p] });
         let solved = ik::solve(root_parent.as_ref(), &st.ik_bones, &st.ik_goals, tree.ik.iterations)?;
         for (i, &b) in tree.ik.bones.iter().enumerate() {
-            out.bones[a][b] = solved[i];
+            // Blender's pose matrices are 32-bit numbers.
+            out.bones[a][b] = solved[i].as_mat4().as_dmat4();
         }
         // The bones' parent transforms with their parents' poses after IK (their LOCAL spaces as targets).
         for &b in &tree.ik.bones {
             let bn = &arm.bones[b];
-            let parent = bn.parent.map(|p| crate::bone::Parent { rest: &arm.bones[p].rest.matrix_local, pose: &out.bones[a][p] });
-            st.parent_tf[a][b] = crate::bone::ParentTransform::new(&bn.rest, parent);
+            let pose = bn.parent.map(|p| out.bones[a][p].as_mat4());
+            let parent = bn.parent.zip(pose.as_ref()).map(|(p, pose)| crate::bone::Parent32 { rest: &arm.bones[p].rest32, pose });
+            st.parent_tf[a][b] = crate::bone::ParentTransform32::new(&bn.rest32, parent);
         }
         Ok(())
     }

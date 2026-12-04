@@ -109,7 +109,7 @@ def test_open_parts_borrows_and_agrees():
     d = DATA / "eval" / "keyed_influence" / "scene"
     text, keys = scene_parts(d)
     a = rig.open_parts(text, keys)
-    assert a._keep[0].ctypes.data == keys["key_frame"].ctypes.data  # borrowed, not copied
+    assert a._keep[0][0].ctypes.data == keys["key_frame"].ctypes.data  # borrowed, not copied
     del keys  # the scene keeps the arrays alive
     b = rig.open(d)
     tr = truth(d.parent / "truth")
@@ -244,3 +244,354 @@ def test_bench_one_armature_every_frame():
           f"far {err[far & ~ik].max(initial=0):.2e}, IK {err[ik].max(initial=0):.2e}")
     assert err[~far & ~ik].max(initial=0) <= 2e-5
     assert err[far & ~ik].max(initial=0) <= 2e-4
+
+
+SKIN_BENCH = Path.home() / "mk-scratch" / "native" / "skin" / "bench"
+
+
+def test_mesh_counts_and_skin_errors():
+    assert rig.mesh_counts(DATA / "skin" / "mesh_body") == (90, 176)
+    with pytest.raises(rig.RigError):
+        rig.mesh_counts(DATA / "skin" / "nope")
+    sc = rig.open(DATA / "eval" / "cross_armature" / "scene")
+    with pytest.raises(rig.RigError, match="not a mesh"):
+        sc.skin("RigA", DATA / "skin" / "mesh_body")
+
+
+@pytest.mark.skipif(not (BENCH / "scene.json").is_file() or not (SKIN_BENCH / "frames.json").is_file(),
+                    reason="no bench scene file or skin dumps")
+def test_bench_skin_against_blender():
+    """The bench's skinned meshes on a dozen frames, the evaluator feeding them, against Blender's evaluated meshes:
+    positions, bound boxes, corner normals; then one on 300 frames, timed."""
+    fr = json.loads((SKIN_BENCH / "frames.json").read_text())
+    sc = rig.open(BENCH)
+    frames = np.array(fr["frames"], dtype=np.float64)
+    for name in fr["objects"]:
+        t = time.perf_counter()
+        sk = sc.skin(name, SKIN_BENCH / f"mesh_{name}")
+        t_build = time.perf_counter() - t
+        t = time.perf_counter()
+        got = sk.evaluate(frames, world=True, bound_box=True, corner_normals=True)
+        dt = time.perf_counter() - t
+        pos = got["positions"]
+        want = np.fromfile(SKIN_BENCH / f"blender_{name}.positions.f32", dtype="<f4").reshape(pos.shape)
+        wbox = np.fromfile(SKIN_BENCH / f"blender_{name}.bound_box.f32", dtype="<f4").reshape(got["bound_box"].shape)
+        wnrm = np.fromfile(SKIN_BENCH / f"blender_{name}.normals.f32", dtype="<f4").reshape(got["corner_normals"].shape)
+        err, berr = np.abs(pos - want).max(), np.abs(got["bound_box"] - wbox).max()
+        nerr = np.linalg.norm(got["corner_normals"] - wnrm, axis=-1)
+        print(f"skin {name}: {sk.vertex_count} vertices, {sk.corner_count} corners; built {t_build:.3f} s; "
+              f"{len(frames)} frames {dt:.3f} s; positions within {err:.1e}, box {berr:.1e}; corner normals: "
+              f"{(nerr > 1e-4).mean():.2%} beyond 1e-4, median {np.median(nerr):.1e}")
+        assert err <= 1e-4 and berr <= 1e-4
+        assert np.median(nerr) <= 1e-5
+        assert np.array_equal(sk.positions(frames[:2]), pos[:2])
+        assert np.array_equal(sk.bound_box(frames[1:3]), got["bound_box"][1:3])
+        assert got["world"].shape == pos.shape and got["world"].dtype == np.float64
+    name = max(fr["objects"], key=lambda n: rig.mesh_counts(SKIN_BENCH / f"mesh_{n}")[0] if
+               rig.mesh_counts(SKIN_BENCH / f"mesh_{n}")[0] < 100_000 else 0)
+    sk = sc.skin(name, SKIN_BENCH / f"mesh_{name}")
+    many = np.arange(1.0, 301.0)
+    t = time.perf_counter()
+    pos = sk.positions(many)
+    print(f"skin {name}: {sk.vertex_count} vertices x {len(many)} frames {time.perf_counter() - t:.3f} s")
+    # A BVH of one frame's polygons: the nearest point to each vertex is the vertex itself.
+    t = time.perf_counter()
+    tree = sk.bvh(many[0])
+    t_tree = time.perf_counter() - t
+    t = time.perf_counter()
+    near = tree.find_nearest_many(pos[0].astype(np.float64))
+    print(f"bvh: {tree.triangle_count} triangles built {t_tree * 1e3:.1f} ms; {len(pos[0])} find_nearest "
+          f"{(time.perf_counter() - t) * 1e3:.1f} ms")
+    assert (near["index"] >= 0).all() and np.abs(near["distance"]).max() < 1e-5
+
+
+def bvh_cases():
+    return sorted((DATA / "skin").glob("bvh_*.json"))
+
+
+def on_an_edge(x, verts, polys) -> bool:
+    for p in polys:
+        a = verts[p]
+        b = np.roll(a, -1, axis=0)
+        t = np.clip(np.einsum("ij,ij->i", x - a, b - a) / np.einsum("ij,ij->i", b - a, b - a), 0, 1)
+        if (np.linalg.norm(a + (b - a) * t[:, None] - x, axis=1) < 1e-6).any():
+            return True
+    return False
+
+
+@pytest.mark.parametrize("path", bvh_cases(), ids=lambda p: p.stem)
+def test_bvh_against_blender(path):
+    """`BVHTree.FromPolygons`' answers recorded from Blender; where ours differ: a tie on another polygon at the
+    same distance, or a ray grazing an edge (`tests/skin.rs`' rules)."""
+    c = json.loads(path.read_text())
+    verts = np.array(c["vertices"], dtype=np.float64).reshape(-1, 3)
+    polys = [np.array(p) for p in c["polygons"]]
+    tree = rig.Bvh(verts, None, np.array(c["polygons"])) if c["all_triangles"] else rig.Bvh.from_polygons(verts, c["polygons"])
+    for kind, qs in (("nearest", c["nearest"]), ("rays", c["rays"])):
+        if not qs:
+            continue
+        lim = [np.inf if q["distance"] is None else q["distance"] for q in qs]
+        if kind == "nearest":
+            got = tree.find_nearest_many([q["point"] for q in qs], lim)
+        else:
+            got = tree.ray_cast_many([q["origin"] for q in qs], [q["direction"] for q in qs], lim)
+        for i, q in enumerate(qs):
+            w, hit = q["hit"], got["index"][i] >= 0
+            if w is None and not hit:
+                pass
+            elif w is not None and hit and got["index"][i] == w["index"]:
+                d = max(np.abs(got["location"][i] - w["location"]).max(), np.abs(got["normal"][i] - w["normal"]).max(),
+                        abs(got["distance"][i] - w["distance"]))
+                assert d <= 2e-5, f"{kind} {i}"
+            elif w is not None and hit and abs(got["distance"][i] - w["distance"]) < 1e-6:
+                pass  # a tie
+            elif kind == "rays" and w is not None and on_an_edge(np.array(w["location"]), verts, polys):
+                pass  # grazing
+            elif kind == "rays" and w is None and hit and on_an_edge(got["location"][i], verts, polys):
+                pass
+            else:
+                raise AssertionError(f"{path.stem} {kind} {i}: ours {got['index'][i]}, Blender's {w}")
+        single = tree.find_nearest(qs[0]["point"], lim[0]) if kind == "nearest" else \
+            tree.ray_cast(qs[0]["origin"], qs[0]["direction"], lim[0])
+        assert (single[2] if single[2] is not None else -1) == got["index"][0]
+
+
+def handle_cases():
+    out = []
+    for p in sorted((DATA / "handles").glob("*.json")):
+        out.extend(json.loads(p.read_text())["cases"])
+    assert len(out) > 500
+    return out
+
+
+def cyclic(c) -> bool:
+    """`handles::Ends::new`'s rule on the case's first modifier."""
+    m = c["mods"][0] if c["mods"] and c["mods"][0]["type"] == "CYCLES" else None
+    rep = ("REPEAT", "REPEAT_OFFSET")
+    return bool(m and m["mode_before"] in rep and m["mode_after"] in rep and m["cycles_before"] == 0
+                and m["cycles_after"] == 0 and not m["use_restricted_range"] and not m["mute"] and not m["use_influence"])
+
+
+def test_handles_against_blender():
+    """`FCurve.update()` recorded from Blender: keys exactly as it leaves them; handles within 2e-5 relative beyond
+    one 32-bit step (`tests/handles.rs`' measure); the build's curves in one batch, the rest one by one (a case the
+    module does not implement is refused by name)."""
+    f32 = lambda a: np.asarray(a, dtype=np.float32).astype(np.float64)  # noqa: E731
+    batch, refused, worst = [], 0, 0.0
+    for c in handle_cases():
+        b, a = c["in"], c["out"]
+        src, fr = rig.normalise_keys(f32(b["f"]))
+        assert np.array_equal(fr, f32(a["f"])), c["name"]
+        d = fr - f32(b["f"])[src]
+        k = {"f": fr, "v": f32(b["v"])[src], "lt": np.array(b["lt"], np.uint8)[src],
+             "rt": np.array(b["rt"], np.uint8)[src],
+             "h": np.stack([f32(f32(b["lx"])[src] + d), f32(b["ly"])[src], f32(f32(b["rx"])[src] + d),
+                            f32(b["ry"])[src]], axis=1)}
+        if c["family"] in ("build", "insert"):
+            batch.append((c, k))
+            continue
+        try:
+            h = rig.recalc_handles(k["f"], k["v"], k["lt"], k["rt"], c["smoothing"], c["extrapolation"], cyclic(c),
+                                   handles=k["h"])
+        except rig.RigError as e:
+            assert "not implemented" in str(e), c["name"]
+            refused += 1
+            continue
+        worst = max(worst, handle_error(k, h, a))
+    ks = np.concatenate([[0], np.cumsum([len(k["f"]) for _, k in batch])])
+    cat = lambda n: np.concatenate([k[n] for _, k in batch])  # noqa: E731
+    h = rig.recalc_handles_many(ks, cat("f"), cat("v"), cat("lt"), cat("rt"), cat("h"),
+                                [c["smoothing"] for c, _ in batch], [c["extrapolation"] for c, _ in batch],
+                                [cyclic(c) for c, _ in batch])
+    for i, (c, k) in enumerate(batch):
+        worst = max(worst, handle_error(k, h[ks[i]:ks[i + 1]], c["out"]))
+    print(f"handles: {len(batch)} build curves in a batch, the rest one by one, {refused} refused; "
+          f"largest difference {worst:.1e}")
+    assert worst <= 2e-5 and len(batch) > 50
+
+
+def handle_error(k, h, a) -> float:
+    n = len(k["f"])
+    rng = k["v"].max() - k["v"].min()
+    b = np.stack([a["lx"], a["ly"], a["rx"], a["ry"]], axis=1)
+    b32 = np.abs(b).astype(np.float32)
+    ulp = np.nextafter(b32, np.float32(np.inf)).astype(np.float64) - b32
+    gaps = np.diff(k["f"])
+    gl = np.concatenate([[gaps[0] if n > 1 else 1.0], gaps]) if n > 1 else np.ones(1)
+    gr = np.concatenate([gaps, [gl[-1]]]) if n > 1 else gl
+    scale = np.stack([gl, np.maximum(rng, np.abs(b[:, 1] - k["v"])), gr, np.maximum(rng, np.abs(b[:, 3] - k["v"]))], 1)
+    d = np.maximum(np.abs(h - b) - ulp, 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        e = np.where(d == 0, 0.0, d / scale)
+    return float(e.max(initial=0))
+
+
+def test_handles_batch_speed():
+    """60,000 curves of 30 keys (CONT_ACCEL, AUTO_CLAMPED: the build's), on all cores."""
+    rng = np.random.default_rng(3)
+    nc, nk = 60_000, 30
+    fr = np.tile(np.cumsum(rng.integers(1, 12, nk)).astype(np.float64), nc)
+    va = rng.normal(size=nc * nk).astype(np.float32).astype(np.float64)
+    ks = np.arange(nc + 1, dtype=np.uint64) * nk
+    h = np.zeros((nc * nk, 4))
+    rig.recalc_handles_many(ks[:2], fr[:nk], va[:nk], 4, 4, h[:nk])
+    t = time.perf_counter()
+    rig.recalc_handles_many(ks, fr, va, 4, 4, h)
+    dt = time.perf_counter() - t
+    print(f"recalc_handles_many: {nc} curves x {nk} keys {dt * 1e3:.1f} ms")
+    one = rig.recalc_handles(fr[:nk], va[:nk], 4, 4)
+    assert np.array_equal(one, h[:nk])
+
+
+def held_cases():
+    out = []
+    for p in sorted((DATA / "held").glob("*.json")):
+        out.extend(json.loads(p.read_text())["cases"])
+    assert len(out) > 300
+    return out
+
+
+def test_holds_against_blender():
+    """The stepped stage's `hold_all` recorded from Blender, every case in one batch (cases `handles` refuses one by
+    one): key frames, interpolation, handle types and easing exact; values and handles within 2e-5 (`tests/held.rs`)."""
+    ok, refused = [], 0
+    for c in held_cases():
+        try:
+            run_holds([c])
+            ok.append(c)
+        except rig.RigError as e:
+            assert c["smoothing"] == "CONT_ACCEL" and "CONT_ACCEL" in str(e), c["name"]
+            refused += 1
+    out = run_holds(ok)
+    ks = out["key_start"]
+    worst = 0.0
+    for i, c in enumerate(ok):
+        r = np.array(c["after"], dtype=np.float64).reshape(-1, 13)
+        s = slice(int(ks[i]), int(ks[i + 1]))
+        assert np.array_equal(out["key_frame"][s], r[:, 0].astype(np.float32)), c["name"]
+        assert np.array_equal(out["key_interp"][s], r[:, 6].astype(np.uint8)), c["name"]
+        assert np.array_equal(out["key_ext_u8"][s], r[:, 7:10].astype(np.uint8)), c["name"]
+        before = np.array(c["before"], dtype=np.float64).reshape(-1, 13)
+        ys = np.concatenate([r[:, [1, 3, 5]].ravel(), before[:, [1, 3, 5]].ravel()])
+        scale = max(np.ptp(ys), 1.0)
+        e = out["key_ext_f32"][s].astype(np.float64)
+        d = max(np.abs(out["key_value"][s] - r[:, 1]).max() / scale, np.abs(e[:, [0, 2]] - r[:, [2, 4]]).max(),
+                np.abs(e[:, [1, 3]] - r[:, [3, 5]]).max() / scale)
+        worst = max(worst, d)
+        assert d <= 2e-5, c["name"]
+    print(f"holds: {len(ok)} cases in one batch within {worst:.1e}, {refused} refused")
+    assert len(ok) > 300
+
+
+def run_holds(cases) -> dict:
+    rows = [np.array(c["before"], dtype=np.float64).reshape(-1, 13) for c in cases]
+    ks = np.concatenate([[0], np.cumsum([len(r) for r in rows])])
+    r = np.concatenate(rows)
+    wins = [(w["steps"], w["to"]) for c in cases for w in c["windows"]]
+    wn = np.array([len(c["windows"]) for c in cases], dtype=np.uint64)
+    w = rig.windows(wins)
+    return rig.hold(ks, r[:, 0], r[:, 1], r[:, 6], np.concatenate([[0], np.cumsum(wn)[:-1]]), wn, w["step_start"],
+                    w["steps"], w["to"], ext_start=ks[:-1].astype(np.int64), key_ext_f32=r[:, [2, 3, 4, 5, 10, 11, 12]],
+                    key_ext_u8=r[:, 7:10], extrapolation=[c["extrapolation"] for c in cases],
+                    discrete=[c["discrete"] for c in cases], integer=[c["integer"] for c in cases],
+                    smoothing=[c["smoothing"] for c in cases])
+
+
+def test_clock():
+    n = 0
+    for c in held_cases():
+        if c.get("strip") is None:
+            continue
+        fs, fe, a0, a1 = c["strip"]
+        k = rig.clock([fs, a0], [fe, a1], c["smoothing"])
+        r = np.array(c["before"], dtype=np.float64).reshape(-1, 13)[:2]
+        assert np.array_equal(k["key_frame"], r[:, 0].astype(np.float32))
+        assert np.array_equal(k["key_interp"], r[:, 6].astype(np.uint8))
+        assert np.abs(k["key_ext_f32"][:, :4] - r[:, 2:6]).max() <= 2e-5, c["name"]
+        n += 1
+    assert n >= 4
+
+
+def test_set_keys_moves_samplers_to_the_new_version():
+    """A curve's keys replaced: a sampler made before samples the new keys (no new sampler, no re-open); the
+    structure stays; `settle` gives every slot and matrix on a frame, as a sampler does."""
+    d = DATA / "eval" / "keyed_influence" / "scene"
+    text, keys = scene_parts(d)
+    sc = rig.open_parts(text, keys)
+    path = ("objects", "Rig", 'pose.bones["dst"].constraints["Copy Transforms"].influence', 0)
+    s = sc.sampler(slots=[path], armatures=["Rig"])
+    frames = np.arange(1.0, 17.0)
+    before = s.sample(frames)
+    # Curve 17 (that influence) gets two new linear keys, 0.25 to 0.75, appended to the arrays.
+    n = len(keys["key_frame"])
+    new = {
+        "key_frame": np.concatenate([keys["key_frame"], np.float32([1, 16])]),
+        "key_value": np.concatenate([keys["key_value"], np.float32([0.25, 0.75])]),
+        "key_interp": np.concatenate([keys["key_interp"], np.uint8([1, 1])]),
+        "key_ext_f32": keys["key_ext_f32"], "key_ext_u8": keys["key_ext_u8"],
+    }
+    pinned = sc.pin()
+    v = sc.set_keys(new, [17], [n], [2])
+    assert v == 1 and sc.version == 1 and pinned.version == 0
+    # The pinned version keeps the old keys (and its arrays) while the scene moves on.
+    assert np.array_equal(pinned.sampler(slots=[path]).sample(frames)["slots"], before["slots"])
+    assert 0 in sc._keep
+    del pinned
+    after = s.sample(frames)
+    assert np.allclose(after["slots"][:, 0], 0.25 + 0.5 * (frames - 1) / 15, atol=1e-6)
+    assert not np.allclose(after["bones"]["Rig"], before["bones"]["Rig"])
+    fresh = rig.open_parts(text, keys).sampler(slots=[path], armatures=["Rig"]).sample(frames)
+    assert np.array_equal(fresh["slots"], before["slots"])
+    # The old arrays are let go once nothing holds the first version.
+    assert list(sc._keep) == [1]
+    info = sc.settle_info()
+    assert sc.pin().settle_info() is info  # shared per version, with the pins
+    slots, mats = sc.settle(5.0)
+    i = info["slots"].index(["objects", "Rig", None, path[2], 0])
+    assert slots[i] == after["slots"][4, 0]
+    rigm = s.scene.sample([5.0], objects=["Rig"])["objects"][0, 0]
+    assert np.array_equal(mats[info["objects"].index("Rig")], rigm)
+    with pytest.raises(rig.RigError, match="F-curve 99"):
+        sc.set_keys(new, [99], [0], [1])
+    with pytest.raises(rig.RigError, match="keys 0..9999"):
+        sc.set_keys(new, [17], [0], [9999])
+
+
+CURVE_BOUNDS = Path.home() / "mk-scratch" / "native" / "cabi" / "curve_bounds_both.json"
+
+
+@pytest.mark.skipif(not (BENCH / "scene.json").is_file() or not CURVE_BOUNDS.is_file(),
+                    reason="no bench scene file or Blender's curve bounds")
+def test_bench_curve_bounds_against_blender():
+    """The bench's 37 curve objects (POLY and NURBS) on frames 1 and 500 against Blender
+    (`cabi/curve_bounds_both.py`): `ob.bound_box` (`of="mesh"`) within 1e-5, those whose points all merge refused
+    by name; `ob.evaluated_get(depsgraph).bound_box` (`of="points"`) exactly."""
+    d = json.loads(CURVE_BOUNDS.read_text())
+    sc = rig.open(BENCH)
+    worst = {"mesh": 0.0, "points": 0.0}
+    refused = 0
+    refused_mesh = sum(1 for n in d if n.startswith("strings_") and "_cut_" in n)
+    for name, rs in d.items():
+        for of, key in (("mesh", "original"), ("points", "evaluated")):
+            want = np.array([r[key] for r in rs], dtype=np.float32)
+            try:
+                got = sc.curve_bounds(name, [1.0, 500.0], of=of)
+            except rig.RigError as e:
+                assert of == "mesh" and "every point merged" in str(e), name
+                refused += 1
+                continue
+            e = float(np.abs(got - want).max())
+            assert e <= (1e-5 if of == "mesh" else 1e-6), (name, of)
+            worst[of] = max(worst[of], e)
+    names = list(d)
+    for of, key in (("mesh", "original"), ("points", "evaluated")):
+        got, why = sc.curves_bounds(names, [1.0, 500.0], of=of)
+        one, _ = sc.curves_bounds(names, 500.0, of=of)
+        assert np.array_equal(one, got[1], equal_nan=True)
+        for k, name in enumerate(names):
+            single = None if name in why else sc.curve_bounds(name, [1.0, 500.0], of=of)
+            assert (single is None and np.isnan(got[:, k]).all()) or np.array_equal(got[:, k], single), name
+        assert len(why) == (refused_mesh if of == "mesh" else 0)
+    print(f"curve bounds: {len(d)} curves, mesh within {worst['mesh']:.1e} ({refused} refused: every point merged), "
+          f"points within {worst['points']:.1e}")
+    assert len(d) == 37 and refused <= 24

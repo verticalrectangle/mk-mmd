@@ -23,9 +23,9 @@ npz keys, all in world space at `frame`, rest pose, metres (n = 21 chain entries
   forearm        names of the forearm bones whose skin was kept
   meshes, vertex names of the meshes the skin came from and (m, 2) [index into meshes, vertex index] of every row of V
 Only vertex groups named after bones count: mmd_tools also keeps non-bone data (mmd_edge_scale, ...) as groups."""
-import bpy
 import numpy as np
 
+from .. import scn
 from ..core import bonemap
 from . import scene as S
 from .runtime import op
@@ -59,32 +59,32 @@ def chain_layout(smap, side):
     return out
 
 
-def _skin(arm, meshes, groups, head, radius, dg):
+def _skin(arm, meshes, groups, head, radius, sc):
     """The mesh vertices within radius of `head` that are weighted to at least one bone named in `groups`: their rest
     positions in world space (m, 3), per vertex {bone name: weight} over every bone it is weighted to, the names of
     the meshes that contributed, and (m, 2) [index into those names, vertex index]."""
     bones = arm.data.bones
     pts, rows, used, ids = [], [], [], []
     for mesh in meshes:
-        me = mesh.data
-        n = len(me.vertices)
+        geo = sc.geometry(mesh, cache=True)
+        n = len(geo.vertices)
         if not n:
             continue
-        co = np.empty(n * 3)
-        me.vertices.foreach_get("co", co)
-        mm = np.array([list(r) for r in mesh.evaluated_get(dg).matrix_world])
-        world = co.reshape(n, 3) @ mm[:3, :3].T + mm[:3, 3]
+        mm = np.array(sc.world(mesh))
+        world = geo.vertices.astype(np.float64) @ mm[:3, :3].T + mm[:3, 3]
         near = np.where(np.linalg.norm(world - head, axis=1) <= radius)[0]
         if not len(near):
             continue
-        gi = {g.index: g.name for g in mesh.vertex_groups if g.name in bones}
+        gi = {i: nm for i, nm in enumerate(geo.group_names) if nm in bones}
+        start, group, weight = geo.deform
         kept = 0
         for i in near:
             ws = {}
-            for g in me.vertices[int(i)].groups:
-                name = gi.get(g.group)
-                if name is not None and g.weight > 0:
-                    ws[name] = ws.get(name, 0.0) + g.weight
+            for e in range(start[i], start[i + 1]):
+                name = gi.get(int(group[e]))
+                w = float(weight[e])
+                if name is not None and w > 0:
+                    ws[name] = ws.get(name, 0.0) + w
             if ws and any(nm in groups for nm in ws):
                 pts.append(world[i])
                 rows.append(ws)
@@ -103,8 +103,9 @@ def hand_arrays(arm, side, radius=DEFAULT_RADIUS):
     if side not in ("L", "R"):
         raise ValueError(f"side must be L or R, got {side!r}")
     radius = float(radius or DEFAULT_RADIUS)
-    dg = bpy.context.evaluated_depsgraph_get()
-    mw = np.array([list(r) for r in arm.evaluated_get(dg).matrix_world])
+    sc = scn.current()
+    sc.update()                            # the armature's and meshes' world matrices as evaluated now
+    mw = np.array(sc.world(arm))
     smap = S.semantic_map(arm)
     layout = chain_layout(smap, side)
     bones = arm.data.bones
@@ -125,7 +126,7 @@ def hand_arrays(arm, side, radius=DEFAULT_RADIUS):
             parents[i] = index.get(b.parent.name, -1)
     fore = [smap[f"{s}.{side}"] for s in FOREARM if f"{s}.{side}" in smap]
     wanted = set(index) | set(fore)
-    V, rows, used, vertex = _skin(arm, S.model_meshes(arm), wanted, heads[0], radius, dg)
+    V, rows, used, vertex = _skin(arm, S.model_meshes(arm), wanted, heads[0], radius, sc)
     if not len(V):
         raise ValueError(f"no skin vertices within {radius} m of {layout[0][1]}: is the model's mesh skinned to "
                          f"{arm.name}?")
@@ -161,15 +162,15 @@ def hand_arrays(arm, side, radius=DEFAULT_RADIUS):
 @op("hand_model")
 def hand_model(args):
     arm = S.find_armature(args.get("armature") or None)
-    sc = bpy.context.scene
+    sc = scn.current()
     keep_frame = sc.frame_current
     if args.get("frame") is not None:
-        sc.frame_set(int(args["frame"]))
+        sc.goto(int(args["frame"]))
     try:
         a = hand_arrays(arm, args.get("side", "R"), args.get("radius"))
     finally:
         if args.get("frame") is not None:
-            sc.frame_set(keep_frame)
+            sc.goto(keep_frame)
     np.savez(args["out"], **a)
     mid = 1 + 4 * list(bonemap.FINGERS).index("middle") + 3
     return {"out": args["out"], "armature": arm.name, "side": str(a["side"]), "frame": args.get("frame"),

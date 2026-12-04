@@ -16,6 +16,9 @@ struct Case {
     normals: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
     materials: Vec<u32>,
+    /// The evaluated object's `bound_box`: min and max.
+    #[serde(default)]
+    bound_box: Option<[[f64; 3]; 2]>,
 }
 
 #[derive(Deserialize)]
@@ -84,7 +87,7 @@ fn folds(c: &Case) -> Vec<bool> {
 #[test]
 fn cases() {
     let mut failures = Vec::new();
-    let (mut count, mut tied, mut fold_count) = (0, Vec::new(), 0);
+    let (mut count, mut tied, mut fold_count, mut bounds) = (0, Vec::new(), 0, 0.0f64);
     for (family, cases) in families() {
         let (mut wp, mut wn, mut wf) = ((0.0, String::new()), (0.0, String::new()), (0.0, String::new()));
         for c in &cases {
@@ -133,11 +136,20 @@ fn cases() {
             if c.materials.iter().any(|&m| m != tube.material()) {
                 failures.push(format!("{id}: material {}, Blender {:?}", tube.material(), c.materials));
             }
+            if let Some([lo, hi]) = c.bound_box {
+                let (a, b) = tube.bounds(&c.points).unwrap();
+                let d = (0..3).map(|i| (a[i] - lo[i]).abs().max((b[i] - hi[i]).abs())).fold(0.0, f64::max);
+                if d > 2e-6 {
+                    failures.push(format!("{id}: bounds {a:?} {b:?}, Blender {lo:?} {hi:?}"));
+                }
+                bounds = bounds.max(d);
+            }
         }
         println!("{family}: {} cases, worst position {:.2e} ({}), normal {:.2e} ({}), at a fold {:.2e} ({})",
             cases.len(), wp.0, wp.1, wn.0, wn.1, wf.0, wf.1);
     }
-    println!("{count} cases, {fold_count} vertices at a fold; caps triangulated otherwise at a tie: {tied:?}");
+    println!("{count} cases, {fold_count} vertices at a fold; caps triangulated otherwise at a tie: {tied:?}; \
+        bounds within {bounds:.1e}");
     assert!(count > 50, "{count} cases");
     assert!(tied.len() <= 2, "{} caps differ at a tie: {tied:?}", tied.len());
     assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));

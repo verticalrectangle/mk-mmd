@@ -15,10 +15,16 @@
 //!   `OBJECT` parent that is a curve with `use_path` (the child follows the path). Blender 4.2 has no slow parent.
 //!   Rigid bodies, which replace the matrix, are the scene's to refuse.
 //!
-//! Against Blender's 32-bit numbers (`tests/data/object`): world matrices four deep and on bones agree within 5e-6,
-//! camera projections and view-projections within 5e-6 (Blender's float rounding; ours is 64-bit throughout).
+//! Against Blender's 32-bit numbers (`tests/data/object`): the 64-bit path's world matrices four deep and on bones
+//! agree within 5e-6, camera projections and view-projections within 5e-6. The 32-bit path ([`matrix_basis_f32`],
+//! [`world_matrix_f32`]) does Blender's own arithmetic and gives its bits: every one of 12,000 random objects (of
+//! them 2,000 within a hair of quarter turns), and on the bench every object without constraints on every frame
+//! (617 objects, 3101 frames; `bench13_objects_bit_equal`). A `use_relative_parent` bone parent is the one part not
+//! proved bitwise (the 64-bit deformation rounded).
 
 use anyhow::{bail, Result};
+
+use glam::{Mat3, Mat4, Vec3, Vec4};
 
 use crate::math::{DMat3, DMat4, DQuat, DVec3, DVec4, EulerOrder, RotationMode};
 
@@ -161,6 +167,150 @@ pub fn world_matrix(basis: &DMat4, parent: Option<(&Parent, &DMat4)>) -> DMat4 {
     match parent {
         None => *basis,
         Some((p, parent_inverse)) => parent_matrix(p) * *parent_inverse * *basis,
+    }
+}
+
+// Blender's own 32-bit arithmetic, bit for bit (the sign of a zero included). Found from its numbers alone
+// (`tests/data/object/bits_*.json`: 12,000 random objects, 2,000 of them within a hair of quarter turns, where the
+// order of the arithmetic shows in the last bit of entries that cancel to nearly zero):
+// - an Euler rotation is the product `R3 R2 R1` expanded and formed in 64 bits, rounded once to 32 (below);
+// - a quaternion is made unit in 32 bits, `n = sqrt(((w² + x²) + y²) + z²)`, `q · (1 / n)`; its matrix is formed in
+//   64 bits from `√2 q` (`a b` products of those, the diagonal `(1 - b²) - c²`), rounded once;
+// - an axis-angle rotation is all 32-bit: the axis made unit the same way, `s = sinf(angle)`, `c = cosf(angle)`,
+//   `t = 1 - c`, each entry `(a_i a_j) t + c` on the diagonal and `(a_i a_j) t ± a_k s` off it;
+// - then two full 3x3 products in 32 bits, each entry's three terms summed in order: the delta rotation times the
+//   rotation, that times the diagonal matrix of `scale · delta_scale` (its zero terms set the sign of a zero entry);
+//   the translation `location + delta_location`;
+// - a 4x4 product sums its four terms in pairs, `(a0 b0 + a1 b1) + (a2 b2 + a3 b3)`; a child's world is
+//   `(P · parent_inverse) · basis`, the bone parent's `P = armature · T`, `T` the pose matrix with
+//   `translation + Y column · length` (32-bit).
+// The inputs are Blender's stored float32 numbers (in 64-bit carriers: casting them is exact).
+
+/// `a · b` as Blender forms a 4x4 product in 32 bits.
+pub fn mul_f32(a: &Mat4, b: &Mat4) -> Mat4 {
+    let col = |c: Vec4| (a.x_axis * c.x + a.y_axis * c.y) + (a.z_axis * c.z + a.w_axis * c.w);
+    Mat4::from_cols(col(b.x_axis), col(b.y_axis), col(b.z_axis), col(b.w_axis))
+}
+
+/// `a · b` of 3x3 matrices, each entry's three terms summed in order, 32-bit.
+fn mul3_f32(a: &Mat3, b: &Mat3) -> Mat3 {
+    let col = |c: Vec3| a.x_axis * c.x + a.y_axis * c.y + a.z_axis * c.z;
+    Mat3::from_cols(col(b.x_axis), col(b.y_axis), col(b.z_axis))
+}
+
+/// An Euler rotation as Blender forms it: in 64 bits, rounded once.
+///
+/// Rename the axes so that the turning order's are x, y, z (angles `a`, `b`, `h` about them). The rotation is then
+/// `Rz(h) Ry(b) Rx(a)`, which multiplied out is, with `c_ = cos`, `s_ = sin`:
+///   `[cb ch, sb (sa ch) - ca sh, sb (ca ch) + sa sh]`
+///   `[cb sh, sb (sa sh) + ca ch, sb (ca sh) - sa ch]`
+///   `[-sb,   cb sa,              cb ca]`
+/// each product formed as bracketed. An order that is an odd permutation of X, Y, Z mirrors the renaming; it is the
+/// same matrix with all three angles negated.
+fn euler_mat3_f32(e: DVec3, order: EulerOrder) -> Mat3 {
+    let [i, j, k] = order.axes();
+    let odd = matches!(order, EulerOrder::Xzy | EulerOrder::Yxz | EulerOrder::Zyx);
+    let angle = |axis: usize| if odd { -e[axis] } else { e[axis] };
+    let ((sa, ca), (sb, cb), (sh, ch)) = (angle(i).sin_cos(), angle(j).sin_cos(), angle(k).sin_cos());
+    let mut m = [[0.0f64; 3]; 3]; // [row][column]
+    m[i][i] = cb * ch;
+    m[i][j] = sb * (sa * ch) - ca * sh;
+    m[i][k] = sb * (ca * ch) + sa * sh;
+    m[j][i] = cb * sh;
+    m[j][j] = sb * (sa * sh) + ca * ch;
+    m[j][k] = sb * (ca * sh) - sa * ch;
+    m[k][i] = -sb;
+    m[k][j] = cb * sa;
+    m[k][k] = cb * ca;
+    let col = |c: usize| Vec3::new(m[0][c] as f32, m[1][c] as f32, m[2][c] as f32);
+    Mat3::from_cols(col(0), col(1), col(2))
+}
+
+/// A stored quaternion's rotation as Blender forms it: made unit in 32 bits (zero: a half turn about X), the matrix in
+/// 64 bits from `√2 q`, rounded once.
+fn quat_mat3_f32(q: DQuat) -> Mat3 {
+    let (w, x, y, z) = (q.w as f32, q.x as f32, q.y as f32, q.z as f32);
+    let n = (((w * w + x * x) + y * y) + z * z).sqrt();
+    let unit = if n == 0.0 {
+        [0.0, 1.0, 0.0, 0.0]
+    } else {
+        let r = 1.0 / n;
+        [w * r, x * r, y * r, z * r]
+    };
+    let [w, x, y, z] = unit.map(|v| f64::from(v) * std::f64::consts::SQRT_2);
+    let (wx, wy, wz, xx, xy, xz, yy, yz, zz) = (w * x, w * y, w * z, x * x, x * y, x * z, y * y, y * z, z * z);
+    DMat3::from_cols_array(&[
+        (1.0 - yy) - zz,
+        xy + wz,
+        xz - wy,
+        xy - wz,
+        (1.0 - xx) - zz,
+        yz + wx,
+        xz + wy,
+        yz - wx,
+        (1.0 - xx) - yy,
+    ])
+    .as_mat3()
+}
+
+/// An axis-angle rotation in 32 bits (a zero axis: none).
+fn axis_angle_mat3_f32(aa: [f64; 4]) -> Mat3 {
+    let [angle, x, y, z] = aa.map(|v| v as f32);
+    let d = (x * x + y * y) + z * z;
+    if d == 0.0 {
+        return Mat3::IDENTITY;
+    }
+    let r = 1.0 / d.sqrt();
+    let (x, y, z) = (x * r, y * r, z * r);
+    let (s, c) = (angle.sin(), angle.cos());
+    let t = 1.0 - c;
+    let (xy, xz, yz) = ((x * y) * t, (x * z) * t, (y * z) * t);
+    Mat3::from_cols(
+        Vec3::new((x * x) * t + c, xy + z * s, xz - y * s),
+        Vec3::new(xy - z * s, (y * y) * t + c, yz + x * s),
+        Vec3::new(xz + y * s, yz - x * s, (z * z) * t + c),
+    )
+}
+
+/// [`matrix_basis`] as Blender computes it in 32 bits, bit for bit.
+pub fn matrix_basis_f32(c: &Channels) -> Mat4 {
+    let (delta, rot) = match c.rotation_mode {
+        RotationMode::Euler(order) => {
+            (euler_mat3_f32(c.delta_rotation_euler, order), euler_mat3_f32(c.rotation_euler, order))
+        }
+        RotationMode::Quaternion => (quat_mat3_f32(c.delta_rotation_quaternion), quat_mat3_f32(c.rotation_quaternion)),
+        RotationMode::AxisAngle => (Mat3::IDENTITY, axis_angle_mat3_f32(c.rotation_axis_angle)),
+    };
+    let scale = Mat3::from_diagonal(c.scale.as_vec3() * c.delta_scale.as_vec3());
+    let m = mul3_f32(&mul3_f32(&delta, &rot), &scale);
+    Mat4::from_cols(
+        m.x_axis.extend(0.0),
+        m.y_axis.extend(0.0),
+        m.z_axis.extend(0.0),
+        (c.location.as_vec3() + c.delta_location.as_vec3()).extend(1.0),
+    )
+}
+
+/// [`parent_matrix`] in 32 bits: bit for bit for an object and a bone's tail; with `use_relative_parent` the 64-bit
+/// deformation rounded (not proved bitwise).
+pub fn parent_matrix_f32(parent: &Parent) -> Mat4 {
+    match parent {
+        Parent::Object(world) => world.as_mat4(),
+        Parent::Bone { bone, .. } if bone.use_relative_parent => parent_matrix(parent).as_mat4(),
+        Parent::Bone { armature, bone } => {
+            let mut at_tail = bone.matrix.as_mat4();
+            at_tail.w_axis += at_tail.y_axis * bone.length as f32;
+            mul_f32(&armature.as_mat4(), &at_tail)
+        }
+    }
+}
+
+/// [`world_matrix`] as Blender computes it in 32 bits, bit for bit: `basis` from [`matrix_basis_f32`], the parent's
+/// matrices and the parent inverse Blender's float32 numbers (a parent object's world this function's own result).
+pub fn world_matrix_f32(basis: &Mat4, parent: Option<(&Parent, &DMat4)>) -> Mat4 {
+    match parent {
+        None => *basis,
+        Some((p, parent_inverse)) => mul_f32(&mul_f32(&parent_matrix_f32(p), &parent_inverse.as_mat4()), basis),
     }
 }
 

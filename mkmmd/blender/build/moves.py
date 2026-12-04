@@ -15,10 +15,10 @@ import json
 import math
 import os
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Vector
-from mathutils.bvhtree import BVHTree
+
+from ...scn import current
+from ...scn.xf import BVHTree, Matrix, Vector
 
 from ...core import families as FAM
 from ...core import lanes as LN
@@ -34,19 +34,39 @@ ARM = ("arm", "arm_twist", "elbow", "wrist_twist", "wrist", "thumb", "index", "m
 YIELD = FAM.HAIR_FAMILIES | {"ears", "tail", "skirt", "ribbon"}   # chains that make way for a hand when the sim moves them
 
 
+def _tops(geo, valid):
+    """Each vertex's heaviest vertex group among those `valid` ([G] bool by vertex_groups index) of the Geometry `geo`,
+    the first of equal weights in the vertex's own order (as `max(v.groups, key=weight)` picks it); -1 for a vertex in
+    none of them. [V] int64."""
+    start, group, weight = geo.deform
+    nv = len(start) - 1
+    vert = np.repeat(np.arange(nv), np.diff(start))
+    ok = (group >= 0) & (group < len(valid))
+    ok[ok] = valid[group[ok]]
+    e = np.flatnonzero(ok)
+    out = np.full(nv, -1, np.int64)
+    if len(e):
+        e = e[np.lexsort((e, -weight[e].astype(np.float64), vert[e]))]
+        first = np.r_[True, vert[e][1:] != vert[e][:-1]]
+        out[vert[e][first]] = group[e][first]
+    return out
+
+
 def marks(m):
     """The landmarks of cast member `m` in its own frame (mkmmd.core.moves.MARKS) from its armature's rest pose, with its
     arm at rest (`arm_rest`) and its hand (`hand_frame`)."""
-    inv = m.root.matrix_world.inverted()
+    sc = current()
+    inv = sc.world(m.root).inverted()
     arm = m.arm
+    aw = sc.world(arm)
 
     def head(sem):
         b = S.resolve_bone(arm, sem)
-        return inv @ (arm.matrix_world @ arm.data.bones[b].head_local)
+        return inv @ (aw @ arm.data.bones[b].head_local)
 
     def tail(sem):
         b = S.resolve_bone(arm, sem)
-        return inv @ (arm.matrix_world @ arm.data.bones[b].tail_local)
+        return inv @ (aw @ arm.data.bones[b].tail_local)
 
     out = {"arm.L": head("arm.L"), "arm.R": head("arm.R"), "chest": head("upper_body2"), "waist": head("upper_body")}
     h = head("head")
@@ -81,26 +101,27 @@ def pupils(m):
     the right one mirrored onto it and the two averaged: the middle, by area, of the faces whose every vertex its eye
     bone moves most (an MMD eye's iris and pupil are a mesh of their own a few centimetres in front of the eye bone, and
     off its axis). None for a model whose eyes no face follows (eyes drawn on the face)."""
+    sc = current()
     arm = m.arm
-    inv = np.array(m.root.matrix_world.inverted())
+    inv = np.array(sc.world(m.root).inverted())
     names = {S.resolve_bone(arm, f"eye.{s}"): s for s in ("L", "R")}
     bones = set(arm.data.bones.keys())
     acc = {"L": [np.zeros(3), 0.0], "R": [np.zeros(3), 0.0]}
     for o in S.model_meshes(arm):
-        gi = {g.index: g.name for g in o.vertex_groups}
-        if not set(names) & set(gi.values()):
+        geo = sc.geometry(o, cache=True)
+        gnames = list(geo.group_names)
+        if not set(names) & set(gnames):
             continue
-        top = []
-        for v in o.data.vertices:
-            gs = [g for g in v.groups if gi.get(g.group) in bones]
-            top.append(gi[max(gs, key=lambda g: g.weight).group] if gs else None)
-        M = inv @ np.array(o.matrix_world)
-        for p in o.data.polygons:
-            first = top[p.vertices[0]]
-            if first in names and all(top[i] == first for i in p.vertices):
-                a = acc[names[first]]
-                a[0] += p.area * (M[:3, :3] @ np.array(p.center) + M[:3, 3])
-                a[1] += p.area
+        top = _tops(geo, np.array([g in bones for g in gnames], bool))
+        eye = np.array([g in names for g in gnames] + [False], bool)          # index -1: a vertex in no bone's group
+        first = top[geo.loops[geo.loop_start]]
+        same = np.logical_and.reduceat(top[geo.loops] == np.repeat(first, geo.loop_total), geo.loop_start)
+        M = inv @ np.array(sc.world(o))
+        for p in np.flatnonzero(eye[first] & same):
+            a = acc[names[gnames[first[p]]]]
+            area = float(geo.polygon_area[p])
+            a[0] += area * (M[:3, :3] @ geo.polygon_center[p].astype(np.float64) + M[:3, 3])
+            a[1] += area
     if not acc["L"][1] or not acc["R"][1]:
         return None
     left, right = (acc[s][0] / acc[s][1] for s in ("L", "R"))
@@ -116,8 +137,9 @@ def arm_rest(m):
     smap = S.semantic_map(arm)
     if any(f"{k}.{s}" not in smap for k in ("arm", "elbow", "wrist", "index1", "little1") for s in ("L", "R")):
         return None
-    R = (m.root.matrix_world.inverted() @ arm.matrix_world).to_3x3().normalized()     # armature -> its own frame
-    W = arm.matrix_world.to_3x3().normalized().inverted()                              # world -> armature
+    sc = current()
+    R = (sc.world(m.root).inverted() @ sc.world(arm)).to_3x3().normalized()     # armature -> its own frame
+    W = sc.world(arm).to_3x3().normalized().inverted()                         # world -> armature
     out = {k: Vector() for k in ("upper", "fore", "dir", "palm")}
     for side, x in (("L", 1.0), ("R", -1.0)):
         head = lambda sem, side=side: arm.data.bones[smap[f"{sem}.{side}"]].head_local          # noqa: E731
@@ -145,7 +167,7 @@ def hand_frame(m):
         if h is None or f"wrist.{side}" not in smap:
             return None
         wrist = arm.data.bones[smap[f"wrist.{side}"]]
-        o = np.array(arm.matrix_world @ wrist.head_local)
+        o = np.array(current().world(arm) @ wrist.head_local)
         x = np.array(K.rest_rot(arm, wrist.name) @ Vector((0.0, 1.0, 0.0)))
         x = x / np.linalg.norm(x)
         y = h["palm"] - (h["palm"] @ x) * x
@@ -178,29 +200,26 @@ def body_clearance(m, soft=()):
         if side in ("L", "R") and stem.rstrip("0123456789").replace("_tip", "") in ARM:
             arm_bones.add(b)
     bones, soft = set(arm.data.bones.keys()), set(soft)
-    inv = np.array(m.root.matrix_world.inverted())
-    dg = bpy.context.evaluated_depsgraph_get()
+    sc = current()
+    inv = np.array(sc.world(m.root).inverted())
     verts, polys, off = [], [], 0
     for o in S.model_meshes(arm):
-        names = [g.name for g in o.vertex_groups]
-        on_arm = np.zeros(len(o.data.vertices), bool)
-        yields = np.zeros(len(o.data.vertices), bool)
-        for i, v in enumerate(o.data.vertices):
-            gs = [g for g in v.groups if g.group < len(names) and names[g.group] in bones]
-            if gs:
-                top = names[max(gs, key=lambda g: g.weight).group]
-                on_arm[i], yields[i] = top in arm_bones, top in soft
-        oe = o.evaluated_get(dg)
-        me = oe.to_mesh()
-        try:
-            V = np.array([v.co for v in me.vertices], float).reshape(-1, 3)
-            M = inv @ np.array(o.matrix_world)
-            verts.append(V @ M[:3, :3].T + M[:3, 3])
-            polys += [[i + off for i in p.vertices] for p in me.polygons
-                      if not on_arm[list(p.vertices)].any() and not yields[list(p.vertices)].all()]
-            off += len(V)
-        finally:
-            oe.to_mesh_clear()
+        geo = sc.geometry(o, cache=True)
+        gnames = list(geo.group_names)
+        top = _tops(geo, np.array([g in bones for g in gnames], bool))
+        on_arm = np.array([g in arm_bones for g in gnames] + [False], bool)[top]     # index -1: in no bone's group
+        yields = np.array([g in soft for g in gnames] + [False], bool)[top]
+        me = sc.mesh(o)
+        V = me.vertices.astype(np.float64)
+        M = inv @ np.array(sc.world(o))
+        verts.append(V @ M[:3, :3].T + M[:3, 3])
+        if len(me.loop_start):
+            keep = ~np.logical_or.reduceat(on_arm[me.loops], me.loop_start) \
+                & ~np.logical_and.reduceat(yields[me.loops], me.loop_start)
+            for p in np.flatnonzero(keep):
+                s = me.loop_start[p]
+                polys.append((me.loops[s:s + me.loop_total[p]].astype(np.int64) + off).tolist())
+        off += len(V)
     if not polys:
         return None
     tree = BVHTree.FromPolygons([Vector(v) for v in np.concatenate(verts)], polys)
@@ -228,7 +247,8 @@ def wink_sides(m):
     either side (some close the left eye with `ウィンク`, others the eye on the left of the picture). None when it cannot
     tell (a wink missing, not a shape key of the meshes, or both on one side)."""
     names = (m.rig or {}).get("morphs", {})
-    inv = np.array(m.root.matrix_world.inverted())
+    sc = current()
+    inv = np.array(sc.world(m.root).inverted())
     x = {}
     for sem in ("wink_l", "wink_r"):
         xs = []
@@ -237,14 +257,12 @@ def wink_sides(m):
             kb = keys.key_blocks.get(names.get(sem, sem)) if keys else None
             if kb is None or kb.relative_key is None or kb.relative_key == kb:
                 continue
-            n = len(kb.data)
-            co, base = np.empty(n * 3), np.empty(n * 3)
-            kb.data.foreach_get("co", co)
-            kb.relative_key.data.foreach_get("co", base)
-            co, base = co.reshape(-1, 3), base.reshape(-1, 3)
+            shapes = sc.geometry(o, cache=True).shape_keys
+            co = shapes[kb.name].astype(np.float64)
+            base = shapes[kb.relative_key.name].astype(np.float64)
             moved = np.linalg.norm(co - base, axis=1) > 1e-5
             if moved.any():
-                M = inv @ np.array(o.matrix_world)
+                M = inv @ np.array(sc.world(o))
                 xs.append(base[moved] @ M[0, :3] + M[0, 3])            # x: the member's left
         if not xs:
             return None
@@ -326,7 +344,7 @@ def _targets(ctx, name, m, i, e):
         return e
     from . import targets
     try:
-        p = m.root.matrix_world.inverted() @ targets.point(ctx, e["target"])
+        p = ctx.sc.world(m.root).inverted() @ targets.point(ctx, e["target"])
     except BuildError as ex:
         raise BuildError(f"move.{name}[{i}] ({e.get('name')!r}) target: {ex}") from None
     return dict(e, target=[round(float(v), 4) for v in p])
@@ -369,7 +387,7 @@ def apply(ctx):
             raise BuildError(f"[[move.{name}]]: no cast member {name!r} (cast: {', '.join(sorted(ctx.cast))})")
         clock = _beats(ctx) if clock is None else clock
         beats, downbeats = clock
-        yaw = math.degrees(m.root.matrix_world.to_euler().z)
+        yaw = math.degrees(ctx.sc.world(m.root).to_euler().z)
         soft, rigid = soft_bones(ctx, name, m), soft_bones(ctx, name, m, YIELD - {"skirt"})
         clear = body_clearance(m, soft)
         entries = [_targets(ctx, name, m, i, _lanes(ctx, name, i, e)) for i, e in enumerate(entries)]
@@ -435,7 +453,7 @@ def attach_held(ctx):
     {prop: "<cast>:<bone>"}."""
     from . import pose as POSE
     done = {}
-    sc = bpy.context.scene
+    sc = ctx.sc
     for name, m in ctx.cast.items():
         plan = m.moves
         if not plan or not plan.get("held"):
@@ -446,7 +464,7 @@ def attach_held(ctx):
             k = Matrix.Scale(float(plan["props"][prop]["scale"]), 4)
             if h["bone"] == "wrist":
                 bone = smap[f"wrist.{h['side']}"]
-                W0 = arm.matrix_world @ arm.data.bones[bone].matrix_local          # the wrist's head frame at rest
+                W0 = sc.world(arm) @ arm.data.bones[bone].matrix_local          # the wrist's head frame at rest
                 y = (W0.to_3x3() @ Vector((0.0, 1.0, 0.0))).normalized()
                 n = POSE.palm_normal(arm, smap, h["side"])
                 n = (n - n.dot(y) * y).normalized()
@@ -457,13 +475,11 @@ def attach_held(ctx):
             else:
                 bone = "upper_body2" if "upper_body2" in smap else "upper_body"
                 bone = smap[bone]
-                keep = sc.frame_current
-                sc.frame_set(ctx.start + ctx.settle)
-                dg = bpy.context.evaluated_depsgraph_get()
-                head = arm.matrix_world @ arm.evaluated_get(dg).pose.bones[bone].matrix
+                mw, pb, (rw,) = POSE._settled_read(sc, arm, [bone], ctx.start + ctx.settle, matrix=True,
+                                                   worlds=(m.root,))   # the chest as it stands in the settled pose
+                head = mw @ pb[bone].matrix
                 R, origin = Matrix(h["pose"][0]), Vector(h["pose"][1])
-                rel = head.inverted() @ m.root.matrix_world @ Matrix.Translation(origin) @ R.to_4x4() @ k
-                sc.frame_set(keep)
+                rel = head.inverted() @ rw @ Matrix.Translation(origin) @ R.to_4x4() @ k
             POSE.attach_to_bone(p.root, arm, bone, rel)
             done[prop] = f"{name}:{bone}"
     return done

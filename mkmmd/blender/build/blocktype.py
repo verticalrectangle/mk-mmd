@@ -18,9 +18,10 @@ are and how each moves; this module builds them:
        reads as solid blocks; in the scene `lit` adds the lit Principled surface on top
 
 The timeline is read here and nowhere else; the letters never reach a log line, an error, a report or an object property."""
-import bpy
 import numpy as np
-from mathutils import Matrix
+
+from ...scn import current
+from ...scn.xf import Matrix
 
 from ...core import blocktype as BT
 from ...core import lanes as LN
@@ -48,7 +49,7 @@ class _Glyphs:
     throwaway geometry-nodes object: (V2, CCW triangles) or None when the font draws nothing for it."""
 
     def __init__(self, coll, font, tag):
-        self.nt = bpy.data.node_groups.new(f"mk_block_glyph_{tag}", "GeometryNodeTree")
+        self.nt = current().make("node_group", f"mk_block_glyph_{tag}", tree_type="GeometryNodeTree")
         nt = self.nt
         nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
         self.sid = nt.interface.new_socket("String", in_out="INPUT", socket_type="NodeSocketString").identifier
@@ -66,9 +67,7 @@ class _Glyphs:
         nt.links.new(real.outputs[0], fill.inputs["Curve"])
         out = nt.nodes.new("NodeGroupOutput")
         nt.links.new(fill.outputs[0], out.inputs[0])
-        self.me = bpy.data.meshes.new(f"mk_block_glyph_{tag}")
-        self.ob = bpy.data.objects.new(f"mk_block_glyph_{tag}", self.me)
-        coll.objects.link(self.ob)
+        self.ob = current().make("mesh", f"mk_block_glyph_{tag}", coll, data=None)
         self.mod = self.ob.modifiers.new("Glyph", "NODES")
         self.mod.node_group = nt
         self._cache = {}
@@ -78,23 +77,15 @@ class _Glyphs:
         if c in self._cache:
             return self._cache[c]
         self.mod[self.sid] = c
-        self.ob.update_tag()
-        ev = self.ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
-        me = ev.to_mesh()
-        me.calc_loop_triangles()
+        got = current().mesh(self.ob, tag=True)
         res = None
-        if len(me.loop_triangles):
-            co = np.empty(len(me.vertices) * 3, np.float32)
-            me.vertices.foreach_get("co", co)
-            tri = np.empty(len(me.loop_triangles) * 3, np.int32)
-            me.loop_triangles.foreach_get("vertices", tri)
-            V2 = co.reshape(-1, 3)[:, :2].astype(float)
-            T3 = tri.reshape(-1, 3)
+        if len(got.triangles):
+            V2 = got.vertices[:, :2].astype(float)
+            T3 = got.triangles.copy()
             a, b = V2[T3[:, 1]] - V2[T3[:, 0]], V2[T3[:, 2]] - V2[T3[:, 0]]
             cw = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0] < 0
             T3[cw] = T3[cw][:, ::-1]                       # every triangle counter-clockwise, facing out of the face
             res = (V2, T3)
-        ev.to_mesh_clear()
         self._cache[c] = res
         return res
 
@@ -114,8 +105,9 @@ class _Glyphs:
         return self._cap
 
     def close(self):
-        for coll, item in ((bpy.data.objects, self.ob), (bpy.data.meshes, self.me), (bpy.data.node_groups, self.nt)):
-            coll.remove(item)
+        sc = current()
+        sc.remove(self.ob)
+        sc.remove(self.nt)
 
 
 # ------------------------------------------------------------------------------------------------------ materials
@@ -127,11 +119,8 @@ def _material(cache, palette, colour, role, glow, lit):
     mats = cache.setdefault("block_mats", {})
     if key in mats:
         return mats[key]
-    m = bpy.data.materials.new(f"mk_block_{role}_{hexcol.lstrip('#')}")
-    m.use_nodes = True
+    m = current().make("node_material", f"mk_block_{role}_{hexcol.lstrip('#')}", replace=False)
     nt = m.node_tree
-    for n in list(nt.nodes):
-        nt.nodes.remove(n)
     rgb = PAL.linear(hexcol)
     geo = nt.nodes.new("ShaderNodeNewGeometry")
     vt = nt.nodes.new("ShaderNodeVectorTransform")
@@ -207,19 +196,8 @@ def _material(cache, palette, colour, role, glow, lit):
 def _mesh(name, m, n_slots):
     """A Blender mesh of a block (mkmmd.core.blocktype.Mesh): its polygons, the normal of every corner, `n_slots`
     material slots that each object fills with its own colours."""
-    me = bpy.data.meshes.new(name)
-    me.vertices.add(len(m.V))
-    me.vertices.foreach_set("co", m.V.astype(np.float32).ravel())
-    me.loops.add(len(m.loops))
-    me.loops.foreach_set("vertex_index", m.loops.astype(np.int32))
-    starts = np.concatenate([[0], np.cumsum(m.sizes)[:-1]]).astype(np.int32)
-    me.polygons.add(len(m.sizes))
-    me.polygons.foreach_set("loop_start", starts)
-    me.polygons.foreach_set("loop_total", m.sizes.astype(np.int32))
-    me.polygons.foreach_set("material_index", m.mats.astype(np.int32))
-    me.update(calc_edges=True)
-    me.shade_smooth()
-    me.normals_split_custom_set([tuple(n) for n in m.normals.tolist()])
+    me = current().make("mesh_data", name, vertices=m.V, loop_total=m.sizes, loops=m.loops, material_index=m.mats,
+                        smooth=True, normals=m.normals)
     for _ in range(n_slots):
         me.materials.append(None)
     return me
@@ -311,14 +289,13 @@ def build(ctx, coll, spec, suffix, cache):
         raise BuildError(f"text {name!r}: no block is ever on screen (every word lands after the cut)")
 
     ename = f"{name}{suffix}"
-    if bpy.data.objects.get(ename) is not None:
+    if ctx.sc.objects.get(ename) is not None:
         raise BuildError(f"text {name!r}: an object named {ename!r} exists already")
-    root = bpy.data.objects.new(ename, None)
-    coll.objects.link(root)
+    root = ctx.sc.make("empty", ename, coll)
     root.empty_display_size = 0.5
     M = Matrix([list(map(float, r)) for r in (np.asarray(F, float) @ plan.matrix)])
     if parent is None:
-        root.matrix_world = M
+        ctx.sc.place(root, M)
     else:
         root.parent = parent
         if inverse is not None:
@@ -339,15 +316,13 @@ def build(ctx, coll, spec, suffix, cache):
         if len(oname.encode("utf-8")) > MAX_OBJECT:
             raise BuildError(f"text {name!r}: the block name {oname!r} takes {len(oname.encode('utf-8'))} bytes (UTF-8), "
                              f"over {MAX_OBJECT}: shorten the entry's name")
-        if bpy.data.objects.get(oname) is not None:
+        if ctx.sc.objects.get(oname) is not None:
             raise BuildError(f"text {name!r}: an object named {oname!r} exists already")
         mkey = (font_label, b.mesh)
         if mkey not in meshes:
             m = BT.block_mesh(b.mesh, glyphs.get, cap)
             meshes[mkey] = _mesh(f"mk_block_{len(meshes)}", m, len(b.colors))
-        ob = bpy.data.objects.new(oname, meshes[mkey])
-        coll.objects.link(ob)
-        ob.parent = root
+        ob = ctx.sc.make("mesh", oname, coll, root, data=meshes[mkey])
         ob.rotation_mode = "QUATERNION"
         try:
             for i, col in enumerate(b.colors):

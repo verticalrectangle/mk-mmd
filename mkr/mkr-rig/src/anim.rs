@@ -38,8 +38,9 @@
 //!   An expression Blender hands to Python (`is_simple_expression` false: `**` is one) is an [`Unsupported`]; we
 //!   evaluate it with the same parser when it parses.
 //!
-//! Constant and linear segments are computed in 32-bit floats with Blender's operations (`v0 + t (v1 - v0)`,
-//! `t = (frame - f0) / (f1 - f0)`), which give its very floats (`1 + 0.2 * -3` is 0.39999998 there, not the 0.4
+//! Constant and linear segments and linear extrapolation are computed in 32-bit floats with Blender's operations
+//! (`fcurve::linear_value`: `v0 + ((frame - f0) (v1 - v0)) / (f1 - f0)`, multiplying first;
+//! `fcurve::extrapolated_value`), which give its very floats (`1 + 0.2 * -3` is 0.39999998 there, not the 0.4
 //! nearest the exact value: `trunc(2.5 * v)` is 0, not 1); Bezier segments in 64 bits as the `fcurve` module does
 //! them, here by Newton's method where the segment's time is monotone (the module's bisection where it is not): the
 //! two agree within 1e-9 but where the time stands still (handles fitted to the span both ways: there `t` is known to
@@ -1079,12 +1080,7 @@ impl<'a> Animation<'a> {
                 va[e] as f64
             } else {
                 let o = if before { 1 } else { n - 2 };
-                let run = fr[o] - fr[e];
-                if run == 0.0 {
-                    va[e] as f64
-                } else {
-                    (va[e] + (va[o] - va[e]) * ((frame as f32 - fr[e]) / run)) as f64
-                }
+                fcurve::extrapolated_value(frame, [fr[e] as f64, va[e] as f64], [fr[o] as f64, va[o] as f64])
             }
         } else {
             let i = locate(fr, c.first, c.last, frame, cursor);
@@ -1111,12 +1107,11 @@ impl<'a> Animation<'a> {
             } else {
                 // In 32 bits as Blender (its result can be an ulp off the nearest float to the exact value, which
                 // `floor`, `ceil`, `int` in an expression can show).
-                let t = (f - fr[i]) / (fr[i + 1] - fr[i]);
-                (va[i] + t * (va[i + 1] - va[i])) as f64
+                fcurve::linear_value(frame, [fr[i] as f64, va[i] as f64], [fr[i + 1] as f64, va[i + 1] as f64])
             }
         };
         if c.flags & INTEGER != 0 {
-            (v + 0.5).floor()
+            fcurve::integer_value(v)
         } else {
             v
         }

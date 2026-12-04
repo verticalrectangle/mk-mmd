@@ -18,7 +18,7 @@ import random
 import sys
 
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Euler, Matrix, Vector
 
 OUT = sys.argv[sys.argv.index("--") + 1]
 MODES = ["QUATERNION", "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "AXIS_ANGLE"]
@@ -278,6 +278,190 @@ def cameras():
     return {"cameras": out}
 
 
+# Bit-exact families: Blender's float32 numbers as their bits (little-endian float32 as hex), so a 32-bit path can be
+# held to bit equality. Each file is a scene of its own, objects parents first:
+#   mode[i] (index into MODES), parent[i] (index or -1), bone[i] (index into the file's bones or -1: a BONE parent),
+#   channels: 30 floats an object (location 3, rotation_euler 3, rotation_quaternion 4, rotation_axis_angle 4,
+#   scale 3, delta_location 3, delta_rotation_euler 3, delta_rotation_quaternion 4, delta_scale 3),
+#   parent_inverse and world: 16 floats an object (row-major);
+#   bones (bone files): pose (pose_bone.matrix, 16), length (1), local (bone.matrix_local, 16).
+
+brng = random.Random(4242)
+CHUNK = 500
+
+
+def hexf(values):
+    import numpy as np
+    return np.asarray(values, dtype="<f4").tobytes().hex()
+
+
+def bits_randomise(o, mode, far, deltas):
+    o.rotation_mode = mode
+    reach = 500.0 if far else 3.0
+    o.location = [brng.uniform(-reach, reach) for _ in range(3)]
+    e = [brng.uniform(-math.pi, math.pi) for _ in range(3)]
+    if brng.random() < 0.1:
+        e[brng.randrange(3)] = brng.choice([math.pi, -math.pi / 2, math.pi / 2])
+    o.rotation_euler = e
+    o.rotation_quaternion = [brng.uniform(-1.5, 1.5) for _ in range(4)]
+    o.rotation_axis_angle = [brng.uniform(-7, 7)] + [brng.uniform(-1.5, 1.5) for _ in range(3)]
+    o.scale = [brng.uniform(0.2, 3.0) * (-1 if brng.random() < 0.2 else 1) for _ in range(3)]
+    if brng.random() < 0.2:
+        o.scale = [brng.uniform(0.2, 3.0)] * 3
+    if deltas:
+        o.delta_location = [brng.uniform(-reach / 3, reach / 3) for _ in range(3)]
+        o.delta_rotation_euler = [brng.uniform(-math.pi, math.pi) for _ in range(3)]
+        o.delta_rotation_quaternion = [brng.uniform(-1.5, 1.5) for _ in range(4)]
+        o.delta_scale = [brng.uniform(0.3, 2.0) * (-1 if brng.random() < 0.1 else 1) for _ in range(3)]
+
+
+def bits_inverse(far):
+    reach = 300.0 if far else 2.0
+    r = brng.random()
+    if r < 0.15:
+        return Matrix.Identity(4)
+    if r < 0.45:                                 # an inverse as Blender makes one: of a parent's world
+        w = Matrix.LocRotScale(Vector([brng.uniform(-reach, reach) for _ in range(3)]),
+                               Euler([brng.uniform(-3, 3) for _ in range(3)]),
+                               Vector([brng.uniform(0.3, 2) for _ in range(3)]))
+        return w.inverted()
+    while True:
+        m = Matrix([[brng.uniform(-1, 1) + (0.8 if i == j else 0.0) for j in range(3)] for i in range(3)])
+        if abs(m.determinant()) > 0.25:
+            break
+    m = m.to_4x4()
+    m.translation = Vector([brng.uniform(-reach, reach) for _ in range(3)])
+    return m
+
+
+def bits_record(objs, parents, bones_of, bone_rows, dg):
+    out = {
+        "mode": [MODES.index(o.rotation_mode) for o in objs],
+        "parent": parents,
+        "bone": bones_of,
+        "channels": hexf([x for o in objs for x in (
+            *o.location, *o.rotation_euler, *o.rotation_quaternion, *o.rotation_axis_angle, *o.scale,
+            *o.delta_location, *o.delta_rotation_euler, *o.delta_rotation_quaternion, *o.delta_scale)]),
+        "parent_inverse": hexf([x for o in objs for x in rows(o.matrix_parent_inverse)]),
+        "world": hexf([x for o in objs for x in rows(o.evaluated_get(dg).matrix_world)]),
+    }
+    if bone_rows:
+        out["bones"] = {
+            "pose": hexf([x for b in bone_rows for x in rows(b.matrix)]),
+            "length": hexf([b.bone.length for b in bone_rows]),
+            "local": hexf([x for b in bone_rows for x in rows(b.bone.matrix_local)]),
+        }
+    return out
+
+
+def bits_family(name, files, depth, far):
+    """`files` scenes of chains `depth` deep (1: unparented objects), CHUNK objects a file."""
+    for k in range(files):
+        clear()
+        objs, parents = [], []
+        while len(objs) + depth <= CHUNK:
+            up = -1
+            for d in range(depth):
+                o = link(bpy.data.objects.new(f"o{len(objs)}", None))
+                bits_randomise(o, MODES[len(objs) % 8], far, brng.random() < 0.6)
+                if up >= 0:
+                    o.parent = objs[up]
+                    o.matrix_parent_inverse = bits_inverse(far)
+                parents.append(up)
+                up = len(objs)
+                objs.append(o)
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        write(f"bits_{name}_{k}.json", bits_record(objs, parents, [-1] * len(objs), [], dg))
+
+def near_angle():
+    eps = brng.choice([0.0, 1.0, 1.0, 1.0]) * brng.choice([1e-6, 1e-4, 1e-2]) * brng.uniform(-1, 1)
+    return brng.randrange(-4, 5) * math.pi / 2 + eps
+
+
+def bits_near_axes(files):
+    """Rotations within a hair of quarter turns: entries that cancel to nearly zero, where the order of Blender's
+    arithmetic shows in the last bit."""
+    for k in range(files):
+        clear()
+        objs = []
+        while len(objs) < CHUNK:
+            o = link(bpy.data.objects.new(f"n{len(objs)}", None))
+            bits_randomise(o, MODES[len(objs) % 8], False, False)
+            e = Euler([near_angle() for _ in range(3)])
+            o.rotation_euler = e
+            q = e.to_quaternion() * brng.choice([1.0, brng.uniform(0.5, 2.0)])
+            if brng.random() < 0.3:
+                q[brng.randrange(4)] = brng.uniform(-1e-3, 1e-3)
+            o.rotation_quaternion = q
+            axis = Vector([brng.choice([0.0, brng.uniform(-1e-3, 1e-3)]) for _ in range(3)])
+            axis[brng.randrange(3)] = brng.choice([-1.0, 1.0]) * brng.uniform(0.5, 2)
+            o.rotation_axis_angle = [near_angle()] + list(axis)
+            if brng.random() < 0.4:
+                o.delta_rotation_euler = Euler([near_angle() for _ in range(3)])
+                o.delta_rotation_quaternion = Euler([near_angle() for _ in range(3)]).to_quaternion()
+            objs.append(o)
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        write(f"bits_near_axes_{k}.json", bits_record(objs, [-1] * len(objs), [-1] * len(objs), [], dg))
+
+
+
+def bits_bones(files):
+    for k in range(files):
+        clear()
+        objs, parents, bones_of, rigs = [], [], [], []
+        for a in range(8):
+            far = a % 2 == 1
+            arm = bpy.data.armatures.new(f"rig{a}")
+            rig = link(bpy.data.objects.new(f"rig{a}", arm))
+            bits_randomise(rig, MODES[a % 8], far, a % 3 == 0)
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            prev = None
+            for i in range(6):
+                b = arm.edit_bones.new(f"b{i}")
+                b.head = prev.tail if prev is not None and i % 3 else Vector([brng.uniform(-2, 2) for _ in range(3)])
+                b.tail = b.head + Vector([brng.uniform(-1, 1) for _ in range(3)]).normalized() * brng.uniform(0.05, 3)
+                b.roll = brng.uniform(-math.pi, math.pi)
+                if prev is not None:
+                    b.parent = prev
+                    b.use_connect = i % 3 != 0
+                prev = b
+            bpy.ops.object.mode_set(mode="OBJECT")
+            for pb in rig.pose.bones:
+                pb.rotation_quaternion = [brng.uniform(-1, 1) for _ in range(4)]
+                pb.location = [brng.uniform(-0.5, 0.5) for _ in range(3)]
+                pb.scale = [brng.uniform(0.4, 2.0) * (-1 if brng.random() < 0.1 else 1) for _ in range(3)]
+            rigs.append(rig)
+            parents.append(-1)
+            bones_of.append(-1)
+            objs.append(rig)
+        while len(objs) < CHUNK:
+            j = brng.randrange(6 * len(rigs))
+            a = j // 6
+            o = link(bpy.data.objects.new(f"c{len(objs)}", None))
+            bits_randomise(o, MODES[len(objs) % 8], a % 2 == 1, brng.random() < 0.5)
+            o.parent = rigs[a]
+            o.parent_type = "BONE"
+            o.parent_bone = f"b{j % 6}"
+            o.matrix_parent_inverse = bits_inverse(a % 2 == 1)
+            parents.append(a)
+            bones_of.append(j)
+            objs.append(o)
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        bone_rows = [pb for rig in rigs for pb in rig.evaluated_get(dg).pose.bones]
+        write(f"bits_bone_{k}.json", bits_record(objs, parents, bones_of, bone_rows, dg))
+
+
 write("hierarchy.json", hierarchy())
 write("bones.json", bones())
 write("cameras.json", cameras())
+bits_family("unparented", 4, 1, False)
+bits_family("unparented_far", 4, 1, True)
+bits_family("one_deep", 4, 2, False)
+bits_family("three_deep", 4, 3, False)
+bits_family("three_deep_far", 4, 3, True)
+bits_bones(4)
+bits_near_axes(4)

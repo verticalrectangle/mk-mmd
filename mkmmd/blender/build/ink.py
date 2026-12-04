@@ -28,9 +28,10 @@ ink keys
 import json
 import os
 
-import bpy
 import numpy as np
-from mathutils import Matrix
+
+from ...scn import current
+from ...scn.xf import Matrix
 
 from ...core import ink as I
 from ...core import pentrack as PT
@@ -73,7 +74,7 @@ def _surface(ctx, name, ref):
                          (f"{len(surfaces)} surfaces, name one ({names})" if surfaces else "no surfaces"))
     F = T.surface_matrix(s["center"], s["normal"], s.get("up", (0.0, 0.0, 1.0)))
     parent, inverse = o.root, None
-    carrier = bpy.data.objects.get(s["object"]) if s.get("object") else None
+    carrier = ctx.sc.objects.get(s["object"]) if s.get("object") else None
     if carrier is not None and carrier.parent == o.root:         # the surface rides an object of its own
         parent = carrier
         inverse = (carrier.matrix_parent_inverse @ carrier.matrix_basis).inverted()
@@ -117,24 +118,16 @@ def _strokes(ctx, name, ink, world, size):
 # ------------------------------------------------------------------------------------------------------ blender
 def _mesh(name, rb):
     """The ribbon as a mesh with the point attribute `tw`, filled in one go."""
-    me = bpy.data.meshes.new(name)
     n = len(rb.faces)
-    me.vertices.add(len(rb.verts))
-    me.vertices.foreach_set("co", rb.verts.astype(np.float32).ravel())
-    me.loops.add(n * 4)
-    me.loops.foreach_set("vertex_index", rb.faces.astype(np.int32).ravel())
-    me.polygons.add(n)
-    me.polygons.foreach_set("loop_start", (np.arange(n) * 4).astype(np.int32))
-    me.polygons.foreach_set("loop_total", np.full(n, 4, np.int32))
-    me.update(calc_edges=True)
-    me.attributes.new("tw", "FLOAT", "POINT").data.foreach_set("value", rb.tw.astype(np.float32))
-    return me
+    return current().make("mesh_data", name, vertices=rb.verts, loop_total=np.full(n, 4, np.int32),
+                          loops=rb.faces.astype(np.int32).ravel(), attributes={"tw": ("POINT", rb.tw)})
 
 
 def _material(name, rgb, dry, glossy):
     """Principled ink, alpha 1 once the clock has passed the fragment's `tw`. Glossy: fresh ink (wet 1 falling to 0
     over `dry` seconds) is deeper, shines (coat, low roughness) and dries matte."""
-    m, nb = NK.new_material(name)
+    m = current().make("node_material", name)
+    nb = NK.NB(m.node_tree)
     m.surface_render_method = "DITHERED"
     tw = nb.attr("tw", "Fac")
     clock = nb.attr(CLOCK, "Fac", "OBJECT")
@@ -166,7 +159,7 @@ def build(ctx, coll, spec):
         raise BuildError(f"ink {name!r}: unknown keys {unknown} (known: {sorted(KNOWN)})")
     if not ink.get("on"):
         raise BuildError(f"ink {name!r}: `on` = \"<prop>:<surface>\" says which surface to write on")
-    if bpy.data.objects.get(name) is not None:
+    if ctx.sc.objects.get(name) is not None:
         raise BuildError(f"ink {name!r}: an object of that name exists already")
     try:
         width, lift = float(ink.get("width", I.WIDTH)), float(ink.get("lift", I.LIFT))
@@ -183,9 +176,9 @@ def build(ctx, coll, spec):
         raise BuildError(f"ink {name!r}: {e.args[0]}")
 
     parent, inverse, F, size, label = _surface(ctx, name, ink["on"])
-    bpy.context.view_layer.update()
+    ctx.sc.update()
     eye = Matrix.Identity(4) if inverse is None else inverse
-    world = np.array(parent.matrix_world @ eye @ Matrix([list(map(float, r)) for r in F]))
+    world = np.array(ctx.sc.world(parent) @ eye @ Matrix([list(map(float, r)) for r in F]))
     strokes, source = _strokes(ctx, name, ink, world, size)
     try:
         strokes = I.window(strokes, lo, hi)
@@ -200,9 +193,7 @@ def build(ctx, coll, spec):
     mat = _material(f"{name}_ink", rgb, dry, wet_look)
     me = _mesh(name, rb)
     me.materials.append(mat)
-    ob = bpy.data.objects.new(name, me)
-    coll.objects.link(ob)
-    ob.parent = parent
+    ob = ctx.sc.make("mesh", name, coll, parent, data=me)
     if inverse is not None:
         ob.matrix_parent_inverse = inverse
     ob.matrix_basis = Matrix([list(map(float, r)) for r in F])

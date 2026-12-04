@@ -98,20 +98,18 @@ import json
 import math
 import zlib
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Quaternion, Vector
 
 from ...core import families as FAM
 from ...core import lanes as LN
 from ...core import lipsync as LS
 from ...core import perform as PF
 from ...core import timeline as TL
+from ...scn import Request, current, xf
+from ...scn.xf import Matrix, Quaternion, Vector
 from .. import keys as K
-from .. import scope as SCOPE
 from .. import scene as S
 from . import BuildError, targets
-from . import walkmemo as WM
 from . import marionette as MAR
 from . import strings as STRINGS
 
@@ -128,40 +126,26 @@ def _qarr(q):
 
 
 def _sample_pass(ctx, m, look_refs, frames):
-    """Per frame: armature world matrix, eye midpoint and every target point, both in ARMATURE space."""
-    sc = bpy.context.scene
+    """The gaze's walk, one `sample` over `frames`: (the eye midpoint [F, 3], every target point [R, F, 3]), both in
+    ARMATURE space, float32 (mathutils' arithmetic to the bit). Leaves the scene on the last frame (what the stage
+    reads off handles after it reads there)."""
     arm = m.arm
     smap = S.semantic_map(arm)
     eyes_b = [smap[k] for k in ("eye.L", "eye.R") if k in smap] or [smap["head"]]
-    A, E, T = [], [], {i: [] for i in range(len(look_refs))}
-    reads = [arm, m.root] + [o for ref in look_refs for o in targets.objects(ctx, ref)]
-    memo = WM.of(ctx)
-    key = memo.key("perform.pass", reads, (eyes_b, repr(look_refs), [int(f) for f in frames])) \
-        if memo is not None else None
-    got = memo.get(key) if memo is not None else None
-    if got is not None:                               # what the walk read, kept (walkmemo); the scene left where it is
-        if len(frames):
-            sc.frame_set(int(frames[-1]))
-        return ([Matrix(a.tolist()) for a in got["A"]], [Vector(e.tolist()) for e in got["E"]],
-                {i: [Vector(v.tolist()) for v in got["T"][i]] for i in range(len(look_refs))})
-    with SCOPE.only(reads):
-        for f in frames:
-            sc.frame_set(int(f))
-            dg = bpy.context.evaluated_depsgraph_get()
-            ae = arm.evaluated_get(dg)
-            Aw = ae.matrix_world.copy()
-            inv = Aw.inverted()
-            e = sum((ae.pose.bones[b].head for b in eyes_b), Vector()) / len(eyes_b)
-            A.append(Aw)
-            E.append(e)
-            for i, ref in enumerate(look_refs):
-                T[i].append(inv @ targets.point(ctx, ref))
-    if memo is not None:
-        memo.put(key, {"A": np.array([[list(r) for r in a] for a in A], float).reshape(-1, 4, 4),
-                       "E": np.array([list(e) for e in E], float).reshape(-1, 3),
-                       "T": np.array([[list(v) for v in T[i]] for i in range(len(look_refs))], float)
-                       .reshape(len(look_refs), len(frames), 3)})
-    return A, E, T
+    req = Request().world(arm).bones(arm, eyes_b, head=True)
+    if m.root is not None:
+        req.world(m.root)
+    for ref in look_refs:
+        targets.ask(ctx, ref, req)
+    got = ctx.sc.sample(req, frames, memo="perform.pass", then="last" if len(frames) else None)
+    bs = got.bones(arm)
+    E = np.zeros(3, np.float32) + bs.head[:, bs.index(eyes_b[0])]       # sum(heads, Vector()) / n, in float32
+    for b in eyes_b[1:]:
+        E = E + bs.head[:, bs.index(b)]
+    E = E * np.float32(1.0 / len(eyes_b))
+    inv = np.array([xf.Matrix(a.tolist()).inverted() for a in got.matrix_world(arm)], np.float32)  # an inverse a frame
+    T = np.stack([xf.matvec(inv, targets.points(ctx, ref, got).astype(np.float32)) for ref in look_refs])
+    return E, T
 
 
 def _strum(ctx, name, m, specs):
@@ -248,15 +232,31 @@ def _strum(ctx, name, m, specs):
     return out
 
 
+def _mat(got, ob, i=0):
+    """`ob`'s world matrix on row `i` of the Sample `got`, as an xf.Matrix (the same bits as the one read there)."""
+    return Matrix(got.matrix_world(ob)[i].tolist())
+
+
+def _bone(got, arm, bone, end="head", i=0):
+    """A pose bone's `head` or `tail` (armature space) on row `i` of the Sample `got`, as an xf.Vector."""
+    bs = got.bones(arm)
+    return Vector(getattr(bs, end)[i, bs.index(bone)].tolist())
+
+
+def _length(got, arm, bone, i=0):
+    """The pose bone's `length` on row `i` of `got`: |tail - head| as Blender gives it (float32: each square rounded,
+    summed in order, the root rounded)."""
+    bs = got.bones(arm)
+    d = bs.tail[i, bs.index(bone)] - bs.head[i, bs.index(bone)]
+    sq = d * d
+    return float(np.sqrt((sq[0] + sq[1]) + sq[2]))
+
+
 def _in_prop(ctx, m, prop, bone):
     """Where a bone's head is in a prop's frame once the pose has settled (the frame the pose stage's keys ease in by)."""
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    sc.frame_set(int(ctx.start + ctx.settle))
-    dg = bpy.context.evaluated_depsgraph_get()
-    ae = m.arm.evaluated_get(dg)
-    p = prop.root.evaluated_get(dg).matrix_world.inverted() @ (ae.matrix_world @ ae.pose.bones[bone].head)
-    sc.frame_set(keep)
+    req = Request().world(prop.root).world(m.arm).bones(m.arm, [bone], head=True)
+    got = ctx.sc.sample(req, [int(ctx.start + ctx.settle)])
+    p = _mat(got, prop.root).inverted() @ (_mat(got, m.arm) @ _bone(got, m.arm, bone))
     return np.array(p)
 
 
@@ -275,9 +275,8 @@ def _pick(ctx, m, side, prop, first, strokes, keep, sigma, entry, where):
     fr = np.arange(max(f1 + 1, math.floor(ctx.frame(win[0]))), min(ctx.end, math.ceil(ctx.frame(win[1]))) + 1)
     times = [ctx.time(f) for f in fr]
     P = SM.path(strokes, times, sigma, **keep)
-    act = tgt.animation_data.action
-    loc0 = np.array([act.fcurves.find("location", index=i).evaluate(f1) for i in range(3)])
-    q0 = Quaternion([act.fcurves.find("rotation_quaternion", index=i).evaluate(f1) for i in range(4)])
+    loc0 = np.array([ctx.sc.curve(tgt, "location", i, [f1])[0] for i in range(3)])
+    q0 = Quaternion([ctx.sc.curve(tgt, "rotation_quaternion", i, [f1])[0] for i in range(4)])
     R0 = np.array(q0.to_matrix())
     smap = S.semantic_map(m.arm)
     pivot = loc0 - R0 @ np.array([0.0, m.arm.data.bones[smap[f"wrist.{side}"]].length, 0.0])   # the wrist head: the goal
@@ -400,8 +399,7 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
     stood asked the wrist for a roll no wrist has: its limit held the hand back, and flipped it for a few frames at the
     top). The circle eases in from wherever the strumming has the hand. `locs`, `rots` are the goals of the frames `fr`
     as they are keyed. Returns (locs, rots, [strike times])."""
-    sc = bpy.context.scene
-    keep = sc.frame_current
+    keep = ctx.sc.frame_current
     tgt, pole = m.ik[side]
     smap = S.semantic_map(m.arm)
     axis = Vector(normal).normalized()
@@ -415,16 +413,19 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
         t_s = min(downs, key=lambda s: abs(s.t - tw)).t
         j = int(np.argmin(np.abs(ts - t_s)))
         p_s, q_s = L[j].copy(), Quaternion(Q[j])
-        sc.frame_set(int(round(ctx.frame(t_s - 0.5 * dur))))    # her shoulder as she stands and leans while it goes round
-        dg = bpy.context.evaluated_depsgraph_get()               # (the body is keyed before the strum)
-        ae, te, pe = m.arm.evaluated_get(dg), tgt.evaluated_get(dg), pole.evaluated_get(dg)
-        joints = [ae.matrix_world @ ae.pose.bones[smap[f"{b}.{side}"]].head for b in ("arm", "elbow", "wrist")]
+        req = Request().world(m.arm).world(prop.root).world(tgt).world(pole)
+        names = [smap[f"{b}.{side}"] for b in ("arm", "elbow", "wrist")] + ([smap["head"]] if "head" in smap else [])
+        req.bones(m.arm, names, head=True, tail=True)
+        x = int(round(ctx.frame(t_s - 0.5 * dur)))               # her shoulder as she stands and leans while it goes round
+        got = ctx.sc.sample(req, [x], then=x)                    # (the body is keyed before the strum); the goal's and
+        Wa = _mat(got, m.arm)                                    # the pole's channels read there
+        joints = [Wa @ _bone(got, m.arm, smap[f"{b}.{side}"]) for b in ("arm", "elbow", "wrist")]
         shoulder_w = joints[0]
-        full = (joints[1] - joints[0]).length + (joints[2] - joints[1]).length + ae.pose.bones[smap[f"wrist.{side}"]].length
-        Mp = prop.root.evaluated_get(dg).matrix_world.copy()
-        Gp = te.matrix_world @ te.matrix_basis.inverted()        # what carries the goal: its keys are in this frame
-        pole0 = pe.location.copy()
-        Pp = pe.matrix_world @ pe.matrix_basis.inverted()        # ... and the pole
+        full = (joints[1] - joints[0]).length + (joints[2] - joints[1]).length + _length(got, m.arm, smap[f"wrist.{side}"])
+        Mp = _mat(got, prop.root)
+        Gp = _mat(got, tgt) @ tgt.matrix_basis.inverted()        # what carries the goal: its keys are in this frame
+        pole0 = pole.location.copy()
+        Pp = _mat(got, pole) @ pole.matrix_basis.inverted()      # ... and the pole
         normal_w = Mp.to_3x3().normalized() @ axis
         centre = np.array(Gp.inverted() @ shoulder_w)
         g_axis = (Gp.to_3x3().normalized().inverted() @ normal_w).normalized()
@@ -435,8 +436,9 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
         out = max(WINDMILL_REACH * (0.97 * full / r_s - 1.0), 0.0)   # how much further out the hand is over the top
         skull, near = None, math.inf                             # the middle of her head, and how near her arm comes to it
         if "head" in smap:
-            hb = ae.pose.bones[smap["head"]]
-            skull = (np.array(Gp.inverted() @ (ae.matrix_world @ (0.5 * (hb.head + hb.tail)))), 0.5 * hb.length)
+            hb = smap["head"]
+            skull = (np.array(Gp.inverted() @ (Wa @ (0.5 * (_bone(got, m.arm, hb) + _bone(got, m.arm, hb, "tail"))))),
+                     0.5 * _length(got, m.arm, hb))
 
         def turned(th):
             R = Quaternion(g_axis, th)
@@ -465,7 +467,7 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
                                f"player or a guitar worn high that is where her head is. Look at it frame by frame, or "
                                f"leave it out")
         done.append({"t": round(float(t_s), 3), "head_cm": clear})
-    sc.frame_set(keep)
+    ctx.sc.goto(keep)
     if poles:
         K.key_vec(pole, "location", sorted(poles), [poles[f] for f in sorted(poles)], interp="LINEAR", replace=False)
     return [tuple(v) for v in L], K.continuous([tuple(q) for q in Q]), done
@@ -481,7 +483,7 @@ def _neck_kick(ctx, prop, normal, times, deg):
         root.rotation_quaternion = q
     q_base = root.rotation_quaternion.copy()
     nl = Vector(normal).normalized()
-    Rw = root.matrix_world.to_3x3().normalized()
+    Rw = ctx.sc.world(root).to_3x3().normalized()
     rise = (Rw @ (Quaternion(nl, 0.1) @ Vector((0.0, 0.0, 1.0)))).z - (Rw @ Vector((0.0, 0.0, 1.0))).z
     sign = 1.0 if rise > 0 else -1.0                   # the neck (+z of the prop) goes up
     ts = np.array([ctx.time(f) for f in ctx.frames])
@@ -569,9 +571,9 @@ def _turn(ctx, name, m, spec, ts, frames):
         raise BuildError(f"{where}: step_turn / spin: the root {root.name!r} turns in {root.rotation_mode}, not in Euler "
                          f"angles")
     smap = S.semantic_map(arm)
-    W0 = arm.matrix_world.to_3x3().normalized()                 # the character's frame before the turns
+    W0 = ctx.sc.world(arm).to_3x3().normalized()                # the character's frame before the turns
     Wi = W0.inverted()
-    centre = arm.matrix_world.inverted() @ root.matrix_world.translation
+    centre = ctx.sc.world(arm).inverted() @ ctx.sc.world(root).translation
     base = m.base or {}
     feet0, toes0 = base.get("feet") or {}, base.get("toes") or {}
     feet, toes, axes = {}, {}, {}
@@ -600,17 +602,16 @@ def _turn(ctx, name, m, spec, ts, frames):
     except ValueError as e:
         raise BuildError(f"{where}.{'spin' if str(e).startswith('spin') else 'step_turn'}: {e}") from None
     plan["toe_axis"] = axes
-    P = root.parent.matrix_world.to_3x3().normalized().inverted() if root.parent else Matrix.Identity(3)
+    P = ctx.sc.world(root.parent).to_3x3().normalized().inverted() if root.parent else Matrix.Identity(3)
     loc0 = Vector(root.location)
     locs = [loc0 + P @ (W0 @ Vector((float(x), float(y), 0.0))) for x, y in plan["shift"]]   # as the steps carry it
     moved = [i for i in range(3) if max(abs(v[i] - loc0[i]) for v in locs) > 1e-9]
-    ad = root.animation_data
     for path, i in [("rotation_euler", 2)] + [("location", i) for i in moved]:
         for k in ctx.data.get("key", []):
             if k.get("target") == root.name and k.get("prop") == path and int(k.get("index", 0)) == i:
                 raise BuildError(f"{where}: a [[key]] also keys {root.name!r} {path}[{i}], which the turns key: keep one "
                                  f"of them")
-        if ad and ad.action and ad.action.fcurves.find(path, index=i):
+        if ctx.sc.keys(root, path, i) is not None:
             raise BuildError(f"{where}: {root.name!r} {path}[{i}] is already keyed by an earlier stage")
     yaw0 = float(root.rotation_euler[2])
     K.key_prop(root, "rotation_euler", frames, [yaw0 + float(y) for y in plan["yaw"]], index=2, interp="LINEAR")
@@ -648,9 +649,9 @@ def _walk(ctx, name, m, spec, ts, frames, turned=None):
             raise BuildError(f"{where}: a [[key]] keys {root.name!r} {k['prop']} outright, which walk / tumble key: "
                              f"give it `relative = true` (offsets on top of the walk)")
     smap = S.semantic_map(arm)
-    W0 = arm.matrix_world.to_3x3().normalized()                 # the character's frame at rest
+    W0 = ctx.sc.world(arm).to_3x3().normalized()                # the character's frame at rest
     Wi = W0.inverted()
-    centre = arm.matrix_world.inverted() @ root.matrix_world.translation
+    centre = ctx.sc.world(arm).inverted() @ ctx.sc.world(root).translation
     n = len(ts)
     off = np.zeros((n, 3))                                       # the root's offset in the character's axes
     info, plan = {}, None
@@ -686,14 +687,14 @@ def _walk(ctx, name, m, spec, ts, frames, turned=None):
         for i, R in enumerate(rot):
             off[i] += np.array(pivot - R @ pivot)                       # turned about the hips, not the feet
         info["tumble"] = {a: round(float(np.degrees(v[-1])), 1) for a, v in turns.items() if v.any()}
-    P = root.parent.matrix_world.to_3x3().normalized().inverted() if root.parent else Matrix.Identity(3)
+    P = ctx.sc.world(root.parent).to_3x3().normalized().inverted() if root.parent else Matrix.Identity(3)
     loc0 = Vector(root.location)
     locs = [loc0 + P @ (W0 @ Vector(tuple(o))) for o in off]
     for i in range(3):
         K.key_prop(root, "location", frames, [v[i] for v in locs], index=i, interp="LINEAR")
     if rot is not None:
-        R0w = root.matrix_world.to_3x3().normalized()                 # the root's turn in the world at rest
-        Pw = root.parent.matrix_world.to_3x3().normalized() if root.parent else Matrix.Identity(3)
+        R0w = ctx.sc.world(root).to_3x3().normalized()                # the root's turn in the world at rest
+        Pw = ctx.sc.world(root.parent).to_3x3().normalized() if root.parent else Matrix.Identity(3)
         eul, prev = [], root.rotation_euler.copy()
         for R in rot:
             Rw = W0 @ R @ Wi @ R0w                                       # the character's turn, in the world
@@ -725,7 +726,8 @@ def _legs(m, smap, W, centre0, feet0, where):
         bones = [smap.get(f"{b}.{s}") for b in ("leg", "knee", "ankle")]
         if not all(bones):
             raise BuildError(f"{where}: kicks bend the legs, and the {s} leg has no hip, knee or ankle bone")
-        hip, knee, ankle = (arm.matrix_world @ arm.data.bones[b].head_local for b in bones)
+        Wa = current().world(arm)
+        hip, knee, ankle = (Wa @ arm.data.bones[b].head_local for b in bones)
         out[s] = {"hip": tuple(Wi @ (hip + centre0 - ankle - feet0.get(s, Vector()))),
                   "thigh": (knee - hip).length, "shin": (ankle - knee).length}
     return out
@@ -744,7 +746,7 @@ def _groove(ctx, name, m, spec, ts):
     spine = 0.5
     if "head" in smap and "upper_body" in smap:
         spine = max(float(arm.data.bones[smap["head"]].head_local.z - arm.data.bones[smap["upper_body"]].head_local.z)
-                    * float(arm.matrix_world.to_scale().z), 0.1)
+                    * float(ctx.sc.world(arm).to_scale().z), 0.1)
     total = None
     for i, t in enumerate(tables):
         where = f"perform.{name}.groove" + (f"[{i}]" if isinstance(v, list) else "")
@@ -785,7 +787,8 @@ def _soft_knees(m, smap, W, centre0, feet0, settle, offs, turns, feet, soft, wav
         return None, {}
 
     def at(bone):
-        return np.array(Wi @ (arm.matrix_world @ arm.data.bones[bone].head_local - arm.matrix_world.translation))
+        Wa = current().world(arm)
+        return np.array(Wi @ (Wa @ arm.data.bones[bone].head_local - Wa.translation))
 
     pivot, st, c0 = at(smap["lower_body"]), np.asarray(settle, float)[:, None], np.array(Wi @ centre0)
     legs, over = {}, []
@@ -827,7 +830,7 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
         return {}
     arm = m.arm
     smap = S.semantic_map(arm)
-    W = arm.matrix_world.to_3x3().normalized()       # armature offsets to world ones: key_bone_locs turns them back
+    W = ctx.sc.world(arm).to_3x3().normalized()      # armature offsets to world ones: key_bone_locs turns them back
     up_w, left_w, back_w = (W @ Vector(v) for v in ((0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))
     base = m.base or {}
     centre0 = Vector(base.get("center", (0.0, 0.0, 0.0)))
@@ -991,44 +994,50 @@ def _arm_swing(ctx, m, walk, frames):
     riding the chest swings with it). Returns the sides swung. A side without arm IK is left alone, and so is a hand
     whose goal does not ride the member's own body (held at a place of the world: her shoulder leaves it as she walks);
     both are logged."""
-    sc = bpy.context.scene
     arm = m.arm
-    A = arm.matrix_world.to_3x3().normalized()
+    A = ctx.sc.world(arm).to_3x3().normalized()
     fwd, left = A @ Vector((0.0, -1.0, 0.0)), A @ Vector((1.0, 0.0, 0.0))
     ts = np.asarray(frames, float) / ctx.fps
     n = len(frames)
-    keep = sc.frame_current
-    sc.frame_set(int(ctx.start + ctx.settle))
-    swung = []
-
-    def keyed(ob, path, still):
-        """The object's keys of `path` on every frame (its value where it has none)."""
-        act = ob.animation_data.action if ob.animation_data else None
-        out = np.empty((n, len(still)))
-        for c in range(len(still)):
-            fc = act.fcurves.find(path, index=c) if act is not None else None
-            out[:, c] = [fc.evaluate(f) for f in frames] if fc is not None else still[c]
-        return out
-
+    keep = ctx.sc.frame_current
+    sides = []
     for s, off in walk["swing"].items():
         if s not in m.ik:
             ctx.log(f"perform {m.name}: walk arms: no arm IK on side {s} (give the hand a pose, e.g. a `rest` move)")
             continue
-        goal, pole = m.ik[s]
-        if goal.parent is not arm:
+        if m.ik[s][0].parent is not arm:
             ctx.log(f"perform {m.name}: walk arms: the {s} hand's goal does not ride her body, it stays where it is held")
             continue
-        P = goal.matrix_world @ goal.matrix_basis.inverted()        # the frame the goal's keys are in
+        sides.append((s, off))
+    req = Request().world(arm)
+    for s, _off in sides:
+        req.world(m.ik[s][0]).world(m.ik[s][1]).bones(arm, [S.resolve_bone(arm, f"arm.{s}")], head=True)
+    f1 = int(ctx.start + ctx.settle)
+    got = ctx.sc.sample(req, [f1], then=f1)          # the settled pose: the goals' and poles' channels are read there
+    Wa = _mat(got, arm)
+    swung = []
+
+    def keyed(ob, path, still):
+        """The object's keys of `path` on every frame (its value where it has none)."""
+        out = np.empty((n, len(still)))
+        for c in range(len(still)):
+            v = ctx.sc.curve(ob, path, c, frames)
+            out[:, c] = v if v is not None else still[c]
+        return out
+
+    for s, off in sides:
+        goal, pole = m.ik[s]
+        P = _mat(got, goal) @ goal.matrix_basis.inverted()        # the frame the goal's keys are in
         Pi, k = P.inverted(), float(P.to_scale()[0])
         R = P.to_3x3().normalized().inverted()
         upper, fore, wrist = (S.resolve_bone(arm, f"{b}.{s}") for b in ("arm", "elbow", "wrist"))
-        rest = [arm.matrix_world @ arm.data.bones[b].head_local for b in (upper, fore, wrist)]
-        shoulder = Pi @ (arm.matrix_world @ arm.pose.bones[upper].head)
-        hold = Vector(bpy.data.objects[f"{m.name}_wrist.{s}"].location)   # the wrist's joint from the goal, in its axes
+        rest = [Wa @ arm.data.bones[b].head_local for b in (upper, fore, wrist)]
+        shoulder = Pi @ (Wa @ _bone(got, arm, upper))
+        hold = Vector(ctx.sc.objects[f"{m.name}_wrist.{s}"].location)   # the wrist's joint from the goal, in its axes
         loc, rot = keyed(goal, "location", goal.location), keyed(goal, "rotation_quaternion", goal.rotation_quaternion)
         rot /= np.linalg.norm(rot, axis=1)[:, None]
         joint = np.array([loc[i] + np.array(Quaternion(rot[i]) @ hold) for i in range(n)])
-        Q = pole.matrix_world @ pole.matrix_basis.inverted()        # the pole's keys, read in the goal's frame
+        Q = _mat(got, pole) @ pole.matrix_basis.inverted()        # the pole's keys, read in the goal's frame
         to_goal = Pi @ Q
         poles = np.array([to_goal @ Vector(p) for p in keyed(pole, "location", pole.location)])
         at, poles, turns = PF.swing_arm(ts, np.array(shoulder), joint, poles, np.asarray(off, float) / k,
@@ -1042,7 +1051,7 @@ def _arm_swing(ctx, m, walk, frames):
             back = to_goal.inverted()
             K.key_vec(pole, "location", frames, [back @ Vector(p) for p in poles], interp="LINEAR")
         swung.append(s)
-    sc.frame_set(keep)
+    ctx.sc.goto(keep)
     return swung
 
 
@@ -1080,7 +1089,6 @@ def _drum(ctx, name, m, d, ts, frames):
     arm = m.arm
     smap = S.semantic_map(arm)
     palm = palm_normal(arm, smap, side)
-    act = arm.animation_data.action if arm.animation_data else None
     for k, f in enumerate(fingers):
         bones = [smap[f"{s}.{side}"] for s in bonemap.FINGERS[f][:3] if f"{s}.{side}" in smap]
         if len(bones) < 2:
@@ -1090,12 +1098,12 @@ def _drum(ctx, name, m, d, ts, frames):
         for j, b in enumerate(bones[:2]):
             B = K.rest_rot(arm, b)
             path = f'pose.bones["{b}"].rotation_quaternion'
-            fcs = [act.fcurves.find(path, index=c) if act else None for c in range(4)]
+            fcs = [ctx.sc.curve(arm, path, c, fr) for c in range(4)]
             rest = tuple(arm.pose.bones[b].rotation_quaternion)
             share = 1.0 if j == 0 else DRUM_MID
             quats = []
             for i, fno in enumerate(fr):
-                base = Quaternion([fcs[c].evaluate(fno) if fcs[c] else rest[c] for c in range(4)]).normalized()
+                base = Quaternion([fcs[c][i] if fcs[c] is not None else rest[c] for c in range(4)]).normalized()
                 ext = (B.inverted() @ Quaternion(axis, -math.radians(deg * share * float(e[i]))).to_matrix()
                        @ B).to_quaternion()
                 quats.append(tuple(ext @ base))
@@ -1199,9 +1207,9 @@ def run(ctx):
         refs = [spec.get("look")] + [ev["at"] for ev in events] + [g["at"] for g in glances]
         idle_ahead = refs[0] is None
         refs = [r if r is not None else [0, 0, 0] for r in refs]
-        A, E, T = _sample_pass(ctx, m, refs, frames)
+        E, T = _sample_pass(ctx, m, refs, frames)          # float32 [F, 3], [R, F, 3]
         if idle_ahead:
-            T[0] = [e + fwd * 3.0 for e in E]
+            T[0] = E + np.array(fwd * 3.0, np.float32)
         gz = PF.GazeEvents([(ev["t"], ev["t"] + ev.get("hold", 1.0), ev["t"] + ev.get("hold", 1.0) + ev.get("back", 0.4),
                              i + 1, ev.get("rise", 0.3)) for i, ev in enumerate(events)])
         W = gz.weights(ts) if events else np.zeros((0, len(ts)))
@@ -1209,8 +1217,8 @@ def run(ctx):
         gl = [(g["t"], g.get("dur", 0.8), g.get("rise", 0.12), g.get("fall", 0.25)) for g in glances]
         G = PF.glance_weights(ts, gl) if gl else np.zeros((0, len(ts)))
         G_eye = PF.glance_weights(ts + 0.05, gl) if gl else G    # the eyes lead
-        Tn = np.array([[tuple(v) for v in T[i]] for i in range(len(refs))])     # (targets, F, 3)
-        En = np.array([tuple(e) for e in E])
+        Tn = T.astype(float)                                     # (targets, F, 3)
+        En = E.astype(float)
         Dirs = Tn - En[None]                                     # unit directions from the eyes: targets at any
         Dirs /= np.maximum(np.linalg.norm(Dirs, axis=2, keepdims=True), 1e-9)   # distance blend evenly
 
@@ -1305,7 +1313,7 @@ def run(ctx):
             D2 = q1 @ q2
             Dn_base = D2 @ q3b
             Dh_base = Dn_base @ q4b
-            eye_pos = E[i]
+            eye_pos = Vector(En[i])
             look = (Vector(look_head[i]) - eye_pos).normalized()
             share = k_head + (1.0 - k_head) * float(own[i])      # a spin turns the head all the way to its spot
             aim = PF.clamp_look(tuple((Dh_base @ fwd).normalized()), tuple((Dh_base @ up).normalized()), tuple(look),

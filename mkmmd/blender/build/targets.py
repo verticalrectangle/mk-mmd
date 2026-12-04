@@ -92,14 +92,14 @@ def point(ctx, ref, frame=None):
         m = ctx.cast.get(ref["cast"])
         if m is None:
             raise BuildError(f"target {ref!r}: no cast member {ref['cast']!r}")
-        p = m.root.matrix_world @ Vector(ref.get("point", (0, 0, 0)))
+        p = ctx.sc.world(m.root) @ Vector(ref.get("point", (0, 0, 0)))
         if not ref.get("bone"):
             return p
         try:
             pb = m.arm.pose.bones[S.resolve_bone(m.arm, ref["bone"])]
         except KeyError as e:
             raise BuildError(f"target {ref!r}: {e.args[0]}") from None
-        A = m.arm.matrix_world                           # where the point is at rest, carried by the bone's move since
+        A = ctx.sc.world(m.arm)                          # where the point is at rest, carried by the bone's move since
         return A @ (pb.matrix @ pb.bone.matrix_local.inverted() @ (A.inverted() @ p))   # its rest pose
     if isinstance(ref, dict) and "path" in ref:
         return path_point(ctx, ref)
@@ -111,7 +111,7 @@ def point(ctx, ref, frame=None):
                 raise BuildError("target \"camera\": there is no camera yet (the shots stage makes them), so `camera` is only valid "
                                  "in a [[light]] `look` (the lights stage runs after shots) or in a stage after shots, and "
                                  "the project needs a [[shot]]")
-            return cam.matrix_world.translation.copy()
+            return ctx.sc.world(cam).translation.copy()
         if ref.startswith("cast:"):
             name, _, bone = ref[5:].partition(".")
             m = ctx.cast.get(name)
@@ -120,7 +120,7 @@ def point(ctx, ref, frame=None):
             if not bone:
                 return eyes(m)
             b = S.resolve_bone(m.arm, bone)
-            return m.arm.matrix_world @ m.arm.pose.bones[b].head
+            return ctx.sc.world(m.arm) @ m.arm.pose.bones[b].head
         prop, _, use = ref.partition(":")
         if prop in ctx.props:
             p = ctx.props[prop]
@@ -128,7 +128,7 @@ def point(ctx, ref, frame=None):
                 for u in p.card.get("use", {}).get(kind, []):
                     if u["name"] == use:
                         if u.get("object") and u["object"] in ctx.sc.objects:     # use points that ride an
-                            return ctx.sc.objects[u["object"]].matrix_world.translation.copy()   # object
+                            return ctx.sc.world(ctx.sc.objects[u["object"]]).translation.copy()   # object
                         if "point" in u:
                             return p.world(u["point"])
                         if "center" in u:

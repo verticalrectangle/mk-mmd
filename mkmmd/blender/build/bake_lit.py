@@ -161,7 +161,7 @@ from ...core import screentype as SR
 from ...core import transition as TR
 from ... import cache as CA
 from .. import freeze as FRZ
-from .. import styles as ST
+from .. import looks_build as LB
 from ..ops_core import _namespace
 
 AXES3 = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]])
@@ -1099,7 +1099,7 @@ class _Flex:
         data = o.data
         self.texspace = ((np.array(data.texspace_location), np.array(data.texspace_size))
                          if hasattr(data, "texspace_location") else None)
-        self.oattr = _ObjectAttrs.of([bpy.data.materials[m] for m in ST.look_materials(o)], n)
+        self.oattr = _ObjectAttrs.of([bpy.data.materials[m] for m in LB.look_materials(o)], n)
 
     def add(self, k, dg, meshes):
         if self.why is not None:
@@ -1518,7 +1518,7 @@ class Lit:
         flex_n = 0
         for o in sc.objects:
             aspect = "mk_aspect" in o.keys()
-            if o.name not in enabled or "mk_screen" in o.keys() or not (ST.renders(o) or aspect):
+            if o.name not in enabled or "mk_screen" in o.keys() or not (LB.renders(o) or aspect):
                 continue
             self.watch[o.name] = (o, aspect and not _keyed_hide(o))
             if o.type == "LIGHT":
@@ -1541,7 +1541,7 @@ class Lit:
             else:
                 continue
             if kind == "by_frame":
-                reads = _reads([bpy.data.materials[m].node_tree for m in ST.look_materials(o)
+                reads = _reads([bpy.data.materials[m].node_tree for m in LB.look_materials(o)
                                 if bpy.data.materials[m].use_nodes])
                 self.flex.append(_Flex(o, n, part, flex_n, reads, why))
                 flex_n += 1
@@ -1566,7 +1566,7 @@ class Lit:
             show = o.get("mk_show")
             k0, k1 = (max(int(show[0]) - self.frame0, 0), min(int(show[1]) - self.frame0, n)) if show else (0, n)
             if k0 < k1:
-                reads = _reads([bpy.data.materials[m].node_tree for m in ST.look_materials(o)
+                reads = _reads([bpy.data.materials[m].node_tree for m in LB.look_materials(o)
                                 if bpy.data.materials[m].use_nodes])
                 key = _screen_key(o, reads, k0, k1, self.frame0, n) if store is not None else None
                 sw = _ScreenWord(o, n, part, len(self.screen), reads, k0, k1, store, key)
@@ -1648,7 +1648,7 @@ class Lit:
         last had. None without screen type."""
         mats = []
         for sw in self.screen:
-            for name in ST.look_materials(sw.ob):
+            for name in LB.look_materials(sw.ob):
                 if name in bpy.data.materials and name not in mats:
                     mats.append(name)
         if not mats:
@@ -2232,7 +2232,7 @@ class Lit:
         for rec in meshes + screen:
             name = rec["record"]
             if name not in looks and name not in records:
-                r = ST.record(bpy.data.objects[name])
+                r = LB.record(bpy.data.objects[name])
                 records[name] = {"collections": list(r.collections), "props": sorted(r.props)}
         points = {}
         for key, p in sorted(self.points.items()):

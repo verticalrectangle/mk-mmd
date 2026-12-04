@@ -268,6 +268,23 @@ impl Tube {
     pub fn material(&self) -> u32 {
         self.material
     }
+    /// Blender's saved bounds of the evaluated curve object (`Object.bound_box`, so `dimensions` too): `(min, max)` of
+    /// its control points (`points` as [`Tube::eval`] takes them, after keys and hooks, `w` left out), each widened
+    /// by its own `radius` on every axis. The bevel and the evaluated mesh play no part (Blender 4.2's numbers).
+    pub fn bounds(&self, points: &[[f64; 4]]) -> Result<([f64; 3], [f64; 3])> {
+        ensure!(points.len() == self.points, "{} control points given, the curve has {}", points.len(), self.points);
+        ensure!(self.points > 0, "a curve without points has no bounds");
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for s in &self.splines {
+            for (p, r) in points[s.first..s.first + s.count].iter().zip(&s.radius) {
+                for a in 0..3 {
+                    lo[a] = lo[a].min(p[a] - r);
+                    hi[a] = hi[a].max(p[a] + r);
+                }
+            }
+        }
+        Ok((lo, hi))
+    }
     /// Vertices a ring.
     pub fn ring(&self) -> usize {
         self.ring

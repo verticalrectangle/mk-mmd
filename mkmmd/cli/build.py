@@ -73,6 +73,8 @@ Examples:
   mk build --until pose --out build/pose_test.blend
   mk build --skip sim              # no secondary motion (fast look at poses and performance)
   mk build --bake                  # bake the saved scene again (after an mk upgrade), without building it
+  mk build --native                # no Blender: the stages on the native scene in this process (mkmmd.native.build),
+                                   # the scene file <blend>.scene/ instead of the .blend, the bake by mkr-rig
 """
 
 
@@ -85,6 +87,9 @@ def add(sub):
     p.add_argument("--bake", action="store_true", help="only bake the saved scene ([project] blend or --out) again")
     p.add_argument("--out", help="where to save (default: [project] blend)")
     p.add_argument("--force", action="store_true", help="build even when nothing it reads changed since the last build")
+    p.add_argument("--native", action="store_true",
+                   help="build in this process on the native scene, no Blender (mkmmd.native.build): the scene file "
+                        "<blend minus .blend>.scene/ instead of the .blend; no build stamp (always builds)")
     add_project_arg(p)
     p.set_defaults(func=run)
 
@@ -94,6 +99,8 @@ def run(args):
     out = args.out or (str(proj.blend) if proj.blend else None)
     if not out:
         raise UsageError("set [project] blend in mk.toml or pass --out")
+    if args.native:
+        return _native(args, proj, out)
     if args.bake:
         if not Path(out).is_file():
             raise UsageError(f"no saved scene at {out}: run mk build first")
@@ -158,6 +165,30 @@ def run(args):
         if changed:                        # the next build runs again: say why
             res["stamp"] = f"not kept: {changed} changed while the build ran"
     emit(res)
+    return 0
+
+
+def _native(args, proj, out):
+    """`mk build --native`: the same job, stages and report as Blender's build, built in this process
+    (mkmmd.native.build); exit 1 when a stage failed (the report's `failed` names it and why)."""
+    from ..native import build as NB
+    t0 = time.time()
+    cache = str(proj.mk_dir / "cache")
+    if args.bake:                          # the saved scene file baked again
+        scene = NB.scene_path(out if os.path.isabs(out) else str(proj.root / out))
+        if not Path(scene).is_dir():
+            raise UsageError(f"no saved scene file at {scene}: run mk build --native first")
+        res = NB.bake_again(proj.root, scene, out, cache)
+    else:
+        stages = STAGES[:STAGES.index(args.until) + 1] + ["clip", "save", "bake"] if args.until else list(STAGES)
+        stages = [s for s in stages if s not in args.skip]
+        res = NB.build({"project": proj.to_job(), "config": NB.config(),
+                        "args": {"stages": stages, "out": out, "cache": cache}})
+    res["seconds"] = round(time.time() - t0, 1)
+    emit(res)
+    if "failed" in res:
+        print(f"mk build --native: stage {res['failed']['stage']} failed: {res['failed']['error']}", file=sys.stderr)
+        return 1
     return 0
 
 

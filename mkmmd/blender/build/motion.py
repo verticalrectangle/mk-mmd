@@ -30,12 +30,9 @@ import json
 import os
 import tempfile
 
-import bpy
-from mathutils import Matrix, Quaternion, Vector
-
-from ...core import footplant as FP
 from ...core import timeline as TL
 from ...core import vmd as V
+from ...scn import current
 from .. import scene as S
 from . import BuildError
 from . import pose as POSE
@@ -63,201 +60,10 @@ def _vmd_path(ctx, ref):
     raise BuildError(f"motion {ref!r}: no such file or registry slug")
 
 
-def import_vmd(member, path, key):
-    """VMD -> (bone action, morph action or None), detached from the model for NLA use. The member's IK is left as it
-    was: mmd_tools switches a member's IK off for the whole scene (the IK constraints' influence) when the VMD's first
-    frame turns it off, as FK motions (a BVH conversion's legs) do, which left the legs of every later stage without
-    their IK; the switches the VMD keys are dropped too (nothing reads them during playback)."""
-    root, arm = member.root, member.arm
-    bpy.ops.object.select_all(action="DESELECT")
-    root.select_set(True)
-    bpy.context.view_layer.objects.active = root
-    sc = bpy.context.scene
-    keep = (sc.frame_start, sc.frame_end, sc.frame_current)
-    prev = arm.animation_data.action if arm.animation_data else None
-    if arm.animation_data:
-        arm.animation_data.action = None
-    toggles = {pb.name: pb.mmd_ik_toggle for pb in arm.pose.bones}
-    influence = {(pb.name, c.name): c.influence for pb in arm.pose.bones for c in pb.constraints}
-    sc.frame_current = 0                       # mmd_tools offsets imported keys by the current frame
-    bpy.ops.mmd_tools.import_vmd(filepath=path, scale=0.08, bone_mapper="PMX", use_pose_mode=False,
-                                 update_scene_settings=False, use_nla=False, create_new_action=True,
-                                 log_level="ERROR")
-    sc.frame_start, sc.frame_end, sc.frame_current = keep
-    for name, on in toggles.items():
-        pb = arm.pose.bones[name]
-        if pb.mmd_ik_toggle != on:
-            pb.mmd_ik_toggle = on              # its update sets the chain's constraints, which are restored next
-    for (b, c), v in influence.items():
-        arm.pose.bones[b].constraints[c].influence = v
-    act = arm.animation_data.action if arm.animation_data else None
-    if act:
-        act.name = f"{key}_bone"
-        act.use_fake_user = True
-        for fc in [fc for fc in act.fcurves if fc.data_path.endswith(".mmd_ik_toggle")]:
-            act.fcurves.remove(fc)
-        near_rest(act)
-    arm.animation_data.action = prev
-    mact = None
-    holders = S.morph_holders(arm)                 # the bound sliders' placeholder, or the meshes
-    for mm in dict.fromkeys(holders + list(member.meshes)):   # mmd_tools keys the placeholder and every mesh
-        sk = mm.data.shape_keys
-        if sk and sk.animation_data and sk.animation_data.action:
-            if mm in holders:
-                mact = sk.animation_data.action
-                mact.name = f"{key}_morph"
-                mact.use_fake_user = True
-            sk.animation_data.action = None
-    return act, mact
-
-
-def near_rest(act):
-    """Turn every bone's quaternion track of `act` that sits on the far side of the rest (w below 0 over its keys) to
-    the near side: the same rotations (q and -q are one), but a strip that blends with the rest pose or with another
-    strip turns the short way. Blender blends quaternions component by component, and BVH conversions key whole tracks
-    at w < 0, so a blend-in swung the neck and twisted the arms half a turn on the way."""
-    tracks = {}
-    for fc in act.fcurves:
-        if fc.data_path.endswith(".rotation_quaternion"):
-            tracks.setdefault(fc.data_path, {})[fc.array_index] = fc
-    for fcs in tracks.values():
-        w = fcs.get(0)
-        if w is None or sum(k.co[1] for k in w.keyframe_points) >= 0.0:
-            continue
-        for fc in fcs.values():
-            for k in fc.keyframe_points:
-                k.co[1], k.handle_left[1], k.handle_right[1] = -k.co[1], -k.handle_left[1], -k.handle_right[1]
-            fc.update()
-
-
-def follow_legs(act, arm):
-    """Key the leg IK bones of `act` where its own legs put the ankles (`legs = "fk"`): a motion that keys the legs'
-    rotations and not their IK bones (FK legs, a BVH conversion's) then steps, kicks, turns and jumps as it was made,
-    under the member's IK, where the IK would hold the feet where the IK bones are. Per frame the chain from the root to
-    each ankle is posed from `act`'s keys (a bone it does not key at rest), and the IK bone goes with the ankle as one
-    rigid body, keyed linear on every frame, so its child the toe IK brings the ankle's pitch along. A motion made on a
-    body with other legs floats its feet above the floor or sinks them into it: when it keys both legs the whole body is
-    moved down (the centre bone and the IK bones together, so the knees bend as the motion bends them) by how far the
-    lower foot is above where it rests on the floor on the motion's lowest tenth of frames; and it slides a resting foot,
-    which is held where it landed (core.footplant.plant). Constraints on the chain (a waist cancel's) are not followed.
-    Returns (the sides keyed, metres moved down, the rests held per side); no sides when `act` keys no leg rotation."""
-    sem = S.semantic_map(arm)
-    fcs = {(fc.data_path, fc.array_index): fc for fc in act.fcurves}
-    bones = arm.data.bones
-
-    def keyed(name):
-        return any(len(fcs[k].keyframe_points) > 1 for k in fcs if k[0] == f'pose.bones["{name}"].rotation_quaternion')
-
-    def value(name, prop, i, f, rest):
-        fc = fcs.get((f'pose.bones["{name}"].{prop}', i))
-        return fc.evaluate(f) if fc else rest
-
-    def posed(bone, f, memo):                      # the bone's pose matrix in the armature's space at frame f
-        if bone is None:
-            return Matrix()
-        if bone.name not in memo:
-            q = Quaternion([value(bone.name, "rotation_quaternion", i, f, 1.0 if i == 0 else 0.0) for i in range(4)])
-            basis = Matrix.Translation(Vector([value(bone.name, "location", i, f, 0.0) for i in range(3)])) \
-                @ q.normalized().to_matrix().to_4x4()
-            memo[bone.name] = local_to_pose(bone, basis, posed(bone.parent, f, memo))
-        return memo[bone.name]
-
-    def local_to_pose(bone, m, parent_pose, invert=False):
-        if bone.parent is None:
-            return bone.convert_local_to_pose(m, bone.matrix_local, invert=invert)
-        return bone.convert_local_to_pose(m, bone.matrix_local, parent_matrix=parent_pose,
-                                          parent_matrix_local=bone.parent.matrix_local, invert=invert)
-
-    legs = {}
-    for side in ("L", "R"):
-        names = [sem.get(f"{s}.{side}") for s in ("leg", "knee", "ankle", "leg_ik")]
-        if None not in names and (keyed(names[0]) or keyed(names[1])):
-            ankle, ik = bones[names[2]], bones[names[3]]
-            legs[side] = (ankle, ik, ankle.matrix_local.inverted() @ ik.matrix_local)   # the IK bone on the ankle
-    if not legs:
-        return [], 0.0, {}
-    center = bones.get(sem.get("center", ""))
-    frames = range(int(act.frame_range[0]), int(act.frame_range[1] + 0.999) + 1)
-    goals = {side: [] for side in legs}
-    centers = []
-    for f in frames:
-        memo = {}
-        for side, (ankle, ik, rigid) in legs.items():
-            goals[side].append((posed(ankle, f, memo) @ rigid, posed(ik.parent, f, memo)))
-        if center is not None:
-            centers.append((posed(center, f, memo), posed(center.parent, f, memo)))
-    above = sorted(min(goals[s][k][0].translation.z - legs[s][1].matrix_local.translation.z for s in legs)
-                   for k in range(len(frames)))
-    drop = above[int(0.1 * (len(above) - 1))] if centers and len(legs) == 2 else 0.0   # a foot left on its IK bone stands
-    down = Matrix.Translation((0.0, 0.0, -drop))
-
-    def key(bone, prop, vals, n):
-        path = f'pose.bones["{bone.name}"].{prop}'
-        for i in range(n):
-            fc = fcs.get((path, i)) or act.fcurves.new(path, index=i, action_group=bone.name)
-            fc.keyframe_points.clear()
-            fc.keyframe_points.add(len(vals))
-            fc.keyframe_points.foreach_set("co", [c for f, v in zip(frames, vals) for c in (f, v[i])])
-            fc.keyframe_points.foreach_set("interpolation", [1] * len(vals))   # LINEAR
-            fc.update()
-
-    rests = {}
-    for side, (_, ik, _) in legs.items():
-        carried = center is not None and center in ik.parent_recursive   # moving the centre moves the IK bone's parent
-        moved = [down @ goal for goal, _ in goals[side]]
-        held, spans = FP.plant([m.translation for m in moved], ik.matrix_local.translation.z)
-        rests[side] = len(spans)
-        locs, quats, prev = [], [], None
-        for m, (_, parent_pose), at in zip(moved, goals[side], held):
-            m.translation = Vector(at)
-            loc, q, _ = local_to_pose(ik, m, down @ parent_pose if carried else parent_pose, invert=True).decompose()
-            if prev is not None and prev.dot(q) < 0.0:                   # the same hemisphere as the frame before
-                q.negate()
-            prev = q
-            locs.append(loc)
-            quats.append(q)
-        key(ik, "location", locs, 3)
-        key(ik, "rotation_quaternion", quats, 4)
-    if centers and drop:
-        key(center, "location", [local_to_pose(center, down @ m, p, invert=True).to_translation() for m, p in centers], 3)
-    return sorted(legs), drop, rests
-
-
-def _group(sem):
-    """Body group stem of a semantic name: index2.L -> index, thumb_tip.R -> thumb, upper_body2 -> upper_body2."""
-    stem = sem.split(".")[0]
-    if stem in UPPER or stem in LOWER:
-        return stem
-    return stem.replace("_tip", "").rstrip("0123456789")
-
-
-def mask_action(act, arm, which):
-    """A copy of `act` keeping only the fcurves of the chosen bones: "all", a group (GROUPS: "upper", "lower", "arms")
-    or a list of groups and bone names (semantic, Blender or PMX)."""
-    if which == "all":
-        return act
-    inv = {b: _group(sem) for sem, b in S.semantic_map(arm).items()}
-    names = [which] if isinstance(which, str) else list(which)
-    if isinstance(which, str) and which not in GROUPS:
-        raise BuildError(f"bones = {which!r}: all, {', '.join(GROUPS)} or a list")
-    keep = set()
-    for n in names:
-        keep |= {b for b, stem in inv.items() if stem in GROUPS[n]} if n in GROUPS else {S.resolve_bone(arm, n)}
-    new = act.copy()
-    new.name = f"{act.name}_{which if isinstance(which, str) else 'sel'}"
-    for fc in list(new.fcurves):
-        dp = fc.data_path
-        if dp.startswith('pose.bones["') and dp.split('"')[1] not in keep:
-            new.fcurves.remove(fc)
-    return new
-
-
 def nla_strip(id_data, action, start, scale=1.0, src_start=None, src_end=None, track="motion", blend_in=0.0,
               blend_out=0.0, extend="hold", influence=1.0):
-    ad = id_data.animation_data or id_data.animation_data_create()
-    tr = ad.nla_tracks.get(track) or ad.nla_tracks.new()
-    tr.name = track
-    s = tr.strips.new(f"{action.name}@{int(start)}", int(round(start)), action)
+    s = current().make("strip", f"{action.name}@{int(start)}", owner=id_data, action=action, start=int(round(start)),
+                       track=track)
     if src_start is not None:
         s.action_frame_start = src_start
     if src_end is not None:
@@ -270,13 +76,12 @@ def nla_strip(id_data, action, start, scale=1.0, src_start=None, src_end=None, t
     s.extrapolation = EXTEND[extend]           # "hold": first and last poses before and after; "forward": the last after
     if influence < 1.0:                        # a share of the motion: the influence keyed, eased over the blends
         s.use_animated_influence = True        # (Blender then reads the curve, not the blends)
-        fc = s.fcurves.find("influence")
-        fc.keyframe_points.clear()
         a, b = s.frame_start, s.frame_end
-        for f, v in sorted({a: 0.0 if blend_in else influence, a + blend_in: influence, b - blend_out: influence,
-                            b: 0.0 if blend_out else influence}.items()):
-            fc.keyframe_points.insert(f, v, options={"FAST"}).interpolation = "BEZIER"
-        fc.update()
+        fv = sorted({a: 0.0 if blend_in else influence, a + blend_in: influence, b - blend_out: influence,
+                     b: 0.0 if blend_out else influence}.items())
+        fc = current().key(s, "influence", 0, [f for f, _v in fv], [v for _f, v in fv], interp="BEZIER")
+        for k in fc.keyframe_points:           # the type the keys had when inserted one by one (Blender 4.2's
+            k.type = "MOVING_HOLD"             # `keyframe_points.insert` default): the build's bytes as they were
     return s
 
 
@@ -308,15 +113,20 @@ def run(ctx):
             path = _vmd_path(ctx, it["vmd"])
             key = f"{name}_{i}_{os.path.splitext(os.path.basename(path))[0]}"[:50]
             src = _mirrored(path) if it.get("mirror") else path
-            try:
-                act, mact = import_vmd(m, src, key)
+            legs = it.get("legs", "ik")
+            if legs not in ("ik", "fk"):
+                raise BuildError(f"motion.{name}[{i}] legs = {legs!r}: \"ik\" or \"fk\"")
+            try:                                   # the VMD made into actions (mmd_tools' import: Blender's, a part)
+                acts = ctx.sc.part("motion", key, "mkmmd.blender.scn_ext_perform:motion_action", m, src, key, legs,
+                                   it.get("bones", "all"))
             finally:
                 if src != path:
                     os.unlink(src)
+            act, mact = acts["bone"], acts["morph"]
             if act is None:
                 raise BuildError(f"motion {path}: no bone keys")
-            src_from = float(it.get("from", act.frame_range[0]))
-            src_to = float(it.get("to", act.frame_range[1]))
+            src_from = float(it.get("from", acts["range"][0]))
+            src_to = float(it.get("to", acts["range"][1]))
             info = {"vmd": os.path.basename(path), "source": [src_from, src_to]}
             if it.get("mirror"):
                 info["mirror"] = True
@@ -336,16 +146,13 @@ def run(ctx):
             else:
                 scale = float(it.get("scale", 1.0))
                 start = ctx.frame(float(it.get("start", 0.0)))
-            legs = it.get("legs", "ik")
-            if legs not in ("ik", "fk"):
-                raise BuildError(f"motion.{name}[{i}] legs = {legs!r}: \"ik\" or \"fk\"")
             if legs == "fk":
-                sides, drop, rests = follow_legs(act, m.arm)
+                sides, drop, rests = acts["legs"]
                 if not sides:
                     raise BuildError(f"motion.{name}[{i}] legs = \"fk\": {os.path.basename(path)} keys no leg rotation "
                                      f"(its legs are its IK bones' already)")
                 info["legs"] = {"fk": sides, "lowered_m": round(drop, 3), "rests": rests}
-            act_m = mask_action(act, m.arm, it.get("bones", "all"))
+            act_m = acts["masked"]
             extend = it.get("extend", "hold")
             if extend not in EXTEND:
                 raise BuildError(f"motion.{name}[{i}] extend = {extend!r}: {' or '.join(EXTEND)}")

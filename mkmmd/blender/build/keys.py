@@ -39,7 +39,6 @@ CONSTANT keys (keyframe i into into[i % len(into)]), so each volley falls its wh
 """
 import math
 
-import bpy
 import numpy as np
 
 from ...core import cast as CN
@@ -105,24 +104,23 @@ def _target(ctx, name):
         return ctx.sets[name].root
     if name in ctx.props:
         return ctx.props[name].root
-    ob = bpy.data.objects.get(name)
+    ob = ctx.sc.objects.get(name)
     if ob is None:
         raise BuildError(f"key target {name!r}: no set, prop or object of that name")
     return ob
 
 
-def _base_values(id_data, path, index, frames):
-    """The property's current value at each frame: its fcurve when animated, else its static value."""
-    ad = getattr(id_data, "animation_data", None)
-    fc = ad.action.fcurves.find(path, index=index) if ad and ad.action else None
-    if fc is not None and len(fc.keyframe_points):
-        return [fc.evaluate(f) for f in frames]
+def _base_values(sc, id_data, path, index, frames):
+    """The property's current value at each frame [F] float64: its fcurve when animated, else its static value."""
+    k = sc.keys(id_data, path, index)
+    if k is not None and len(k):
+        return sc.curve(id_data, path, index, frames)
     val = id_data.path_resolve(path)
     try:
         val = val[index]
     except TypeError:
         pass
-    return [float(val)] * len(frames)
+    return np.full(len(frames), float(val))
 
 
 def run(ctx):
@@ -140,7 +138,7 @@ def run(ctx):
         if spec.get("lane") is not None:
             base = None
             if spec.get("step") is not None and "start" not in spec:
-                base = _base_values(id_data, path, int(spec.get("index", 0)), [ctx.frame(0.0)])[0]
+                base = float(_base_values(ctx.sc, id_data, path, int(spec.get("index", 0)), [ctx.frame(0.0)])[0])
             pts, default = _lane_keys(ctx, spec, where, base)
             interp = spec.get("interp", default)
         elif "step" in spec or "start" in spec:
@@ -157,7 +155,7 @@ def run(ctx):
         relative = bool(spec.get("relative", False))
         try:
             if relative:
-                values = [b + v for b, v in zip(_base_values(id_data, path, index, frames), values)]
+                values = (_base_values(ctx.sc, id_data, path, index, frames) + np.asarray(values)).tolist()
             K.key_prop(id_data, path, frames, values, index=index, interp=interp, replace=not relative)
         except (TypeError, RuntimeError, ValueError) as e:
             raise BuildError(f"[[key]] {spec['target']}.{prop}: {e}")
@@ -178,16 +176,17 @@ def run(ctx):
 def _rates(ctx):
     """{"<prop>.<into>": frames keyed} for the props whose card has `rates` and whose `rate` is animated (see the module
     docstring): Simpson's rule over every frame of the build, linear beyond it."""
+    sc = ctx.sc
     out = {}
     frames = np.arange(ctx.start, ctx.end + 1, dtype=float)
     for name, p in ctx.props.items():
         for r in p.card.get("rates") or []:
-            ad = p.root.animation_data
-            fc = ad.action.fcurves.find(f'["{r["rate"]}"]') if ad and ad.action else None
-            if fc is None or not len(fc.keyframe_points) or len(frames) < 2:
+            path = f'["{r["rate"]}"]'
+            k = sc.keys(p.root, path, 0)
+            if k is None or not len(k) or len(frames) < 2:
                 continue
-            v = np.array([fc.evaluate(f) for f in frames])
-            mid = np.array([fc.evaluate(f + 0.5) for f in frames[:-1]])
+            v = sc.curve(p.root, path, 0, frames)
+            mid = sc.curve(p.root, path, 0, frames[:-1] + 0.5)
             step = (v[:-1] + 4.0 * mid + v[1:]) / (6.0 * ctx.fps * float(r.get("per", 1.0)))
             total = np.concatenate([[0.0], np.cumsum(step)])
             total -= np.interp(ctx.frame0, frames, total)
@@ -203,14 +202,11 @@ def _deals(ctx):
     out = {}
     for name, p in ctx.props.items():
         for d in p.card.get("deals") or []:
-            ad = p.root.animation_data
-            fc = ad.action.fcurves.find(f'["{d["from"]}"]') if ad and ad.action else None
-            if fc is None or not len(fc.keyframe_points):
+            k = ctx.sc.keys(p.root, f'["{d["from"]}"]', 0)
+            if k is None or not len(k):
                 continue
-            co = np.empty(2 * len(fc.keyframe_points))
-            fc.keyframe_points.foreach_get("co", co)
-            order = np.argsort(co[0::2], kind="stable")
-            f, v, into = co[0::2][order], co[1::2][order], list(d["into"])
+            order = np.argsort(k.frame, kind="stable")
+            f, v, into = k.frame[order], k.value[order], list(d["into"])
             for i, prop in enumerate(into[:len(f)]):
                 K.key_prop(p.root, f'["{prop}"]', f[i::len(into)], v[i::len(into)], interp="CONSTANT")
                 out[f"{name}.{prop}"] = len(f[i::len(into)])
@@ -221,7 +217,7 @@ def _glitched(ctx):
     """{glitch index: objects hidden}: every object a [[glitch]] names hidden from the frame its window ends on."""
     specs = ctx.data.get("glitch") or []
     specs = [specs] if isinstance(specs, dict) else specs
-    recs = object_records(bpy.context.scene) if specs else []
+    recs = object_records(ctx.sc.scene) if specs else []
     out = {}
     for i, g in enumerate(specs):
         pats = [g["objects"]] if isinstance(g["objects"], str) else list(g["objects"])
@@ -231,8 +227,8 @@ def _glitched(ctx):
             continue
         f1 = TR.frame_of(g["to"], ctx.fps, ctx.frame0)
         for n in names:
-            ob = bpy.data.objects[n]
-            before = _base_values(ob, "hide_render", 0, [f1 - 1])[0]          # as it was on the window's last frame
+            ob = ctx.sc.objects[n]
+            before = float(_base_values(ctx.sc, ob, "hide_render", 0, [f1 - 1])[0])   # as it was on the window's last frame
             K.key_prop(ob, "hide_render", [f1 - 1, f1], [before, 1.0], interp="CONSTANT", replace=False)
         out[i] = len(names)
     return out
@@ -242,7 +238,7 @@ def _glitched(ctx):
 DRAWN = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME", "GPENCIL", "GREASEPENCIL"}
 
 
-def _riders(objs):
+def _riders(sc, objs):
     """`objs` and every object that rides on them: parented under one (bones included), deformed or carried by one (a
     modifier whose object or target is one: an armature, a hook, a surface deform) or held by a Child Of / Armature
     constraint on one, and so on from those."""
@@ -250,7 +246,7 @@ def _riders(objs):
     grew = True
     while grew:
         grew = False
-        for o in bpy.data.objects:
+        for o in sc.objects:
             if o in hers:
                 continue
             if o.parent in hers \
@@ -266,28 +262,31 @@ def _riders(objs):
 def _cast_shown(ctx):
     """{member: objects keyed}: every [[cast]] member with `shows` hidden from render, with what rides on her, on the
     frames outside her spans (see the module docstring)."""
-    frames = [int(f) for f in ctx.frames]
+    sc = ctx.sc
+    frames = np.array([int(f) for f in ctx.frames], np.int64)
     out = {}
     for spec in ctx.data.get("cast") or []:
         spans = CN.shows(spec)                               # validated by the cast stage
         if spans is None:
             continue
-        root, arm = bpy.data.objects.get(CN.root_name(spec)), bpy.data.objects.get(CN.armature_name(spec))
+        root, arm = sc.objects.get(CN.root_name(spec)), sc.objects.get(CN.armature_name(spec))
         if root is None or arm is None:
             raise BuildError(f"cast {spec['name']!r}: shows: no {CN.root_name(spec)} or {CN.armature_name(spec)} in the "
                              f"scene (the cast stage makes them)")
         on = [(TR.frame_of(a, ctx.fps, ctx.frame0), TR.frame_of(b, ctx.fps, ctx.frame0)) for a, b in spans]
-        outside = np.array([not any(f0 <= f < f1 for f0, f1 in on) for f in frames])
+        outside = np.ones(len(frames), bool)
+        for f0, f1 in on:
+            outside &= ~((f0 <= frames) & (frames < f1))
         n = 0
-        for ob in sorted(_riders([root, arm]), key=lambda o: o.name):
+        for ob in sorted(_riders(sc, [root, arm]), key=lambda o: o.name):
             if ob.type not in DRAWN and not (ob.type == "EMPTY" and ob.instance_type != "NONE"):
                 continue
-            was = np.array(_base_values(ob, "hide_render", 0, frames)) >= 0.5
+            was = _base_values(sc, ob, "hide_render", 0, frames) >= 0.5
             if was.all():
                 continue                                     # never drawn anyway
             hide = was | outside
-            at = [0] + [i for i in range(1, len(frames)) if hide[i] != hide[i - 1]]
-            K.key_prop(ob, "hide_render", [frames[i] for i in at], [float(hide[i]) for i in at], interp="CONSTANT")
+            at = np.concatenate([[0], np.flatnonzero(hide[1:] != hide[:-1]) + 1]) if len(frames) else np.zeros(0, int)
+            K.key_prop(ob, "hide_render", frames[at].tolist(), hide[at].astype(float).tolist(), interp="CONSTANT")
             n += 1
         out[spec["name"]] = n
     return out

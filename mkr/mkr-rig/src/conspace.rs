@@ -281,3 +281,329 @@ fn symmetric_eigen(s: DMat3) -> ([f64; 3], DMat3) {
     }
     ([a[0][0], a[1][1], a[2][2]], DMat3::from_cols_array_2d(&v))
 }
+
+// Blender's own 32-bit arithmetic for the constraint spaces and the blend, bit for bit, found from its numbers alone
+// (`tests/data/conspace/bits_*.json`: 8,640 `Object.convert_space` results and 362 constrained bones of armatures near
+// the origin, 430 m from it and scaled):
+// - an inverse is `bone::inverse_f32`, a product `bone::mul_f32` (pairwise sums);
+// - WORLD to POSE is `inverse(armature world) · m`, POSE to WORLD `armature world · m`; LOCAL_WITH_PARENT is
+//   `inverse(rest) · m` from POSE, `rest · m` to it; LOCAL is the 32-bit parent transform (`ParentTransform32`) and its
+//   inverse (`ParentTransform32::inverse`); every conversion goes through POSE (as Blender's does).
+// - a bone's constraints work on `armature world · pose` and give back `inverse(armature world) · result`, both 32-bit
+//   products (with an inverse formed once), even when every constraint is muted; a connected bone then gets back the
+//   location it had before its constraints;
+// - the blend: the 3x3 parts polar-decomposed from Eigen's two-sided Jacobi SVD in 32 bits (`U = W Vᵀ`,
+//   `P = (V S) Vᵀ`, 3x3 products summed in order), a mirrored `U` negated with `P`, `U` to a quaternion (columns made
+//   unit, then the largest of the four squared terms chosen by sign tests, the quaternion renormalised only when its
+//   squared length is 6e-4 or more away from 1), the 32-bit slerp (`acos`, `sin` the C library's), the quaternion's
+//   matrix in 64 bits rounded once, `P` and the location as `(1 - t) a + t b`, and `U P` a 3x3 product.
+
+use crate::bone::{ParentTransform32, inverse_f32, mul_f32, quat_as_is_mat3_f32};
+use glam::{Mat3, Mat4, Vec3};
+
+/// [`BoneSpaces`] in 32 bits (Blender's float32 numbers).
+#[derive(Clone, Copy, Debug)]
+pub struct BoneSpaces32 {
+    pub armature_world: Mat4,
+    /// `inverse_f32(armature_world)`, formed once.
+    pub armature_world_inverse: Mat4,
+    /// `bone.matrix_local`.
+    pub rest: Mat4,
+    pub parent: ParentTransform32,
+}
+
+impl BoneSpaces32 {
+    pub fn new(armature_world: Mat4, rest: Mat4, parent: ParentTransform32) -> Self {
+        Self { armature_world, armature_world_inverse: inverse_f32(&armature_world), rest, parent }
+    }
+}
+
+/// [`convert_bone`] as Blender computes it in 32 bits: bit for bit between WORLD, POSE, LOCAL_WITH_PARENT and LOCAL.
+/// `LOCAL_OWNER_ORIENT` follows the same 32-bit products (the orientation `D = inverse(owner_rest) · rest` without its
+/// translation, `D · m · inverse(D)`) but is not proved bitwise.
+pub fn convert_bone_f32(b: &BoneSpaces32, owner_rest: Option<&Mat4>, m: &Mat4, from: Space, to: Space) -> Result<Mat4> {
+    if from == to {
+        return Ok(*m);
+    }
+    if from == Space::Custom || to == Space::Custom {
+        return Err(custom());
+    }
+    let orient = || {
+        let mut d = match owner_rest {
+            Some(o) => mul_f32(&inverse_f32(o), &b.rest),
+            None => b.rest,
+        };
+        d.w_axis = glam::Vec4::W;
+        d
+    };
+    let pose = match from {
+        Space::World => mul_f32(&b.armature_world_inverse, m),
+        Space::Pose => *m,
+        Space::LocalWithParent => mul_f32(&b.rest, m),
+        Space::Local => b.parent.apply(m),
+        Space::LocalOwnerOrient => {
+            let d = orient();
+            b.parent.apply(&mul_f32(&mul_f32(&inverse_f32(&d), m), &d))
+        }
+        Space::Custom => unreachable!(),
+    };
+    Ok(match to {
+        Space::World => mul_f32(&b.armature_world, &pose),
+        Space::Pose => pose,
+        Space::LocalWithParent => mul_f32(&inverse_f32(&b.rest), &pose),
+        Space::Local => b.parent.inverse().apply(&pose),
+        Space::LocalOwnerOrient => {
+            let d = orient();
+            mul_f32(&mul_f32(&d, &b.parent.inverse().apply(&pose)), &inverse_f32(&d))
+        }
+        Space::Custom => unreachable!(),
+    })
+}
+
+/// [`blend`] as Blender computes it in 32 bits, bit for bit.
+pub fn blend_f32(old: &Mat4, new: &Mat4, influence: f32) -> Mat4 {
+    if influence <= 0.0 {
+        return *old;
+    }
+    if influence >= 1.0 {
+        return *new;
+    }
+    let t = influence;
+    let s = 1.0 - t;
+    let (mut ua, mut pa) = polar_f32(&Mat3::from_mat4(*old));
+    let (mut ub, mut pb) = polar_f32(&Mat3::from_mat4(*new));
+    if det3_f32(&ua) < 0.0 {
+        ua = ua * -1.0;
+        pa = pa * -1.0;
+    }
+    if det3_f32(&ub) < 0.0 {
+        ub = ub * -1.0;
+        pb = pb * -1.0;
+    }
+    let q = slerp_f32(rotation_quat_f32(&ua), rotation_quat_f32(&ub), t);
+    let p = Mat3::from_cols(pa.x_axis * s + pb.x_axis * t, pa.y_axis * s + pb.y_axis * t, pa.z_axis * s + pb.z_axis * t);
+    let mut out = Mat4::from_mat3(mul3_f32(&quat_as_is_mat3_f32(q), &p));
+    out.w_axis = (old.w_axis.truncate() * s + new.w_axis.truncate() * t).extend(1.0);
+    out
+}
+
+/// `a · b` of 3x3 matrices in 32 bits, each entry's three terms summed in order.
+fn mul3_f32(a: &Mat3, b: &Mat3) -> Mat3 {
+    let col = |c: Vec3| (a.x_axis * c.x + a.y_axis * c.y) + a.z_axis * c.z;
+    Mat3::from_cols(col(b.x_axis), col(b.y_axis), col(b.z_axis))
+}
+
+fn det3_f32(m: &Mat3) -> f32 {
+    let (a, b, c) = (m.x_axis, m.y_axis, m.z_axis);
+    a.x * (b.y * c.z - c.y * b.z) - b.x * (a.y * c.z - c.y * a.z) + c.x * (a.y * b.z - b.y * a.z)
+}
+
+/// The polar decomposition `m = U P` from the 32-bit SVD `m = W S Vᵀ`: `U = W Vᵀ`, `P = (V S) Vᵀ`.
+fn polar_f32(m: &Mat3) -> (Mat3, Mat3) {
+    let (w, s, v) = svd3_f32(m);
+    let vt = v.transpose();
+    (mul3_f32(&w, &vt), mul3_f32(&mul3_f32(&v, &Mat3::from_diagonal(s)), &vt))
+}
+
+/// A plane rotation `(c, s)` of the two-sided Jacobi SVD.
+#[derive(Clone, Copy)]
+struct Turn {
+    c: f32,
+    s: f32,
+}
+
+impl Turn {
+    fn transposed(self) -> Self {
+        Turn { c: self.c, s: -self.s }
+    }
+
+    fn then(self, o: Turn) -> Self {
+        Turn { c: self.c * o.c - self.s * o.s, s: self.c * o.s + self.s * o.c }
+    }
+
+    /// The turn that makes the symmetric 2x2 `[[x, y], [y, z]]` diagonal (none when `y` is below the smallest normal).
+    fn diagonalizing(x: f32, y: f32, z: f32) -> Self {
+        let deno = 2.0 * y.abs();
+        if deno < f32::MIN_POSITIVE {
+            return Turn { c: 1.0, s: 0.0 };
+        }
+        let tau = (x - z) / deno;
+        let w = (tau * tau + 1.0).sqrt();
+        let t = if tau > 0.0 { 1.0 / (tau + w) } else { 1.0 / (tau - w) };
+        let sign_t = if t > 0.0 { 1.0 } else { -1.0 };
+        let n = 1.0 / (t * t + 1.0).sqrt();
+        Turn { c: n, s: -sign_t * (y / y.abs()) * t.abs() * n }
+    }
+}
+
+/// Rows `p` and `q` of `m` (row-major) turned: `(c x + s y, -s x + c y)`.
+fn turn_rows(m: &mut [[f32; 3]; 3], p: usize, q: usize, j: Turn) {
+    for k in 0..3 {
+        let (x, y) = (m[p][k], m[q][k]);
+        m[p][k] = j.c * x + j.s * y;
+        m[q][k] = -j.s * x + j.c * y;
+    }
+}
+
+/// Columns `p` and `q` of `m` (row-major) turned by `j` from the right (`m J`).
+fn turn_cols(m: &mut [[f32; 3]; 3], p: usize, q: usize, j: Turn) {
+    let j = j.transposed();
+    for row in m.iter_mut() {
+        let (x, y) = (row[p], row[q]);
+        row[p] = j.c * x + j.s * y;
+        row[q] = -j.s * x + j.c * y;
+    }
+}
+
+/// The 3x3 SVD `m = W diag(s) Vᵀ` as Eigen's two-sided Jacobi SVD computes it in 32 bits (singular values descending).
+fn svd3_f32(m: &Mat3) -> (Mat3, Vec3, Mat3) {
+    let cols = m.to_cols_array_2d();
+    let scale = cols.iter().flatten().fold(0.0f32, |a, &v| a.max(v.abs()));
+    let scale = if scale == 0.0 { 1.0 } else { scale };
+    let mut a = [[0.0f32; 3]; 3]; // row-major
+    for (c, col) in cols.iter().enumerate() {
+        for (r, &v) in col.iter().enumerate() {
+            a[r][c] = v / scale;
+        }
+    }
+    let id = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let (mut u, mut v) = (id, id);
+    let mut max_diag = a[0][0].abs().max(a[1][1].abs()).max(a[2][2].abs());
+    let mut finished = false;
+    while !finished {
+        finished = true;
+        for p in 1..3 {
+            for q in 0..p {
+                let threshold = f32::MIN_POSITIVE.max(2.0 * f32::EPSILON * max_diag);
+                if a[p][q].abs() > threshold || a[q][p].abs() > threshold {
+                    finished = false;
+                    // The 2x2 block made symmetric by a first turn, then diagonalised.
+                    let mut block = [[a[p][p], a[p][q], 0.0], [a[q][p], a[q][q], 0.0], [0.0; 3]];
+                    let (t, d) = (block[0][0] + block[1][1], block[1][0] - block[0][1]);
+                    let first = if d.abs() < f32::MIN_POSITIVE {
+                        Turn { c: 1.0, s: 0.0 }
+                    } else {
+                        let ratio = t / d;
+                        let h = (1.0 + ratio * ratio).sqrt();
+                        Turn { c: ratio / h, s: 1.0 / h }
+                    };
+                    turn_rows(&mut block, 0, 1, first);
+                    let right = Turn::diagonalizing(block[0][0], block[0][1], block[1][1]);
+                    let left = first.then(right.transposed());
+                    turn_rows(&mut a, p, q, left);
+                    turn_cols(&mut u, p, q, left.transposed());
+                    turn_cols(&mut a, p, q, right);
+                    turn_cols(&mut v, p, q, right);
+                    max_diag = max_diag.max(a[p][p].abs().max(a[q][q].abs()));
+                }
+            }
+        }
+    }
+    let mut s = [0.0f32; 3];
+    for i in 0..3 {
+        s[i] = a[i][i].abs();
+        if a[i][i] < 0.0 {
+            for row in u.iter_mut() {
+                row[i] = -row[i];
+            }
+        }
+    }
+    for x in s.iter_mut() {
+        *x *= scale;
+    }
+    for i in 0..3 {
+        let mut pos = i;
+        for k in i + 1..3 {
+            if s[k] > s[pos] {
+                pos = k;
+            }
+        }
+        if s[pos] == 0.0 {
+            break;
+        }
+        if pos != i {
+            s.swap(i, pos);
+            for row in u.iter_mut().chain(v.iter_mut()) {
+                row.swap(i, pos);
+            }
+        }
+    }
+    let mat = |r: [[f32; 3]; 3]| Mat3::from_cols_array_2d(&r).transpose();
+    (mat(u), Vec3::from_array(s), mat(v))
+}
+
+/// A rotation matrix's quaternion `(w, x, y, z)` as Blender forms it in 32 bits.
+fn rotation_quat_f32(u: &Mat3) -> [f32; 4] {
+    let unit = |v: Vec3| {
+        let d = (v.x * v.x + v.y * v.y) + v.z * v.z;
+        if d > 1e-35 { v * (1.0 / d.sqrt()) } else { Vec3::ZERO }
+    };
+    let m = [unit(u.x_axis).to_array(), unit(u.y_axis).to_array(), unit(u.z_axis).to_array()]; // [column][row]
+    let mut q = [0.0f32; 4];
+    // The component of the largest magnitude first (from the diagonal's signs), then the rest from the off-diagonal
+    // sums and differences; `w` kept non-negative.
+    let (big, trace, flip, rest): (usize, f32, bool, [(usize, f32); 3]);
+    if m[2][2] < 0.0 {
+        if m[0][0] > m[1][1] {
+            trace = ((1.0 + m[0][0]) - m[1][1]) - m[2][2];
+            big = 1;
+            flip = m[1][2] < m[2][1];
+            rest = [(0, m[1][2] - m[2][1]), (2, m[0][1] + m[1][0]), (3, m[2][0] + m[0][2])];
+        } else {
+            trace = ((1.0 - m[0][0]) + m[1][1]) - m[2][2];
+            big = 2;
+            flip = m[2][0] < m[0][2];
+            rest = [(0, m[2][0] - m[0][2]), (1, m[0][1] + m[1][0]), (3, m[1][2] + m[2][1])];
+        }
+    } else if m[0][0] < -m[1][1] {
+        trace = ((1.0 - m[0][0]) - m[1][1]) + m[2][2];
+        big = 3;
+        flip = m[0][1] < m[1][0];
+        rest = [(0, m[0][1] - m[1][0]), (1, m[2][0] + m[0][2]), (2, m[1][2] + m[2][1])];
+    } else {
+        trace = ((1.0 + m[0][0]) + m[1][1]) + m[2][2];
+        big = 0;
+        flip = false;
+        rest = [(1, m[1][2] - m[2][1]), (2, m[2][0] - m[0][2]), (3, m[0][1] - m[1][0])];
+    }
+    let mut s = 2.0 * trace.sqrt();
+    if flip {
+        s = -s;
+    }
+    q[big] = 0.25 * s;
+    let r = 1.0 / s;
+    for (i, v) in rest {
+        q[i] = v * r;
+    }
+    if trace == 1.0 && rest.iter().all(|&(i, _)| q[i] == 0.0) {
+        q[big] = 1.0;
+    }
+    let len_sq = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    if (len_sq - 1.0).abs() >= 0.0002 * 3.0 {
+        let n = len_sq.sqrt();
+        if n != 0.0 {
+            let r = 1.0 / n;
+            q = q.map(|v| v * r);
+        } else {
+            q = [0.0, 1.0, 0.0, 0.0];
+        }
+    }
+    q
+}
+
+/// The 32-bit slerp the shorter way; within 1e-4 of the same rotation (`1 - |dot|`) the plain weights `1 - t`, `t`.
+fn slerp_f32(mut a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let mut cos = ((a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]) + a[3] * b[3];
+    if cos < 0.0 {
+        cos = -cos;
+        a = a.map(|v| -v);
+    }
+    let (wa, wb) = if 1.0 - cos > 0.0001 {
+        let angle = cos.acos();
+        let sin = angle.sin();
+        (((1.0 - t) * angle).sin() / sin, (t * angle).sin() / sin)
+    } else {
+        (1.0 - t, t)
+    };
+    [wa * a[0] + wb * b[0], wa * a[1] + wb * b[1], wa * a[2] + wb * b[2], wa * a[3] + wb * b[3]]
+}

@@ -28,8 +28,9 @@ import subprocess
 import time
 import uuid
 
-import bpy
 import numpy as np
+
+from ... import scn
 
 from ...core import breathe as BR
 from ...core import jobscope as JS
@@ -42,11 +43,12 @@ SUFFIX = "~breathe"          # the probe's ramp, image or attribute beside this 
 VAR = "m"                    # the drivers' variable: the scene's mk_breathe
 FIXED_LOG = 12               # how many of the values that cannot breathe the log names
 
-ATTR_KEY = {"FLOAT": ("value", 1), "INT": ("value", 1), "INT8": ("value", 1), "BOOLEAN": ("value", 1),
-            "FLOAT2": ("vector", 2), "INT32_2D": ("value", 2), "FLOAT_VECTOR": ("vector", 3), "FLOAT_COLOR": ("color", 4),
-            "BYTE_COLOR": ("color", 4), "QUATERNION": ("value", 4)}
 READS = {"ATTRIBUTE": "attribute_name", "VERTEX_COLOR": "layer_name"}   # nodes that read a mesh attribute by name
-_NODE_BASE = None
+
+
+def _x():
+    """This group's extension of the scene (mkmmd/blender/scn_ext_g6.py): what breathe does with Blender's own data."""
+    return scn.current().ext("g6")
 
 
 def _spec(ctx):
@@ -74,7 +76,7 @@ def run(ctx):
     if sp is None:
         return {"breathes": False}
     probe = getattr(ctx, "breath_probe", None) or Probe(ctx, sp)
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     frames = [int(f) for f in ctx.frames]
     mixes = [BR.frame_mix(sp, ctx.fps, ctx.frame0, f) for f in frames]
     sc[PROP] = float(BR.frame_mix(sp, ctx.fps, ctx.frame0, ctx.frame0))
@@ -119,10 +121,7 @@ class Probe:
                "project": CTX["project"], "config": CTX["config"]}
         with open(job_path, "w", encoding="utf-8") as fh:
             json.dump(job, fh, ensure_ascii=False)
-        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-        boot = f"import sys; sys.path.insert(0, {root!r}); from mkmmd.blender import runtime; runtime.main()"
-        cmd = [bpy.app.binary_path, "-b", ctx.start_file, "-y", "--python-exit-code", "3", "--python-expr", boot, "--",
-               job_path, self.result]
+        cmd = ctx.sc.ext("g6").probe_argv(ctx.sc, ctx.start_file, job_path, self.result)
         try:
             self.mem = JS.share((CTX.get("config") or {}).get("blender_memory"))
         except JS.JobScopeError as e:
@@ -191,18 +190,17 @@ def save_probe(ctx):
     """A probe build's end (build/__init__.py): the scene saved where the build that started it reads it, and beside it
     (`<blend>.json`) the material each object's slots hold and the scene's world: an object's name is the same in both
     builds where a material named after its colour is not."""
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     slots = {o.name: [s.material.name if s.material else None for s in o.material_slots]
              for o in sc.objects if len(o.material_slots)}
     with open(ctx.probe + ".json", "w", encoding="utf-8") as fh:
         json.dump({"slots": slots, "world": sc.world.name if sc.world else None}, fh, ensure_ascii=False)
-    sc.frame_set(ctx.frame0)
-    bpy.ops.wm.save_as_mainfile(filepath=ctx.probe, compress=False)
+    ctx.sc.save(ctx.probe, frame=ctx.frame0, compress=False)
 
 
 # ------------------------------------------------------------------------------------------------------------ helpers
 def _esc(name):
-    return bpy.utils.escape_identifier(name)
+    return _x().escape_identifier(scn.current(), name)
 
 
 def _vals(v):
@@ -223,25 +221,11 @@ def _differ(a, b):
 
 def _anim_paths(*owners, prefix=""):
     """The data paths keyed (actions, NLA strips) or driven on these IDs; `prefix` ("node_tree.") stripped."""
+    sc = scn.current()
     out = set()
     for o in owners:
-        ad = getattr(o, "animation_data", None) if o is not None else None
-        if ad is None:
-            continue
-        paths = set()
-        for act in [ad.action] + [s.action for t in ad.nla_tracks for s in t.strips]:
-            if act is not None:
-                paths.update(fc.data_path for fc in act.fcurves)
-        paths.update(d.data_path for d in ad.drivers)
-        out.update(p[len(prefix):] if prefix and p.startswith(prefix) else p for p in paths)
+        out.update(p[len(prefix):] if prefix and p.startswith(prefix) else p for p in _x().animated(sc, o))
     return out
-
-
-def _node_base():
-    global _NODE_BASE
-    if _NODE_BASE is None:
-        _NODE_BASE = {p.identifier for p in bpy.types.Node.bl_rna.properties} | {"rna_type"}
-    return _NODE_BASE
 
 
 def _ramp(cr):
@@ -249,36 +233,9 @@ def _ramp(cr):
             tuple((round(e.position, 7), tuple(round(c, 7) for c in e.color)) for e in cr.elements))
 
 
-def _pixels(img):
-    px = np.empty(len(img.pixels), np.float32)
-    img.pixels.foreach_get(px)
-    return px
-
-
-def _same_image(ia, ib):
-    """Whether two images (this build's, the probe's) hold the same picture."""
-    if ia is None or ib is None:
-        return ia is ib
-    if ia.packed_file is not None and ib.packed_file is not None:
-        return ia.packed_file.size == ib.packed_file.size and ia.packed_file.data == ib.packed_file.data
-    if ia.source == "FILE" and ib.source == "FILE" and ia.packed_file is None and ib.packed_file is None:
-        return os.path.normpath(bpy.path.abspath(ia.filepath)) == \
-            os.path.normpath(bpy.path.abspath(ib.filepath, library=ib.library))
-    if tuple(ia.size) != tuple(ib.size):
-        return False
-    pa, pb = _pixels(ia), _pixels(ib)
-    return pa.shape == pb.shape and float(np.abs(pa - pb).max(initial=0.0)) <= 0.5 / 255.0
-
-
 def _attr(me, name):
     """(domain, data_type, values) of a mesh attribute, or None."""
-    at = me.attributes.get(name)
-    if at is None or at.data_type not in ATTR_KEY:
-        return None
-    key, comp = ATTR_KEY[at.data_type]
-    vals = np.empty(len(at.data) * comp, np.float32 if at.data_type.startswith(("FLOAT", "BYTE")) else np.int32)
-    at.data.foreach_get(key, vals)
-    return at.domain, at.data_type, vals
+    return _x().attribute(scn.current(), me, name)
 
 
 def _sock(coll, ident):
@@ -289,9 +246,9 @@ def _trees_reading(nt, seen=None):
     """{attribute name: [(tree, node)]} of the nodes that read a mesh attribute by name in `nt` and its groups."""
     seen = set() if seen is None else seen
     out = {}
-    if nt is None or nt.as_pointer() in seen:
+    if nt is None or nt in seen:
         return out
-    seen.add(nt.as_pointer())
+    seen.add(nt)
     for n in nt.nodes:
         if n.type == "ATTRIBUTE" and n.attribute_type == "GEOMETRY":
             out.setdefault(n.attribute_name, []).append((nt, n))
@@ -316,7 +273,7 @@ class Breath:
             if m.root is not None:
                 cast.update(o.name for o in [m.root] + list(m.root.children_recursive))
         self.cast_objects = cast
-        self.cast_mats = {s.material.name for o in bpy.data.objects if o.name in cast for s in o.material_slots
+        self.cast_mats = {s.material.name for o in ctx.sc.objects if o.name in cast for s in o.material_slots
                           if s.material is not None}
         self.done_trees = set()
 
@@ -325,14 +282,7 @@ class Breath:
 
     # -------------------------------------------------------------------------------------------------- drivers
     def drive(self, idb, path, index, expr):
-        fc = idb.driver_add(path, index) if index is not None else idb.driver_add(path)
-        d = fc.driver
-        d.type = "SCRIPTED"
-        v = d.variables.new()
-        v.name, v.type = VAR, "SINGLE_PROP"
-        t = v.targets[0]
-        t.id_type, t.id, t.data_path = "SCENE", self.sc, f'["{PROP}"]'
-        d.expression = expr
+        fc = self.ctx.sc.drive(idb, path, index, "SCRIPTED", expr, [(VAR, self.sc, f'["{PROP}"]')])
         self.n["drivers"] += 1
         return fc
 
@@ -348,9 +298,10 @@ class Breath:
     def run(self, blend):
         with open(blend + ".json", encoding="utf-8") as fh:
             probe = json.load(fh)
-        mats = {m.name: m for m in bpy.data.materials if m.library is None and m.name not in self.cast_mats}
-        groups = {g.name: g for g in bpy.data.node_groups if g.library is None}
-        lights = {la.name: la for la in bpy.data.lights if la.library is None and la.users}
+        sc = self.ctx.sc
+        mats = {m.name: m for m in sc.materials if m.library is None and m.name not in self.cast_mats}
+        groups = {g.name: g for g in sc.node_groups if g.library is None}
+        lights = {la.name: la for la in sc.lights if la.library is None and la.users}
         world = self.sc.world
         pairs = {}                                    # this build's material -> the probe's material name
         for o in self.sc.objects:
@@ -366,23 +317,21 @@ class Breath:
         for name in mats:
             pairs.setdefault(name, name)
         meshes = self._attribute_meshes(mats)
-        with bpy.data.libraries.load(blend, link=True) as (src, dst):
-            have = set(src.materials)
-            mat_names = sorted({b for b in pairs.values() if b in have})
-            dst.materials = list(mat_names)
-            group_names = [n for n in src.node_groups if n in groups]
-            dst.node_groups = list(group_names)
-            light_names = [n for n in src.lights if n in lights]
-            dst.lights = list(light_names)
-            world_names = [n for n in src.worlds if world is not None and n == probe.get("world")]
-            dst.worlds = list(world_names)
-            mesh_names = [n for n in src.meshes if n in meshes]
-            dst.meshes = list(mesh_names)
-        linked = [x for x in list(dst.materials) + list(dst.node_groups) + list(dst.lights) + list(dst.worlds)
-                  + list(dst.meshes) if x is not None]
-        libs = {x.library for x in linked if x.library is not None}
-        try:
-            theirs = dict(zip(mat_names, dst.materials))
+        chosen = {}
+
+        def choose(src):
+            have = set(src["materials"])
+            chosen["materials"] = sorted({b for b in pairs.values() if b in have})
+            chosen["node_groups"] = [n for n in src["node_groups"] if n in groups]
+            chosen["lights"] = [n for n in src["lights"] if n in lights]
+            chosen["worlds"] = [n for n in src["worlds"] if world is not None and n == probe.get("world")]
+            chosen["meshes"] = [n for n in src["meshes"] if n in meshes]
+            return chosen
+
+        with sc.ext("g6").linked(sc, blend, choose) as dst:
+            mat_names, group_names = chosen["materials"], chosen["node_groups"]
+            light_names, world_names, mesh_names = chosen["lights"], chosen["worlds"], chosen["meshes"]
+            theirs = dict(zip(mat_names, dst["materials"]))
             for name, m in mats.items():
                 mb = theirs.get(pairs[name])
                 if mb is None:
@@ -390,7 +339,7 @@ class Breath:
                         self.fix(f"material {name}", "the probe build has none like it")
                     continue
                 self.material(m, mb)
-            for name, gb in zip(group_names, dst.node_groups):
+            for name, gb in zip(group_names, dst["node_groups"]):
                 ga = groups[name]
                 if gb is None:
                     continue
@@ -399,15 +348,12 @@ class Breath:
                         self.fix(f"node group {name}", "a geometry or other node group that differs does not breathe")
                     continue
                 self.tree(ga, gb, f"node group {name}", None)
-            if world is not None and world_names and dst.worlds[0] is not None:
-                self.world(world, dst.worlds[0])
-            for name, lb in zip(light_names, dst.lights):
+            if world is not None and world_names and dst["worlds"][0] is not None:
+                self.world(world, dst["worlds"][0])
+            for name, lb in zip(light_names, dst["lights"]):
                 if lb is not None:
                     self.light(lights[name], lb)
-            self.attributes(meshes, dict(zip(mesh_names, dst.meshes)))
-        finally:
-            for lib in libs:
-                bpy.data.libraries.remove(lib)
+            self.attributes(meshes, dict(zip(mesh_names, dst["meshes"])))
         return {**self.n, "fixed": self.fixed}
 
     # ------------------------------------------------------------------------------------------------ materials
@@ -455,9 +401,9 @@ class Breath:
     def tree(self, ta, tb, where, owner):
         """Drive what differs between this build's node tree `ta` and the probe's `tb` (`owner`: the material or world
         that holds `ta`, whose own animation names its nodes as node_tree.nodes[...])."""
-        if ta.as_pointer() in self.done_trees:
+        if ta in self.done_trees:
             return
-        self.done_trees.add(ta.as_pointer())
+        self.done_trees.add(ta)
         names_a, names_b = {n.name for n in ta.nodes}, {n.name for n in tb.nodes}
         if names_a != names_b:
             self.fix(where, f"nodes only in one build ({', '.join(sorted(names_a ^ names_b)[:4])})")
@@ -513,11 +459,8 @@ class Breath:
         """Compare a node's own settings: a ramp or an image that differs is crossfaded (returned as ("ramp" | "image",
         a, b)); another setting that differs is fixed."""
         out = []
-        base = _node_base()
-        for p in a.bl_rna.properties:
-            k = p.identifier
-            if k in base or p.type == "COLLECTION":
-                continue
+        sc = self.ctx.sc
+        for k, kind in sc.ext("g6").node_settings(sc, a):
             va, vb = getattr(a, k), getattr(b, k)
             if k == "color_ramp":
                 if _ramp(va) != _ramp(vb):
@@ -527,11 +470,11 @@ class Breath:
                         out.append(("ramp", a, b))
                 continue
             if k == "image":
-                if not _same_image(va, vb):
+                if not sc.ext("g6").same_image(sc, va, vb):
                     out.append(("image", a, b))
                 continue
-            if p.type == "POINTER":
-                if isinstance(va, bpy.types.ID) or isinstance(vb, bpy.types.ID):
+            if kind != "VALUE":
+                if kind == "ID":
                     if (va.name if va is not None else None) != (vb.name if vb is not None else None):
                         self.fix(where, f"{k}: {getattr(va, 'name', None)!r} / {getattr(vb, 'name', None)!r}")
                 continue
@@ -630,21 +573,7 @@ class Breath:
 
     def _local_image(self, ia, ib):
         """This build's copy of the probe's picture `ib` (packed), named after `ia`."""
-        name = f"{ia.name}{SUFFIX}"
-        have = bpy.data.images.get(name)
-        if have is not None and have.library is None:
-            return have
-        if ib.source == "FILE" and ib.packed_file is None:
-            img = bpy.data.images.load(bpy.path.abspath(ib.filepath, library=ib.library), check_existing=False)
-            img.name = name
-        else:
-            w, h = ib.size
-            img = bpy.data.images.new(name, w, h, alpha=True, float_buffer=ib.is_float)
-            img.pixels.foreach_set(_pixels(ib))
-            img.pack()
-        img.colorspace_settings.name = ib.colorspace_settings.name
-        img.alpha_mode = ib.alpha_mode
-        return img
+        return self.ctx.sc.ext("g6").copy_image(self.ctx.sc, ib, f"{ia.name}{SUFFIX}")
 
     # ------------------------------------------------------------------------------------------------ attributes
     def _attribute_meshes(self, mats):
@@ -670,7 +599,7 @@ class Breath:
         patch = {}                                   # attribute -> [(tree, node)] to crossfade
         differs = {}                                 # (mesh, attribute) -> the probe's values
         for mname, reads in meshes.items():
-            me, mb = bpy.data.meshes.get(mname), theirs.get(mname)
+            me, mb = self.ctx.sc.meshes.get(mname), theirs.get(mname)
             if me is None or mb is None:
                 continue
             for att, nodes in reads.items():
@@ -690,11 +619,11 @@ class Breath:
                 differs[(mname, att)] = xb[2]
                 patch.setdefault(att, {})
                 for nt, n in nodes:
-                    patch[att][(nt.as_pointer(), n.name)] = (nt, n)
+                    patch[att][(nt, n.name)] = (nt, n)
         if not patch:
             return
         for mname, reads in meshes.items():
-            me = bpy.data.meshes.get(mname)
+            me = self.ctx.sc.meshes.get(mname)
             for att in patch:
                 if att not in reads or me is None:
                     continue
@@ -702,8 +631,7 @@ class Breath:
                 if xa is None:
                     continue
                 vals = differs.get((mname, att), xa[2])
-                new = me.attributes.get(att + SUFFIX) or me.attributes.new(att + SUFFIX, xa[1], xa[0])
-                new.data.foreach_set(ATTR_KEY[xa[1]][0], vals)
+                self.ctx.sc.ext("g6").set_attribute(self.ctx.sc, me, att + SUFFIX, xa[1], xa[0], vals)
                 if (mname, att) in differs:
                     self.n["attributes"] += 1
         for att, nodes in patch.items():
@@ -716,7 +644,8 @@ class Breath:
 
     # ---------------------------------------------------------------------------------------------------- lights
     def light(self, la, lb):
-        users = [o.name for o in bpy.data.objects if o.data == la]
+        sc = self.ctx.sc
+        users = [o.name for o in sc.objects if o.data == la]
         where = f"light {users[0] if users else la.name}"
         anim = _anim_paths(la)
         va, vb = _vals(la.color), _vals(lb.color)
@@ -732,9 +661,8 @@ class Breath:
                 k = f
                 break
         ea, eb = float(la.energy), float(lb.energy)
-        ad = la.animation_data
-        driven = next((d for d in (ad.drivers if ad else ()) if d.data_path == "energy"), None)
-        keyed = ad.action.fcurves.find("energy") if ad and ad.action else None
+        driven = sc.ext("g6").driver(sc, la, "energy")
+        keyed = sc.keys(la, "energy", 0) is not None
         changed = _differ(_vals(la.color), _vals(lb.color))
         if driven is not None:
             if k != 1.0:
@@ -742,20 +670,18 @@ class Breath:
                 if d.type != "SCRIPTED":
                     self.fix(where, "its strength is driven (not by an expression): no `lights` factor")
                 else:
-                    v = d.variables.new()
-                    v.name, v.type = "mk_m", "SINGLE_PROP"
-                    v.targets[0].id_type, v.targets[0].id, v.targets[0].data_path = "SCENE", self.sc, f'["{PROP}"]'
-                    d.expression = f"({d.expression}) * lerp(1, {k:.9g}, mk_m)"
+                    sc.ext("g6").extend_driver(sc, driven, [("mk_m", self.sc, f'["{PROP}"]')],
+                                               f"({d.expression}) * lerp(1, {k:.9g}, mk_m)")
                     changed = True
-        elif keyed is not None or "energy" in anim:
-            bad = keyed is None
-            fb = (lb.animation_data.action.fcurves.find("energy")
-                  if lb.animation_data and lb.animation_data.action else None)
+        elif keyed or "energy" in anim:
+            bad = not keyed
             if bad:
                 self.fix(where, "its strength is animated by NLA strips")
             else:
-                e_a = np.array([keyed.evaluate(f) for f in self.frames])
-                e_b = np.array([fb.evaluate(f) for f in self.frames]) if fb is not None else np.full(len(e_a), eb)
+                e_a = sc.curve(la, "energy", 0, self.frames)
+                e_b = sc.curve(lb, "energy", 0, self.frames)
+                if e_b is None:
+                    e_b = np.full(len(e_a), eb)
                 if k != 1.0 or not np.allclose(e_a, e_b, atol=1e-6):
                     m = self.mixes
                     vals = (e_a + (e_b - e_a) * m) * (1.0 + (k - 1.0) * m)

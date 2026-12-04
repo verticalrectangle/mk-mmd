@@ -12,7 +12,7 @@ OUT gets:
   against it), `objects`, `card` (a set's or prop's card as the stage holds it), `measure` (what placement reads
   that Blender computes: `place.local_bounds`, `local_layers`), `report` (the stage's record of it), `materials`
   ("by_name": a library builder's, shared by name in a merge; "unique": a model's), `meshes` {object: folder},
-  `renamed` (the build's names made the part's own, `isolate`), the times and sizes of the dump;
+  `renamed` (the build's names made the part's own, `isolate`), the sizes of the dump (its times in `times.json`);
 - `scene/`: a scene-file fragment (`fragment`): the format of mkmmd/blender/scene_dump.py, of the given objects only,
   with the armatures, meshes, curves, cameras, lights and shape keys they use, the actions and drivers of all of those
   and of their materials and node groups, and the collections they are in (`own`: made with the part, else a stage's
@@ -78,6 +78,13 @@ def used(objects):
         if m.use_nodes and m.node_tree is not None:
             for g in _trees(m.node_tree, []):
                 add("node_groups", g)
+    for o in objects:                                  # a geometry-nodes modifier's group (and the groups it reaches)
+        for md in o.modifiers:
+            g = getattr(md, "node_group", None) if md.type == "NODES" else None
+            if g is not None:
+                add("node_groups", g)
+                for sub in _trees(g, []):
+                    add("node_groups", sub)
     animated = []
     for kind in ("objects", "meshes", "armatures", "curves", "cameras", "lights", "shape_keys", "materials", "node_groups"):
         for idb in out[kind]:
@@ -140,7 +147,7 @@ def fragment(objects, out, own_collections=()):
                        "use_frame_range": a.use_frame_range, "use_cyclic": a.use_cyclic,
                        "fcurves": [keys.fcurve(fc, users.get(a.name)) for fc in a.fcurves]} for a in use["actions"]]
     doc["anim"] = [SD.anim(owner, idb, keys) for owner, idb in animated]
-    doc["materials"] = [m.name for m in use["materials"]]
+    doc["materials"] = [{"name": m.name, "use_nodes": m.use_nodes, **SD.custom(m)} for m in use["materials"]]   # as scene_dump
     doc["node_groups"] = [g.name for g in use["node_groups"]]
     doc["collections"] = _collections(objects, set(own_collections), scene)
     doc["fcurves"] = keys.fcurves
@@ -266,6 +273,14 @@ def lit(objects, out):
                                   "count": len(idx)}
         rec["geom"] = geom
     blob.close()
+    objs = {}                                        # every object's slots, shadow flag and evaluated bounds
+    dg = bpy.context.evaluated_depsgraph_get()
+    for o in objects:
+        slots = [s.material.name if s.material else None for s in o.material_slots]
+        mats += [m for m in slots if m is not None and m not in mats]          # a curve's, a text's too
+        ev = o.evaluated_get(dg)
+        objs[o.name] = {"type": o.type, "materials": slots, "shadow": bool(o.display.show_shadows),
+                        "bound_box": [list(c) for c in ev.bound_box]}
     docs = {m: BL._material_doc(bpy.data.materials[m], used_) for m in mats}
     groups, todo = {}, sorted(used_["groups"])
     while todo:
@@ -278,7 +293,13 @@ def lit(objects, out):
                         "keyed": BL._keyed("group", ng, ng)}
         todo.extend(sorted(used_["groups"] - before - set(groups)))
     images = {name: BL._image(bpy.data.images[name], out, i) for i, name in enumerate(sorted(used_["images"]))}
-    doc = {"file": "lit.bin", "meshes": recs, "materials": docs, "groups": groups, "images": images,
+    from .runtime import CTX
+    root = (CTX.get("project") or {}).get("root")
+    for rec in images.values():                      # a file of the project: by its place in the project (another
+        f = rec.get("file")                          # copy of it has the file there), else as it is (the assets')
+        if root and f and os.path.isabs(f) and os.path.commonpath([os.path.abspath(root), f]) == os.path.abspath(root):
+            rec["project_file"] = os.path.relpath(f, root)
+    doc = {"file": "lit.bin", "meshes": recs, "objects": objs, "materials": docs, "groups": groups, "images": images,
            "node_objects": sorted(used_["objects"])}
     with open(os.path.join(out, "lit.json"), "w") as fh:
         json.dump(doc, fh, ensure_ascii=False)
@@ -296,14 +317,110 @@ def measure(root):
 def _size(folder):
     return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(folder) for f in fs)
 
+def encode(value):
+    """A maker's return value as JSON: a datablock as {"$id": [bpy.data collection, name]}, a tuple as {"$tuple":
+    [...]}, lists and dicts kept, anything else as scene_dump's `plain` writes it (NP.decode reads it back)."""
+    if isinstance(value, bpy.types.ID):
+        return {"$id": [NP.ID_KINDS.get(value.id_type, value.id_type.lower() + "s"), value.name]}
+    if isinstance(value, tuple):
+        return {"$tuple": [encode(v) for v in value]}
+    if isinstance(value, list):
+        return [encode(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): encode(v) for k, v in value.items()}
+    return SD.plain(value)
+
+
+def _ids(value):
+    if isinstance(value, bpy.types.ID):
+        yield value
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _ids(v)
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _ids(v)
+
+
+def _maker(m, kind):
+    """(module, top-level name) of a maker as `sc.part` names one: a callable, "package.module:function", or
+    "library:<builder>" (the library's set or prop builder of that name)."""
+    import importlib
+    import sys
+    if isinstance(m, str) and m.startswith("library:"):
+        b = m.split(":", 1)[1]
+        if kind == "set":
+            from .library import sets as LIB
+        else:
+            from .library import props as LIB
+        fn = LIB.load_all()[b]
+    elif isinstance(m, str):
+        mod, _, fn = m.partition(":")
+        return importlib.import_module(mod), fn
+    else:
+        fn = m
+    return sys.modules[fn.__module__], fn.__name__
+
+
+# Kinds whose maker writes files, not objects: it is given the part's folder as its first argument and the part is
+# those files and its return value (a LUT: its .bin and its record).
+FILE_KINDS = {"lut"}
+
+
+def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette=None, makers=(), extra=None):
+    """Run a part's maker `build(*args, **kw)` (Blender's backend's `sc.part`) and write what it made as the part
+    `name` of `kind` to `out`; returns what `build` returned. The part is every object new after it (the first
+    object the maker returns is its root), with the collections new after it; its card the set's (the third value)
+    or the prop's (the second), a model's report its fourth; its key of `table`, `files`, `palette` and `makers`
+    (`_maker`'s forms; none: `build` itself); a model's or a PMX prop's materials made unique in a merge, a library
+    part's shared by name. A kind of `FILE_KINDS` is called `build(out, *args, **kw)` and is the files it writes
+    there with its return value; a maker that returns no object (a measure) is its return value alone: then part.json
+    holds the key and `returns` (and `files`), no fragment, meshes or capture."""
+    maker = build
+    if isinstance(build, str):                          # "package.module:function", as the backends take it
+        mod, fn = _maker(build, kind)
+        build = getattr(mod, fn)
+    k = key(kind, table or {}, [_maker(m, kind) for m in (makers or [maker])], files, palette)
+    extra = {"table": table, "key_files": [str(f) for f in files], "key_palette": palette, **(extra or {})}
+    file_kind = kind in FILE_KINDS
+    if file_kind:
+        os.makedirs(out, exist_ok=True)
+        value = build(out, *args, **(kw or {}))
+    else:
+        before = snapshot()
+        value = build(*args, **(kw or {}))
+        bpy.context.view_layer.update()
+    root = next((x for x in _ids(value) if isinstance(x, bpy.types.Object)), None)
+    if root is None:                                   # files, or a value alone (a measure): no scene in it
+        os.makedirs(out, exist_ok=True)
+        write_meta(out, {"format": FORMAT, "kind": kind, "name": name, "key": k[0], "code_reach": k[1],
+                         "clock": clock(), "versions": versions(), "returns": encode(value),
+                         "files": sorted(f for f in os.listdir(out) if f != "part.json"), **extra})
+        return value
+    if file_kind:
+        raise ValueError(f"part {kind} {name!r}: a {kind} part makes files, not objects")
+    objects = [root] + sorted((o for o in bpy.data.objects if o.name not in before["objects"] and o != root),
+                              key=lambda o: o.name)
+    own = sorted(c.name for c in bpy.data.collections if c.name not in before["collections"])
+    seq = value if isinstance(value, (tuple, list)) else (value,)
+    card = seq[2] if kind == "set" and len(seq) > 2 else seq[1] if kind == "prop" and len(seq) > 1 else None
+    report = seq[3] if kind in ("model", "cast") and len(seq) > 3 else None
+    pmx = any(str(f).lower().endswith((".pmx", ".pmd")) for f in files)
+    dump(out, kind, name, objects, root, card=card, report=report, key=k, before=before, own_collections=own,
+         materials="unique" if kind in ("model", "cast") or pmx else "by_name", returns=value, extra=extra)
+    return value
+
+
 
 def dump(out, kind, name, objects, root, card=None, report=None, key=None, before=None, own_collections=(),
-         materials="by_name", extra=None, capture=True):
-    """Write the part `name` of `kind` ("set", "prop", "cast"): `objects` (bpy objects, its root among them), `root`
-    (the object the stage places), `card` (a set's or prop's card), `report` (the stage's record), `key` (`key`'s
-    answer: the key and the code it reached), `before` (`snapshot()` taken when the part began: the build's names it
-    got only because of what came before it are made its own, `NP.isolate`), `own_collections` (made with it),
-    `materials` ("by_name" or "unique": how a merge names its materials). Returns part.json's document."""
+         materials="by_name", extra=None, capture=True, returns=None):
+    """Write the part `name` of `kind` ("set", "prop", "model"; "cast" the same as "model"): `objects` (bpy objects,
+    its root among them), `root` (the object the stage places), `card` (a set's or prop's card), `report` (the stage's
+    record), `key` (`key`'s answer: the key and the code it reached), `before` (`snapshot()` taken when the part
+    began: the build's names it got only because of what came before it are made its own, `NP.isolate`),
+    `own_collections` (made with it), `materials` ("by_name" or "unique": how a merge names its materials), `returns`
+    (what the part's maker returned, kept as `encode` writes it: `NP.decode` gives it back). Returns part.json's
+    document."""
     t0 = time.perf_counter()
     os.makedirs(out, exist_ok=True)
     objects = list(objects)
@@ -312,7 +429,8 @@ def dump(out, kind, name, objects, root, card=None, report=None, key=None, befor
     meta = {"format": FORMAT, "kind": kind, "name": name, "key": key[0] if key else None,
             "code_reach": key[1] if key else None, "clock": clock(), "versions": versions(), "root": root.name,
             "root_world": [x for row in root.matrix_world for x in row], "objects": [o.name for o in objects],
-            "card": card, "report": report, "materials": materials, **(extra or {})}
+            "card": card, "report": report, "materials": materials,
+            "returns": None if returns is None else encode(returns), **(extra or {})}
     if kind == "prop":
         meta["measure"] = measure(root)
     t1 = time.perf_counter()
@@ -322,23 +440,28 @@ def dump(out, kind, name, objects, root, card=None, report=None, key=None, befor
     t3 = time.perf_counter()
     lit_doc = lit(objects, out) if capture else None
     t4 = time.perf_counter()
+    held = {k: [e["name"] for e in doc.get(k, [])] if k in NP.LISTED else
+            [c["name"] for c in doc["collections"] if c["own"]] if k == "collections" else
+            [e["name"] if isinstance(e, dict) else e for e in doc.get(k, [])] for k in KINDS}
     renamed = {}
     if before is not None:
-        own = {}
-        for k in KINDS:
-            names = [e["name"] for e in doc.get(k, [])] if k in NP.LISTED else \
-                [c["name"] for c in doc["collections"] if c["own"]] if k == "collections" else doc.get(k, [])
-            own[k] = [n for n in names if n not in before.get(k, set())]
+        own = {k: [n for n in names if n not in before.get(k, set())] for k, names in held.items()}
         if materials == "by_name":
             own.pop("materials", None)
         for k in NP.SHARED:
             own.pop(k, None)
         renamed = NP.isolate(own, before)
+    # the order Blender made them in (`session_uid`): a merge names them in it, as Blender named them in turn (a
+    # model's key appended with its cached name `Key.004`, then the morph placeholder's new `Key`)
+    meta["order"] = {k: [renamed.get(k, {}).get(n, n) for n in sorted(
+        names, key=lambda n, k=k: getattr(getattr(bpy.data, k).get(n), "session_uid", 0))] for k, names in held.items()}
     if renamed:
         _rename_files(out, renamed, doc, meta, lit_doc)
     meta["renamed"] = renamed
-    meta["times"] = {"measure": round(t1 - t0, 3), "fragment": round(t2 - t1, 3), "meshes": round(t3 - t2, 3),
-                     "lit": round(t4 - t3, 3), "total": round(time.perf_counter() - t0, 3)}
+    times = {"measure": round(t1 - t0, 3), "fragment": round(t2 - t1, 3), "meshes": round(t3 - t2, 3),
+             "lit": round(t4 - t3, 3), "total": round(time.perf_counter() - t0, 3)}
+    with open(os.path.join(out, "times.json"), "w") as fh:   # beside part.json: two makes of one part are the same bytes
+        json.dump(times, fh)
     meta["sizes"] = {"scene": _size(os.path.join(out, "scene")), "meshes": _size(os.path.join(out, "meshes")),
                      "lit": sum(os.path.getsize(os.path.join(out, f)) for f in ("lit.bin", "lit.json")
                                 if os.path.exists(os.path.join(out, f))),
@@ -362,6 +485,7 @@ def _rename_files(out, renamed, doc, meta, lit_doc):
     meta["root"] = ob.get(meta["root"], meta["root"])
     meta["objects"] = [ob.get(n, n) for n in meta["objects"]]
     meta["meshes"] = {ob.get(k, k): v for k, v in meta.get("meshes", {}).items()}
+    meta["returns"] = NP.rename_refs(meta.get("returns"), renamed)
     for rel in meta["meshes"].values():
         p = os.path.join(out, rel, "mesh.json")
         with open(p) as fh:
@@ -383,6 +507,8 @@ def rename_lit(out, lit_doc, renamed):
         r["armature"] = ob.get(r["armature"], r["armature"])
     lit_doc["materials"] = {mt.get(k, k): v for k, v in lit_doc["materials"].items()}
     lit_doc["node_objects"] = [ob.get(n, n) for n in lit_doc["node_objects"]]
+    lit_doc["objects"] = {ob.get(k, k): dict(v, materials=[mt.get(x, x) for x in v["materials"]])
+                          for k, v in lit_doc.get("objects", {}).items()}
     with open(os.path.join(out, "lit.json"), "w") as fh:
         json.dump(lit_doc, fh, ensure_ascii=False)
 

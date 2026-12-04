@@ -8,14 +8,13 @@ A member whose rig has no folds is left alone, and so is a fold on a piece the c
 drives a fold has its final keys; the driving bones' rotations are read in the armature's own space (a model spinning in
 the world turns no fold), and the weights are keyed LINEAR on the morph sliders (the bound placeholder, or the
 meshes)."""
-import bpy
 import numpy as np
 
 from ...core import folds as FD
+from ...scn import Request
 from ...solvers import geom
 from .. import keys as K
 from .. import scene as S
-from .. import scope as SCOPE
 from . import cloth as CL
 
 
@@ -23,19 +22,13 @@ def _mat(m):
     return np.array([list(r) for r in m], float)
 
 
-def sample_rotations(arm, bones, frames):
+def sample_rotations(ctx, arm, bones, frames):
     """{bone: (F, 3, 3)} rotation deltas of the bones in the armature's space (posed rotation times the rest one's
-    inverse) on every frame."""
-    sc = bpy.context.scene
-    rest = {b: geom.unscaled(_mat(arm.data.bones[b].matrix_local))[:3, :3] for b in bones}
-    out = {b: np.zeros((len(frames), 3, 3)) for b in bones}
-    with SCOPE.only([arm]):
-        for i, f in enumerate(frames):
-            sc.frame_set(int(f))
-            ev = arm.evaluated_get(bpy.context.evaluated_depsgraph_get())
-            for b in bones:
-                out[b][i] = geom.unscaled(_mat(ev.pose.bones[b].matrix))[:3, :3] @ rest[b].T
-    return out
+    inverse) on every frame: one walk (`sample`), the scene left on its last frame as the walk always left it."""
+    rest = np.stack([geom.unscaled(_mat(arm.data.bones[b].matrix_local))[:3, :3] for b in bones])
+    got = ctx.sc.sample(Request().bones(arm, bones, matrix=True), frames, then="last" if len(frames) else None)
+    R = geom.unscaled(got.bones(arm).matrix.astype(float))[..., :3, :3] @ rest.transpose(0, 2, 1)
+    return {b: R[:, j] for j, b in enumerate(bones)}
 
 
 def run(ctx):
@@ -61,7 +54,7 @@ def run(ctx):
             ctx.log("WARNING", f"folds.{name}: the rig's fold drivers name bones the armature lacks: {missing}")
             continue
         frames = [int(f) for f in ctx.frames]
-        D = sample_rotations(m.arm, bones, frames)
+        D = sample_rotations(ctx, m.arm, bones, frames)
         dirs = {b: np.asarray(m.rig["bones"][b]["tail"], float) - np.asarray(m.rig["bones"][b]["head"], float)
                 for b in bones}
         W = FD.weights(folds, D, dirs)

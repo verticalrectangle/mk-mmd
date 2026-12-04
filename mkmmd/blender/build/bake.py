@@ -78,7 +78,7 @@ from ...core import transition as TR
 from .. import fisheye as FEB
 from .. import freeze as FRZ
 from .. import scope as SCOPE
-from .. import styles as ST
+from .. import looks_build as LB
 from . import BuildError
 from . import bake_lit as BL
 from . import partial as PT
@@ -235,7 +235,7 @@ def _material(m, node):
 
 def _baked(o):
     """How the bake holds an object a look sorts: ("glb" | "by_frame" | None, why)."""
-    if ST.is_type(o):
+    if LB.is_type(o):
         return None, "type (the text stage's): drawn by Blender"
     if o.type == "MESH":
         for ps in o.particle_systems:
@@ -253,7 +253,7 @@ def _blocks(sc):
     """Objects no look sorts or hides that Workbench draws, and the bake cannot hold: (object, why)."""
     out = []
     for o in sc.objects:
-        if not ST.renders(o):
+        if not LB.renders(o):
             continue
         if o.type == "EMPTY" and o.instance_type == "COLLECTION" and o.instance_collection is not None:
             out.append((o, f"instances collection {o.instance_collection.name!r}"))
@@ -424,11 +424,11 @@ def bake(ctx, out_dir):
               [{"name": "main", "size": [sc.render.resolution_x, sc.render.resolution_y]}]
     cut = _cut(sc, ctx, outputs)
     cams = sorted({c for e in _table(sc) for c in (e.get("cameras") or {}).values() if c in bpy.data.objects})
-    looks = ST.look_objects(sc)
+    looks = LB.look_objects(sc)
     how = {o.name: _baked(o) for o in looks}
     blocks = _blocks(sc)
     flex = [Flex(o, n) for o in looks if how[o.name][0] == "by_frame"]
-    meshes = [o for o in sc.objects if o.type == "MESH" and not ST.is_type(o) and
+    meshes = [o for o in sc.objects if o.type == "MESH" and not LB.is_type(o) and
               (o.name not in how or how[o.name][0] == "glb")]
     arms = {}
     for o in meshes:
@@ -535,7 +535,7 @@ def bake(ctx, out_dir):
                 for r in point_rings:
                     if r["index"] in live and r["index"] not in ring_errors:
                         try:
-                            centres[r["index"]][k] = AXES[:3, :3] @ np.array(ST.ring_point(r, f))
+                            centres[r["index"]][k] = AXES[:3, :3] @ np.array(LB.ring_point(r, f))
                         except RuntimeError as e:
                             ring_errors[r["index"]] = str(e)
             for i, (holder, prop) in tints_live:
@@ -584,7 +584,7 @@ def bake(ctx, out_dir):
                        {a for a in lit.armatures() if a in joints})
     mat_names = []
     for o in looks:
-        for m in ST.look_materials(o):
+        for m in LB.look_materials(o):
             if m not in mat_names:
                 mat_names.append(m)
     wb_nodes = {m: _workbench_texture(bpy.data.materials[m]) for m in mat_names}   # before plain_materials relinks
@@ -694,9 +694,9 @@ def bake(ctx, out_dir):
         ranges = _ranges(vis[o.name])
         if kind is not None and o.name not in baked:
             kind, why = None, flex_why.get(o.name) or ("never shows in the clip" if not ranges else "not exported")
-        rec = ST.record(o)
+        rec = LB.record(o)
         objects.append({"name": o.name, "type": o.type, "collections": list(rec.collections), "props": sorted(rec.props),
-                        "text": ST.is_type(o), "soft": ST.is_soft(o), "materials": ST.look_materials(o),
+                        "text": LB.is_type(o), "soft": LB.is_soft(o), "materials": LB.look_materials(o),
                         "shadow": bool(o.display.show_shadows),
                         "baked": kind, **({"why": why} if why else {}), "shows": ranges})
     ring_doc = {"table": ring_tab or None, "points": {}, "errors": {str(i): e for i, e in ring_errors.items()}}

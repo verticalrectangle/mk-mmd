@@ -12,19 +12,16 @@ shot camera, any of which makes a camera change a full build (`refused`): a targ
 `look = "camera"`), an object that rides one or points at one (a child, a constraint, a modifier), a driver or a node
 that reads one (or the scene's camera), a layer's point or a ring centre whose expression may read one
 (buildstamp.camera_free), screen type."""
-import contextlib
 import hashlib
 import json
 import os
 import time
 
-import bpy
 import numpy as np
 
 from ...core import buildstamp as BS
 from ...core import transition as TR
 from ..runtime import CTX
-from .. import scope as SCOPE
 from . import targets
 
 CAMERA_PATHS = ("lens", "sensor_width", "sensor_height", "sensor_fit", "clip_end", "shift_x", "shift_y", "type",
@@ -34,13 +31,13 @@ OBJECT_PATHS = ("location", "rotation_quaternion", "rotation_euler", "rotation_m
                 "hide_viewport")
 
 
-def _cameras():
+def _cameras(sc):
     """The shot cameras of the scene's shot table, by name."""
-    table = json.loads(bpy.context.scene.get("mk_shots", "[]"))
-    return sorted({c for e in table for c in (e.get("cameras") or {}).values() if c in bpy.data.objects})
+    table = json.loads(sc.scene.get("mk_shots", "[]"))
+    return sorted({c for e in table for c in (e.get("cameras") or {}).values() if c in sc.objects})
 
 
-def _state(ob):
+def _state(sc, ob):
     """A camera as the shots stage left it: its keys (all but the clip stage's clip_start), what is not keyed of its
     settings, its parent, constraints and drivers."""
     h = hashlib.sha256()
@@ -51,11 +48,10 @@ def _state(ob):
             if owner is ob.data and fc.data_path == "clip_start":
                 continue
             keyed.add(fc.data_path)
-            kp = fc.keyframe_points
-            co = np.empty(2 * len(kp), np.float32)
-            kp.foreach_get("co", co)
-            mode = np.empty(len(kp), np.int32)
-            kp.foreach_get("interpolation", mode)
+            k = sc.keys(owner, fc.data_path, fc.array_index)
+            co = np.empty(2 * len(k), np.float32)
+            co[0::2], co[1::2] = k.frame, k.value
+            mode = k.interpolation.astype(np.int32)
             h.update(f"{fc.data_path}[{fc.array_index}] {fc.extrapolation} {fc.mute}".encode())
             h.update(co.tobytes() + mode.tobytes())
         h.update(repr([str(d.data_path) for d in ad.drivers] if ad is not None else []).encode())
@@ -63,8 +59,10 @@ def _state(ob):
             if p in keyed:
                 continue
             try:
-                v = owner.path_resolve(p)
-            except ValueError:                             # not a setting of this kind of camera
+                v = owner
+                for part in p.split("."):
+                    v = getattr(v, part)
+            except (ValueError, AttributeError):          # not a setting of this kind of camera
                 v = None
             h.update(f"{p}={tuple(v) if hasattr(v, '__len__') and not isinstance(v, str) else v!r}".encode())
     h.update(repr((ob.parent.name if ob.parent else None, ob.parent_type, [c.type for c in ob.constraints],
@@ -75,17 +73,26 @@ def _state(ob):
 
 def watch(ctx):
     """After the shots stage: the cameras as it left them (`facts` finds those a later stage changed)."""
-    ctx.camera_states = {c: _state(bpy.data.objects[c]) for c in _cameras()}
+    ctx.camera_states = {c: _state(ctx.sc, ctx.sc.objects[c]) for c in _cameras(ctx.sc)}
 
 
-def _readers(cams):
+def _is(v, things):
+    """`v` is one of the handles `things` (a node input's or a modifier input's value may be no datablock at all)."""
+    try:
+        return v in things
+    except TypeError:                                  # an unhashable value: an ID property group, an array
+        return False
+
+
+def _readers(sc, cams):
     """What in the scene reads a shot camera of `cams`, besides the cameras themselves: an object riding one or pointing
     at one (parent, constraint, modifier, a geometry-nodes input), a driver reading one or the scene's camera, a node
     pointing at one or reading the active camera."""
-    obs = {bpy.data.objects[c] for c in cams}
-    ids = {o.as_pointer() for o in obs} | {o.data.as_pointer() for o in obs}
+    ext = sc.ext("look")
+    obs = {sc.objects[c] for c in cams}
+    ids = obs | {o.data for o in obs}
     found = []
-    for ob in bpy.data.objects:
+    for ob in sc.objects:
         if ob in obs:
             continue
         if ob.parent in obs:
@@ -94,37 +101,32 @@ def _readers(cams):
         if ob.pose is not None:
             structs += [c for pb in ob.pose.bones for c in pb.constraints]
         for s in structs:
-            if any(p in obs for p in SCOPE._pointers(s)):
+            if any(p in obs for p in ext.pointers(sc, s)):
                 found.append(f"{ob.name}: {s.name} points at a shot camera")
         for md in ob.modifiers:
-            if md.type == "NODES" and any(isinstance(md[k], bpy.types.ID) and md[k].as_pointer() in ids
-                                          for k in md.keys()):
+            if md.type == "NODES" and any(_is(md[k], ids) for k in md.keys()):
                 found.append(f"{ob.name}: {md.name} takes a shot camera")
-    for name in dir(bpy.data):
-        coll = getattr(bpy.data, name, None)
-        if not isinstance(coll, bpy.types.bpy_prop_collection) or name in ("window_managers", "workspaces", "screens"):
+    for idb in sc.datablocks():
+        if idb in ids:
             continue
-        for idb in coll:
-            if not isinstance(idb, bpy.types.ID) or idb.as_pointer() in ids:
-                continue
-            for owner in (idb, getattr(idb, "node_tree", None), getattr(idb, "shape_keys", None)):
-                ad = getattr(owner, "animation_data", None)
-                for d in (ad.drivers if ad is not None else ()):
-                    if "camera" in d.driver.expression or any(
-                            t.id is not None and (t.id.as_pointer() in ids or "camera" in (t.data_path or ""))
-                            for v in d.driver.variables for t in v.targets):
-                        found.append(f"a driver of {idb.name} ({d.data_path}) reads a camera")
-            tree = idb if isinstance(idb, bpy.types.NodeTree) else getattr(idb, "node_tree", None)
-            for node in (tree.nodes if tree is not None else ()):
-                if node.bl_idname == "GeometryNodeInputActiveCamera":
-                    found.append(f"node {node.name} of {tree.name} reads the active camera")
-                ob = getattr(node, "object", None)
-                if isinstance(ob, bpy.types.Object) and ob in obs:
-                    found.append(f"node {node.name} of {tree.name} points at {ob.name}")
-                for s in node.inputs:
-                    v = getattr(s, "default_value", None)
-                    if isinstance(v, bpy.types.ID) and v.as_pointer() in ids:
-                        found.append(f"node {node.name} of {tree.name} takes {v.name}")
+        for owner in (idb, getattr(idb, "node_tree", None), getattr(idb, "shape_keys", None)):
+            ad = getattr(owner, "animation_data", None)
+            for d in (ad.drivers if ad is not None else ()):
+                if "camera" in d.driver.expression or any(
+                        t.id is not None and (t.id in ids or "camera" in (t.data_path or ""))
+                        for v in d.driver.variables for t in v.targets):
+                    found.append(f"a driver of {idb.name} ({d.data_path}) reads a camera")
+        tree = idb if hasattr(idb, "nodes") and hasattr(idb, "links") else getattr(idb, "node_tree", None)
+        for node in (tree.nodes if tree is not None else ()):
+            if node.bl_idname == "GeometryNodeInputActiveCamera":
+                found.append(f"node {node.name} of {tree.name} reads the active camera")
+            ob = getattr(node, "object", None)
+            if _is(ob, obs):
+                found.append(f"node {node.name} of {tree.name} points at {ob.name}")
+            for s in node.inputs:
+                v = getattr(s, "default_value", None)
+                if _is(v, ids):
+                    found.append(f"node {node.name} of {tree.name} takes {v.name}")
     return found
 
 
@@ -133,19 +135,19 @@ def facts(ctx):
     not be made on this scene (`refused`)."""
     if getattr(ctx, "camera_states", None) is None:
         return
-    cams = _cameras()
-    sc = bpy.context.scene
+    cams = _cameras(ctx.sc)
+    sc = ctx.sc.scene
     refused = []
     if targets.CAMERA:
         refused.append("a target names the camera (a light's look)")
-    refused += _readers(cams)
+    refused += _readers(ctx.sc, cams)
     try:
         plan = ctx.cut_plan()
         exprs = [it["expr"] for items in TR.demands(plan).values() for it in items if it["kind"] == "point"] \
             if TR.has_effects(plan) else []
     except TR.TransitionError:
         exprs = []
-    names = cams + [bpy.data.objects[c].data.name for c in cams]
+    names = cams + [ctx.sc.objects[c].data.name for c in cams]
     if not all(BS.camera_free(e, names) for e in set(exprs)):
         refused.append("a layer's point may read a camera")
     if (json.loads(sc.get("mk_rings") or "{}")).get("rings"):
@@ -153,7 +155,7 @@ def facts(ctx):
     if any("mk_screen" in o.keys() or "mk_shot" in o.keys() for o in sc.objects):
         refused.append("type placed per shot or over the picture")
     ctx.camera_facts = {"refused": refused, "touched": sorted(
-        c for c in cams if ctx.camera_states.get(c) != _state(bpy.data.objects[c]))}
+        c for c in cams if ctx.camera_states.get(c) != _state(ctx.sc, ctx.sc.objects[c]))}
 
 
 def record(ctx, path):
@@ -187,7 +189,7 @@ def run(args):
     t0 = time.time()
     RD.start(CTX["project"])
     ctx = Ctx({"project": CTX["project"], "config": CTX["config"], "args": args})
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     with open(args["samples"], encoding="utf-8") as fh:
         kept = json.load(fh)
     seconds, report = {}, {}
@@ -203,19 +205,20 @@ def run(args):
         t = time.time()
         RD.stage("clip")
         clip = CL.Clip(ctx, sc, set(cams))
-        obs = [bpy.data.objects[c] for c in cams]
+        obs = [ctx.sc.objects[c] for c in cams]
+        ext = ctx.sc.ext("look")
         near = None
         if args.get("reach") and os.path.isfile(args["reach"]):
-            with SCOPE.only(obs):
-                near = CL.inside(args["reach"], sc, {f: [(bpy.data.objects[c], size) for c, size in got]
+            with ext.only(ctx.sc, obs):
+                near = CL.inside(args["reach"], sc, {f: [(ctx.sc.objects[c], size) for c, size in got]
                                                      for f, got in clip.live.items()})
         seconds["scope"] = round(time.time() - t, 2)
-        with SCOPE.only(obs + [bpy.data.objects[n] for n in near if n in bpy.data.objects]) \
-                if near is not None else contextlib.nullcontext():
+        with ext.only(ctx.sc, obs + [ctx.sc.objects[n] for n in near if n in ctx.sc.objects]
+                      if near is not None else None):
             clip.run(sc)
         report["clip"] = dict(clip.key(), evaluated=len(near) if near is not None else "all")
         seconds["clip"] = round(time.time() - t, 2)
-    blend = bpy.data.filepath
+    blend = ctx.sc.filepath
     if "bake" in ctx.stages and os.path.isdir(os.path.splitext(blend)[0] + ".bake"):
         t = time.time()
         RD.stage("bake")
@@ -223,8 +226,7 @@ def run(args):
         seconds["bake"] = round(time.time() - t, 2)
     t = time.time()
     RD.stage("save")
-    sc.frame_set(ctx.frame0)
-    bpy.ops.wm.save_as_mainfile(filepath=blend, compress=True)
+    ctx.sc.save(blend, frame=ctx.frame0)
     if "bake" in report:                           # the bake is this scene's: `mk render` draws from a bake that is
         os.utime(os.path.join(os.path.splitext(blend)[0] + ".bake", "bake.json"))   # as new as its scene, saved after
     seconds["save"] = round(time.time() - t, 2)

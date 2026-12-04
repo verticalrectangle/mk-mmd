@@ -22,14 +22,12 @@ import json
 import math
 import os
 
-import bpy
 import numpy as np
-from mathutils import Euler, Vector
 
+from ... import scn
 from ...core import place as PL
-from ...core import propcard as PC
-from ..library import props as LIB
-from . import BuildError, collection, targets
+from ...scn import xf
+from . import BuildError, targets
 from . import place as PLACE
 from . import pmxprop as PMX
 from . import form_warn as FORM
@@ -52,25 +50,14 @@ class Prop:
         raise BuildError(f"prop {self.name!r} has no {kind} point {name!r} ({[i['name'] for i in items]})")
 
     def world(self, p):
-        return self.root.matrix_world @ Vector(p)
+        return scn.current().world(self.root) @ xf.Vector(p)
 
     def world_dir(self, d):
-        return (self.root.matrix_world.to_3x3() @ Vector(d)).normalized()
+        return (scn.current().world(self.root).to_3x3() @ xf.Vector(d)).normalized()
 
     @property
     def colliders(self):
         return list(self.card.get("colliders", []))
-
-
-def _append_blend(path, coll, root):
-    with bpy.data.libraries.load(path, link=False) as (src, dst):
-        dst.objects = list(src.objects)
-    for o in dst.objects:
-        if o is None:
-            continue
-        coll.objects.link(o)
-        if o.parent is None:
-            o.parent = root
 
 
 def _registry(ctx):
@@ -106,37 +93,28 @@ def resolve(ctx, name, ref):
     return "card", target
 
 
-def _build(ctx, coll, spec, name, ref, extra_slots=None):
-    """Make the prop `name` from card reference `ref`: (root, card). Nothing is placed yet."""
-    root = bpy.data.objects.new(name, None)
-    root.empty_display_size = 0.2
-    coll.objects.link(root)
+MAKER = "mkmmd.blender.scn_ext_parts:make_prop"
+
+
+def _part(ctx, coll, spec, name, ref):
+    """The prop `name` from card reference `ref` as a part (made by mkmmd.blender.scn_ext_parts.make_prop: a library
+    builder, a PMX model, a card file's builder or source .blend): (root, card). Nothing is placed yet."""
     kind, value = resolve(ctx, name, ref)
-    slots = {**ctx.palette, **(spec.get("slots") or {}), **(extra_slots or {})}      # builders colour by palette slot
-    extras = set(spec) & PMX.KEYS
-    if kind != "pmx":
-        extras -= {"scale"}                                      # a library or card prop's own: the root's (_prop)
-    if kind != "pmx" and extras:
-        raise BuildError(f"prop {name!r}: {sorted(extras)} only apply to pmx props")
+    files, makers = [], [MAKER, f"{__name__}:_part"]
     if kind == "library":
-        if value not in LIB.BUILDERS:
-            raise BuildError(f"prop {name!r}: no library prop {value!r} (have {sorted(LIB.BUILDERS)})")
-        card = LIB.BUILDERS[value](name, coll, root, slots)
-    elif kind == "pmx":
-        if spec.get("slots"):
-            ctx.log("WARNING", f"prop {name!r}: slots are ignored, a pmx prop keeps its own materials")
-        card = PMX.load(ctx, name, coll, root, value, spec)
+        makers.append(f"library:{value}")
     else:
-        with open(value, encoding="utf-8") as fh:
-            card = json.load(fh)
-        if card.get("builder", "").startswith("library:"):
-            card = dict(card, **LIB.BUILDERS[card["builder"].split(":", 1)[1]](name, coll, root, slots))
-        elif card.get("source"):
-            _append_blend(ctx.path(card["source"]), coll, root)
-        else:
-            raise BuildError(f"prop {name!r}: card {ref} has neither a library builder nor a source")
-    card = PC.merge_extra(card, spec.get("card_extra"))
-    return root, card
+        files.append(value)
+        if kind == "card":
+            with open(value, encoding="utf-8") as fh:
+                card = json.load(fh)
+            if card.get("builder", "").startswith("library:"):
+                makers.append(card["builder"])
+            elif card.get("source"):
+                files.append(ctx.path(card["source"]))
+    return ctx.sc.part("prop", name, MAKER, ctx.sc, ctx, coll, spec, name, ref, table=spec,
+                       files=ctx.files(spec, *files), palette={**ctx.palette, **(spec.get("slots") or {})},
+                       makers=makers)
 
 
 def _measure(prop):
@@ -162,7 +140,7 @@ def _report(ref, card):
 
 def _parent(root, spec, name):
     if spec.get("parent"):
-        par = bpy.data.objects.get(spec["parent"])
+        par = scn.current().objects.get(spec["parent"])
         if par is None:
             raise BuildError(f"prop {name!r}: parent {spec['parent']!r} not found (props are built in order)")
         root.parent = par
@@ -182,8 +160,8 @@ def _explicit(ctx, root, spec):
         head = float(ctx.sets[set_name].path(path_name).heading(np.array([float(at.get("s", 0.0))]))[0])
         rz = float(rz) + math.degrees(head) - 90.0
     else:
-        root.location = Vector(at)
-    root.rotation_euler = Euler((math.radians(float(rx)), math.radians(float(ry)), math.radians(float(rz))))
+        root.location = xf.Vector(at)
+    root.rotation_euler = xf.Euler((math.radians(float(rx)), math.radians(float(ry)), math.radians(float(rz))))
 
 
 def _prop(ctx, coll, placer, spec):
@@ -193,7 +171,7 @@ def _prop(ctx, coll, placer, spec):
         raise BuildError(f"{who}: the name is used twice")
     if spec.get("place") is not None and (spec.get("at") is not None or spec.get("rot") is not None):
         raise BuildError(f"{who}: give `place` or `at`/`rot`, not both (yaw is the rule's default facing)")
-    root, card = _build(ctx, coll, spec, name, ref)
+    root, card = _part(ctx, coll, spec, name, ref)
     _parent(root, spec, name)
     prop = Prop(name, root, card)
     _measure(prop)
@@ -238,7 +216,7 @@ def _scatter(ctx, coll, placer, spec):
         item = f"{name}_{i}"
         if item in ctx.props:
             raise BuildError(f"{who}: the prop name {item!r} is used twice")
-        root, card = _build(ctx, coll, spec, item, ref)
+        root, card = _part(ctx, coll, spec, item, ref)
         prop = Prop(item, root, card)
         _measure(prop)
         built.append((item, ref, prop))
@@ -258,8 +236,7 @@ def _scatter(ctx, coll, placer, spec):
 
 
 def run(ctx):
-    LIB.load_all()
-    coll = collection("Props")
+    coll = ctx.sc.make("collection", "Props")
     placer = PLACE.Placer(ctx)
     out = {}
     for spec in ctx.data.get("prop", []):
@@ -269,7 +246,7 @@ def run(ctx):
     for st in getattr(ctx, "sets", {}).values():          # a set's object riding a prop's: its card's `ride`, tied here,
         for r in st.card.get("ride", []):                 # once the prop exists (a set is built before the props)
             _ride(ctx, r)
-    bpy.context.view_layer.update()
+    ctx.sc.update()
     return out
 
 
@@ -278,7 +255,7 @@ def _ride(ctx, r):
     on `axes` as an offset (a Copy Location constraint), its influence keyed CONSTANT on `frames`; `limit` ({axis: [lo,
     hi]}, optional) then keeps its location within those in its parent's frame (a Limit Location after it)."""
     from .. import keys as K
-    ob, tg = bpy.data.objects.get(r["object"]), bpy.data.objects.get(r["target"])
+    ob, tg = ctx.sc.objects.get(r["object"]), ctx.sc.objects.get(r["target"])
     if ob is None or tg is None:
         ctx.log(f"WARNING props: {r['object']} cannot ride {r['target']!r}: no such object")
         return

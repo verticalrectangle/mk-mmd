@@ -1,1 +1,817 @@
-//! (being written)
+//! Bezier handles: what Blender's `FCurve.update()` leaves in `keyframe_points[i].handle_left` / `handle_right`, and
+//! what it does to the keys themselves (`normalise_keys`).
+//!
+//! What Blender 4.2 does, as its numbers show it (`tests/blender/handles_cases.py`; found from recorded numbers only):
+//!
+//! **The keys** (`normalise_keys`). `update()` sorts the keys by frame (stable: of keys on one frame the one written later
+//! stays later) and merges a key into the key kept before it when its frame is less than 0.01 after that key's frame:
+//! the later key replaces the kept one (value, handle types, interpolation, stored handles) and is moved to the kept
+//! key's frame, unless the later key's own frame is a whole number, which is then kept; its stored handles move with
+//! it. The next key is compared with the merged key's frame, so a run of keys 0.004 apart collapses into keys 0.01 or
+//! more apart. Keys at 2.0, 2.004, 2.008 become one key at 2.0 with the value written at 2.008; 1.995, 2.0 one key at
+//! 2.0; 2.495, 2.5 one at 2.495. (`keyframe_points.insert` replaces a key within 0.01 itself, keeping the existing
+//! key's frame: that is the insert's, not `update`'s.) Handle types and interpolations are not changed.
+//!
+//! **Stored handles** (FREE and ALIGNED keep theirs). First, on every key: when the left handle is right of the key and
+//! the right handle left of it, the two are swapped; otherwise a handle on the wrong side is moved onto the key's
+//! frame (its value kept). A single key keeps its handles so corrected and nothing else.
+//!
+//! **Without smoothing** (`auto_smoothing` NONE), each key from its neighbours alone. With `a`, `b` the frame gaps to
+//! the previous and next key and `c = 1 / 2.5614`:
+//! - AUTO and AUTO_CLAMPED: the handles lie on one line through the key whose slope is the mean of the two segments'
+//!   slopes; the left handle is `c·min(a, 5b)` frames before the key, the right `c·min(b, 5a)` after it. The first and
+//!   last key: the slope of their one segment, both handles `c·gap` from the key; flat instead when the extrapolation
+//!   is CONSTANT and both handles are automatic.
+//! - AUTO_CLAMPED sides: at a key not strictly between its neighbours' values (a local extreme, or a neighbour of the
+//!   same value) they are flat; else, where such a handle passes its neighbour's value, the slope is cut to reach it
+//!   exactly and every handle of the key (FREE and ALIGNED ones too) is turned onto that slope, keeping its frame.
+//!   An AUTO side at the same key keeps the unclamped slope at an extreme.
+//! - VECTOR: a third of the way to the neighbouring key; at the first and last key the mirror of the other side's.
+//! - ALIGNED: turned to point opposite the key's other handle, keeping its length (a handle of length 0 gets length 1);
+//!   both ALIGNED: the right one turns to the left; ALIGNED beside FREE is left as it is.
+//! - A curve whose first modifier is a Cycles modifier repeating both ways without limits (`Ends::cyclic`) treats its
+//!   first and last keys as neighbours across the cycle (the key before the first is the second-to-last moved back by
+//!   the last key's offset from the first), when all four handles of those two keys are automatic; else as CONSTANT or
+//!   LINEAR. There, when either end key has an AUTO_CLAMPED handle and the ends are an extreme across the cycle, all
+//!   four handles of the two end keys are flat.
+//! - A key's interpolation (and its neighbours') changes nothing.
+//!
+//! **Continuous acceleration** (`auto_smoothing` CONT_ACCEL, what every curve `mk build` makes has: Blender's
+//! preference `edit.fcurve_new_auto_smoothing`, CONT_ACCEL in both the user's preferences mk starts Blender with and
+//! the factory settings). Every handle is a third of its segment from its key, and the slopes of all keys are solved
+//! together: the curve's second derivative (by frame) is continuous across every key; at a first or last key with
+//! CONSTANT extrapolation the slope is 0, with LINEAR the second derivative there is 0; a cyclic curve's first and last
+//! keys are one key of a periodic system. With AUTO_CLAMPED each key's slope is held to the interval its two neighbours'
+//! values allow (a handle never passes its neighbour's value; 0 at an extreme), and among the slopes so held Blender's
+//! are the ones minimising the curve's bending energy (∫ f''² over the curve): a box-constrained convex problem whose
+//! solution we find exactly (block principal pivoting on the tridiagonal system). Blender writes the handles' frames in
+//! 32-bit floats before it solves, and the second derivative beside a key held flat is taken with that key's handles
+//! at their stored (rounded) frames; we do the same, which matters where a frame's 32-bit step is a sizeable part of a
+//! gap (gaps of 0.011 at frame 12,000). At a cyclic curve's ends held flat the handles are a third of the gap across the
+//! cycle; else a third of the first (last) segment on both sides.
+//!
+//! Outputs are rounded to 32-bit floats as Blender stores them.
+//!
+//! Largest differences from Blender over the cases (`tests/handles.rs`; a handle's frame measured against its key's
+//! gap on that side, its value against the larger of the curve's value range and the handle's height above its key,
+//! beyond one 32-bit step of Blender's stored number): the build's curves (CONT_ACCEL, AUTO_CLAMPED; `set_fcurve` and
+//! `keyframe_points.insert`, 2 to 2,500 keys) 1.6e-6; CONT_ACCEL with AUTO handles 1.7e-6; without smoothing, every
+//! handle type, 1.3e-5 (Blender turns an ALIGNED handle to its partner as stored in 32-bit floats; where the partner is
+//! short and far from the origin that leaves a rounding's turn we follow only in part). Keys: exact.
+//!
+//! An `Err` names what is not implemented: CONT_ACCEL with handle types other than all AUTO_CLAMPED or all AUTO (its
+//! VECTOR sides become natural ends of the solve, FREE ones enter it with their own frames, mixed keys follow other
+//! rules), CONT_ACCEL with AUTO handles on a cyclic curve (Blender's own periodic solve there strays from the exact one
+//! by up to 1e-4 of a handle's height, 0.12 of the value range, where gaps differ a thousandfold), keys not normalised.
+//!
+//! Speed: 60,000 curves of 30 keys (CONT_ACCEL, AUTO_CLAMPED) in 50 to 60 ms on 12 threads (`recalc_handles_many`).
+
+use anyhow::{bail, Result};
+use rayon::prelude::*;
+
+/// A handle's type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleType {
+    Free,
+    Auto,
+    Vector,
+    Aligned,
+    AutoClamped,
+}
+
+impl HandleType {
+    /// From Blender's name (`Keyframe.handle_left_type`).
+    pub fn from_blender(name: &str) -> Result<Self> {
+        Ok(match name {
+            "FREE" => Self::Free,
+            "AUTO" => Self::Auto,
+            "VECTOR" => Self::Vector,
+            "ALIGNED" => Self::Aligned,
+            "AUTO_CLAMPED" => Self::AutoClamped,
+            _ => bail!("handles: unknown handle type {name:?}"),
+        })
+    }
+
+    /// From RNA's enum value (`foreach_get("handle_left_type")`: FREE 0, AUTO 1, VECTOR 2, ALIGNED 3, AUTO_CLAMPED 4).
+    pub fn from_rna(v: u8) -> Result<Self> {
+        Ok(match v {
+            0 => Self::Free,
+            1 => Self::Auto,
+            2 => Self::Vector,
+            3 => Self::Aligned,
+            4 => Self::AutoClamped,
+            _ => bail!("handles: unknown handle type {v}"),
+        })
+    }
+
+    fn is_auto(self) -> bool {
+        matches!(self, Self::Auto | Self::AutoClamped)
+    }
+}
+
+/// A curve's `auto_smoothing`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smoothing {
+    None,
+    ContAccel,
+}
+
+impl Smoothing {
+    /// From Blender's name (`FCurve.auto_smoothing`).
+    pub fn from_blender(name: &str) -> Result<Self> {
+        match name {
+            "NONE" => Ok(Self::None),
+            "CONT_ACCEL" => Ok(Self::ContAccel),
+            _ => bail!("handles: unknown auto smoothing {name:?}"),
+        }
+    }
+}
+
+/// What lies beyond a curve's first and last keys, for its handles: its extrapolation, and whether it is cyclic (its
+/// first modifier a Cycles modifier repeating without limits, `Ends::new`). A cyclic curve whose end keys are not all
+/// automatic is handled as its extrapolation says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ends {
+    pub linear: bool,
+    pub cyclic: bool,
+}
+
+impl Ends {
+    pub const CONSTANT: Self = Self { linear: false, cyclic: false };
+    pub const LINEAR: Self = Self { linear: true, cyclic: false };
+}
+
+/// A Cycles curve modifier's settings that decide whether Blender treats the curve as cyclic.
+#[derive(Clone, Copy, Debug)]
+pub struct Cycles<'a> {
+    pub mode_before: &'a str,
+    pub mode_after: &'a str,
+    pub cycles_before: i64,
+    pub cycles_after: i64,
+    pub use_restricted_range: bool,
+    pub mute: bool,
+    pub use_influence: bool,
+}
+
+impl Ends {
+    /// From the curve's extrapolation and its FIRST modifier when that is a Cycles modifier (`None` otherwise: a
+    /// Cycles modifier after another modifier does not make the curve cyclic). Cyclic when that Cycles modifier repeats
+    /// (REPEAT or REPEAT_OFFSET) both ways without a count, has no restricted range, is not muted and has no influence
+    /// set; its `active` flag does not matter.
+    pub fn new(extrapolation: &str, first_cycles: Option<&Cycles>) -> Result<Self> {
+        let linear = match extrapolation {
+            "CONSTANT" => false,
+            "LINEAR" => true,
+            _ => bail!("handles: unknown extrapolation {extrapolation:?}"),
+        };
+        let Some(c) = first_cycles else { return Ok(Self { linear, cyclic: false }) };
+        for m in [c.mode_before, c.mode_after] {
+            if !matches!(m, "NONE" | "REPEAT" | "REPEAT_OFFSET" | "MIRROR") {
+                bail!("handles: unknown Cycles mode {m:?}");
+            }
+        }
+        let repeats = |m: &str| matches!(m, "REPEAT" | "REPEAT_OFFSET");
+        let cyclic = repeats(c.mode_before)
+            && repeats(c.mode_after)
+            && c.cycles_before == 0
+            && c.cycles_after == 0
+            && !c.use_restricted_range
+            && !c.mute
+            && !c.use_influence;
+        Ok(Self { linear, cyclic })
+    }
+}
+
+/// A key `normalise_keys` keeps: the index of the key whose value, types, interpolation and stored handles it takes, and
+/// its frame (move that key's stored handles by `frame - frames[from]`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    pub from: usize,
+    pub frame: f64,
+}
+
+/// Keys closer than this to the key kept before them are merged into it.
+pub const MERGE_GAP: f64 = 0.01;
+
+/// The keys `FCurve.update()` leaves, from the frames as written (in writing order): sorted, near keys merged (module
+/// documentation). `Err` on a frame that is not finite.
+pub fn normalise_keys(frames: &[f64]) -> Result<Vec<Kept>> {
+    if let Some(i) = frames.iter().position(|f| !f.is_finite()) {
+        bail!("handles: key {i} has frame {}", frames[i]);
+    }
+    let mut order: Vec<usize> = (0..frames.len()).collect();
+    order.sort_by(|&a, &b| frames[a].total_cmp(&frames[b])); // stable
+    let mut out: Vec<Kept> = Vec::with_capacity(frames.len());
+    for i in order {
+        let f = frames[i];
+        match out.last_mut() {
+            Some(k) if f - k.frame < MERGE_GAP => {
+                let frame = if f.fract() == 0.0 { f } else { k.frame };
+                *k = Kept { from: i, frame };
+            }
+            _ => out.push(Kept { from: i, frame: f }),
+        }
+    }
+    Ok(out)
+}
+
+/// Handles' frame offset of an automatic handle without smoothing, per frame of gap (`1 / 2.5614`).
+const AUTO_LEN: f64 = 1.0 / 2.5614;
+
+fn f32r(v: f64) -> f64 {
+    v as f32 as f64
+}
+
+/// Every key's handles as `FCurve.update()` leaves them: `handles[i] = [left frame, left value, right frame, right
+/// value]`, read for FREE and ALIGNED handles (and a single key's), written for all. The keys must be as
+/// `normalise_keys` leaves them (sorted, gaps of 0.01 or more), their frames and values Blender's 32-bit numbers.
+pub fn recalc_handles(
+    frames: &[f64],
+    values: &[f64],
+    left: &[HandleType],
+    right: &[HandleType],
+    smoothing: Smoothing,
+    ends: Ends,
+    handles: &mut [[f64; 4]],
+) -> Result<()> {
+    let n = frames.len();
+    if values.len() != n || left.len() != n || right.len() != n || handles.len() != n {
+        bail!(
+            "handles: {n} frames, {} values, {} left and {} right types, {} handles",
+            values.len(),
+            left.len(),
+            right.len(),
+            handles.len()
+        );
+    }
+    if let Some(i) = frames.windows(2).position(|w| !(w[1] - w[0] >= MERGE_GAP)) {
+        bail!(
+            "handles: keys not normalised (key {i} at {}, then {}): FCurve.update merges or sorts them first, normalise_keys",
+            frames[i],
+            frames[i + 1]
+        );
+    }
+    if let Some(i) = (0..n).find(|&i| !values[i].is_finite() || !frames[i].is_finite()) {
+        bail!("handles: key {i} at frame {} has value {}", frames[i], values[i]);
+    }
+    for (h, &x) in handles.iter_mut().zip(frames) {
+        correct_stored(h, x);
+    }
+    if n < 2 {
+        round_all(handles);
+        return Ok(());
+    }
+    match smoothing {
+        Smoothing::None => none(frames, values, left, right, ends, handles),
+        Smoothing::ContAccel => {
+            let all = |t: HandleType| left.iter().chain(right).all(|&u| u == t);
+            if all(HandleType::AutoClamped) {
+                cont_accel(frames, values, true, ends, handles)?;
+            } else if all(HandleType::Auto) {
+                if ends.cyclic {
+                    bail!("handles: CONT_ACCEL smoothing of AUTO handles on a cyclic curve is not implemented");
+                }
+                cont_accel(frames, values, false, ends, handles)?;
+            } else {
+                let kinds = mixed_types(left, right);
+                bail!("handles: CONT_ACCEL smoothing with handle types {kinds} is not implemented (only all AUTO_CLAMPED or all AUTO)");
+            }
+        }
+    }
+    round_all(handles);
+    Ok(())
+}
+
+/// One curve of a batch: its keys `start..start + count` of the batch's arrays.
+#[derive(Clone, Copy, Debug)]
+pub struct CurveRange {
+    pub start: usize,
+    pub count: usize,
+    pub smoothing: Smoothing,
+    pub ends: Ends,
+}
+
+/// `recalc_handles` over many curves in parallel, each writing its keys' rows of `handles`. The curves' ranges must not
+/// overlap. `Err` names the first curve (by index) that fails.
+pub fn recalc_handles_many(
+    frames: &[f64],
+    values: &[f64],
+    left: &[HandleType],
+    right: &[HandleType],
+    curves: &[CurveRange],
+    handles: &mut [[f64; 4]],
+) -> Result<()> {
+    let n = frames.len();
+    if values.len() != n || left.len() != n || right.len() != n || handles.len() != n {
+        bail!("handles: batch arrays of different lengths");
+    }
+    let mut order: Vec<usize> = (0..curves.len()).collect();
+    order.sort_by_key(|&c| curves[c].start);
+    let mut slices: Vec<(usize, &mut [[f64; 4]])> = Vec::with_capacity(curves.len());
+    let mut rest = handles;
+    let mut at = 0;
+    for c in order {
+        let r = curves[c];
+        if r.start < at || r.start + r.count > n {
+            bail!("handles: curve {c} (keys {}..{}) overlaps another or runs past the keys", r.start, r.start + r.count);
+        }
+        let (_, tail) = std::mem::take(&mut rest).split_at_mut(r.start - at);
+        let (mine, tail) = tail.split_at_mut(r.count);
+        slices.push((c, mine));
+        rest = tail;
+        at = r.start + r.count;
+    }
+    let first_err = slices
+        .into_par_iter()
+        .filter_map(|(c, h)| {
+            let r = curves[c];
+            let k = r.start..r.start + r.count;
+            recalc_handles(&frames[k.clone()], &values[k.clone()], &left[k.clone()], &right[k], r.smoothing, r.ends, h)
+                .err()
+                .map(|e| (c, e))
+        })
+        .min_by_key(|(c, _)| *c);
+    match first_err {
+        Some((c, e)) => Err(e.context(format!("handles: curve {c}"))),
+        None => Ok(()),
+    }
+}
+
+fn mixed_types(left: &[HandleType], right: &[HandleType]) -> String {
+    let mut seen: Vec<HandleType> = Vec::new();
+    for &t in left.iter().chain(right) {
+        if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    let name = |t: &HandleType| match t {
+        HandleType::Free => "FREE",
+        HandleType::Auto => "AUTO",
+        HandleType::Vector => "VECTOR",
+        HandleType::Aligned => "ALIGNED",
+        HandleType::AutoClamped => "AUTO_CLAMPED",
+    };
+    seen.iter().map(name).collect::<Vec<_>>().join(", ")
+}
+
+fn round_all(handles: &mut [[f64; 4]]) {
+    for h in handles {
+        for v in h.iter_mut() {
+            *v = f32r(*v);
+        }
+    }
+}
+
+/// A stored pair on the wrong sides of its key swapped; one on the wrong side moved onto the key's frame.
+fn correct_stored(h: &mut [f64; 4], x: f64) {
+    if h[0] > x && h[2] < x {
+        h.swap(0, 2);
+        h.swap(1, 3);
+    } else {
+        if h[0] > x {
+            h[0] = x;
+        }
+        if h[2] < x {
+            h[2] = x;
+        }
+    }
+}
+
+/// The key before key 0 and after key n-1 across a cycle.
+fn wrapped(frames: &[f64], values: &[f64], i: usize) -> ([f64; 2], [f64; 2]) {
+    let n = frames.len();
+    let (dx, dy) = (frames[n - 1] - frames[0], values[n - 1] - values[0]);
+    let prev = if i == 0 { [frames[n - 2] - dx, values[n - 2] - dy] } else { [frames[i - 1], values[i - 1]] };
+    let next = if i == n - 1 { [frames[1] + dx, values[1] + dy] } else { [frames[i + 1], values[i + 1]] };
+    (prev, next)
+}
+
+fn none(frames: &[f64], values: &[f64], left: &[HandleType], right: &[HandleType], ends: Ends, handles: &mut [[f64; 4]]) {
+    use HandleType::*;
+    let n = frames.len();
+    let cyclic = ends.cyclic
+        && left[0].is_auto()
+        && right[0].is_auto()
+        && left[n - 1].is_auto()
+        && right[n - 1].is_auto();
+    for i in 0..n {
+        let (x, y) = (frames[i], values[i]);
+        let (tl, tr) = (left[i], right[i]);
+        let h = &mut handles[i];
+        let (prev, next) = if cyclic {
+            let (p, q) = wrapped(frames, values, i);
+            (Some(p), Some(q))
+        } else {
+            (
+                (i > 0).then(|| [frames[i - 1], values[i - 1]]),
+                (i + 1 < n).then(|| [frames[i + 1], values[i + 1]]),
+            )
+        };
+        let (slope, len_l, len_r) = match (prev, next) {
+            (Some(p), Some(q)) => {
+                let (a, b) = (x - p[0], q[0] - x);
+                (((y - p[1]) / a + (q[1] - y) / b) / 2.0, AUTO_LEN * a.min(5.0 * b), AUTO_LEN * b.min(5.0 * a))
+            }
+            (o, None) | (None, o) => {
+                let o = o.expect("two keys or more");
+                let flat = !ends.linear && tl.is_auto() && tr.is_auto();
+                let s = if flat { 0.0 } else { (o[1] - y) / (o[0] - x) };
+                let g = (o[0] - x).abs();
+                (s, AUTO_LEN * g, AUTO_LEN * g)
+            }
+        };
+        if tl.is_auto() {
+            h[0] = f32r(x - len_l);
+            h[1] = y - slope * len_l;
+        }
+        if tr.is_auto() {
+            h[2] = f32r(x + len_r);
+            h[3] = y + slope * len_r;
+        }
+        if let (Some(p), Some(q)) = (prev, next) {
+            if tl == AutoClamped || tr == AutoClamped {
+                let (dya, dyb) = (y - p[1], q[1] - y);
+                if dya * dyb <= 0.0 {
+                    if tl == AutoClamped {
+                        h[1] = y;
+                    }
+                    if tr == AutoClamped {
+                        h[3] = y;
+                    }
+                } else {
+                    for (t, side, ny) in [(tl, 0, p[1]), (tr, 2, q[1])] {
+                        if t == AutoClamped && (h[side + 1] - y).abs() > (ny - y).abs() {
+                            let s = (ny - y) / (h[side] - x);
+                            h[1] = y + s * (h[0] - x);
+                            h[3] = y + s * (h[2] - x);
+                        }
+                    }
+                }
+            }
+        }
+        let vl = prev.map(|p| [x + (p[0] - x) / 3.0, y + (p[1] - y) / 3.0]);
+        let vr = next.map(|q| [x + (q[0] - x) / 3.0, y + (q[1] - y) / 3.0]);
+        let mirror = |v: [f64; 2]| [2.0 * x - v[0], 2.0 * y - v[1]];
+        let (vl, vr) = match (vl, vr) {
+            (Some(l), Some(r)) => (l, r),
+            (Some(l), None) => (l, mirror(l)),
+            (None, Some(r)) => (mirror(r), r),
+            (None, None) => unreachable!("two keys or more"),
+        };
+        if tl == Vector {
+            h[0] = vl[0];
+            h[1] = vl[1];
+        }
+        if tr == Vector {
+            h[2] = vr[0];
+            h[3] = vr[1];
+        }
+        // Blender aligns to the other handle as it has stored it, in 32-bit floats.
+        for v in h.iter_mut() {
+            *v = f32r(*v);
+        }
+        if tr == Aligned && tl != Free {
+            align(h, x, y, 2);
+        } else if tl == Aligned && tr != Free && tr != Aligned {
+            align(h, x, y, 0);
+        }
+    }
+    // Cyclic ends that are an extreme across the cycle: an AUTO_CLAMPED handle on either end key flattens all four.
+    let ends4 = [left[0], right[0], left[n - 1], right[n - 1]];
+    if cyclic
+        && ends4.contains(&AutoClamped)
+        && (values[n - 1] - values[n - 2]) * (values[1] - values[0]) <= 0.0
+    {
+        for i in [0, n - 1] {
+            handles[i][1] = values[i];
+            handles[i][3] = values[i];
+        }
+    }
+}
+
+/// Turns handle `side` (0 left, 2 right) to point opposite the other, keeping its length (1 when it has none).
+fn align(h: &mut [f64; 4], x: f64, y: f64, side: usize) {
+    let other = 2 - side;
+    let mut len = (h[side] - x).hypot(h[side + 1] - y);
+    if len == 0.0 {
+        len = 1.0;
+    }
+    let (dx, dy) = (x - h[other], y - h[other + 1]);
+    let dl = dx.hypot(dy);
+    if dl > 0.0 {
+        h[side] = x + dx / dl * len;
+        h[side + 1] = y + dy / dl * len;
+    }
+}
+
+/// Second derivative of `y` by `x` of a cubic Bezier segment at its end (`t = 1`) or start, as `c + cj m_j + ck m_k`
+/// where the inner control values are `Y1 = y_j + m_j rj`, `Y2 = y_k - m_k lk`.
+struct Seg {
+    end: [f64; 3],
+    start: [f64; 3],
+}
+
+fn seg(x: [f64; 4], yj: f64, yk: f64, rj: f64, lk: f64) -> Seg {
+    let [x0, x1, x2, x3] = x;
+    // end: f'' = (Y''·X' − Y'·X'') / X'^3, X' = 3(X3 − X2), X'' = 6(X3 − 2X2 + X1),
+    // Y' = 3 lk m_k, Y'' = 6(yj − yk + 2 lk m_k + rj m_j).
+    let (p, q) = (3.0 * (x3 - x2), 6.0 * (x3 - 2.0 * x2 + x1));
+    let p3 = p * p * p;
+    let end = [6.0 * (yj - yk) * p / p3, 6.0 * rj * p / p3, (12.0 * lk * p - 3.0 * lk * q) / p3];
+    // start: X' = 3(X1 − X0), X'' = 6(X0 − 2X1 + X2), Y' = 3 rj m_j, Y'' = 6(yk − yj − 2 rj m_j − lk m_k).
+    let (p, q) = (3.0 * (x1 - x0), 6.0 * (x0 - 2.0 * x1 + x2));
+    let p3 = p * p * p;
+    let start = [6.0 * (yk - yj) * p / p3, (-12.0 * rj * p - 3.0 * rj * q) / p3, -6.0 * lk * p / p3];
+    Seg { end, start }
+}
+
+fn cont_accel(frames: &[f64], values: &[f64], clamped: bool, ends: Ends, handles: &mut [[f64; 4]]) -> Result<()> {
+    let n = frames.len();
+    let cyclic = ends.cyclic;
+    let nv = if cyclic { n - 1 } else { n };
+    let var = |i: usize| if cyclic { i % (n - 1) } else { i };
+    // Each key's handle offsets in frames: a third of its segments (an end key: of its one segment, both sides).
+    let gap = |i: usize| frames[i + 1] - frames[i];
+    let len_l = |i: usize| if i > 0 { gap(i - 1) / 3.0 } else { gap(0) / 3.0 };
+    let len_r = |i: usize| if i + 1 < n { gap(i) / 3.0 } else { gap(n - 2) / 3.0 };
+    // Bounds of each slope.
+    let mut lo = vec![f64::NEG_INFINITY; nv];
+    let mut hi = vec![f64::INFINITY; nv];
+    if !cyclic && !ends.linear {
+        for v in [0, nv - 1] {
+            lo[v] = 0.0;
+            hi[v] = 0.0;
+        }
+    }
+    if clamped {
+        for v in 0..nv {
+            let (prev, next, ll) = if cyclic {
+                let (p, q) = wrapped(frames, values, v);
+                (p, q, if v == 0 { gap(n - 2) / 3.0 } else { len_l(v) })
+            } else if v == 0 || v == n - 1 {
+                continue;
+            } else {
+                ([frames[v - 1], values[v - 1]], [frames[v + 1], values[v + 1]], len_l(v))
+            };
+            let y = values[v];
+            for (dy, len) in [(y - prev[1], ll), (next[1] - y, len_r(v))] {
+                if dy > 0.0 {
+                    lo[v] = lo[v].max(0.0);
+                    hi[v] = hi[v].min(dy / len);
+                } else if dy < 0.0 {
+                    hi[v] = hi[v].min(0.0);
+                    lo[v] = lo[v].max(dy / len);
+                } else {
+                    lo[v] = lo[v].max(0.0);
+                    hi[v] = hi[v].min(0.0);
+                }
+            }
+        }
+    }
+    let locked: Vec<bool> = (0..nv).map(|v| lo[v] == hi[v]).collect();
+    // Output offsets; a cyclic curve's ends held flat reach across the cycle.
+    let mut out_l: Vec<f64> = (0..n).map(len_l).collect();
+    let mut out_r: Vec<f64> = (0..n).map(len_r).collect();
+    if cyclic && clamped && locked[0] {
+        out_l[0] = gap(n - 2) / 3.0;
+        out_r[n - 1] = gap(0) / 3.0;
+    }
+    let hx_l: Vec<f64> = (0..n).map(|i| f32r(frames[i] - out_l[i])).collect();
+    let hx_r: Vec<f64> = (0..n).map(|i| f32r(frames[i] + out_r[i])).collect();
+    // The rows: at key v, f''(end of the segment before) − f''(start of the segment after) = 0; an end of a LINEAR
+    // curve: the one segment's f'' = 0. Row v: sub·m[v-1] + diag·m[v] + sup·m[v+1] = rhs (indices mod nv if cyclic).
+    let mut sys = Tri::new(nv, cyclic);
+    for s in 0..n - 1 {
+        let (j, k) = (s, s + 1);
+        let (vj, vk) = (var(j), var(k));
+        let x1 = if locked[vj] { hx_r[j] } else { frames[j] + len_r(j) };
+        let x2 = if locked[vk] { hx_l[k] } else { frames[k] - len_l(k) };
+        let g = seg([frames[j], x1, x2, frames[k]], values[j], values[k], len_r(j), len_l(k));
+        // + f''_end of segment s in row vk; − f''_start in row vj.
+        sys.add(vk, vj, g.end[1]);
+        sys.add(vk, vk, g.end[2]);
+        sys.rhs[vk] -= g.end[0];
+        sys.add(vj, vj, -g.start[1]);
+        sys.add(vj, vk, -g.start[2]);
+        sys.rhs[vj] += g.start[0];
+    }
+    let m = sys.solve_box(&lo, &hi)?;
+    for i in 0..n {
+        let s = m[var(i)];
+        let y = values[i];
+        handles[i] = [hx_l[i], y - s * out_l[i], hx_r[i], y + s * out_r[i]];
+    }
+    Ok(())
+}
+
+/// A tridiagonal system, cyclic or not: row `i` has `sub[i]` on `i-1`, `diag[i]`, `sup[i]` on `i+1` (mod n when
+/// cyclic; a cyclic system of 1 or 2 unknowns folds its wrap into these).
+struct Tri {
+    n: usize,
+    cyclic: bool,
+    sub: Vec<f64>,
+    diag: Vec<f64>,
+    sup: Vec<f64>,
+    rhs: Vec<f64>,
+}
+
+impl Tri {
+    fn new(n: usize, cyclic: bool) -> Self {
+        Self { n, cyclic, sub: vec![0.0; n], diag: vec![0.0; n], sup: vec![0.0; n], rhs: vec![0.0; n] }
+    }
+
+    /// Adds `a` to the coefficient of unknown `col` in row `row` (`col` is `row` or a neighbour, mod n if cyclic).
+    fn add(&mut self, row: usize, col: usize, a: f64) {
+        let n = self.n;
+        if col == row {
+            self.diag[row] += a;
+        } else if n == 2 && self.cyclic {
+            // Both neighbours are the other unknown: keep it in `sup` of row 0 and `sub` of row 1.
+            if row == 0 {
+                self.sup[0] += a;
+            } else {
+                self.sub[1] += a;
+            }
+        } else if (self.cyclic && (col + 1) % n == row) || (!self.cyclic && col + 1 == row) {
+            self.sub[row] += a;
+        } else {
+            self.sup[row] += a;
+        }
+    }
+
+    /// The row's value `A m` at `m`.
+    fn row_dot(&self, i: usize, m: &[f64]) -> (f64, f64) {
+        let n = self.n;
+        let mut s = self.diag[i] * m[i];
+        let mut abs = (self.diag[i] * m[i]).abs();
+        if n == 1 {
+            return (s, abs);
+        }
+        if n == 2 && self.cyclic {
+            let o = if i == 0 { self.sup[0] } else { self.sub[1] } * m[1 - i];
+            return (s + o, abs + o.abs());
+        }
+        if i > 0 || self.cyclic {
+            let t = self.sub[i] * m[(i + n - 1) % n];
+            s += t;
+            abs += t.abs();
+        }
+        if i + 1 < n || self.cyclic {
+            let t = self.sup[i] * m[(i + 1) % n];
+            s += t;
+            abs += t.abs();
+        }
+        (s, abs)
+    }
+
+    /// Solves with the unknowns in `fixed` held at `val`: their rows replaced by identity rows.
+    fn solve_with(&self, fixed: &[bool], val: &[f64], out: &mut [f64]) -> Result<()> {
+        let n = self.n;
+        let mut a = vec![0.0; n];
+        let mut b = vec![0.0; n];
+        let mut c = vec![0.0; n];
+        let mut d = vec![0.0; n];
+        for i in 0..n {
+            if fixed[i] {
+                b[i] = 1.0;
+                d[i] = val[i];
+            } else {
+                a[i] = self.sub[i];
+                b[i] = self.diag[i];
+                c[i] = self.sup[i];
+                d[i] = self.rhs[i];
+            }
+        }
+        if n == 1 {
+            out[0] = d[0] / b[0];
+        } else if n == 2 && self.cyclic {
+            // [b0 c0; a1 b1]
+            let det = b[0] * b[1] - c[0] * a[1];
+            if det == 0.0 {
+                bail!("handles: the CONT_ACCEL system is singular");
+            }
+            out[0] = (d[0] * b[1] - c[0] * d[1]) / det;
+            out[1] = (b[0] * d[1] - a[1] * d[0]) / det;
+        } else if !self.cyclic {
+            a[0] = 0.0;
+            c[n - 1] = 0.0;
+            thomas(&a, &b, &c, &d, out)?;
+        } else {
+            // Sherman–Morrison: A = T + u vᵀ with u = (γ, 0.., a0), v = (1, 0.., c_{n-1}/γ).
+            let (a0, cn) = (a[0], c[n - 1]);
+            let gamma = -b[0];
+            let mut bb = b.clone();
+            bb[0] -= gamma;
+            bb[n - 1] -= cn * a0 / gamma;
+            let mut aa = a.clone();
+            aa[0] = 0.0;
+            let mut cc = c.clone();
+            cc[n - 1] = 0.0;
+            let mut y = vec![0.0; n];
+            thomas(&aa, &bb, &cc, &d, &mut y)?;
+            let mut u = vec![0.0; n];
+            u[0] = gamma;
+            u[n - 1] = cn;
+            let mut z = vec![0.0; n];
+            thomas(&aa, &bb, &cc, &u, &mut z)?;
+            let fact = (y[0] + a0 * y[n - 1] / gamma) / (1.0 + z[0] + a0 * z[n - 1] / gamma);
+            for i in 0..n {
+                out[i] = y[i] - fact * z[i];
+            }
+        }
+        Ok(())
+    }
+
+    /// The unknowns `m` within `lo..=hi` where each row's residual `A m − rhs` is 0 for an unknown strictly inside its
+    /// bounds, ≥ 0 at its lower bound and ≤ 0 at its upper one (the minimum of the bending energy, whose gradient the
+    /// rows are). Block principal pivoting (Júdice and Pires), falling back to single pivots where blocks stall.
+    fn solve_box(&self, lo: &[f64], hi: &[f64]) -> Result<Vec<f64>> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum S {
+            Free,
+            Lo,
+            Hi,
+        }
+        let n = self.n;
+        let mut state: Vec<S> = (0..n).map(|i| if lo[i] == hi[i] { S::Lo } else { S::Free }).collect();
+        let mut m = vec![0.0; n];
+        let mut fixed = vec![false; n];
+        let mut val = vec![0.0; n];
+        let mut best = usize::MAX;
+        let mut tries = 3;
+        for _ in 0..(20 * n + 50) {
+            for i in 0..n {
+                fixed[i] = state[i] != S::Free;
+                val[i] = match state[i] {
+                    S::Lo => lo[i],
+                    S::Hi => hi[i],
+                    S::Free => 0.0,
+                };
+            }
+            self.solve_with(&fixed, &val, &mut m)?;
+            let mut bad: Vec<(usize, S)> = Vec::new();
+            for i in 0..n {
+                if lo[i] == hi[i] {
+                    continue;
+                }
+                match state[i] {
+                    S::Free => {
+                        if m[i] < lo[i] {
+                            bad.push((i, S::Lo));
+                        } else if m[i] > hi[i] {
+                            bad.push((i, S::Hi));
+                        }
+                    }
+                    S::Lo | S::Hi => {
+                        let (am, abs) = self.row_dot(i, &m);
+                        let g = am - self.rhs[i];
+                        let tol = 1e-11 * (abs + self.rhs[i].abs());
+                        if (state[i] == S::Lo && g < -tol) || (state[i] == S::Hi && g > tol) {
+                            bad.push((i, S::Free));
+                        }
+                    }
+                }
+            }
+            if bad.is_empty() {
+                return Ok(m);
+            }
+            if bad.len() < best {
+                best = bad.len();
+                tries = 3;
+            } else if tries > 0 {
+                tries -= 1;
+            } else {
+                bad = vec![*bad.last().expect("not empty")];
+            }
+            for (i, s) in bad {
+                state[i] = s;
+            }
+        }
+        bail!("handles: the CONT_ACCEL solve did not settle")
+    }
+}
+
+fn thomas(a: &[f64], b: &[f64], c: &[f64], d: &[f64], x: &mut [f64]) -> Result<()> {
+    let n = b.len();
+    let mut cp = vec![0.0; n];
+    let mut dp = vec![0.0; n];
+    let mut den = b[0];
+    if den == 0.0 {
+        bail!("handles: the CONT_ACCEL system is singular");
+    }
+    cp[0] = c[0] / den;
+    dp[0] = d[0] / den;
+    for i in 1..n {
+        den = b[i] - a[i] * cp[i - 1];
+        if den == 0.0 {
+            bail!("handles: the CONT_ACCEL system is singular");
+        }
+        cp[i] = c[i] / den;
+        dp[i] = (d[i] - a[i] * dp[i - 1]) / den;
+    }
+    x[n - 1] = dp[n - 1];
+    for i in (0..n - 1).rev() {
+        x[i] = dp[i] - cp[i] * x[i + 1];
+    }
+    Ok(())
+}

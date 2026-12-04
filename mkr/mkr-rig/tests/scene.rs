@@ -36,6 +36,24 @@ fn small_structure() {
     assert!(!rb.enabled);
     assert_eq!((rb.frame_end, rb.objects), (40, 0));
     assert_eq!(rb.nested("point_cache").unwrap().i64("frame_end").unwrap(), 40);
+    assert_eq!(s.view_layers.len(), 1);
+    assert_eq!(s.view_layers[0].hidden, ["Pole"]);
+    // The scene's settings, the world and material slots.
+    assert_eq!(s.scene.render.i64("resolution_x").unwrap(), 640);
+    assert_eq!(s.scene.render.nested("image_settings").unwrap().str("color_management").unwrap(), "FOLLOW_SCENE");
+    assert_eq!(s.scene.view_settings.str("view_transform").unwrap(), "Standard");
+    assert!(s.scene.view_settings.nested("curve_mapping").is_ok());
+    assert_eq!(s.scene.eevee.i64("taa_render_samples").unwrap(), 16);
+    assert!(s.scene.display.nested("shading").unwrap().bool("show_backface_culling").unwrap());
+    assert_eq!(s.scene.world.as_deref(), Some("Sky"));
+    let sky = &s.worlds[0];
+    assert_eq!((sky.name.as_str(), sky.use_nodes), ("Sky", true));
+    assert!(sky.tree.is_some() && sky.groups.contains_key("SkyTint"));
+    let face = s.object("Face").unwrap();
+    let slots: Vec<(&str, Option<&str>)> =
+        face.material_slots.iter().map(|m| (m.link.as_str(), m.material.as_deref())).collect();
+    assert_eq!(slots, [("DATA", Some("Skin")), ("OBJECT", Some("Paint"))]);
+    assert_eq!(s.materials.len(), 2);
 
     let mut names: Vec<&str> = s.objects.iter().map(|o| o.name.as_str()).collect();
     names.sort();

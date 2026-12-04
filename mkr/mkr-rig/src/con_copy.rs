@@ -26,6 +26,11 @@
 //! largest difference from Blender's matrices is 4.7e-6 (Transformation; the others under 1e-6). Where Blender picks between two Euler
 //! solutions or wraps an angle by a turn on a comparison, a value exactly at the threshold may go the other way in 64
 //! bits (an equivalent Euler triple; it only shows when a channel is then dropped, inverted or offset).
+//!
+//! In 32 bits: [`copy_transforms_f32`], [`copy_rotation_f32`], [`copy_location_f32`], [`transformation_f32`] and
+//! [`bone_target_at_f32`] take and give Blender's own 32-bit matrices and are Blender's numbers bit for bit, every
+//! option (26 800 cases in `tests/data/con_copy/bits_*`, the reference scene's settings 2000 each, near the origin and
+//! 400 m out).
 
 use anyhow::{bail, Result};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -597,4 +602,476 @@ fn rotation_channels(m: &DMat4, auto_order: EulerOrder, mode: FromRotationMode) 
             out
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// In 32 bits, as Blender computes them, bit for bit (found from Blender's numbers: `tests/data/con_copy/bits_*`).
+//
+// The same constraints on Blender's own 32-bit matrices (in the constraint's owner and target spaces), each step
+// rounded where Blender rounds it: sums of three products left to right, 4x4 products summed in pairs, a vector made
+// unit by `1 / sqrt(x x + y y + z z)` (left to right), trigonometry in 32 bits (the C library's single-precision
+// functions, which Rust's `f32` methods call), and a rotation matrix of Euler angles formed in 64 bits from the 32-bit
+// angles and rounded once.
+
+use glam::{Mat3, Mat4, Vec3, Vec4};
+
+fn dot32(a: Vec3, b: Vec3) -> f32 {
+    (a.x * b.x + a.y * b.y) + a.z * b.z
+}
+
+/// A unit vector and the length; under 1e-35 squared, zero.
+fn unit32(v: Vec3) -> (Vec3, f32) {
+    let d = dot32(v, v);
+    if d > 1e-35 {
+        let len = d.sqrt();
+        (v * (1.0 / len), len)
+    } else {
+        (Vec3::ZERO, 0.0)
+    }
+}
+
+fn cross32(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+}
+
+fn det32(m: &Mat3) -> f32 {
+    let (a, b, c) = (m.x_axis, m.y_axis, m.z_axis);
+    a.x * (b.y * c.z - c.y * b.z) - b.x * (a.y * c.z - c.y * a.z) + c.x * (a.y * b.z - b.y * a.z)
+}
+
+/// `a b` (3x3): each entry's three products summed left to right.
+fn mul3_32(a: &Mat3, b: &Mat3) -> Mat3 {
+    let col = |c: Vec3| (a.x_axis * c.x + a.y_axis * c.y) + a.z_axis * c.z;
+    Mat3::from_cols(col(b.x_axis), col(b.y_axis), col(b.z_axis))
+}
+
+/// `a b` (4x4): each entry's four products summed in pairs.
+fn mul4_32(a: &Mat4, b: &Mat4) -> Mat4 {
+    let col = |c: Vec4| (a.x_axis * c.x + a.y_axis * c.y) + (a.z_axis * c.z + a.w_axis * c.w);
+    Mat4::from_cols(col(b.x_axis), col(b.y_axis), col(b.z_axis), col(b.w_axis))
+}
+
+/// A point through a 4x4: `((c0 x + c1 y) + c2 z) + c3`.
+fn point32(m: &Mat4, p: Vec3) -> Vec3 {
+    ((m.x_axis.truncate() * p.x + m.y_axis.truncate() * p.y) + m.z_axis.truncate() * p.z) + m.w_axis.truncate()
+}
+
+fn unit_columns32(m: &Mat3) -> Mat3 {
+    Mat3::from_cols(unit32(m.x_axis).0, unit32(m.y_axis).0, unit32(m.z_axis).0)
+}
+
+/// [`Trs`] in 32 bits.
+#[derive(Clone, Copy, Debug)]
+struct Trs32 {
+    loc: Vec3,
+    rot: Mat3,
+    scale: Vec3,
+}
+
+impl Trs32 {
+    fn of(m: &Mat4) -> Self {
+        let cols = [m.x_axis, m.y_axis, m.z_axis].map(|c| unit32(c.truncate()));
+        let mut rot = Mat3::from_cols(cols[0].0, cols[1].0, cols[2].0);
+        let mut scale = Vec3::new(cols[0].1, cols[1].1, cols[2].1);
+        if det32(&rot) < 0.0 {
+            rot = -rot;
+            scale = -scale;
+        }
+        Self { loc: m.w_axis.truncate(), rot, scale }
+    }
+
+    fn matrix(&self) -> Mat4 {
+        Mat4::from_cols(
+            (self.rot.x_axis * self.scale.x).extend(0.0),
+            (self.rot.y_axis * self.scale.y).extend(0.0),
+            (self.rot.z_axis * self.scale.z).extend(0.0),
+            self.loc.extend(1.0),
+        )
+    }
+}
+
+/// [`unshear_about_y`] in 32 bits: X is turned away from Z to the angle `phi + (pi/2 - phi) / 2` in their plane, Z
+/// rebuilt square to it there.
+fn unshear_about_y32(m: &Mat4, normalize: bool) -> Mat4 {
+    let mut y = m.y_axis.truncate();
+    let mut x = m.x_axis.truncate();
+    let mut z = m.z_axis.truncate();
+    let y_sq = dot32(y, y);
+    if y_sq > 0.0 {
+        x += y * (-dot32(x, y) / y_sq);
+        z += y * (-dot32(z, y) / y_sq);
+        if normalize {
+            y *= 1.0 / y_sq.sqrt();
+        }
+    }
+    let (mut ux, lx) = unit32(x);
+    let (mut uz, lz) = unit32(z);
+    let cos = dot32(ux, uz);
+    if cos.abs() > 1e-4 && cos.abs() < 1.0 - f32::EPSILON {
+        let phi = cos.acos();
+        let turned = phi + (std::f32::consts::FRAC_PI_2 - phi) / 2.0;
+        ux += uz * -cos;
+        ux *= turned.sin() / dot32(ux, ux).sqrt();
+        ux += uz * turned.cos();
+        uz = unit32(cross32(cross32(ux, uz), ux)).0;
+        if !normalize {
+            let keep = phi.sin().sqrt();
+            x = ux * (keep * lx);
+            z = uz * (keep * lz);
+        }
+    }
+    if normalize {
+        x = ux;
+        z = uz;
+    }
+    Mat4::from_cols(x.extend(m.x_axis.w), y.extend(m.y_axis.w), z.extend(m.z_axis.w), m.w_axis)
+}
+
+fn odd(order: EulerOrder) -> bool {
+    matches!(order, EulerOrder::Xzy | EulerOrder::Yxz | EulerOrder::Zyx)
+}
+
+/// The rotation of 32-bit angles in `order`: formed in 64 bits, rounded once. With the axes renamed so that the
+/// order's are x, y, z (angles `a`, `b`, `h`, all negated for an odd order), `Rz(h) Ry(b) Rx(a)` multiplied out.
+fn euler_mat32(e: [f32; 3], order: EulerOrder) -> Mat3 {
+    let [i, j, k] = order.axes();
+    let sign = if odd(order) { -1.0 } else { 1.0 };
+    let angle = |axis: usize| sign * f64::from(e[axis]);
+    let ((sa, ca), (sb, cb), (sh, ch)) = (angle(i).sin_cos(), angle(j).sin_cos(), angle(k).sin_cos());
+    let mut cols = [[0.0f64; 3]; 3]; // [column][row]
+    cols[i][i] = cb * ch;
+    cols[j][i] = sb * (sa * ch) - ca * sh;
+    cols[k][i] = sb * (ca * ch) + sa * sh;
+    cols[i][j] = cb * sh;
+    cols[j][j] = sb * (sa * sh) + ca * ch;
+    cols[k][j] = sb * (ca * sh) - sa * ch;
+    cols[i][k] = -sb;
+    cols[j][k] = cb * sa;
+    cols[k][k] = cb * ca;
+    DMat3::from_cols_array_2d(&cols).as_mat3()
+}
+
+/// [`EulerOrder::pair`] in 32 bits.
+fn euler_pair32(m: &Mat3, order: EulerOrder) -> ([f32; 3], [f32; 3]) {
+    let axes = order.axes();
+    let r = |row: usize, col: usize| m.col(axes[col])[axes[row]];
+    let cb = r(0, 0).hypot(r(1, 0));
+    let (first, second) = if cb > 0.0000375 {
+        (
+            [r(2, 1).atan2(r(2, 2)), (-r(2, 0)).atan2(cb), r(1, 0).atan2(r(0, 0))],
+            [(-r(2, 1)).atan2(-r(2, 2)), (-r(2, 0)).atan2(-cb), (-r(1, 0)).atan2(-r(0, 0))],
+        )
+    } else {
+        let t = [(-r(1, 2)).atan2(r(1, 1)), (-r(2, 0)).atan2(cb), 0.0];
+        (t, t)
+    };
+    let place = |t: [f32; 3]| {
+        let mut out = [0.0f32; 3];
+        for (n, &axis) in axes.iter().enumerate() {
+            out[axis] = if odd(order) { -t[n] } else { t[n] };
+        }
+        out
+    };
+    (place(first), place(second))
+}
+
+fn l1_32(e: &[f32; 3], to: &[f32; 3]) -> f32 {
+    ((e[0] - to[0]).abs() + (e[1] - to[1]).abs()) + (e[2] - to[2]).abs()
+}
+
+/// [`EulerOrder::angles`] in 32 bits.
+fn euler_of32(m: &Mat3, order: EulerOrder) -> [f32; 3] {
+    let (one, two) = euler_pair32(m, order);
+    if l1_32(&one, &[0.0; 3]) > l1_32(&two, &[0.0; 3]) { two } else { one }
+}
+
+/// [`euler_near`] in 32 bits.
+fn euler_near32(m: &Mat3, near: &[f32; 3], order: EulerOrder) -> [f32; 3] {
+    let (mut one, mut two) = euler_pair32(m, order);
+    wrap_towards32(&mut one, near);
+    wrap_towards32(&mut two, near);
+    if l1_32(&one, near) > l1_32(&two, near) { two } else { one }
+}
+
+/// [`wrap_towards`] in 32 bits (the turn is `2 pi` rounded to 32 bits; the second test compares with 64-bit `pi`).
+fn wrap_towards32(e: &mut [f32; 3], near: &[f32; 3]) {
+    let half = std::f32::consts::PI;
+    let turn = 2.0 * std::f32::consts::PI;
+    let mut d = [0.0f32; 3];
+    for i in 0..3 {
+        d[i] = e[i] - near[i];
+        if d[i] > half {
+            e[i] -= (d[i] / turn + 0.5).floor() * turn;
+            d[i] = e[i] - near[i];
+        } else if d[i] < -half {
+            e[i] += (-d[i] / turn + 0.5).floor() * turn;
+            d[i] = e[i] - near[i];
+        }
+    }
+    for i in 0..3 {
+        let others = [(i + 1) % 3, (i + 2) % 3];
+        if f64::from(d[i].abs()) > PI && others.iter().all(|&o| f64::from(d[o].abs()) < FRAC_PI_2) {
+            if d[i] > 0.0 {
+                e[i] -= turn;
+            } else {
+                e[i] += turn;
+            }
+        }
+    }
+}
+
+/// [`bone_target_at`] in 32 bits: the tail is `head + Y length`, the point `(1 - t) head + t tail`.
+pub fn bone_target_at_f32(
+    head: &Mat4,
+    length: f32,
+    head_tail: f32,
+    use_bbone_shape: bool,
+    bbone_segments: u32,
+) -> Result<Mat4> {
+    if use_bbone_shape && bbone_segments > 1 {
+        bail!("use_bbone_shape on a target bone of {bbone_segments} B-Bone segments is not implemented");
+    }
+    let mut m = *head;
+    if head_tail >= 0.000001 {
+        let h = head.w_axis.truncate();
+        let tail = h + head.y_axis.truncate() * length;
+        let loc = h * (1.0 - head_tail) + tail * head_tail;
+        m.w_axis = loc.extend(head.w_axis.w);
+    }
+    Ok(m)
+}
+
+/// [`copy_transforms`] in 32 bits.
+pub fn copy_transforms_f32(owner: &Mat4, target: &Mat4, c: &CopyTransforms) -> Mat4 {
+    let target = if c.remove_target_shear { unshear_about_y32(target, false) } else { *target };
+    let aligned = |a: &Mat4, b: &Mat4| {
+        let (ta, tb) = (Trs32::of(a), Trs32::of(b));
+        Trs32 { loc: point32(a, tb.loc), rot: mul3_32(&ta.rot, &tb.rot), scale: ta.scale * tb.scale }.matrix()
+    };
+    let split = |a: &Mat4, b: &Mat4| {
+        let (ta, tb) = (Trs32::of(a), Trs32::of(b));
+        Trs32 { loc: ta.loc + tb.loc, rot: mul3_32(&ta.rot, &tb.rot), scale: ta.scale * tb.scale }.matrix()
+    };
+    match c.mix_mode {
+        TransformsMix::Replace => target,
+        TransformsMix::BeforeFull => mul4_32(&target, owner),
+        TransformsMix::AfterFull => mul4_32(owner, &target),
+        TransformsMix::Before => aligned(&target, owner),
+        TransformsMix::After => aligned(owner, &target),
+        TransformsMix::BeforeSplit => split(&target, owner),
+        TransformsMix::AfterSplit => split(owner, &target),
+    }
+}
+
+/// [`copy_rotation`] in 32 bits.
+pub fn copy_rotation_f32(owner: &Mat4, target: &Mat4, c: &CopyRotation, owner_order: EulerOrder) -> Mat4 {
+    let order = c.euler_order.unwrap_or(owner_order);
+    let parts = Trs32::of(owner);
+    let own = euler_of32(&unit_columns32(&Mat3::from_mat4(*owner)), order);
+    let straight = unshear_about_y32(target, true);
+    let mut e = euler_near32(&unit_columns32(&Mat3::from_mat4(straight)), &own, order);
+    for axis in 0..3 {
+        if !c.use_axis[axis] {
+            e[axis] = match c.mix_mode {
+                RotationMix::Replace | RotationMix::Offset => own[axis],
+                _ => 0.0,
+            };
+            continue;
+        }
+        if c.mix_mode == RotationMix::Offset {
+            let mut single = [0.0f32; 3];
+            single[axis] = own[axis];
+            let turned = mul3_32(&euler_mat32(e, order), &euler_mat32(single, order));
+            e = euler_of32(&unit_columns32(&turned), order);
+        }
+        if c.invert[axis] {
+            e[axis] = -e[axis];
+        }
+    }
+    if c.mix_mode == RotationMix::Add {
+        for (v, o) in e.iter_mut().zip(own) {
+            *v += o;
+        }
+    }
+    wrap_towards32(&mut e, &own);
+    let copied = euler_mat32(e, order);
+    let rot = match c.mix_mode {
+        RotationMix::Before => mul3_32(&copied, &parts.rot),
+        RotationMix::After => mul3_32(&parts.rot, &copied),
+        RotationMix::Replace | RotationMix::Offset | RotationMix::Add => copied,
+    };
+    Trs32 { rot, ..parts }.matrix()
+}
+
+/// [`copy_location`] in 32 bits (the offset is added even when off: zero, which turns a -0 into +0).
+pub fn copy_location_f32(owner: &Mat4, target: &Mat4, c: &CopyLocation) -> Mat4 {
+    let mut m = *owner;
+    for axis in 0..3 {
+        if c.use_axis[axis] {
+            let v = target.w_axis[axis];
+            let v = if c.invert[axis] { -v } else { v };
+            m.w_axis[axis] = v + if c.use_offset { owner.w_axis[axis] } else { 0.0 };
+        }
+    }
+    m
+}
+
+/// A rotation's quaternion `(w, x, y, z)`, `w >= 0`, in 32 bits: from the largest of `w` and the axis parts, read off
+/// the (unit-column, made positive) matrix; made unit only when its squared length is off by 6e-4 or more.
+fn quat_of32(m: &Mat4) -> [f32; 4] {
+    let mut r = unit_columns32(&Mat3::from_mat4(*m));
+    let det = det32(&r);
+    if !det.is_finite() {
+        r = Mat3::IDENTITY;
+    } else if det < 0.0 {
+        r = -r;
+    }
+    let a = |col: usize, row: usize| r.col(col)[row];
+    let mut q = [0.0f32; 4];
+    // The largest part: an axis i (with j, k the next two cyclically) or w.
+    let major = if a(2, 2) < 0.0 {
+        Some(if a(0, 0) > a(1, 1) { 0 } else { 1 })
+    } else if a(0, 0) < -a(1, 1) {
+        Some(2)
+    } else {
+        None
+    };
+    match major {
+        Some(i) => {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let mut t = 1.0f32;
+            for n in 0..3 {
+                t = if n == i { t + a(n, n) } else { t - a(n, n) };
+            }
+            let mut s = 2.0 * t.sqrt();
+            if a(j, k) < a(k, j) {
+                s = -s;
+            }
+            q[1 + i] = 0.25 * s;
+            let inv = 1.0 / s;
+            q[0] = (a(j, k) - a(k, j)) * inv;
+            q[1 + j] = (a(i, j) + a(j, i)) * inv;
+            q[1 + k] = (a(k, i) + a(i, k)) * inv;
+            if t == 1.0 && q[0] == 0.0 && q[1 + j] == 0.0 && q[1 + k] == 0.0 {
+                q[1 + i] = 1.0;
+            }
+        }
+        None => {
+            let t = ((1.0 + a(0, 0)) + a(1, 1)) + a(2, 2);
+            let s = 2.0 * t.sqrt();
+            q[0] = 0.25 * s;
+            let inv = 1.0 / s;
+            q[1] = (a(1, 2) - a(2, 1)) * inv;
+            q[2] = (a(2, 0) - a(0, 2)) * inv;
+            q[3] = (a(0, 1) - a(1, 0)) * inv;
+            if t == 1.0 && q[1] == 0.0 && q[2] == 0.0 && q[3] == 0.0 {
+                q[0] = 1.0;
+            }
+        }
+    }
+    let len_sq = ((q[0] * q[0] + q[1] * q[1]) + q[2] * q[2]) + q[3] * q[3];
+    if (f64::from(len_sq) - 1.0).abs() >= f64::from(0.0002f32 * 3.0) {
+        let len = len_sq.sqrt();
+        if len != 0.0 {
+            let inv = 1.0 / len;
+            q = q.map(|v| v * inv);
+        }
+    }
+    q
+}
+
+fn pseudo_angle32(v: f32) -> f32 {
+    2.0 * v.clamp(-1.0, 1.0).asin()
+}
+
+/// The quaternion product `a b`, `(w, x, y, z)`, each part's four products summed left to right.
+fn quat_mul32(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] + a[2] * b[0] + a[3] * b[1] - a[1] * b[3],
+        a[0] * b[3] + a[3] * b[0] + a[1] * b[2] - a[2] * b[1],
+    ]
+}
+
+/// [`rotation_channels`] in 32 bits.
+fn rotation_channels32(m: &Mat4, auto_order: EulerOrder, mode: FromRotationMode) -> [f32; 3] {
+    let unit = || unit_columns32(&Mat3::from_mat4(*m));
+    match mode {
+        FromRotationMode::Auto => euler_of32(&unit(), auto_order),
+        FromRotationMode::Euler(order) => euler_of32(&unit(), order),
+        FromRotationMode::Quaternion => {
+            let q = quat_of32(m);
+            [q[1], q[2], q[3]].map(pseudo_angle32)
+        }
+        FromRotationMode::SwingTwist(axis) => {
+            let q = quat_of32(m);
+            let half = q[axis + 1].atan2(q[0]);
+            let mut inverse_twist = [half.cos(), 0.0, 0.0, 0.0];
+            inverse_twist[axis + 1] = -half.sin();
+            let swing = quat_mul32(q, inverse_twist);
+            let mut out = [swing[1], swing[2], swing[3]].map(pseudo_angle32);
+            out[axis] = 2.0 * half;
+            out
+        }
+    }
+}
+
+/// [`transformation`] in 32 bits.
+pub fn transformation_f32(owner: &Mat4, target: &Mat4, c: &Transformation, owner_order: EulerOrder) -> Mat4 {
+    let source: [f32; 3] = match c.map_from {
+        TransformChannel::Location => target.w_axis.truncate().to_array(),
+        TransformChannel::Rotation => rotation_channels32(target, owner_order, c.from_rotation_mode),
+        TransformChannel::Scale => {
+            let lengths = [target.x_axis, target.y_axis, target.z_axis].map(|v| dot32(v.truncate(), v.truncate()).sqrt());
+            if det32(&Mat3::from_mat4(*target)) < 0.0 { lengths.map(|v| -v) } else { lengths }
+        }
+    };
+    let f = |v: [f64; 3]| v.map(|x| x as f32);
+    let (from_min, from_max, to_min, to_max) = (f(c.from_min), f(c.from_max), f(c.to_min), f(c.to_max));
+    let fraction: [f32; 3] = std::array::from_fn(|i| {
+        let (lo, hi) = (from_min[i], from_max[i]);
+        let v = if c.use_motion_extrapolate {
+            source[i]
+        } else if source[i] < lo {
+            lo
+        } else if source[i] > hi {
+            hi
+        } else {
+            source[i]
+        };
+        if hi - lo != 0.0 { (v - lo) / (hi - lo) } else { 0.0 }
+    });
+    let mapped: [f32; 3] = std::array::from_fn(|i| to_min[i] + fraction[c.map_to_from[i]] * (to_max[i] - to_min[i]));
+
+    let mut parts = Trs32::of(owner);
+    match c.map_to {
+        TransformChannel::Location => {
+            let v = Vec3::from_array(mapped);
+            parts.loc = match c.mix_mode {
+                LocationMix::Replace => v,
+                LocationMix::Add => parts.loc + v,
+            };
+        }
+        TransformChannel::Scale => {
+            let v = Vec3::from_array(mapped);
+            parts.scale = match c.mix_mode_scale {
+                ScaleMix::Replace => v,
+                ScaleMix::Multiply => parts.scale * v,
+            };
+        }
+        TransformChannel::Rotation => {
+            let order = c.to_euler_order.unwrap_or(owner_order);
+            parts.rot = match c.mix_mode_rot {
+                TransformRotationMix::Replace => euler_mat32(mapped, order),
+                TransformRotationMix::Before => mul3_32(&euler_mat32(mapped, order), &parts.rot),
+                TransformRotationMix::After => mul3_32(&parts.rot, &euler_mat32(mapped, order)),
+                TransformRotationMix::Add => {
+                    let own = euler_of32(&unit_columns32(&parts.rot), order);
+                    euler_mat32(std::array::from_fn(|i| mapped[i] + own[i]), order)
+                }
+            };
+        }
+    }
+    parts.matrix()
 }

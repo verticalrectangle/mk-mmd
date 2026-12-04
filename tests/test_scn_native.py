@@ -1,0 +1,414 @@
+"""The native backend of the scene interface (mkmmd.native.scn_native): each verb on the small scene, `sample` on the
+evaluator's little scenes against Blender's truth dumps, and (when the bed is on disk) the yarn stage run with no
+Blender against Blender's scene after it. No Blender."""
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mkmmd import scn
+from mkmmd.native import rig
+
+ROOT = Path(__file__).resolve().parents[1]
+DATA = ROOT / "mkr" / "mkr-rig" / "tests" / "data"
+SMALL = DATA / "scene" / "small"
+BED = Path.home() / "mk-scratch" / "native" / "bed" / "bed_a"
+PARTS = Path.home() / "mk-scratch" / "native" / "parts" / "out" / "parts"
+TOL = 2e-5
+
+if not rig.library_path().is_file():
+    pytest.skip(f"mkr-rig's library is not built ({rig.library_path()})", allow_module_level=True)
+
+from mkmmd.native.scn_native import Scene  # noqa: E402
+
+
+@pytest.fixture
+def sc():
+    return Scene.read(SMALL)
+
+
+def test_collections_and_frame(sc):
+    assert "Rig" in sc.objects and sc.objects["Rig"].type == "ARMATURE"
+    assert sc.frame_current == 1
+    assert isinstance(sc.fps, float)
+    assert list(sc.objects.keys()) == sorted(sc.objects.keys(), key=str.lower)
+
+
+def test_sample_shapes_and_dtypes(sc):
+    with pytest.raises(Exception, match="easing"):             # the small scene's rig is keyed with a Back easing
+        sc.sample(scn.Request().world("Rig"), [1])
+    sc = Scene.read(DATA / "eval" / "scaled_bone_parent" / "scene")
+    req = scn.Request().world("Prop").bones("Rig", None, matrix=True, head=True, tail=True).hidden("Prop")
+    got = sc.sample(req, [1, 5, 2.5])
+    assert got.matrix_world("Prop").shape == (3, 4, 4) and got.matrix_world("Prop").dtype == np.float32
+    b = got.bones("Rig")
+    n = len(sc.objects["Rig"].pose.bones)
+    assert b.matrix.shape == (3, n, 4, 4) and b.head.dtype == np.float32
+    np.testing.assert_array_equal(b.head, b.matrix[:, :, :3, 3])
+    L = np.array([sc.objects["Rig"].data.bones[x].length for x in b.names])
+    np.testing.assert_allclose(np.linalg.norm(b.tail - b.head, axis=2), np.broadcast_to(L, (3, n)) *
+                               np.linalg.norm(b.matrix[:, :, :3, 1], axis=2), atol=1e-6)
+    assert got.hide_render("Prop").dtype == bool
+    assert sc.frame_current == 1                           # back where it was
+    with pytest.raises(KeyError):
+        sc.sample(scn.Request().world("Nobody"), [1])
+
+
+def test_key_keys_curve_and_sample(sc):
+    e = sc.make("empty", "Probe", None)
+    fc = sc.key(e, "location", 2, [10.0, 1.0, 20.0], [3.0, 1.0, 5.0], interp="LINEAR")
+    k = sc.keys(e, "location", 2)
+    np.testing.assert_array_equal(k.frame, [1, 10, 20])           # sorted as FCurve.update sorts
+    np.testing.assert_array_equal(k.value, [1, 3, 5])
+    assert e.animation_data.action.name == "Probe_act" and fc.data_path == "location"
+    np.testing.assert_allclose(sc.curve(e, "location", 2, [0, 5.5, 15, 30]), [1, 2, 4, 5])
+    got = sc.sample(scn.Request().world(e), [1, 15])            # the written key reaches the evaluator
+    np.testing.assert_allclose(got.matrix_world(e)[:, 2, 3], [1, 4], atol=1e-6)
+    # merge: keys inside the new range replaced, the others kept
+    sc.key(e, "location", 2, [9.0, 12.0], [7.0, 8.0], interp="CONSTANT", replace=False)
+    k = sc.keys(e, "location", 2)
+    np.testing.assert_array_equal(k.frame, [1, 9, 12, 20])
+    assert sc.keys(e, "location", 0) is None and sc.curve(e, "location", 0, [1]) is None
+    # a second action of the same base name takes Blender's unique name
+    assert sc.make("action", "Probe_act").name == "Probe_act.001"
+
+
+def test_settle_writes_animated_values(sc):
+    """What Blender's frame change leaves in the stored data: the animated values of the frame left on."""
+    e = sc.make("empty", "Mover", None)
+    sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.goto(6)
+    sc.stand()                                                  # what a stored read (save, world, a hook) does
+    assert e.location[0] == pytest.approx(5.0)
+    rec = e._rec
+    assert rec["matrix_world"][3] == pytest.approx(5.0)
+    e.location = (9.0, 0.0, 0.0)
+    sc.sample(scn.Request().world(e), [1, 11])                  # a frame change back to 6: the keys win again
+    sc.stand()
+    assert e.location[0] == pytest.approx(5.0)
+
+
+def test_world_and_place(sc):
+    e = sc.make("empty", "Placed", None, sc.objects["Dancer"])
+    M = xf_matrix(0.3, (0.5, -1.0, 2.0))
+    sc.place(e, M)
+    np.testing.assert_allclose(np.array(sc.world(e)), M, atol=1e-5)
+
+
+@pytest.mark.parametrize("name", ["Prop", "Rel", "SideProp", "PropChild"])
+def test_place_bone_children_as_blender(name):
+    """`place` with Blender's world matrix of a bone's (or a bone child's) child gives back its stored channels."""
+    d = DATA / "eval" / "scaled_bone_parent"
+    t, arr = _truth(d / "truth")
+    sc = Scene.read(d / "scene")
+    names = t["objects"]["names"]
+    frames = arr(t["frames"])
+    W = arr(t["objects"]["matrix_world"]).reshape(len(frames), len(names), 4, 4)
+    ob = sc.objects[name]
+    want = list(ob.location), list(ob.rotation_euler), list(ob.scale)
+    sc.goto(int(frames[0]))
+    sc.place(ob, W[0, names.index(name)])
+    np.testing.assert_allclose(list(ob.location), want[0], atol=1e-5)
+    np.testing.assert_allclose(list(ob.rotation_euler), want[1], atol=1e-5)
+    np.testing.assert_allclose(list(ob.scale), want[2], atol=1e-5)
+
+
+def xf_matrix(angle, t):
+    M = np.eye(4)
+    c, s = math.cos(angle), math.sin(angle)
+    M[:2, :2] = [[c, -s], [s, c]]
+    M[:3, 3] = t
+    return M
+
+
+def test_make_remove_and_mesh(sc):
+    from mkmmd.core import shell
+    coll = sc.make("collection", "Things")
+    assert sc.make("collection", "Things") is coll and "Things" in [c.name for c in sc.scene.collection.children]
+    mat = sc.make("material", "Red", color="#ff0000", rough=0.9)
+    assert sc.make("material", "Red", color="#00ff00") is mat and "Red" in sc.materials
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0.5, 0.5, 1]], float)
+    m = shell.Mesh(V, np.array([[0, 1, 2, 3]]), np.array([[0, 1, 4], [1, 2, 4], [2, 3, 4], [3, 0, 4]]),
+                   np.zeros(1, int), np.zeros(4, int))
+    o = sc.make("mesh", "Tent", coll, None, mesh=m, materials=lambda i: mat, location=(0, 0, 2))
+    assert o.data.name == "Tent" and o in list(coll.objects)
+    me = sc.mesh(o)
+    np.testing.assert_allclose(me.world()[:, 2], V[:, 2] + 2)
+    assert me.triangles.shape == (6, 3) and me.polygon.tolist() == [0, 0, 1, 2, 3, 4]
+    g = sc.geometry(o)
+    assert g.loop_total.tolist() == [4, 3, 3, 3, 3] and g.materials == ["Red"]
+    o2 = sc.make("mesh", "Tent", coll, None, mesh=m, materials=lambda i: mat)     # rebuilt: the old one gone
+    assert o2.data.name == "Tent" and len([x for x in sc.objects if x.name.startswith("Tent")]) == 1
+    cu = sc.make("curve", "Wire2", coll, o2, splines=[("POLY", np.c_[np.zeros((3, 2)), np.arange(3), np.ones(3)])],
+                 materials=[mat])
+    assert cu.parent is o2 and len(cu.data.splines[0].points) == 3
+    mk = sc.make("marker", "m1", frame=12, camera=sc.objects["Cam"])
+    assert mk.frame == 12 and mk.camera.name == "Cam"
+    sc.remove(cu)
+    assert "Wire2" not in sc.objects and "Wire2" not in sc.curves
+    sc.remove("NotThere")
+
+
+def test_drive(sc):
+    e = sc.make("empty", "Driven", None)
+    fc = sc.drive(e, "location", 1, "SCRIPTED", "v * 2", [("v", sc.objects["Dancer"], "location.z")])
+    d = fc.driver
+    assert d.type == "SCRIPTED" and d.expression == "v * 2" and d.variables[0].targets[0].id.name == "Dancer"
+
+
+def test_save_round_trip(sc, tmp_path):
+    e = sc.make("empty", "Saved", None)
+    sc.key(e, "location", 0, [1.0, 2.0], [0.5, 0.25], interp="LINEAR")
+    sc.save(tmp_path / "out")
+    again = Scene.read(tmp_path / "out")
+    k = again.keys(again.objects["Saved"], "location", 0)
+    np.testing.assert_array_equal(k.value, [0.5, 0.25])
+
+
+# ----------------------------------------------------------------------------- the evaluator's cases, through sample
+def _truth(d):
+    t = json.loads((d / "truth.json").read_text())
+
+    def arr(spec):
+        return np.fromfile(d / spec["file"], dtype="<f4").reshape(spec["shape"]).astype(np.float64)
+    return t, arr
+
+
+def _eval_cases():
+    p = DATA / "eval"
+    return sorted(x.name for x in p.iterdir() if (x / "scene" / "scene.json").is_file()) if p.is_dir() else []
+
+
+@pytest.mark.parametrize("case", _eval_cases())
+def test_sample_against_blender(case):
+    d = DATA / "eval" / case
+    t, arr = _truth(d / "truth")
+    sc = Scene.read(d / "scene")
+    frames = arr(t["frames"])
+    names = t["objects"]["names"]
+    W = arr(t["objects"]["matrix_world"]).reshape(len(frames), len(names), 4, 4)
+    rs = sc.sync.scene()
+    probe = rs.sampler(objects=names, armatures={a["name"]: a["bones"] for a in t["armatures"]})
+    ik = dict(zip(names, probe.outputs[0]["ik"]))
+    # an armature outside the depsgraph keeps a saved pose the scene file lacks: `sample` refuses it, left out
+    held = {u.split("'")[1] for u in probe.unsupported if u.startswith("armature '")}
+    if held:
+        with pytest.raises(Exception, match="outside the depsgraph"):
+            sc.sample(scn.Request().world(sorted(held)[0]), frames)
+    req = scn.Request()
+    for n in names:
+        if n not in held:
+            req.world(n).hidden(n)
+    for a in t["armatures"]:
+        if a["name"] not in held:
+            req.bones(a["name"], a["bones"], matrix=True)
+    users = {k.name: k.user.name for k in sc.shape_keys}
+    for k in t["shape_keys"]:
+        ob = next(o for o in sc.objects if o.type == "MESH" and o.data.name == users[k["name"]])
+        req.shapes(ob)
+    got = sc.sample(req, frames)
+    for i, n in enumerate(names):
+        if not ik[n] and n not in held:
+            np.testing.assert_allclose(got.matrix_world(n), W[:, i], atol=TOL, err_msg=f"{case} {n}")
+    hr = arr(t["objects"]["hide_render"])
+    for i, n in enumerate(names):
+        if n not in held:
+            assert np.array_equal(got.hide_render(n), hr[:, i] != 0), n
+    for a in t["armatures"]:
+        if a["name"] in held:
+            continue
+        want = arr(a).reshape(len(frames), len(a["bones"]), 4, 4)
+        bik = np.array(next(o["ik"] for o in probe.outputs if o.get("name") == a["name"]), bool)
+        np.testing.assert_allclose(got.bones(a["name"]).matrix[:, ~bik], want[:, ~bik], atol=TOL)
+    for k in t["shape_keys"]:
+        ob = next(o for o in sc.objects if o.type == "MESH" and o.data.name == users[k["name"]])
+        np.testing.assert_allclose(got.shapes(ob).value, arr(k), atol=TOL)
+
+
+# ----------------------------------------------------------------------------- the pilot stage with no Blender
+@pytest.mark.skipif(not (BED / "golden" / "dumps" / "20_wire" / "scene.json").is_file() or not PARTS.is_dir(),
+                    reason="needs ~/mk-scratch/native/bed/bed_a (golden dumps 20_wire, 21_yarn) and the parts")
+def test_yarn_without_blender(tmp_path):
+    from mkmmd.native import build as B
+    dumps = BED / "golden" / "dumps"
+    sc = Scene.read(dumps / "20_wire")
+    ctx = B.context(BED / "proj", sc, PARTS)
+    report, _ = B.run_stage("yarn", ctx)
+    assert set(report) == {"red"}
+    sc.save(tmp_path / "out")
+    a = Scene.read(tmp_path / "out")
+    g = Scene.read(dumps / "21_yarn")
+    for act in [x for x in g.actions if x.name.startswith("red_")]:
+        mine = a.actions[act.name]
+        assert {(f.data_path, f.array_index) for f in mine.fcurves} == {(f.data_path, f.array_index) for f in act.fcurves}
+        for f in act.fcurves:
+            kg = _keys(f)
+            km = _keys(mine.fcurves.find(f.data_path, index=f.array_index))
+            np.testing.assert_array_equal(km[0], kg[0])
+            np.testing.assert_array_equal(km[2], kg[2])
+            # the ball's rolled rotation integrates the evaluator's last-bit differences: 1.6e-5 (notes/native.md)
+            tol = 2e-5 if f.data_path == "rotation_quaternion" else 1e-6
+            np.testing.assert_allclose(km[1], kg[1], atol=tol, err_msg=f"{act.name} {f.data_path}[{f.array_index}]")
+    for n in ("red", "red_thread", "red_ball", "red_bow"):
+        assert a.objects[n].parent is None or a.objects[n].parent.name == g.objects[n].parent.name
+    # the frame change's write-back: a marionette thread's keyed point where Blender left it
+    np.testing.assert_allclose(list(a.objects["strings_snip_back"].location),
+                               list(g.objects["strings_snip_back"].location), atol=1e-6)
+
+
+def _keys(fc):
+    n = len(fc.keyframe_points)
+    co = np.empty(2 * n)
+    ip = np.empty(n, np.uint8)
+    fc.keyframe_points.foreach_get("co", co)
+    fc.keyframe_points.foreach_get("interpolation", ip)
+    return co[0::2], co[1::2], ip
+
+
+
+# ----------------------------------------------------------------------------- incremental sync, lazy write-back
+def test_keys_only_change_is_handed_over_without_reopening():
+    sc = Scene.read(DATA / "eval" / "scaled_bone_parent" / "scene")
+    rig_ob = sc.objects["Rig"]
+    req = scn.Request().world("Prop")
+    before = sc.sample(req, [1, 10]).matrix_world("Prop")
+    act = rig_ob.animation_data.action
+    fc = next(f for f in act.fcurves if f.data_path.endswith("rotation_quaternion") and f.array_index == 1)
+    k = sc.keys(rig_ob, fc.data_path, 1)
+    opens = sc.sync.times["opens"]
+    sc.key(rig_ob, fc.data_path, 1, k.frame, k.value + 0.2, interp="LINEAR")
+    after = sc.sample(req, [1, 10]).matrix_world("Prop")
+    assert sc.sync.times["opens"] == opens and sc.sync.times["key_updates"] >= 1
+    assert np.abs(after - before).max() > 1e-3                 # the new keys reached the evaluator
+    sc.key(rig_ob, fc.data_path, 1, k.frame, k.value, interp=scn.INTERP_NAMES[int(k.interpolation[0])])
+    np.testing.assert_allclose(sc.sample(req, [1, 10]).matrix_world("Prop"), before, atol=1e-6)
+
+
+def test_write_back_is_lazy():
+    sc = Scene.read(SMALL)
+    e = sc.make("empty", "Lazy", None)
+    sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.goto(6)
+    sc.sample(scn.Request().world(e), [1, 11])
+    assert sc.times.get("settles", 0) == 0                       # sampling and keying never pay it
+    assert e.location[0] == pytest.approx(5.0)                   # a stored read does, once
+    assert sc.times["settles"] == 1
+
+
+def test_bezier_keys_written_here_have_blenders_handles():
+    sc = Scene.read(SMALL)
+    e = sc.make("empty", "Bez", None)
+    fr, va = np.array([1.0, 8.0, 20.0, 30.0]), np.array([0.0, 2.0, -1.0, 0.5])
+    sc.key(e, "location", 2, fr, va, interp="BEZIER")
+    k = sc.keys(e, "location", 2)
+    h = rig.recalc_handles(fr, va, "AUTO_CLAMPED", "AUTO_CLAMPED")
+    np.testing.assert_allclose(np.c_[k.handle_left, k.handle_right], h, atol=1e-5)
+    at = np.linspace(0, 32, 65)
+    want = rig.curve_eval(fr, va, "BEZIER", at, handles=h)
+    np.testing.assert_allclose(sc.curve(e, "location", 2, at), want, atol=1e-5)
+    got = sc.sample(scn.Request().world(e), np.arange(1, 31)).matrix_world(e)[:, 2, 3]
+    np.testing.assert_allclose(got, rig.curve_eval(fr, va, "BEZIER", np.arange(1, 31), handles=h), atol=1e-5)
+
+
+def test_part_merged_with_its_return_value(tmp_path):
+    import importlib.util
+    from mkmmd.native import parts as P
+    spec = importlib.util.spec_from_file_location("tnp", ROOT / "tests" / "test_native_parts.py")
+    tnp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tnp)
+    sc = Scene.read(SMALL, parts_dir=tmp_path)
+    folder = tnp.make_part(tmp_path / "prop_root", 2.0)
+    frag = P.Scene.read(folder / "scene")
+    model = {r["name"]: r for r in sc.m._doc["objects"]}["Dancer"]   # an object record of the scene file's form
+    for r in frag.doc["objects"]:
+        for k, v in model.items():
+            r.setdefault(k, v)
+    frag.doc["shape_keys"] = []                                 # the test fragment's shape keys are not complete
+    frag.doc["meshes"][0]["shape_keys"] = None
+    frag.doc["anim"] = [a for a in frag.doc["anim"] if a["owner"]["collection"] != "shape_keys"]
+    for a in frag.doc["anim"]:
+        for k, v in sc.m._doc["anim"][0].items():
+            a.setdefault(k, v)
+    for r in frag.doc["fcurves"]:
+        for k, v in sc.m._doc["fcurves"][0].items():
+            r.setdefault(k, v)
+    frag.write(tmp_path / "frag")                               # (not over the files it maps)
+    del frag
+    import shutil
+    shutil.rmtree(folder / "scene")
+    (tmp_path / "frag").rename(folder / "scene")
+    meta = json.loads((folder / "part.json").read_text())
+    s = sc.scene
+    clock = {"frame_start": s.frame_start, "frame_end": s.frame_end, "fps": s.render.fps,
+             "fps_base": s.render.fps_base, "frame0": None}
+    table = {"name": "root", "card": "library:x"}
+    meta.update(code_reach=[], versions={}, key=P.key("prop", table, P.code_of([], None, {}), (), None, clock, {}),
+                returns={"$tuple": [{"$id": ["objects", "root"]}, {"card": 1}]})
+    (folder / "part.json").write_text(json.dumps(meta))
+    props = sc.make("collection", "Props")
+    held = sc.objects["Dancer"]
+    root, card = sc.part("prop", "root", "x:y", table=table)
+    assert root is sc.objects["root"] and card == {"card": 1}
+    assert sc.objects["x"].parent is root and "root" in [o.name for o in props.objects]
+    assert held is sc.objects["Dancer"]                          # handles held across the merge stay valid
+    got = sc.sample(scn.Request().world("root"), [1, 10]).matrix_world("root")   # (x: the fragment's constraint is not complete)
+    assert got.shape == (2, 4, 4)
+    with pytest.raises(AttributeError, match="stale"):
+        sc.part("prop", "root", "x:y", table=dict(table, card="library:z"))
+
+    class Maker:                                                # the build's part maker (Blender), faked
+        calls = []
+
+        def make(self, kind, name, build, args, kw, table, files, palette, makers, folder):
+            self.calls.append((kind, name, folder))
+            new = dict(meta, key=P.key(kind, table, P.code_of([], None, {}), (), None, clock, {}))
+            (Path(folder) / "part.json").write_text(json.dumps(new))
+            return new
+
+    sc2 = Scene.read(SMALL, parts_dir=tmp_path)
+    sc2.ctx = type("Ctx", (), {"part_maker": Maker()})()
+    sc2.make("collection", "Props")
+    root2, _ = sc2.part("prop", "root", "x:y", table=dict(table, card="library:z"))
+    assert Maker.calls == [("prop", "root", str(folder))] and root2 is sc2.objects["root"]
+
+
+def test_keys_written_after_a_frame_change_wait_for_the_next():
+    """Blender's order: the frame change wrote the stored values; keys written after it do not reach them."""
+    sc = Scene.read(SMALL)
+    e = sc.make("empty", "Late", None)
+    sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.goto(6)
+    sc.key(e, "location", 0, [1.0, 11.0], [0.0, 100.0], interp="LINEAR")
+    assert e.location[0] == pytest.approx(5.0)
+    sc.goto(6)
+    assert e.location[0] == pytest.approx(50.0)
+
+
+def test_clear_bounds_and_sampled_mesh():
+    from mkmmd.core import shell
+    sc = Scene.read(SMALL)
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 2, 0], [0, 2, 3]], float)
+    o = sc.make("mesh", "Quad", None, None, mesh=shell.Mesh(V, np.array([[0, 1, 2, 3]])), materials=None)
+    got = sc.sample(scn.Request().mesh(o), [1, 4])
+    assert got.mesh(o).shape == (2, 4, 3) and got.mesh(o).dtype == np.float32
+    box = sc.bounds(o)
+    np.testing.assert_array_equal(box[0], [0, 0, 0]) and np.testing.assert_array_equal(box[6], [1, 2, 3])
+    sc.clear()
+    assert len(sc.objects) == 0 and len(sc.collections) == 0 and len(sc.meshes) == 0
+    sc.make("empty", "Again", None)
+
+
+def test_then_last_writes_back_only_the_walks_objects():
+    """A walk that ended inside Blender's scope.only on its last frame: only what it evaluated took that frame."""
+    sc = Scene.read(SMALL)
+    a = sc.make("empty", "Walked", None)
+    b = sc.make("empty", "Aside", None)
+    for e in (a, b):
+        sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.goto(2)
+    got = sc.sample(scn.Request().world(a), [3, 9], then="last")
+    assert got.frames.tolist() == [3, 9] and sc.frame_current == 9
+    assert a.location[0] == pytest.approx(8.0) and b.location[0] == pytest.approx(1.0)

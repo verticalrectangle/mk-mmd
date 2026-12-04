@@ -52,9 +52,7 @@ import json
 import math
 import zlib
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Quaternion, Vector
 
 from ...core import cast as CN
 from ...core import fisheye as FE
@@ -67,9 +65,9 @@ from ...core import shotstyle as SS
 from ...core import transition as TR
 from .. import keys as K
 from .. import scene as S
-from .. import scope as SCOPE
-from .. import styles as ST
-from . import BuildError, collection, targets
+from .. import looks_build as LB
+from ...scn import Request, Sample, xf
+from . import BuildError, targets
 
 SENSOR = 36.0
 
@@ -81,7 +79,7 @@ def _mount(ctx, name):
         return ctx.props[name].root
     if name in getattr(ctx, "sets", {}):
         return ctx.sets[name].root
-    ob = bpy.data.objects.get(name)
+    ob = ctx.sc.objects.get(name)
     if ob is None:
         raise BuildError(f"shot mount {name!r}: no prop, set or object of that name")
     return ob
@@ -105,7 +103,7 @@ def _styles(ctx, spec, outs, name, later):
         except SS.StyleError as e:
             raise BuildError(f"shot {name!r} ({asp}): {e}") from None
         if "reflection" in norm:
-            glass = bpy.data.objects.get(norm["reflection"]["object"])
+            glass = ctx.sc.objects.get(norm["reflection"]["object"])
             if glass is None or glass.type != "MESH":
                 raise BuildError(f"shot {name!r} ({asp}): reflection object {norm['reflection']['object']!r} is not a "
                                  f"mesh in the scene (list them with `mk q BLEND --list objects`)")
@@ -120,7 +118,7 @@ def _owned(ctx):
     taken when the stage runs, and kept for a look made again on the built scene (`relook`)."""
     owned = {}
     for member in ctx.data.get("cast") or []:
-        arm = bpy.data.objects.get(CN.armature_name(member))
+        arm = ctx.sc.objects.get(CN.armature_name(member))
         if not member.get("asset") or arm is None:
             continue
         names = owned.setdefault(member["asset"], set())
@@ -157,8 +155,8 @@ def _later(later, who, norm):
 def _check_looks(ctx, later):
     """A look's pattern that matches no object, or a [vector] material rule that names no material, is a typo until proven
     otherwise: checked on the finished scene, so what the stages after shots make (the text stage's words) counts."""
-    recs = ST.object_records(bpy.context.scene)
-    names = {SS.vector_name(m.name) for m in bpy.data.materials}
+    recs = LB.object_records(ctx.sc.scene)
+    names = {SS.vector_name(m.name) for m in ctx.sc.materials}
     for item in later:
         if item[0] == "pattern":
             _, who, kind, key, pat = item
@@ -181,65 +179,101 @@ class Missing(LookupError):
 
 class Sampler:
     """What the cameras read of the scene: `at(f)` goes to frame f, then `point(ref)` is a target's world point there and
-    `mount(name)` the matrix of what the camera rides. Live (the stage) it reads the scene and keeps every reading
-    (`dump`); made from a dump it answers those readings, the same values to the bit, and reads nothing (`replay`: the
-    stages after shots move what the cameras read, stepped holds the cast on twos, the sim keys the hair)."""
+    `mount(name)` the matrix of what the camera rides. Live (the stage) it answers from the walk's Sample `got` (every
+    frame of the scene, read in one `sample`) and keeps every reading it gave (`dump`); made from a dump it answers those
+    readings, the same values to the bit, and reads nothing (`replay`: the stages after shots move what the cameras read,
+    stepped holds the cast on twos, the sim keys the hair)."""
 
-    def __init__(self, ctx, kept=None):
+    def __init__(self, ctx, kept=None, got=None):
         self.ctx, self.f, self.live = ctx, None, kept is None
         kept = kept or {}
         self.points = {k: {int(f): v for f, v in d.items()} for k, d in (kept.get("points") or {}).items()}
         self.mounts = {k: {int(f): v for f, v in d.items()} for k, d in (kept.get("mounts") or {}).items()}
         self.refs = dict(kept.get("refs") or {})
+        self.got = got
+        self._rows = {int(f): i for i, f in enumerate(got.frames)} if got is not None else {}
+        self._pts, self._mws = {}, {}          # the walk's [F, 3] points by target key, [F, 4, 4] mounts by name
 
     def at(self, f):
         self.f = int(f)
-        if self.live:
-            bpy.context.scene.frame_set(self.f)
+
+    def _sample(self, req, frames):
+        return self.ctx.sc.sample(req, frames)
+
+    def _point_live(self, key, ref):
+        i = self._rows.get(self.f)
+        if i is None:                                # a frame outside the walk's (a follow's `from`)
+            req = targets.ask(self.ctx, ref, Request())
+            return targets.points(self.ctx, ref, self._sample(req, [self.f]))[0]
+        arr = self._pts.get(key)
+        if arr is None:
+            try:
+                arr = targets.points(self.ctx, ref, self.got)
+            except KeyError:                         # a target the walk did not ask for: read on the walk's frames
+                req = targets.ask(self.ctx, ref, Request())
+                arr = targets.points(self.ctx, ref, self._sample(req, self.got.frames))
+            self._pts[key] = arr
+        return arr[i]
+
+    def _mount_live(self, name):
+        ob = _mount(self.ctx, name)
+        i = self._rows.get(self.f)
+        if i is None:
+            return self._sample(Request().world(ob), [self.f]).matrix_world(ob)[0]
+        arr = self._mws.get(name)
+        if arr is None:
+            try:
+                arr = self.got.matrix_world(ob)
+            except KeyError:
+                arr = self._sample(Request().world(ob), self.got.frames).matrix_world(ob)
+            self._mws[name] = arr
+        return arr[i]
 
     def point(self, ref):
         if SP.is_point(ref):
-            return Vector(ref)                       # as targets.point: a world point reads nothing
+            return xf.Vector(ref)                    # as targets.point: a world point reads nothing
         key = SP.ref_key(ref)
         if self.live:
-            p = targets.point(self.ctx, ref)
+            p = xf.Vector(self._point_live(key, ref).tolist())
             self.refs.setdefault(key, ref)
             self.points.setdefault(key, {})[self.f] = tuple(p)
             return p
         try:
-            return Vector(self.points[key][self.f])
+            return xf.Vector(self.points[key][self.f])
         except KeyError:
             raise Missing(f"target {key} on frame {self.f}") from None
 
     def mount(self, name):
         if not name:
-            return Matrix()
+            return xf.Matrix()
         if self.live:
-            M = _mount(self.ctx, name).matrix_world.copy()
+            M = xf.Matrix(self._mount_live(name).tolist())
             self.mounts.setdefault(name, {})[self.f] = tuple(tuple(r) for r in M)
             return M
         try:
-            return Matrix(self.mounts[name][self.f])
+            return xf.Matrix(self.mounts[name][self.f])
         except KeyError:
             raise Missing(f"mount {name!r} on frame {self.f}") from None
 
     def fill(self, frames):
         """Read every target and mount kept on each frame of `frames` it was not read on, so that a camera whose frames
-        move (a cut's time) finds them too; the scene is left on the frame it was on."""
-        last = self.f
+        move (a cut's time) finds them too. True when it read any (a walk frame by frame went to those frames, and back
+        to the frame it was on)."""
+        last, moved = self.f, False
         for f in frames:
             f = int(f)
             points = [k for k, d in self.points.items() if f not in d]
             mounts = [n for n, d in self.mounts.items() if f not in d]
             if not points and not mounts:
                 continue
+            moved = True
             self.at(f)
             for k in points:
                 self.point(self.refs[k])
             for n in mounts:
                 self.mount(n)
-        if last is not None and self.f != last:
-            self.at(last)
+        self.f = last
+        return moved
 
     def dump(self):
         """The readings as JSON (each value exactly: a float32 written as the double that holds it)."""
@@ -253,10 +287,25 @@ def run(ctx):
     if not shots:
         return {}
     ctx.look_owned = _owned(ctx)                   # kept beside the build's stamp too (a look made again: `relook`)
-    with SCOPE.only(_reads(ctx, shots)):           # the cameras sample their mounts and targets on every frame
-        sampler = Sampler(ctx)
-        report = _run(ctx, shots, sampler)
-        sampler.fill(range(ctx.start, ctx.end + 1))
+    frames = np.arange(ctx.start, ctx.end + 1)
+    req = _walk(ctx, shots)                        # the cameras sample their mounts and targets on every frame
+    last = _last_read(ctx, shots)                  # the frame the cameras read last: the walk ends there, as it did
+    walk = frames if last is None else np.append(frames[frames != last], last)
+    got = ctx.sc.sample(req, walk, then="last") if req else Sample(walk, {}, {}, {}, {}, {})
+    sampler = Sampler(ctx, got=got)
+    report = _run(ctx, shots, sampler)
+    moved = sampler.fill(frames)
+    if sampler.f is not None and (moved or sampler.f != last or not req):
+        # the old walk's last frame change came after the cameras were made: on the frame it read last, the cameras
+        # evaluated beside what it read (they were made after its scope began), the markers binding the camera
+        cam = ctx.sc.scene.camera
+        fin = _walk(ctx, shots)
+        for e in json.loads(ctx.sc.scene.get("mk_shots", "[]")):
+            for c in e["cameras"].values():
+                fin.world(c)
+        ctx.sc.sample(fin, [sampler.f], then="last")
+        if not moved:                              # none after the markers: the stage's camera stands
+            ctx.sc.scene.camera = cam
     ctx.shot_samples = sampler                     # kept beside the build's stamp (build.camera_record)
     return report
 
@@ -273,7 +322,7 @@ def relook(ctx, owned):
     patterns and rules are checked on this scene, the finished one, when `ctx.before_save` runs. Raises Refused for a
     reflection on an object no look of the built scene had (whether it was a mesh when the stage ran cannot be told
     here). Answers the stage's report."""
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     old = json.loads(sc.get("mk_shots", "[]"))
     glass = {norm["reflection"]["object"] for e in old for norm in (e.get("styles") or {}).values()
              if "reflection" in norm}
@@ -293,54 +342,101 @@ def replay(ctx, names, kept):
     leaves them. Each look's table is the scene's (a camera change leaves the looks alone, and the stages after shots
     may have added materials its rules were scoped with). Raises Missing when a camera reads what was not kept.
     Answers the stage's report of the shots made again."""
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     old = json.loads(sc.get("mk_shots", "[]"))
-    coll = collection("Cameras")
+    coll = ctx.sc.make("collection", "Cameras")
     order = [o.name for o in coll.objects]
     for e in old:
         if e["name"] in names:
             for cam in e["cameras"].values():
-                _remove_camera(bpy.data.objects.get(cam))
+                _remove_camera(ctx.sc, ctx.sc.objects.get(cam))
     report = _run(ctx, ctx.data.get("shot", []), Sampler(ctx, kept), only=set(names), old=old)
     for name in order:                             # the collection's order as the stage made it
-        ob = bpy.data.objects.get(name)
+        ob = ctx.sc.objects.get(name)
         if ob is not None:
             coll.objects.unlink(ob)
             coll.objects.link(ob)
-    bpy.context.view_layer.update()                # its list of objects without the ones taken away
+    ctx.sc.update()                                # its list of objects without the ones taken away
     return {name: report[name] for name in names if name in report}
 
 
-def _remove_camera(ob):
+def _remove_camera(sc, ob):
     """A shot camera gone with its data and their actions, so one made again takes its names."""
     if ob is None:
         return
     cd = ob.data
     acts = [x.animation_data.action for x in (ob, cd) if x.animation_data and x.animation_data.action]
-    bpy.data.objects.remove(ob)
-    bpy.data.cameras.remove(cd)
+    sc.remove(ob)
+    sc.remove(cd)
     for act in acts:
         if act.users == 0:
-            bpy.data.actions.remove(act)
+            sc.remove(act)
 
 
-def _reads(ctx, shots):
-    """The objects the shots' cameras read: their mounts and every target their positions, aims, follows, framing and
-    focus name, in every output's version of each shot."""
-    sc = bpy.context.scene
+def _walk(ctx, shots):
+    """The Request of what the shots' cameras read on every frame: their mounts' world matrices and every target their
+    positions, aims, follows, framing and focus name, in every output's version of each shot. A shot whose mount or
+    target cannot be resolved asks nothing for it: it is refused with its error where it is made."""
+    sc = ctx.sc.scene
     outs = ctx.project.get("outputs") or [{"name": "main", "size": [sc.render.resolution_x, sc.render.resolution_y]}]
-    reads = []
+    req = Request()
     for spec in shots:
         for out in outs:
             try:
                 sp = SP.merged(spec, (spec.get("aspect") or {}).get(out["name"]))
                 refs = SP.refs(sp)
-                reads.append(_mount(ctx, sp.get("mount")))
+                mount = _mount(ctx, sp.get("mount"))
             except (AttributeError, TypeError, SP.ShotError, BuildError):
-                continue                               # refused with its error where the shot is made
+                continue
+            if mount is not None:
+                req.world(mount)
             for ref in refs:
-                reads += targets.objects(ctx, ref)
-    return reads
+                try:
+                    targets.ask(ctx, ref, req)
+                except BuildError:
+                    pass
+    return req
+
+
+def _last_read(ctx, shots):
+    """The frame the cameras read last (`_run` making every camera: the last shot's last output's last reading, as
+    `_camera` reads in order: its frames, a follow's `from` outside them, the framing's frames, the focus's frames),
+    where a walk frame by frame left the scene; None when the stage refuses the table (it raises there)."""
+    try:
+        needs = TR.needs(ctx.cut_plan())
+    except TR.TransitionError:
+        return None
+    sc = ctx.sc.scene
+    outs = ctx.project.get("outputs") or [{"name": "main", "size": [sc.render.resolution_x, sc.render.resolution_y]}]
+    last = None
+    for spec in shots:
+        need = needs.get(spec["name"])
+        if spec.get("plate") and need is None:
+            continue
+        if "from" in spec:
+            f_from, f_to = int(round(ctx.frame(float(spec["from"])))), int(round(ctx.frame(float(spec["to"]))))
+        else:
+            f_from, f_to = need
+        lo, hi = (min(f_from, need[0]), max(f_to, need[1])) if need else (f_from, f_to)
+        frames = np.arange(max(ctx.start, lo - 2), min(ctx.end, hi + 2) + 1)
+        own = frames[(frames >= f_from - 2) & (frames <= f_to + 2)]
+        for out in outs:
+            sp = SP.merged(spec, (spec.get("aspect") or {}).get(out["name"]))
+            try:
+                fol = SP.follow_spec(sp, "")
+            except SP.ShotError:
+                return None
+            if len(frames):
+                last = int(frames[-1])
+            if fol:
+                f0 = int(round(ctx.frame(fol["from"]))) if fol["from"] is not None else f_from
+                if not (len(frames) and frames[0] <= f0 <= frames[-1]):
+                    last = f0
+            if sp.get("frame") and len(own):
+                last = int(own[:: max(1, len(own) // 12)][-1])
+            if sp.get("dof") and len(frames):
+                last = int(frames[-1])
+    return last
 
 
 def _run(ctx, shots, S, only=None, old=None, looks=False):
@@ -352,8 +448,8 @@ def _run(ctx, shots, S, only=None, old=None, looks=False):
     except TR.TransitionError as e:
         raise BuildError(str(e)) from None
     needs = TR.needs(plan)                       # {shot: [first, last]}: frames a transition or insert takes from a shot
-    sc = bpy.context.scene
-    coll = collection("Cameras")
+    sc = ctx.sc.scene
+    coll = ctx.sc.make("collection", "Cameras")
     outs = ctx.project.get("outputs") or [{"name": "main", "size": [sc.render.resolution_x, sc.render.resolution_y]}]
     for spec in shots:
         try:
@@ -365,7 +461,7 @@ def _run(ctx, shots, S, only=None, old=None, looks=False):
     if only is None or looks:
         ctx.before_save.append(lambda: _check_looks(ctx, later))
     for m in list(sc.timeline_markers):
-        sc.timeline_markers.remove(m)
+        ctx.sc.remove(m)
     for spec in shots:
         name = spec["name"]
         need, plate = needs.get(name), bool(spec.get("plate"))
@@ -388,7 +484,7 @@ def _run(ctx, shots, S, only=None, old=None, looks=False):
             asp = out["name"]
             if only is not None and name not in only:                # kept as built
                 cams[asp] = olds[name]["cameras"][asp]
-                cd = bpy.data.objects[cams[asp]].data
+                cd = ctx.sc.objects[cams[asp]].data
                 fe = SP.fisheye_spec(SP.merged(spec, (spec.get("aspect") or {}).get(asp)), f"shot {name!r} ({asp})")
                 if fe:
                     fisheyes[(name, asp)] = dict(fe, lens_mm=round(cd.fisheye_lens, 4))
@@ -401,8 +497,7 @@ def _run(ctx, shots, S, only=None, old=None, looks=False):
         if plate:
             entry["plate"] = True                                    # not in the cut: no marker, rendered where wanted
         else:
-            mk = sc.timeline_markers.new(name, frame=f_from)
-            mk.camera = bpy.data.objects[cams[outs[0]["name"]]]
+            ctx.sc.make("marker", name, frame=f_from, camera=ctx.sc.objects[cams[outs[0]["name"]]])
         if styles:
             entry["styles"] = styles
         table.append(entry)
@@ -421,7 +516,7 @@ def _run(ctx, shots, S, only=None, old=None, looks=False):
         _scope(ctx, [e["styles"] for e in table if e.get("styles")])
     sc["mk_shots"] = json.dumps(table)
     first = min((e for e in table if not e.get("plate")) or table, key=lambda s: s["from"])
-    sc.camera = bpy.data.objects[first["cameras"][outs[0]["name"]]]
+    sc.camera = ctx.sc.objects[first["cameras"][outs[0]["name"]]]
     if TR.has_effects(plan):
         report["_cut_effects"] = TR.summary(plan)
     try:
@@ -470,15 +565,14 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
     subj = (fr["subject"] if isinstance(fr["subject"], list) else [fr["subject"]]) if fr else []
     dolly = bool(fr) and fr.get("solve", "lens") == "dolly"
     roll0 = float(sp.get("roll", 0.0))
-    cd = bpy.data.cameras.new(f"{name}@{asp}")
+    cam = ctx.sc.make("camera", f"{name}@{asp}", coll)
+    cd = cam.data
     cd.sensor_fit, cd.sensor_width = "AUTO", SENSOR
     cd.clip_start, cd.clip_end = 0.02, 5000.0
     if fe:                                   # a panoramic camera: its lens puts the image circle where `fill` says
         for attr, value in FE.blender(fe, out["size"]).items():
             setattr(cd, attr, value)
         fisheyes[(name, asp)] = dict(fe, lens_mm=round(cd.fisheye_lens, 4))
-    cam = bpy.data.objects.new(f"{name}@{asp}", cd)
-    coll.objects.link(cam)
     cam.rotation_mode = "QUATERNION"
     keys = sorted(sp.get("keys", []), key=lambda k: k["t"])
     base_shift = (0.0, 0.0)
@@ -499,7 +593,7 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
         M = S.mount(sp.get("mount"))
 
         def place(a, M=M):                       # a list is in the mount's frame, a dict target is in the world
-            return S.point(a) if isinstance(a, dict) else M @ Vector(a)
+            return S.point(a) if isinstance(a, dict) else M @ xf.Vector(a)
         if keys:
             k1 = next((k for k in keys if k["t"] >= t), keys[-1])
             k0 = next((k for k in reversed(keys) if k["t"] <= t), keys[0])
@@ -514,7 +608,7 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
         else:
             p, wa = place(at), _fixed(at)
         if look is None:
-            a, wl = p + (M.to_3x3() @ Vector((0, -1, 0))) * 10.0, wa      # straight ahead of where it stands
+            a, wl = p + (M.to_3x3() @ xf.Vector((0, -1, 0))) * 10.0, wa      # straight ahead of where it stands
         else:
             a, wl = S.point(look), _fixed(look)
         if fol:
@@ -532,9 +626,9 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
     pos, aim, lens = np.array(pos), np.array(aim), np.array(lens)
     if float(sp.get("lag", 0.0)) > 0:
         # operator lag is felt in the mount's frame: a camera in a car lags the subject, not the road
-        local = np.array([tuple(Mi.inverted() @ Vector(a)) for Mi, a in zip(mounts, aim)])
+        local = np.array([tuple(Mi.inverted() @ xf.Vector(a)) for Mi, a in zip(mounts, aim)])
         local = PF.lowpass(local, float(sp["lag"]) * ctx.fps)
-        aim = np.array([tuple(Mi @ Vector(a)) for Mi, a in zip(mounts, local)])
+        aim = np.array([tuple(Mi @ xf.Vector(a)) for Mi, a in zip(mounts, local)])
     moved = {}
     if fol:                                  # after the aim's lag: a pure translation, so the camera never turns
         f0 = int(round(ctx.frame(fol["from"]))) if fol["from"] is not None else f_from
@@ -583,12 +677,12 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
     jit = PF.lowpass(rng.normal(0, 1, (len(frames), 3)), 6.0) * math.radians(shake) * 2.5 if shake else None
     quats = []
     for i in range(len(frames)):
-        d = Vector(aim[i]) - Vector(pos[i])
+        d = xf.Vector(aim[i]) - xf.Vector(pos[i])
         q = d.to_track_quat("-Z", "Y")
-        q = q @ Quaternion((0, 0, 1), math.radians(rolls[i]))
+        q = q @ xf.Quaternion((0, 0, 1), math.radians(rolls[i]))
         if jit is not None:
-            q = q @ Quaternion((1, 0, 0), jit[i, 0]) @ Quaternion((0, 1, 0), jit[i, 1]) @ \
-                Quaternion((0, 0, 1), jit[i, 2] * 0.5)
+            q = q @ xf.Quaternion((1, 0, 0), jit[i, 0]) @ xf.Quaternion((0, 1, 0), jit[i, 1]) @ \
+                xf.Quaternion((0, 0, 1), jit[i, 2] * 0.5)
         quats.append(tuple(q))
     K.key_vec(cam, "location", frames, pos, interp="LINEAR")
     K.key_vec(cam, "rotation_quaternion", frames, K.continuous(quats), interp="LINEAR")
@@ -607,7 +701,7 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
         dist = []
         for i, f in enumerate(frames):
             S.at(f)
-            dist.append(max((S.point(sp["dof"]["focus"]) - Vector(pos[i])).length - off, 0.05))
+            dist.append(max((S.point(sp["dof"]["focus"]) - xf.Vector(pos[i])).length - off, 0.05))
         K.set_fcurve(cd, "dof.focus_distance", 0, frames, dist, interp="LINEAR")
     return cam.name, moved or None
 
@@ -643,7 +737,7 @@ def _rings(ctx, table, outs, media=()):
         rings = RG.normalize(ctx.data.get("ring", []), ctx.palette)
     except RG.RingError as e:
         raise BuildError(str(e)) from None
-    bpy.context.scene["mk_rings"] = json.dumps({"fps": ctx.fps, "frame0": ctx.frame0, "rings": rings})
+    ctx.sc.scene["mk_rings"] = json.dumps({"fps": ctx.fps, "frame0": ctx.frame0, "rings": rings})
     for r in rings:
         f0, f1 = ctx.frame0 + r["at"] * ctx.fps, ctx.frame0 + r["until"] * ctx.fps
         live = [(f"shot {e['name']!r}", e.get("styles") or {}) for e in table

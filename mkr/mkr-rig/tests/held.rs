@@ -2,6 +2,7 @@
 //! `held` against the stepped stage's own `hold_all` run in Blender: the cases `tests/blender/held_cases.py` wrote.
 
 use mkr_rig::fcurve::{Extrapolation, ValueKind};
+use mkr_rig::handles::Smoothing;
 use mkr_rig::held::{self, HoldCurve, KeyRow, Keys, KeysMut, Scratch, Setting, Window};
 use serde::Deserialize;
 
@@ -17,6 +18,7 @@ struct Win {
 struct Case {
     name: String,
     extrapolation: String,
+    smoothing: String,
     discrete: bool,
     integer: bool,
     windows: Vec<Win>,
@@ -71,6 +73,7 @@ fn setting(c: &Case) -> Setting {
     Setting {
         extrapolation: Extrapolation::from_blender(&c.extrapolation).unwrap(),
         kind: ValueKind { discrete: c.discrete, integer: c.integer },
+        smoothing: Smoothing::from_blender(&c.smoothing).unwrap(),
     }
 }
 
@@ -80,77 +83,82 @@ fn added(c: &Case, frame: f64) -> bool {
 }
 
 /// Every case: key count, frames, interpolation, handle types and easing exact; back, amplitude, period as Blender's
-/// (0); values within 2e-5 of the curve's value range (at least 1), but for a curve with a BEZIER key and several
-/// windows, whose later windows read Bezier segments through the handles Blender's update recalculated
-/// (`handles::recalc_handles`, PENDING): those values are reported. Handle coordinates are only reported (PENDING).
+/// (0); values and handle coordinates within 2e-5 (frames absolute; values of the larger of 1 and the range of the
+/// curve's values and handles), by family. A case `handles` refuses (CONT_ACCEL with mixed handle types) is an `Err`
+/// and is listed.
 #[test]
 fn agrees_with_blender() {
-    let mut worst = (0.0f64, String::new());
-    let mut handle_kept = (0.0f64, String::new(), 0usize, 0usize);
-    let mut pending = (0.0f64, String::new(), 0usize, 0usize);
+    // (largest difference, where) per family.
+    let names = ["values, one read", "values, Bezier in several windows", "handles of added keys", "handles of kept keys"];
+    let mut worst = vec![(0.0f64, String::new()); 4];
+    let mut refused = Vec::new();
     let mut scratch = Scratch::default();
     let all = cases();
     for c in &all {
         let cols = Columns::new(&c.before);
         let wins: Vec<Window> = c.windows.iter().map(|w| Window { steps: &w.steps, to: w.to }).collect();
-        let got = held::hold(cols.keys(), setting(c), &wins, &mut scratch).unwrap().to_vec();
+        let got = match held::hold(cols.keys(), setting(c), &wins, &mut scratch) {
+            Ok(k) => k.to_vec(),
+            Err(e) => {
+                let e = format!("{e:#}");
+                assert!(c.smoothing == "CONT_ACCEL" && e.contains("CONT_ACCEL"), "{}: {e}", c.name);
+                refused.push(c.name.clone());
+                continue;
+            }
+        };
         let n = held::held_len(cols.keys(), &wins, &mut scratch).unwrap();
         assert_eq!(n, got.len(), "{}: held_len", c.name);
-        let names: Vec<f32> = got.iter().map(|k| k.co[0]).collect();
+        let frames: Vec<f32> = got.iter().map(|k| k.co[0]).collect();
         let want: Vec<f32> = c.after.iter().map(|r| r[0] as f32).collect();
-        assert_eq!(names, want, "{}: key frames", c.name);
-        let lo = c.after.iter().chain(&c.before).map(|r| r[1]).fold(f64::INFINITY, f64::min);
-        let hi = c.after.iter().chain(&c.before).map(|r| r[1]).fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(frames, want, "{}: key frames", c.name);
+        let ys = c.after.iter().chain(&c.before).flat_map(|r| [r[1], r[3], r[5]]);
+        let (lo, hi) = ys.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), y| (l.min(y), h.max(y)));
         let scale = (hi - lo).max(1.0);
+        let several_bezier = c.windows.len() > 1 && c.before.iter().any(|r| r[6] == 2.0);
         for (k, (g, r)) in got.iter().zip(&c.after).enumerate() {
             assert_eq!(g.interp, r[6] as u8, "{}: key {k} interpolation", c.name);
             assert_eq!(g.handle_types, [r[7] as u8, r[8] as u8], "{}: key {k} handle types", c.name);
             assert_eq!(g.easing, r[9] as u8, "{}: key {k} easing", c.name);
             assert_eq!([g.back, g.amplitude, g.period], [r[10] as f32, r[11] as f32, r[12] as f32], "{}: key {k}", c.name);
-            if !added(c, r[0]) {
-                handle_kept.3 += 1;
-                let d = [g.left[0] as f64 - r[2], g.left[1] as f64 - r[3], g.right[0] as f64 - r[4], g.right[1] as f64 - r[5]]
-                    .iter()
-                    .fold(0.0f64, |m, x| m.max(x.abs()));
-                if d > 2e-5 {
-                    handle_kept.2 += 1;
+            let value = (g.co[1] as f64 - r[1]).abs() / scale;
+            let handle = [
+                (g.left[0] as f64 - r[2]).abs(),
+                (g.left[1] as f64 - r[3]).abs() / scale,
+                (g.right[0] as f64 - r[4]).abs(),
+                (g.right[1] as f64 - r[5]).abs() / scale,
+            ]
+            .into_iter()
+            .fold(0.0f64, f64::max);
+            let at = |what: &str| format!("{} key {k} at {}: {what}", c.name, r[0]);
+            for (fam, d, what) in [
+                (several_bezier as usize, value, format!("value ours {} Blender {}", g.co[1], r[1])),
+                (if added(c, r[0]) { 2 } else { 3 }, handle, format!("handles ours {:?} {:?} Blender {:?}", g.left, g.right, &r[2..6])),
+            ] {
+                if d > worst[fam].0 {
+                    worst[fam] = (d, at(&what));
                 }
-                if d > handle_kept.0 {
-                    handle_kept = (d, format!("{} key {k}", c.name), handle_kept.2, handle_kept.3);
-                }
+                assert!(d <= 2e-5, "{}: {} ({d:e})", names[fam], at(&what));
             }
-            let err = (g.co[1] as f64 - r[1]).abs() / scale;
-            if c.windows.len() > 1 && c.before.iter().any(|r| r[6] == 2.0) {
-                pending.3 += 1;
-                if err > 2e-5 {
-                    pending.2 += 1;
-                }
-                if err > pending.0 {
-                    pending = (err, format!("{} key {k}", c.name), pending.2, pending.3);
-                }
-                continue;
-            }
-            if err > worst.0 {
-                worst = (err, format!("{} key {k}: ours {} Blender {}", c.name, g.co[1], r[1]));
-            }
-            assert!(err <= 2e-5, "{}: key {k} at {}: value ours {}, Blender {} ({err:e})", c.name, r[0], g.co[1], r[1]);
         }
     }
-    println!("{} cases; largest value difference {:e} of the range: {}", all.len(), worst.0, worst.1);
-    println!(
-        "PENDING handles::recalc_handles: values of Bezier curves held in several windows off Blender's by more than 2e-5: {} of {} keys (worst {:e}, {})",
-        pending.2, pending.3, pending.0, pending.1
-    );
-    println!(
-        "PENDING handles::recalc_handles: kept keys' handles off Blender's update by more than 2e-5: {} of {} (worst {:e}, {})",
-        handle_kept.2, handle_kept.3, handle_kept.0, handle_kept.1
-    );
+    println!("{} cases, {} refused by handles (CONT_ACCEL with mixed handle types): {:?}", all.len(), refused.len(), refused);
+    for (n, (d, w)) in names.iter().zip(&worst) {
+        println!("largest difference, {n}: {d:e} ({w})");
+    }
 }
 
 /// The batch gives what `hold` gives, curve by curve.
 #[test]
 fn batch_is_hold() {
-    let all = cases();
+    // The cases `handles` accepts (the batch is an `Err` on the first it refuses).
+    let mut s = Scratch::default();
+    let all: Vec<Case> = cases()
+        .into_iter()
+        .filter(|c| {
+            let wins: Vec<Window> = c.windows.iter().map(|w| Window { steps: &w.steps, to: w.to }).collect();
+            held::hold(Columns::new(&c.before).keys(), setting(c), &wins, &mut s).is_ok()
+        })
+        .collect();
     let cols: Vec<Columns> = all.iter().map(|c| Columns::new(&c.before)).collect();
     let wins: Vec<Vec<Window>> =
         all.iter().map(|c| c.windows.iter().map(|w| Window { steps: &w.steps, to: w.to }).collect()).collect();
@@ -184,9 +192,14 @@ fn strip_clock() {
     let mut n = 0;
     for c in cases().iter().filter(|c| c.strip.is_some()) {
         let [fs, fe, a0, a1] = c.strip.unwrap();
-        let keys = held::clock([fs as f32, a0 as f32], [fe as f32, a1 as f32]);
+        let keys = held::clock([fs as f32, a0 as f32], [fe as f32, a1 as f32], Smoothing::from_blender(&c.smoothing).unwrap())
+            .unwrap();
         for (k, r) in keys.iter().zip(&c.before) {
             assert_eq!((k.co, k.interp, k.handle_types), ([r[0] as f32, r[1] as f32], r[6] as u8, [r[7] as u8, r[8] as u8]), "{}", c.name);
+            let h = [k.left[0], k.left[1], k.right[0], k.right[1]];
+            for (a, b) in h.iter().zip(&r[2..6]) {
+                assert!((*a as f64 - b).abs() <= 2e-5, "{}: clock handles ours {h:?} Blender {:?}", c.name, &r[2..6]);
+            }
         }
         n += 1;
     }
@@ -196,7 +209,7 @@ fn strip_clock() {
 #[test]
 fn not_implemented_is_named() {
     let keys = Keys { frame: &[1.0, 9.0], value: &[0.0, 1.0], interp: &[4, 1], ext: None };
-    let set = Setting { extrapolation: Extrapolation::Constant, kind: ValueKind::default() };
+    let set = Setting { extrapolation: Extrapolation::Constant, kind: ValueKind::default(), smoothing: Smoothing::ContAccel };
     let w = [Window { steps: &[2.0, 4.0], to: 6.0 }];
     let e = held::hold(keys, set, &w, &mut Scratch::default()).unwrap_err().to_string();
     assert!(e.contains("BOUNCE"), "{e}");
@@ -207,8 +220,8 @@ fn not_implemented_is_named() {
     assert!(held::hold(keys, set, &w, &mut Scratch::default()).unwrap_err().to_string().contains("sorted"));
 }
 
-/// The bench's load: 66,000 curves of 30 keys (a key every 10 frames, one curve in ten Bezier), two windows, on all
-/// cores (`held_cases.py --bench N` times the stage's Python on the same curves).
+/// The bench's load: 66,000 curves of 30 keys (a key every 10 frames, one curve in ten Bezier; CONT_ACCEL,
+/// AUTO_CLAMPED, as the build's curves), two windows, on all cores (`held_cases.py --bench N` times the stage's Python on the same curves).
 #[test]
 #[ignore]
 fn bench() {
@@ -229,7 +242,7 @@ fn bench() {
             Columns::new(&rows)
         })
         .collect();
-    let set = Setting { extrapolation: Extrapolation::Constant, kind: ValueKind::default() };
+    let set = Setting { extrapolation: Extrapolation::Constant, kind: ValueKind::default(), smoothing: Smoothing::ContAccel };
     let curves: Vec<HoldCurve> = cols.iter().map(|k| HoldCurve { keys: k.keys(), setting: set, windows: &wins }).collect();
     for rep in 0..3 {
         let t = std::time::Instant::now();

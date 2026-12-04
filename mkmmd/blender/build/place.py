@@ -6,11 +6,11 @@ needs from the scene (surfaces from cards and their owners' matrices, footprints
 placed, targets) and writes the result back as the prop root's world matrix."""
 import math
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Vector
 
+from ... import scn
 from ...core import place as PL
+from ...scn import xf
 from . import BuildError, targets
 
 PLACE_KEYS = {"on", "at", "facing", "align", "clear", "avoid", "seed", "distance", "bearing"}
@@ -23,19 +23,18 @@ MESH_TYPES = {"MESH", "CURVE", "FONT", "SURFACE", "META"}
 def local_bounds(root):
     """(lo, hi) of the visible geometry under `root`, in the root's own frame: meshes and curves that are rendered and
     not collider shapes. A prop without geometry has zero bounds at its origin."""
-    bpy.context.view_layer.update()
-    inv = root.matrix_world.inverted()
-    dg = bpy.context.evaluated_depsgraph_get()
+    sc = scn.current()
+    sc.update()
+    inv = sc.world(root).inverted()
     pts = []
     for o in root.children_recursive:
         if o.type not in MESH_TYPES or o.get("mk_collider") or o.hide_render:
             continue
-        ob = o.evaluated_get(dg) if o.modifiers else o
-        M = inv @ o.matrix_world
-        pts += [np.array(M @ Vector(c)) for c in ob.bound_box]
+        M = np.array(inv @ sc.world(o), np.float32)
+        pts.append(xf.matvec(M[None], sc.bounds(o)))
     if not pts:
         return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
-    P = np.array(pts)
+    P = np.concatenate(pts).astype(np.float64)
     return tuple(float(x) for x in P.min(0)), tuple(float(x) for x in P.max(0))
 
 
@@ -43,28 +42,22 @@ def local_layers(root, step=0.05):
     """Height layers of the visible geometry under `root`, in its frame: [(z0, z1, x0, y0, x1, y1), ...], the plan
     bounding box of the surfaces in each slice, exact (mkmmd.core.place.layers_of_triangles). Objects with modifiers add
     the corners of their evaluated bounds, so generated geometry is covered too."""
-    bpy.context.view_layer.update()
-    inv = np.array(root.matrix_world.inverted())
-    dg = bpy.context.evaluated_depsgraph_get()
+    sc = scn.current()
+    sc.update()
+    inv = np.array(sc.world(root).inverted())
     tris, pts = [], []
     for o in root.children_recursive:
         if o.type not in MESH_TYPES or o.get("mk_collider") or o.hide_render:
             continue
-        M = inv @ np.array(o.matrix_world)
+        M = inv @ np.array(sc.world(o))
         if o.type == "MESH" and len(o.data.polygons):
-            me = o.data
-            n = len(me.vertices)
-            co = np.empty(n * 3, np.float32)
-            me.vertices.foreach_get("co", co)
-            V = co.reshape(-1, 3).astype(float) @ M[:3, :3].T + M[:3, 3]
-            me.calc_loop_triangles()
-            idx = np.empty(len(me.loop_triangles) * 3, np.int32)
-            me.loop_triangles.foreach_get("vertices", idx)
-            if len(idx):
-                tris.append(V[idx.reshape(-1, 3)])
+            g = sc.geometry(o, cache=True)
+            V = g.vertices.astype(float) @ M[:3, :3].T + M[:3, 3]
+            if len(g.triangles):
+                tris.append(V[g.triangles])
         if o.modifiers or o.type != "MESH" or not len(o.data.polygons):
-            ob = o.evaluated_get(dg)
-            pts.append(np.array([M @ np.array([*c, 1.0]) for c in ob.bound_box])[:, :3])
+            B = np.c_[sc.bounds(o).astype(float), np.ones(8)]
+            pts.append(np.array([M @ c for c in B])[:, :3])
     if not tris and not pts:
         return []
     layers = PL.layers_of_triangles(np.concatenate(tris) if tris else np.zeros((0, 3, 3)),
@@ -90,13 +83,13 @@ def footprint_of(prop):
 def prism_of(prop):
     """The overall prism of a prop (its bounds): what `near:` and `facing` measure against."""
     lo, hi = bounds_of(prop)
-    return PL.prism_of(prop.name, lo, hi, np.array(prop.root.matrix_world), bool(prop.card.get("flat", False)))
+    return PL.prism_of(prop.name, lo, hi, np.array(scn.current().world(prop.root)), bool(prop.card.get("flat", False)))
 
 
 def prisms_of(prop):
     """What a placed prop occupies, layer by layer (what blocks other props)."""
     lo, hi = bounds_of(prop)
-    return PL.prisms_of(prop.name, lo, hi, np.array(prop.root.matrix_world), bool(prop.card.get("flat", False)),
+    return PL.prisms_of(prop.name, lo, hi, np.array(scn.current().world(prop.root)), bool(prop.card.get("flat", False)),
                         tuple(tuple(layer) for layer in prop.card.get("layers", ())))
 
 
@@ -114,14 +107,15 @@ class Placer:
     # ---------------------------------------------------------------- what is already there
     def others(self):
         """Prisms of every placed prop that blocks (card `blocks` false opts out) and the sets' obstacles."""
-        bpy.context.view_layer.update()
+        sc = self.ctx.sc
+        sc.update()
         out = []
         for p in self.ctx.props.values():
             if p.card.get("blocks", True) is not False:
                 out += prisms_of(p)
         for st in getattr(self.ctx, "sets", {}).values():
             for ob in st.card.get("obstacles", []):
-                out.append(PL.prism_of(f"{st.name}:{ob['name']}", ob["min"], ob["max"], np.array(st.root.matrix_world)))
+                out.append(PL.prism_of(f"{st.name}:{ob['name']}", ob["min"], ob["max"], np.array(sc.world(st.root))))
         return out
 
     def known_names(self):
@@ -156,7 +150,7 @@ class Placer:
                                  f"{entry_name!r} ({names})")
         bounds = bounds_of(owner) if owner is self.ctx.props.get(owner_name) else None      # a prop; a set has none
         try:
-            return PL.surface_from_entry(f"{owner_name}:{entry['name']}", entry, np.array(owner.root.matrix_world),
+            return PL.surface_from_entry(f"{owner_name}:{entry['name']}", entry, np.array(self.ctx.sc.world(owner.root)),
                                          bounds)
         except PL.PlaceError as e:
             raise BuildError(f"{who}: on = {ref!r}: {e}")
@@ -181,7 +175,7 @@ class Placer:
             st = getattr(ctx, "sets", {}).get(owner)
             if st is not None:
                 if not use:
-                    t = st.root.matrix_world.translation
+                    t = ctx.sc.world(st.root).translation
                     return Target((float(t.x), float(t.y)))
                 for kind in ("look", "rest", "surface"):
                     for e in st.card.get("use", {}).get(kind, []):
@@ -282,7 +276,7 @@ class Placer:
     def apply(root, placement):
         """Put the root where the placement says (its world matrix: parent or not)."""
         o, yaw = placement.pose.origin, placement.pose.yaw
-        root.matrix_world = Matrix.Translation(Vector(o.tolist())) @ Matrix.Rotation(yaw, 4, "Z")
+        scn.current().place(root, xf.Matrix.Translation(xf.Vector(o.tolist())) @ xf.Matrix.Rotation(yaw, 4, "Z"))
 
     def log(self, placement):
         c = placement.clearance

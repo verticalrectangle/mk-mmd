@@ -151,3 +151,171 @@ def test_one_sample_reads_what_frame_set_and_reads_read_and_key_writes_as_set_fc
     assert got["none"] == [None, None]
     assert got["group"] == "a"
     assert got["action"] == "holder_act"
+
+
+BLENDER_VERBS = textwrap.dedent('''
+    import json, math, sys
+    import bpy
+    import numpy as np
+    sys.path.insert(0, sys.argv[-2])
+    from mkmmd import scn
+    from mkmmd.blender import scn_bpy
+    from mathutils import Matrix
+
+    out = {}
+    sc = scn.use(scn_bpy.Scene())
+    sc.clear()
+    out["clear"] = [len(bpy.data.objects), len(bpy.data.collections), len(bpy.data.meshes)]
+    S = bpy.context.scene
+    S.frame_start, S.frame_end = 1, 40
+    coll = sc.make("collection", "C")
+    sub = sc.make("collection", "Sub", collection=coll)
+    out["collection"] = [c.name for c in coll.children] == ["Sub"] and coll.name in S.collection.children
+    holder = sc.make("empty", "holder", coll)
+    sc.key(holder, "location", 0, [1, 20], [0.0, 3.25], interp="LINEAR")
+    sc.key(holder, "rotation_euler", 2, [1, 20], [0.0, 2.0], interp="LINEAR")
+    child = sc.make("empty", "child", coll, holder)
+    sc.key(child, "location", 1, [1, 20], [0.5, -1.0], interp="LINEAR")
+
+    # fractional frames: one sample against frame_set(floor, subframe) + reads
+    frames = [3, 7.5, 12.25, 30]
+    req = scn.Request().world(child).basis(child)
+    S.frame_set(5)
+    got = sc.sample(req, frames)
+    ok = got.frames.dtype == np.float64 and S.frame_current == 5
+    for i, f in enumerate(frames):
+        S.frame_set(int(math.floor(f)), subframe=f - math.floor(f))
+        dg = bpy.context.evaluated_depsgraph_get()
+        ok &= np.array_equal(got.matrix_world(child)[i], np.array(child.evaluated_get(dg).matrix_world, np.float32))
+        ok &= np.array_equal(got.matrix_basis(child)[i], np.array(child.matrix_basis, np.float32))
+    out["fractional_and_basis"] = bool(ok)
+
+    # req.mesh, bounds, geometry fields against plain reads
+    bpy.ops.mesh.primitive_cube_add(size=1.0)
+    cube = bpy.context.active_object
+    cube.name = "cube"
+    sc.key(cube, "scale", 0, [1, 20], [1.0, 2.0], interp="LINEAR")
+    mod = cube.modifiers.new("bevel", "BEVEL")
+    g1 = cube.vertex_groups.new(name="g1")
+    g2 = cube.vertex_groups.new(name="g2")
+    g2.add([0, 1], 0.5, "REPLACE")
+    g1.add([1], 0.25, "REPLACE")
+    got = sc.sample(scn.Request().mesh(cube), [2, 9])
+    ok = True
+    for i, f in enumerate([2, 9]):
+        S.frame_set(f)
+        ev = cube.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        me = ev.to_mesh()
+        a = np.empty(3 * len(me.vertices), np.float32)
+        me.vertices.foreach_get("co", a)
+        ev.to_mesh_clear()
+        ok &= np.array_equal(got.mesh(cube)[i], a.reshape(-1, 3))
+    out["req_mesh"] = bool(ok)
+    S.frame_set(9)
+    ev = cube.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    out["bounds"] = np.array_equal(sc.bounds(cube), np.array([tuple(c) for c in ev.bound_box], np.float32))
+    g = sc.geometry(cube)
+    me = cube.data
+    st, grp, wt = g.deform
+    out["deform"] = [[int(x) for x in st[:3]], grp.tolist(), [float(x) for x in wt],
+                     [[(e.group, round(e.weight, 6)) for e in v.groups] for v in me.vertices][:2], g.group_names]
+    out["polys"] = bool(np.array_equal(g.polygon_area, np.array([p.area for p in me.polygons], np.float32))
+                        and np.array_equal(g.polygon_center, np.array([tuple(p.center) for p in me.polygons], np.float32))
+                        and np.array_equal(g.edges, np.array([tuple(e.vertices) for e in me.edges], np.int32)))
+    out["geometry_cache"] = sc.geometry(cube, cache=True) is sc.geometry(cube, cache=True)
+    m = sc.mesh(cube, 9)
+    out["mesh_loops"] = bool(len(m.loop_start) == len(ev.data.polygons) or len(m.loop_start) > 6)
+
+    # put: read keys back and write them whole: the curve unchanged
+    sc.key(holder, "location", 1, [1, 8, 20], [0.0, 1.5, -2.0])        # BEZIER
+    fc = holder.animation_data.action.fcurves.find("location", index=1)
+    before = [tuple(k.co) + tuple(k.handle_left) + tuple(k.handle_right) + (k.handle_left_type, k.easing)
+              for k in fc.keyframe_points]
+    k = sc.keys(holder, "location", 1)
+    sc.put(holder, "location", 1, k)
+    after = [tuple(k.co) + tuple(k.handle_left) + tuple(k.handle_right) + (k.handle_left_type, k.easing)
+             for k in fc.keyframe_points]
+    out["put"] = before == after and k.handle_left_type.tolist() == [4, 4, 4]
+
+    # place on a frame: as frame_set(f); update; matrix_world = M; frame_set(keep)
+    M = Matrix.Translation((1.0, 2.0, 3.0))
+    S.frame_set(4)
+    sc.place(child, M, frame=15)
+    a = [tuple(child.location), S.frame_current]
+    child.location = (0.0, 0.0, 0.0)
+    S.frame_set(15); bpy.context.view_layer.update(); child.matrix_world = M; S.frame_set(4)
+    out["place_frame"] = a == [tuple(child.location), S.frame_current]
+
+    # key_insert as keyframe_insert
+    sc.key_insert(child, "hide_render", 3)
+    out["key_insert"] = child.animation_data.action.fcurves.find("hide_render") is not None
+
+    # strips: make, key influence, keys, curve
+    act = bpy.data.actions.new("walk")
+    st = sc.make("strip", "s", owner=holder, action=act, start=10, track="T")
+    st.use_animated_influence = True
+    sc.key(st, "influence", 0, [10, 20], [0.0, 1.0], interp="LINEAR")
+    out["strip"] = [holder.animation_data.nla_tracks[0].name, st.frame_start, sc.keys(st, "influence", 0).value.tolist(),
+                    sc.curve(st, "influence", 0, [15]).tolist()]
+
+    # node group, font-free mesh data, view
+    ng = sc.make("node_group", "NG")
+    ng2 = sc.make("node_group", "NG")
+    out["node_group"] = [ng2.name, len([n for n in bpy.data.node_groups if n.name.startswith("NG")])]
+    md = sc.make("mesh_data", "md", vertices=[[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], loop_total=[3, 3],
+                 loops=[0, 1, 2, 1, 3, 2], material_index=[0, 1], attributes={"tw": ("POINT", [0.1, 0.2, 0.3, 0.4])})
+    out["mesh_data"] = [len(md.vertices), len(md.polygons), len(md.edges), [p.loop_start for p in md.polygons],
+                        [round(d.value, 6) for d in md.attributes["tw"].data]]
+    ob = sc.make("mesh", "mdo", coll, None, data=md)
+    out["mesh_of_data"] = ob.data is md
+    cam = sc.make("camera", "cam", coll)
+    sc.key(cam, "location", 2, [1, 20], [5.0, 8.0], interp="LINEAR")
+    pts = np.array([[0.1, 0.2, 0.0], [0.0, 0.0, 0.0]])
+    v = sc.view(cam, [2, 18], pts)
+    from mkmmd.blender import fisheye as FE
+    ref = []
+    for f, p in zip([2, 18], pts):
+        S.frame_set(f)
+        ref.append(tuple(FE.view(S, cam, p.tolist(), None)))
+    out["view"] = np.array_equal(v, np.array(ref))
+    # shape_key and attribute, read back through geometry
+    bpy.ops.mesh.primitive_plane_add(size=2.0)
+    pl = bpy.context.active_object
+    base = np.array([tuple(v.co) for v in pl.data.vertices])
+    kb = sc.shape_key(pl, "up", base + [0.0, 0.0, 0.1], slider_max=2.0)
+    sc.attribute(pl, "tw", [1.0, 2.0, 3.0, 4.0])
+    gg = sc.geometry(pl)
+    out["shape_key"] = [list(pl.data.shape_keys.key_blocks.keys()), kb.slider_max, kb.value,
+                        bool(np.array_equal(gg.shape_keys["up"], (base + [0.0, 0.0, 0.1]).astype(np.float32)))]
+    out["attribute"] = [gg.attributes["tw"][0], gg.attributes["tw"][1].tolist()]
+    with open(sys.argv[-1], "w") as fh:
+        json.dump(out, fh, default=str)
+''')
+
+
+@pytest.mark.skipif(not os.environ.get("MK_BLENDER_BIN"), reason="set MK_BLENDER_BIN=/path/to/blender to run in Blender")
+def test_the_verbs_do_what_the_blender_calls_they_replace_do(tmp_path):
+    (tmp_path / "run.py").write_text(BLENDER_VERBS)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = tmp_path / "out.json"
+    r = subprocess.run([os.environ["MK_BLENDER_BIN"], "-b", "--factory-startup", "--python", str(tmp_path / "run.py"),
+                        "--", root, str(out)], capture_output=True, text=True)
+    assert out.exists(), r.stdout[-3000:] + r.stderr[-3000:]
+    got = json.loads(out.read_text())
+    assert got["clear"] == [0, 0, 0]
+    assert got["collection"]
+    assert got["fractional_and_basis"]
+    assert got["req_mesh"] and got["bounds"] and got["polys"] and got["geometry_cache"] and got["mesh_loops"]
+    assert got["deform"][0] == [0, 1, 3]                     # vertex 0: g2; vertex 1: g2 then g1 (their own order)
+    assert got["deform"][1][:3] == [1, 1, 0] and got["deform"][4] == ["g1", "g2"]
+    assert got["put"]
+    assert got["place_frame"]
+    assert got["key_insert"]
+    assert got["strip"][0] == "T" and got["strip"][1] == 10.0 and got["strip"][2] == [0.0, 1.0]
+    assert got["strip"][3] == [pytest.approx(0.5)]
+    assert got["node_group"] == ["NG", 1]
+    assert got["mesh_data"][:4] == [4, 2, 5, [0, 3]] and got["mesh_data"][4] == pytest.approx([0.1, 0.2, 0.3, 0.4])
+    assert got["mesh_of_data"]
+    assert got["view"]
+    assert got["shape_key"] == [["Basis", "up"], 2.0, 0.0, True]
+    assert got["attribute"] == ["POINT", [1.0, 2.0, 3.0, 4.0]]

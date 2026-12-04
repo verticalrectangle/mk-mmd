@@ -334,9 +334,133 @@ def blend_cases(rng):
     )
 
 
+
+
+# Bit-exact families (bits_<family>_<k>.json): Blender's float32 numbers as their bits (little-endian float32, hex).
+# Each file is one armature (world matrix `world`, 16) of random chains, quaternion bones, every inherit_scale mode now
+# and then. Per bone (ints): parent (-1: root), inherit (index in INHERIT), flags (1: inherit rotation, 2: local
+# location, 4: connected), kind (0: no constraint; 1: a muted Damped Track; 2: Copy Transforms WORLD to WORLD from
+# the bone `target` at influence `influence`; 3: Copy Transforms POSE to POSE, influence 1), target (bone index or -1).
+# Floats per bone (`bones`, hex): matrix (9), head (3), length (1), local (16), location (3), quaternion (4), scale (3),
+# influence (1), pose (16, `pose_bone.matrix` evaluated). Conversions (`conversions`, ints `conv_bone`, `conv_from`,
+# `conv_to` as indices in SPACES; floats `conv` hex: the input matrix (16) and Blender's `Object.convert_space` result
+# (16)).
+
+BITS_BONES = 80
+
+
+def hexf(values):
+    import numpy as np
+
+    return np.asarray(values, dtype="<f4").tobytes().hex()
+
+
+def bits_file(brng, family, k):
+    clear()
+    far = family == "far"
+    arm = bpy.data.armatures.new(f"bits_{family}_{k}")
+    ob = link(bpy.data.objects.new(arm.name, arm))
+    ob.location = [brng.uniform(-430, 430) if far else brng.uniform(-2, 2) for _ in range(3)]
+    ob.rotation_euler = [brng.uniform(-math.pi, math.pi) for _ in range(3)]
+    if family == "scaled":
+        ob.scale = [brng.uniform(0.5, 1.6) * (-1 if brng.random() < 0.2 else 1) for _ in range(3)]
+    bpy.context.view_layer.objects.active = ob
+    for o in bpy.context.view_layer.objects:
+        o.select_set(o == ob)
+    bpy.ops.object.mode_set(mode="EDIT")
+    names = []
+    while len(names) < BITS_BONES:
+        parent = None
+        for i in range(min(brng.randint(1, 8), BITS_BONES - len(names))):
+            eb = arm.edit_bones.new(f"b{len(names)}")
+            if parent is None:
+                eb.head = Vector([brng.uniform(-2, 2) for _ in range(3)])
+            else:
+                eb.head = parent.tail + direction(brng) * brng.uniform(0.05, 1.0)
+            eb.tail = eb.head + direction(brng) * brng.uniform(0.05, 1.5)
+            eb.roll = brng.uniform(-math.pi, math.pi)
+            if parent is not None:
+                eb.parent = parent
+                eb.use_connect = brng.random() < 0.1
+            if brng.random() < 0.2:
+                eb.inherit_scale = brng.choice(INHERIT)
+                eb.use_inherit_rotation = brng.random() < 0.7
+                eb.use_local_location = brng.random() < 0.7
+            names.append(eb.name)
+            parent = eb
+    bpy.ops.object.mode_set(mode="OBJECT")
+    kinds, targets, influences = [], [], []
+    for j, name in enumerate(names):
+        pb = ob.pose.bones[name]
+        pb.rotation_mode = "QUATERNION"
+        pb.location = [brng.uniform(-1, 1) for _ in range(3)]
+        pb.rotation_quaternion = [brng.uniform(-1, 1) for _ in range(4)]
+        if brng.random() < 0.3:
+            pb.scale = [brng.uniform(0.5, 1.6) * (-1 if brng.random() < 0.15 else 1) for _ in range(3)]
+        kind = brng.choice((0, 0, 1, 2, 3)) if j >= 10 else 0
+        target, inf = -1, 1.0
+        if kind == 1:
+            c = pb.constraints.new("DAMPED_TRACK")
+            c.target = ob
+            c.subtarget = names[brng.randrange(j)]
+            c.mute = True
+        elif kind in (2, 3):
+            target = brng.randrange(j)
+            # The target must not depend on the owner: take a bone that is not a descendant (bones come parents first,
+            # so an earlier bone is never one).
+            c = pb.constraints.new("COPY_TRANSFORMS")
+            c.target = ob
+            c.subtarget = names[target]
+            if kind == 2:
+                inf = brng.choice((0.3, 0.5, 0.7, brng.uniform(0.01, 0.99)))
+            else:
+                c.target_space = "POSE"
+                c.owner_space = "POSE"
+            c.influence = inf
+            inf = c.influence
+        kinds.append(kind)
+        targets.append(target)
+        influences.append(inf)
+    ev = evaluated(ob)
+    index = {n: i for i, n in enumerate(names)}
+    floats = []
+    out = {"world": hexf(rows(ev.matrix_world)), "parent": [], "inherit": [], "flags": [], "kind": kinds, "target": targets}
+    for j, name in enumerate(names):
+        b = ob.data.bones[name]
+        pb = ob.pose.bones[name]
+        out["parent"].append(index[b.parent.name] if b.parent else -1)
+        out["inherit"].append(INHERIT.index(b.inherit_scale))
+        out["flags"].append(int(b.use_inherit_rotation) | 2 * int(b.use_local_location) | 4 * int(b.use_connect))
+        floats += [x for row in b.matrix for x in row] + list(b.head) + [b.length]
+        floats += [x for row in b.matrix_local for x in row]
+        floats += list(pb.location) + list(pb.rotation_quaternion) + list(pb.scale) + [influences[j]]
+        floats += [x for row in ev.pose.bones[name].matrix for x in row]
+    out["bones"] = hexf(floats)
+    conv, cb, cf, ct = [], [], [], []
+    reach = 430.0 if far else 3.0
+    for j, name in enumerate(names):
+        for f in SPACES:
+            for t in SPACES:
+                if f == t:
+                    continue
+                m = affine(brng)
+                m.translation = Vector([brng.uniform(-reach, reach) for _ in range(3)])
+                r = ev.convert_space(pose_bone=ev.pose.bones[name], matrix=m, from_space=f, to_space=t)
+                conv += [x for row in m for x in row] + [x for row in r for x in row]
+                cb.append(j)
+                cf.append(SPACES.index(f))
+                ct.append(SPACES.index(t))
+    out.update(conv_bone=cb, conv_from=cf, conv_to=ct, conv=hexf(conv))
+    write(f"bits_{family}_{k}.json", out)
+
+
 rng = random.Random(9172)
 convert_cases(rng, "scaled", scaled_world)
 convert_cases(rng, "sheared", sheared_world)
 object_cases(rng)
 owner_orient_cases(rng)
 blend_cases(rng)
+brng = random.Random(31)
+for family in ("near", "far", "scaled"):
+    for k in range(3):
+        bits_file(brng, family, k)

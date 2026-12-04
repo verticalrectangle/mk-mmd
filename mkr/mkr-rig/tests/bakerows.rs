@@ -490,3 +490,347 @@ fn bench() {
         println!("note: {n}");
     }
 }
+
+/// The small scene's values for the clip search: Face (shape keys, and an Armature modifier added on Rig) moving
+/// under Cam, which looks straight down at it; Wire far behind the camera; Arc (a Bezier wire) always hidden; Face
+/// hidden on frame 11.
+struct ClipFake<'a> {
+    anim: &'a Animation<'a>,
+    layout: Layout,
+    objects: Vec<String>,
+    rest: Vec<DMat4>,
+    points: Vec<usize>,
+}
+
+impl<'a> ClipFake<'a> {
+    fn new(scene: &Scene, anim: &'a Animation<'a>) -> ClipFake<'a> {
+        let f = Fake::new(scene);
+        ClipFake {
+            anim,
+            layout: f.layout,
+            objects: f.objects,
+            rest: scene.armatures[0].bones.iter().map(|b| mat4_rows(&b.matrix_local)).collect(),
+            points: f.points,
+        }
+    }
+
+    /// Face's world matrix, bone b's deform (pose · rest⁻¹) and Cam's world matrix on frame f.
+    fn face(f: f64) -> DMat4 {
+        let k = f - FRAME0;
+        DMat4::from_translation(DVec3::new(0.05 * k, -0.03 * k, 0.1 * k)) * DMat4::from_rotation_z(0.1 * k)
+    }
+    fn deform(b: usize, f: f64) -> DMat4 {
+        let k = f - FRAME0;
+        DMat4::from_translation(DVec3::new(0.01 * b as f64 * k, 0.01 * b as f64, 0.02 * k * (b % 2) as f64))
+            * DMat4::from_rotation_x(0.03 * b as f64 * k)
+    }
+    fn cam(f: f64) -> DMat4 {
+        DMat4::from_translation(DVec3::new(0.05 * (f - FRAME0), 0.0, 4.0 + 0.1 * (f - FRAME0)))
+    }
+}
+
+impl Frames for ClipFake<'_> {
+    type State = mkr_rig::anim::State;
+    fn state(&self) -> Self::State {
+        self.anim.state()
+    }
+    fn layout(&self) -> &Layout {
+        &self.layout
+    }
+    fn new_frame(&self) -> Frame {
+        Frame {
+            frame: 0.0,
+            matrix_world: vec![DMat4::IDENTITY; self.objects.len()],
+            hide_render: vec![false; self.objects.len()],
+            bones: vec![vec![DMat4::IDENTITY; self.rest.len()]],
+            shape_keys: vec![vec![0.0; 3]],
+            cameras: vec![[0.0; 6]],
+            curves: self.points.iter().map(|&p| vec![[0.0; 4]; p]).collect(),
+            influences: vec![],
+            slots: vec![0.0; self.anim.len()],
+        }
+    }
+    fn frame(&self, st: &mut Self::State, frame: f64, out: &mut Frame) -> Result<()> {
+        let k = frame - FRAME0;
+        for (i, name) in self.objects.iter().enumerate() {
+            out.matrix_world[i] = match name.as_str() {
+                "Face" => Self::face(frame),
+                "Cam" => Self::cam(frame),
+                "Wire" => DMat4::from_translation(DVec3::new(0.0, 0.0, 50.0)),
+                _ => DMat4::IDENTITY,
+            };
+            out.hide_render[i] = match name.as_str() {
+                "Face" => frame == 11.0,
+                "Wire" => frame == 12.0,
+                "Arc" => true,
+                _ => false,
+            };
+        }
+        for (b, m) in out.bones[0].iter_mut().enumerate() {
+            *m = Self::deform(b, frame) * self.rest[b];
+        }
+        out.shape_keys[0] = vec![0.0, 0.3 + 0.1 * k, 0.5];
+        out.cameras[0] = [50.0, 0.0, 0.0, 36.0, 0.1, 100.0];
+        for (c, pts) in out.curves.iter_mut().enumerate() {
+            for (p, q) in pts.iter_mut().enumerate() {
+                *q = [p as f64 + c as f64, 0.1 * p as f64, 0.0, 1.0];
+            }
+        }
+        out.frame = frame;
+        self.anim.eval_with(st, frame, &mut out.slots)
+    }
+}
+
+/// The clip stage's search on the bake's inputs (`clipwalk`) and the `camera_clip` rows it makes: the small scene with
+/// a skinned, shape-keyed mesh moving under a camera that looks straight at it, against the depths computed here from
+/// the same values (the nearest vertex's depth: every vertex is inside the view); a frame it is hidden on (nothing seen:
+/// clip_start 1 m), frames searched before the bake's first, rows after the last key holding it; who, report, Reach.
+#[test]
+fn clip_search() {
+    use mkr_rig::bakerows::clipwalk::{self, Meshes};
+    use mkr_rig::meshcache::{Mesh, NormalsDomain};
+    let small = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/scene/small");
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("clipwalk");
+    let dir = tmp.join("scene");
+    std::fs::remove_dir_all(&tmp).ok();
+    std::fs::create_dir_all(&dir).unwrap();
+    for e in std::fs::read_dir(&small).unwrap() {
+        let p = e.unwrap().path();
+        std::fs::copy(&p, dir.join(p.file_name().unwrap())).unwrap();
+    }
+    // Face deformed by Rig; the shot table: Cam over frames 8 to 13 for output "o"
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(small.join("scene.json")).unwrap()).unwrap();
+    let face = doc["objects"].as_array_mut().unwrap().iter_mut().find(|o| o["name"] == "Face").unwrap();
+    face["modifiers"] = json!([{"type": "ARMATURE", "name": "Armature", "props": {
+        "show_viewport": true, "show_render": true, "object": {"id_type": "OBJECT", "name": "Rig"},
+        "use_vertex_groups": true, "use_bone_envelopes": false, "use_deform_preserve_volume": false,
+        "use_multi_modifier": false, "vertex_group": "", "invert_vertex_group": false}}]);
+    let shots = json!([{"name": "s", "keyed": [8, 13], "cameras": {"o": "Cam"}}]);
+    doc["scene"]["custom"]["mk_shots"] = Value::String(shots.to_string());
+    std::fs::write(dir.join("scene.json"), doc.to_string()).unwrap();
+    let scene = Scene::read(&dir).unwrap();
+    let anim = Animation::new(&scene).unwrap();
+
+    // Face's mesh: two triangles, each vertex on one or two bones; Smile lifts it toward the camera, Frown moves it in x
+    let bones: Vec<String> = scene.armatures[0].bones.iter().map(|b| b.name.clone()).collect();
+    let basis: [[f32; 3]; 4] = [[-0.3, -0.2, 0.0], [0.3, -0.2, 0.05], [0.3, 0.25, 0.1], [-0.3, 0.2, -0.05]];
+    let groups: [&[(usize, f32)]; 4] = [&[(0, 1.0)], &[(1, 1.0)], &[(2, 0.5), (3, 0.5)], &[(4, 0.7), (0, 0.3)]];
+    let blocks = [[0.0f32; 3], [0.0, 0.0, 0.1], [0.05, 0.0, 0.0]];
+    let mesh = Mesh {
+        object: "Face".into(),
+        name: "FaceData".into(),
+        positions: basis.to_vec(),
+        edges: vec![[0, 1], [1, 2], [2, 3], [3, 0], [0, 2]],
+        corner_verts: vec![0, 1, 2, 0, 2, 3],
+        corner_edges: vec![0, 1, 4, 4, 2, 3],
+        face_offsets: vec![0, 3, 6],
+        sharp_edges: vec![false; 5],
+        sharp_faces: vec![false; 2],
+        normals_domain: NormalsDomain::Point,
+        custom_normals: None,
+        vertex_groups: bones.clone(),
+        deform_offsets: vec![0, 1, 2, 4, 6],
+        deform_groups: groups.iter().flat_map(|g| g.iter().map(|x| x.0 as u32)).collect(),
+        deform_weights: groups.iter().flat_map(|g| g.iter().map(|x| x.1)).collect(),
+        shape_keys: Some(vec!["Basis".into(), "Smile".into(), "Frown".into()]),
+        shape_key_positions: blocks.iter().flat_map(|d| basis.iter().map(move |p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])).collect(),
+        tri_corners: vec![[0, 1, 2], [3, 4, 5]],
+        tri_faces: vec![0, 1],
+        rest_corner_normals: vec![0.0; 18],
+    };
+    let meshes = Meshes::from_meshes(&scene, vec![("Face".into(), mesh)]).unwrap();
+    let frames = ClipFake::new(&scene, &anim);
+    let inputs = Inputs { anim: Some(&anim), ..Inputs::default() };
+    let outputs = vec![("o".to_string(), Some([1080.0, 1920.0]))];
+    let c = clipwalk::search(&scene, &inputs, &meshes, &frames, &outputs).unwrap();
+
+    // the depths here: Face's vertices keyed, skinned (Rig's world the identity: Σ w D (W v) / Σ w), in Cam's axes
+    let world_vertices = |f: f64| -> Vec<DVec3> {
+        let keys = [0.3 + 0.1 * (f - FRAME0), 0.5];
+        (0..4)
+            .map(|v| {
+                let mut p = DVec3::from(basis[v].map(f64::from));
+                for (b, &x) in blocks[1..].iter().zip(&keys) {
+                    p += DVec3::from(b.map(f64::from)) * x;
+                }
+                let q = ClipFake::face(f).transform_point3(p);
+                let total: f64 = groups[v].iter().map(|g| g.1 as f64).sum();
+                groups[v].iter().map(|&(b, w)| ClipFake::deform(b, f).transform_point3(q) * (w as f64 / total)).sum()
+            })
+            .collect()
+    };
+    let near = |f: i64| -> f64 {
+        if f == 11 {
+            return 1.0; // Face hidden: nothing seen
+        }
+        let cam = ClipFake::cam(f as f64).w_axis.z;
+        let depth = world_vertices(f as f64).iter().map(|p| cam - p.z).fold(f64::INFINITY, f64::min);
+        (0.5 * depth).max(0.001).min(50.0)
+    };
+    let [(cam, keys)] = c.run.keys.as_slice() else { panic!("one camera keyed: {:?}", c.run.keys) };
+    assert_eq!(cam, "Cam");
+    assert_eq!(keys.iter().map(|k| k.0).collect::<Vec<_>>(), (8..=13).collect::<Vec<_>>());
+    for &(f, got) in keys {
+        let want = near(f);
+        assert!((got - want).abs() <= 1e-6 * want, "frame {f}: clip_start {got} against {want}");
+    }
+    for (f, seen) in &c.run.frames {
+        let who = seen[0].who.map(|w| c.names[w].as_str());
+        assert_eq!(who, if *f == 11 { None } else { Some("Face") }, "frame {f}");
+    }
+    let r = c.report().text();
+    assert!(r.starts_with(r#"{"in": "bake", "cameras": 1, "frames": 6, "near_m": ["#) && r.ends_with(r#""touching": 0}"#), "{r}");
+    // Reach: Face's world box over the frames of block 0 it is drawn on, Wire's (its mesh, drawn on every frame)
+    let names: Vec<&str> = c.run.reach.names.iter().map(|&n| c.names[n].as_str()).collect();
+    assert_eq!(names, ["Face", "Wire"]);
+    let face_box = c.run.reach.blocks[0].idx.iter().position(|&i| i == 0).unwrap();
+    let (mut lo, mut hi) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+    for f in [8.0, 9.0, 10.0, 12.0, 13.0] {
+        // the corners of its object-space box, in the world
+        let inv = ClipFake::face(f).inverse();
+        let local: Vec<DVec3> = world_vertices(f).iter().map(|&p| inv.transform_point3(p)).collect();
+        let (l, h) = local.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(l, h), &p| (l.min(p), h.max(p)));
+        for i in 0..8 {
+            let p = DVec3::new(if i & 1 == 0 { l.x } else { h.x }, if i & 2 == 0 { l.y } else { h.y }, if i & 4 == 0 { l.z } else { h.z });
+            let q = ClipFake::face(f).transform_point3(p);
+            (lo, hi) = (lo.min(q), hi.max(q));
+        }
+    }
+    let b = &c.run.reach.blocks[0];
+    let got: Vec<f32> = [b.lo[face_box], b.hi[face_box]].concat().iter().map(|&x| x as f32).collect();
+    close(&got, &[lo.to_array(), hi.to_array()].concat(), "reach Face");
+
+    // the bake's camera_clip rows: frames 10 to 15, after the last key (13) its value
+    let (src, dst) = (tmp.join("src.bake"), tmp.join("out.bake"));
+    template(&src);
+    let mut bake: Value = serde_json::from_str(&std::fs::read_to_string(src.join("bake.json")).unwrap()).unwrap();
+    bake["outputs"] = json!([{"name": "o", "size": [1080, 1920]}]);
+    std::fs::write(src.join("bake.json"), bake.to_string()).unwrap();
+    let mut plan = Plan::from_bake(&src, &scene, &inputs).unwrap();
+    assert_eq!(plan.outputs, outputs);
+    assert_eq!(c.rows(&mut plan, &scene).unwrap(), 1);
+    bakerows::write(&plan, &scene, &frames, &src, &dst).unwrap();
+    let out: Value = serde_json::from_str(&std::fs::read_to_string(dst.join("bake.json")).unwrap()).unwrap();
+    let bin: Vec<f32> =
+        std::fs::read(dst.join("bake.bin")).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+    let at = out["cameras"][0]["clip_at"].as_u64().unwrap() as usize;
+    let want: Vec<f64> = (0..N as i64).flat_map(|k| [near((10 + k).min(13)), 100.0]).collect();
+    close(&bin[at..at + 2 * N], &want, "camera_clip/Cam");
+}
+
+/// The clip stage's search on the bench against Blender's: every camera's `camera_clip` rows from the native search
+/// (`clipwalk`) against the ones in Blender's bake (what Blender's search found riding its walk). Frames from the
+/// evaluator, or from Blender's truth dump with `MK_CLIP_FRAMES=truth`; the mesh dumps from
+/// `~/mk-scratch/native/clipwire/meshes` (`clipwire/dump_meshes.py`). Writes `clipwire/bench_clip.json` (per camera
+/// and frame both values, per live frame what the search found) and prints the table per camera. Rerun with
+/// `cargo test --release -p mkr-rig --no-default-features --features bakerows --offline --test bakerows bench_clip --
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "needs the bench's bake, scene file, mesh dumps (and truth dump)"]
+fn bench_clip() {
+    use mkr_rig::bakerows::clipwalk::{self, Meshes};
+    use std::os::unix::fs::FileExt;
+    let src = home("mk-scratch/perf/bench13/proj/build/stars_calling.bake");
+    let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
+    let anim = Animation::new(&scene).unwrap();
+    let inputs = Inputs {
+        anim: Some(&anim),
+        bone_names: HashMap::new(),
+        meshes: Some(home("mk-scratch/native/clipwire/meshes")),
+        remap: vec![(
+            "/home/alexis/Videos/stars_calling/build/stars_calling.wear".into(),
+            home("mk-scratch/perf/bench13/proj/build/stars_calling.wear").to_string_lossy().into_owned(),
+        )],
+    };
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(src.join("bake.json")).unwrap()).unwrap();
+    let mut plan = Plan::default();
+    plan.frame0 = doc["frame0"].as_f64().unwrap();
+    plan.frames = doc["frames"].as_u64().unwrap() as usize;
+    plan.outputs = doc["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| (o["name"].as_str().unwrap().to_string(), Some([o["size"][0].as_f64().unwrap(), o["size"][1].as_f64().unwrap()])))
+        .collect();
+    for c in doc["cameras"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        let object = scene.objects.iter().position(|o| o.name == name).unwrap();
+        plan.cameras.push(bakerows::Camera { name: name.into(), object, order: 0, clip: None });
+    }
+    let t = Instant::now();
+    let meshes = Meshes::read(&scene, inputs.meshes.as_deref()).unwrap();
+    let truth_frames = std::env::var("MK_CLIP_FRAMES").as_deref() == Ok("truth");
+    let drawn: Vec<i64> = std::env::var("MK_CLIP_DRAWN").map(|l| l.split(',').map(|s| s.parse().unwrap()).collect()).unwrap_or_default();
+    fn go<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, outputs: &[(String, Option<[f64; 2]>)], drawn: &[i64]) -> (clipwalk::Clip, Value) {
+        let c = clipwalk::search(scene, inputs, meshes, frames, outputs).unwrap();
+        let mut d = serde_json::Map::new();
+        for &f in drawn {
+            let got = clipwalk::drawn_on(scene, inputs, meshes, frames, f).unwrap();
+            let rows: Vec<Value> = got.iter().map(|(n, lo, hi, k)| json!([n, lo.to_array(), hi.to_array(), k])).collect();
+            d.insert(f.to_string(), Value::Array(rows));
+        }
+        (c, Value::Object(d))
+    }
+    let (c, drawn_lists) = if truth_frames {
+        let truth = Truth::read(home("mk-scratch/native/truth/bench13")).unwrap();
+        let frames = TruthFrames::new(&truth, &scene, Some(&anim)).unwrap();
+        go(&scene, &inputs, &meshes, &frames, &plan.outputs, &drawn)
+    } else {
+        let ev = mkr_rig::eval::Evaluator::new(&scene, false).unwrap();
+        go(&scene, &inputs, &meshes, &ev, &plan.outputs, &drawn)
+    };
+    let t_all = t.elapsed().as_secs_f64();
+    c.rows(&mut plan, &scene).unwrap();
+    let tm = &c.times;
+    println!(
+        "frames from {}: mesh dumps {:.2} s, things {:.2} s, walk {:.2} s ({} evaluations {:.2} s; made {:?} (skinned, \
+         cached, curves) in {:.2?} s; summed over {} threads); total {t_all:.2} s",
+        if truth_frames { "the truth dump" } else { "the evaluator" },
+        meshes.read_s, tm.build_s, tm.walk_s, tm.evals, tm.eval_cpu_s, tm.made, tm.make_cpu_s, tm.threads
+    );
+    println!("report {}", c.report().text());
+    let bin = std::fs::File::open(src.join("bake.bin")).unwrap();
+    let n = plan.frames;
+    let mut out = serde_json::Map::new();
+    let mut table = Vec::new();
+    for (cam, rec) in plan.cameras.iter().zip(doc["cameras"].as_array().unwrap()) {
+        let at = rec["clip_at"].as_u64().unwrap();
+        let mut b = vec![0u8; n * 8];
+        bin.read_exact_at(&mut b, at * 4).unwrap();
+        let blender: Vec<f32> = b.chunks_exact(4).step_by(2).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let native = cam.clip.as_ref().expect("every bench camera keyed");
+        let (mut abs, mut rel, mut at_frame, mut over) = (0f64, 0f64, 0usize, 0usize);
+        for k in 0..n {
+            let (a, b) = (blender[k] as f64, native[k] as f64);
+            let d = (a - b).abs();
+            let r = d / a.abs().max(1e-12);
+            if r > 1e-4 {
+                over += 1;
+            }
+            if r > rel {
+                (rel, at_frame) = (r, k);
+            }
+            abs = abs.max(d);
+        }
+        table.push((cam.name.clone(), abs, rel, plan.frame0 as usize + at_frame, over));
+        out.insert(cam.name.clone(), json!({"blender": blender, "native": native}));
+    }
+    let seen: Vec<Value> = c
+        .run
+        .frames
+        .iter()
+        .flat_map(|(f, s)| {
+            let cams = &c.live[f];
+            s.iter().zip(cams).map(|(x, l)| json!([f, l.camera, x.depth.map(|d| if d.is_finite() { d } else { -1.0 }), x.who.map(|w| c.names[w].clone())])).collect::<Vec<_>>()
+        })
+        .collect();
+    let file = home("mk-scratch/native/clipwire/bench_clip.json");
+    std::fs::write(&file, serde_json::to_string(&json!({"rows": out, "seen": seen, "frame0": plan.frame0})).unwrap()).unwrap();
+    println!("{:24} {:>12} {:>12} {:>7} {:>6}", "camera", "max |d| m", "max rel", "frame", ">1e-4");
+    for (name, abs, rel, f, over) in &table {
+        println!("{name:24} {abs:12.3e} {rel:12.3e} {f:7} {over:6}");
+    }
+    if !drawn.is_empty() {
+        std::fs::write(home("mk-scratch/native/clipwire/bench_drawn.json"), serde_json::to_string(&drawn_lists).unwrap()).unwrap();
+    }
+}

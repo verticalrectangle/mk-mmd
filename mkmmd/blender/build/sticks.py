@@ -9,11 +9,11 @@ foot on its pedal (the leg IK bone, on top of the pose's offset), and the other 
 while the card's `open` windows hold the hat open."""
 import math
 
-import bpy
 import numpy as np
-from mathutils import Matrix, Quaternion, Vector
 
 from ...core import sticks as ST
+from ...scn import Request, current
+from ...scn.xf import Matrix, Quaternion, Vector
 from .. import keys as K
 from .. import scene as S
 from . import BuildError
@@ -21,11 +21,11 @@ from .pose import attach_to_bone
 
 
 def _goal_rest(tgt, f1):
-    act = tgt.animation_data.action if tgt.animation_data else None
-    if act is None or act.fcurves.find("location", index=0) is None:
+    sc = current()
+    if sc.keys(tgt, "location", 0) is None:
         return np.array(tgt.location), np.array(tgt.rotation_quaternion.to_matrix())
-    loc = np.array([act.fcurves.find("location", index=i).evaluate(f1) for i in range(3)])
-    q = Quaternion([act.fcurves.find("rotation_quaternion", index=i).evaluate(f1) for i in range(4)])
+    loc = np.array([sc.curve(tgt, "location", i, [f1])[0] for i in range(3)])
+    q = Quaternion([sc.curve(tgt, "rotation_quaternion", i, [f1])[0] for i in range(4)])
     return loc, np.array(q.to_matrix())
 
 
@@ -36,19 +36,17 @@ def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset, aim):
     round it instead of through it), its axis out between thumb and index (from straight across the curled fingers,
     the little finger's side to the index's, turned `aim` degrees toward the fingers' way along the hand: a drummer's
     grip). Returns (grip, tip) in the kit's frame then: the stick's rest that the hand's goal path turns."""
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    sc.frame_set(int(f1))
-    dg = bpy.context.evaluated_depsgraph_get()
-    ae = m.arm.evaluated_get(dg)
-
-    def head(sem):
-        return np.array(ae.matrix_world @ ae.pose.bones[smap[sem]].head)
-
     fingers = [f for f in ("index", "middle", "ring", "little") if f"{f}1.{side}" in smap and f"{f}2.{side}" in smap]
     if len(fingers) < 2 or "index" not in fingers:
-        sc.frame_set(keep)
         raise BuildError(f"the {side} hand has no finger joints to hold a stick (index1, index2 and another finger)")
+    req = Request().world(m.arm).world(prop.root).bones(m.arm, None, head=True, matrix=True)
+    got = ctx.sc.sample(req, [int(f1)])                  # the settled frame; the scene left where it was
+    W = Matrix(got.matrix_world(m.arm)[0].tolist())
+    bs = got.bones(m.arm)
+
+    def head(sem):
+        return np.array(W @ Vector(bs.head[0, bs.index(smap[sem])].tolist()))
+
     c1 = np.mean([head(f"{f}1.{side}") for f in fingers], axis=0)
     c2 = np.mean([head(f"{f}2.{side}") for f in fingers], axis=0)
     grip = 0.5 * (c1 + c2)
@@ -69,11 +67,10 @@ def _bind(ctx, m, smap, side, obj, axis_local, length, prop, f1, inset, aim):
     a_l = np.asarray(axis_local, float) / max(float(np.linalg.norm(axis_local)), 1e-9)
     turn = Vector(tuple(a_l)).rotation_difference(Vector(tuple(axis))).to_matrix()
     M = Matrix.Translation(Vector(tuple(grip))) @ turn.to_4x4()
-    hand = ae.matrix_world @ ae.pose.bones[smap[f"wrist.{side}"]].matrix
-    kit_inv = prop.root.evaluated_get(dg).matrix_world.inverted()
+    hand = W @ Matrix(bs.matrix[0, bs.index(smap[f"wrist.{side}"])].tolist())
+    kit_inv = Matrix(got.matrix_world(prop.root)[0].tolist()).inverted()
     g_k = np.array(kit_inv @ Vector(tuple(grip)))
     t_k = np.array(kit_inv @ Vector(tuple(grip + length * axis)))
-    sc.frame_set(keep)
     attach_to_bone(obj, m.arm, smap[f"wrist.{side}"], hand.inverted() @ M)
     return g_k, t_k
 
@@ -106,15 +103,19 @@ def _true_tips(prop, hands, fr, times, fps, targets, passes=TRUE_PASSES):
     it stood on the settled frame, so the goal path's tip can miss by centimetres. Each pass evaluates the strike
     frames still missing by more than TRUE_OK, moves that step's goal by the miss (in the kit's frame) and keys the
     goals' locations again (moving the goal also changes how far the hand falls short of its roll, so a miss shrinks by
-    about half a pass); a last pass measures. Returns {side: (the worst miss left (m), the largest move (m))}."""
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    kit = prop.root.matrix_world.copy()
+    about half a pass); a last pass measures (each pass one `sample` of the sticks on its strike frames). Returns
+    {side: (the worst miss left (m), the largest move (m))}."""
+    sc = current()
+    kit = sc.world(prop.root)
     kit_r = kit.to_3x3().inverted()
     first = {h["side"]: h["locs"].copy() for h in hands}
     miss = {(h["side"], t): 1.0 for h in hands for t, _tg in h["strikes"]}
+    req = Request()
+    for h in hands:
+        req.world(h["obj"])
     for k in range(passes + 1):
         moved = False
+        due = []                                        # (hand, strike time, target, frame index) this pass measures
         for h in hands:
             for t, tg in h["strikes"]:
                 j = int(np.argmin(np.abs(times - t)))
@@ -123,9 +124,11 @@ def _true_tips(prop, hands, fr, times, fps, targets, passes=TRUE_PASSES):
                     continue
                 if miss[(h["side"], t)] <= TRUE_OK and k < passes:
                     continue
-                sc.frame_set(int(fr[j]))
-                dg = bpy.context.evaluated_depsgraph_get()
-                err = kit @ Vector(tuple(targets[tg])) - h["obj"].evaluated_get(dg).matrix_world @ h["tip"]
+                due.append((h, t, tg, j))
+        if due:
+            got = sc.sample(req, [int(fr[j]) for _h, _t, _tg, j in due])
+            for i, (h, t, tg, j) in enumerate(due):
+                err = kit @ Vector(tuple(targets[tg])) - Matrix(got.matrix_world(h["obj"])[i].tolist()) @ h["tip"]
                 miss[(h["side"], t)] = float(err.length)
                 if k < passes and err.length > TRUE_OK:
                     h["locs"][h["step"][j]] += np.array(kit_r @ err)
@@ -134,7 +137,7 @@ def _true_tips(prop, hands, fr, times, fps, targets, passes=TRUE_PASSES):
             break
         for h in hands:
             K.key_vec(h["tgt"], "location", fr, h["locs"][h["step"]], interp="CONSTANT", replace=False)
-    sc.frame_set(keep)
+    sc.goto(sc.frame_current)                           # evaluated where it stands, with the keys made last
     return {h["side"]: (max([v for (s, _t), v in miss.items() if s == h["side"]], default=0.0),
                         float(np.max(np.linalg.norm(h["locs"] - first[h["side"]], axis=1)))) for h in hands}
 
@@ -193,12 +196,12 @@ def play(ctx, name, m, specs):
             raise BuildError(f"{where}: the kit {prop.name!r} has no use.grip {names[side]!r} (a stick)") from None
         if "tip" not in g or "object" not in g:
             raise BuildError(f"{where}: the kit's grip {names[side]!r} needs `tip` and `object` (the stick)")
-        obj = bpy.data.objects.get(g["object"])
+        obj = ctx.sc.objects.get(g["object"])
         if obj is None:
             raise BuildError(f"{where}: no stick object {g['object']!r}")
-        axis_w = prop.root.matrix_world.to_3x3() @ Vector(tuple(np.subtract(g["tip"], g["center"])))
+        axis_w = ctx.sc.world(prop.root).to_3x3() @ Vector(tuple(np.subtract(g["tip"], g["center"])))
         length = float(axis_w.length)
-        axis_local = obj.matrix_world.to_3x3().normalized().inverted() @ axis_w.normalized()
+        axis_local = ctx.sc.world(obj).to_3x3().normalized().inverted() @ axis_w.normalized()
         try:
             grip, tip = _bind(ctx, m, smap, side, obj, tuple(axis_local), length, prop, f1, float(p["inset"]),
                               float(p["aim"]))
@@ -222,7 +225,7 @@ def play(ctx, name, m, specs):
     for side, (miss, moved) in _true_tips(prop, hands, fr, times, ctx.fps, targets).items():
         out[side].update({"tip_miss_mm": round(miss * 1000, 1), "tip_moved_mm": round(moved * 1000, 1)})
     foot = p["foot"]
-    W = m.arm.matrix_world.to_3x3().normalized()
+    W = ctx.sc.world(m.arm).to_3x3().normalized()
     up = np.array(W @ Vector((0.0, 0.0, 1.0)))
     ik = smap.get(f"leg_ik.{foot}")
     if plan["kick"] and ik and len(fr):

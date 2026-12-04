@@ -58,9 +58,9 @@ def guard(ctx, prop, ref):
 
 def _measure(ctx, prop, card):
     """{"form", "worst"} of a prop (from the cache when its geometry is unchanged), None when there is nothing to judge."""
-    from .. import ops_sample as SMP                         # needs bpy: imported when the guard runs, not at module load
+    from ..scene_shapes import render_meshes
     out = {}
-    meta = SMP._sample_meshes([{"prop": prop.name, "objects": [], "exclude": [], "frame": None}], out)[0]
+    meta = render_meshes([{"prop": prop.name, "objects": [], "exclude": [], "frame": None}], out, ctx.sc)[0]
     V, T, owner = out["mesh_v_0"], out["mesh_t_0"], out["mesh_o_0"]
     if not len(T):
         return None

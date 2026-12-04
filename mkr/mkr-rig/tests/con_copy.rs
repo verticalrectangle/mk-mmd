@@ -163,3 +163,178 @@ fn bbone_shape_is_not_implemented() {
     let err = bone_target_at(&DMat4::IDENTITY, 1.0, 0.5, true, 4).unwrap_err();
     assert!(err.to_string().contains("use_bbone_shape"));
 }
+
+// Bit equality with Blender's 32-bit numbers: `bits_<family>_<k>.json` (see the case script for the layout).
+mod bits {
+    use super::*;
+    use glam::{Mat4, Vec4};
+    use std::collections::BTreeMap;
+
+    fn hex_floats(s: &str) -> Vec<f32> {
+        (0..s.len() / 8)
+            .map(|i| {
+                let b: Vec<u8> = (0..4).map(|k| u8::from_str_radix(&s[i * 8 + k * 2..i * 8 + k * 2 + 2], 16).unwrap()).collect();
+                f32::from_le_bytes([b[0], b[1], b[2], b[3]])
+            })
+            .collect()
+    }
+
+    /// The first three rows (row-major), the last 0 0 0 1.
+    fn rows12(r: &[f32]) -> Mat4 {
+        let mut a = [0.0f32; 16];
+        a[..12].copy_from_slice(&r[..12]);
+        a[15] = 1.0;
+        Mat4::from_cols_array(&a).transpose()
+    }
+
+    /// The largest difference in float steps.
+    fn steps(a: &Mat4, b: &Mat4) -> u32 {
+        a.to_cols_array()
+            .iter()
+            .zip(b.to_cols_array().iter())
+            .map(|(x, y)| (x.to_bits() as i32 as i64 - y.to_bits() as i32 as i64).unsigned_abs() as u32)
+            .max()
+            .unwrap()
+    }
+
+    /// `a b` as Blender forms a 4x4 product in 32 bits (each entry's four products summed in pairs).
+    fn mul4(a: &Mat4, b: &Mat4) -> Mat4 {
+        let col = |c: Vec4| (a.x_axis * c.x + a.y_axis * c.y) + (a.z_axis * c.z + a.w_axis * c.w);
+        Mat4::from_cols(col(b.x_axis), col(b.y_axis), col(b.z_axis), col(b.w_axis))
+    }
+
+    fn per_case<'a>(v: &'a Value, i: usize) -> &'a str {
+        match v {
+            Value::String(s) => s,
+            Value::Array(a) => a[i].as_str().unwrap(),
+            _ => panic!("{v}"),
+        }
+    }
+
+    fn bits3(s: &str) -> [bool; 3] {
+        let b = s.as_bytes();
+        [b[0] == b'1', b[1] == b'1', b[2] == b'1']
+    }
+
+    enum Con {
+        Transforms(CopyTransforms),
+        Rotation(CopyRotation),
+        Location(CopyLocation),
+        Transformation(Transformation),
+    }
+
+    /// The constraint of a settings string, and the setting it is tallied under.
+    fn parse(ty: &str, s: &str, ranges: &[f32]) -> (Con, String) {
+        let p: Vec<&str> = s.split(',').collect();
+        match ty {
+            "COPY_TRANSFORMS" => (
+                Con::Transforms(CopyTransforms {
+                    mix_mode: TransformsMix::from_name(p[0]).unwrap(),
+                    remove_target_shear: p[1] == "1",
+                }),
+                format!("mix {} shear {}", p[0], p[1]),
+            ),
+            "COPY_ROTATION" => (
+                Con::Rotation(CopyRotation {
+                    mix_mode: RotationMix::from_name(p[0]).unwrap(),
+                    euler_order: EulerOrder::setting(p[1]).unwrap(),
+                    use_axis: bits3(p[2]),
+                    invert: bits3(p[3]),
+                }),
+                format!("mix {}", p[0]),
+            ),
+            "COPY_LOCATION" => (
+                Con::Location(CopyLocation { use_axis: bits3(p[0]), invert: bits3(p[1]), use_offset: p[2] == "1" }),
+                "all".to_string(),
+            ),
+            "TRANSFORM" => {
+                let r = |k: usize| std::array::from_fn(|i| f64::from(ranges[3 * k + i]));
+                let c = Transformation {
+                    map_from: TransformChannel::from_name(p[0]).unwrap(),
+                    map_to: TransformChannel::from_name(p[1]).unwrap(),
+                    from_rotation_mode: FromRotationMode::from_name(p[2]).unwrap(),
+                    to_euler_order: EulerOrder::setting(p[3]).unwrap(),
+                    mix_mode: LocationMix::from_name(p[4]).unwrap(),
+                    mix_mode_rot: TransformRotationMix::from_name(p[5]).unwrap(),
+                    mix_mode_scale: ScaleMix::from_name(p[6]).unwrap(),
+                    use_motion_extrapolate: p[7] == "1",
+                    map_to_from: [p[8], p[9], p[10]].map(|a| axis_from_name(a).unwrap()),
+                    from_min: r(0),
+                    from_max: r(1),
+                    to_min: r(2),
+                    to_max: r(3),
+                };
+                let from = if p[0] == "ROTATION" { format!("ROTATION/{}", p[2]) } else { p[0].to_string() };
+                let mix = match p[1] {
+                    "LOCATION" => p[4],
+                    "ROTATION" => p[5],
+                    _ => p[6],
+                };
+                (Con::Transformation(c), format!("{from} to {} {mix}", p[1]))
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    /// Every case: the 32-bit functions on Blender's own input bits, the output compared bit for bit. Tallied per
+    /// family (the reference scene's settings: `*_bench*`) and, for the families of every option, per setting.
+    #[test]
+    fn bit_equal_blender() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/con_copy");
+        let mut tally: BTreeMap<String, (usize, usize, u32)> = BTreeMap::new();
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("bits_"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty());
+        for path in files {
+            let f: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let family = f["family"].as_str().unwrap();
+            let ty = f["type"].as_str().unwrap();
+            let n = f["n"].as_u64().unwrap() as usize;
+            let bone = f["bone"].as_bool().unwrap_or(false);
+            let data = hex_floats(f["data"].as_str().unwrap());
+            let ranges = f["ranges"].as_str().map(hex_floats).unwrap_or_default();
+            let stride = if bone { 50 } else { 36 };
+            assert_eq!(data.len(), n * stride, "{}", path.display());
+            for i in 0..n {
+                let d = &data[i * stride..(i + 1) * stride];
+                let r = if ranges.len() == 12 { &ranges[..] } else if ranges.is_empty() { &[][..] } else { &ranges[i * 12..i * 12 + 12] };
+                let (con, setting) = parse(ty, per_case(&f["settings"], i), r);
+                let order = EulerOrder::of_rotation_mode(per_case(&f["modes"], i)).unwrap();
+                let owner = rows12(&d[0..12]);
+                let (target, want) = if bone {
+                    let (world, pose, length, head_tail) = (rows12(&d[12..24]), rows12(&d[24..36]), d[36], d[37]);
+                    let at = bone_target_at_f32(&pose, length, head_tail, false, 1).unwrap();
+                    (mul4(&world, &at), rows12(&d[38..50]))
+                } else {
+                    (rows12(&d[12..24]), rows12(&d[24..36]))
+                };
+                let got = match &con {
+                    Con::Transforms(c) => copy_transforms_f32(&owner, &target, c),
+                    Con::Rotation(c) => copy_rotation_f32(&owner, &target, c, order),
+                    Con::Location(c) => copy_location_f32(&owner, &target, c),
+                    Con::Transformation(c) => transformation_f32(&owner, &target, c, order),
+                };
+                let s = steps(&got, &want);
+                let key = if family.contains("bench") { family.to_string() } else { format!("{family}: {setting}") };
+                let e = tally.entry(key).or_default();
+                e.1 += 1;
+                if s == 0 {
+                    e.0 += 1;
+                }
+                e.2 = e.2.max(s);
+            }
+        }
+        let mut bad = Vec::new();
+        for (key, (eq, n, worst)) in &tally {
+            println!("{key}: {eq} of {n} bit-equal ({:.1}%, largest difference {worst} float steps)", 100.0 * *eq as f64 / *n as f64);
+            if eq != n {
+                bad.push(key.clone());
+            }
+        }
+        assert!(bad.is_empty(), "not bit-equal: {bad:?}");
+    }
+}

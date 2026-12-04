@@ -935,26 +935,51 @@ def hang_path(ts, t_cut, start, shoulder, hang, spring=SWING):
 # ---- the threads
 
 
+def _dot(a, b):
+    """Row by row 3-vector dot products [...] as `a @ b` of one pair gives them: (a0 b0 + a1 b1) + a2 b2."""
+    return (a[..., 0] * b[..., 0] + a[..., 1] * b[..., 1]) + a[..., 2] * b[..., 2]
+
+
+def _units(v, fallback):
+    """`_unit` row by row ([F, 3])."""
+    n = np.sqrt(_dot(v, v))
+    ok = n > 1e-9
+    return np.where(ok[:, None], v / np.where(ok, n, 1.0)[:, None], np.asarray(fallback, float))
+
+
 def sag_points(A, B, length, n=24, side=(1.0, 0.0, 0.0)):
     """(n, 3) points of a thread from A to B whose own length is `length`: straight when it is taut (length <= |AB|),
     else a parabola sagging under gravity, square to the chord, as deep as its length asks (L = d + 8 h^2 / 3d); a
     thread near the vertical bows toward `side` instead (gravity has no side to pull it to)."""
+    return sags(np.asarray(A, float)[None], np.asarray(B, float)[None], [length], n, side)[0]
+
+
+def sags(A, B, length, n=24, side=(1.0, 0.0, 0.0)):
+    """`sag_points` of F threads at once: A, B [F, 3], `length` [F], `side` [3] or [F, 3] -> [F, n, 3]."""
     A, B = np.asarray(A, float), np.asarray(B, float)
+    F = len(A)
+    length = np.broadcast_to(np.asarray(length, float), (F,))
     u = np.linspace(0.0, 1.0, n)[:, None]
     d = B - A
-    dist = float(np.linalg.norm(d))
-    P = A + u * d
-    if dist < 1e-6 or length <= dist:
+    dist = np.sqrt(_dot(d, d))
+    P = A[:, None, :] + u * d[:, None, :]
+    i = np.flatnonzero(~((dist < 1e-6) | (length <= dist)))
+    if not len(i):
         return P
-    h = math.sqrt(3.0 / 8.0 * dist * (length - dist))
-    c = d / dist
+    di, L = dist[i], length[i]
+    h = np.sqrt(3.0 / 8.0 * di * (L - di))
+    c = d[i] / di[:, None]
     g = np.array([0.0, 0.0, -1.0])
-    g = g - (g @ c) * c
-    sd = np.asarray(side, float)
-    sd = sd - (sd @ c) * c
-    k = float(np.linalg.norm(g))
-    bow = _unit(g * min(k / 0.3, 1.0) + _unit(sd, (1.0, 0.0, 0.0)) * max(0.0, 1.0 - k / 0.3), (1.0, 0.0, 0.0))
-    return P + 4.0 * u * (1.0 - u) * h * bow
+    g = g - _dot(g, c)[:, None] * c
+    sd = np.broadcast_to(np.asarray(side, float), (F, 3))[i]
+    sd = sd - _dot(sd, c)[:, None] * c
+    k = np.sqrt(_dot(g, g))
+    q = k / 0.3
+    lo = 1.0 - q
+    bow = _units(g * np.where(1.0 < q, 1.0, q)[:, None] + _units(sd, (1.0, 0.0, 0.0)) * np.where(0.0 > lo, 0.0, lo)[:, None],
+                 (1.0, 0.0, 0.0))
+    P[i] = P[i] + 4.0 * u * (1.0 - u) * h[:, None, None] * bow[:, None, :]
+    return P
 
 
 def dangle(A, length, tau, n=24, side=(1.0, 0.0, 0.0)):
@@ -1014,10 +1039,19 @@ def cut_lower(B, C, tau, drape, floor_z=0.0, B_slide=None, radius=0.0015, n=24):
 
 def point_at(P, u):
     """The point a share `u` along a polyline P (n, 3) by its length."""
+    return points_at(np.asarray(P, float)[None], u)[0]
+
+
+def points_at(P, u):
+    """`point_at` on F polylines at once: P [F, n, 3] -> [F, 3] (np.interp's arithmetic, row by row)."""
     P = np.asarray(P, float)
-    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
-    cum = np.concatenate([[0.0], np.cumsum(seg)])
-    return np.array([np.interp(u * cum[-1], cum, P[:, j]) for j in range(3)])
+    seg = np.linalg.norm(np.diff(P, axis=1), axis=2)
+    cum = np.concatenate([np.zeros((len(P), 1)), np.cumsum(seg, axis=1)], 1)
+    x = u * cum[:, -1]
+    out = np.empty((len(P), 3))
+    for r in range(len(P)):                    # per polyline: np.interp's own (its search and its rounding)
+        out[r] = [np.interp(x[r], cum[r], P[r, :, j]) for j in range(3)]
+    return out
 
 
 def twang(n, tau, amp=0.012, freq=11.0, decay=0.12):
@@ -1025,6 +1059,14 @@ def twang(n, tau, amp=0.012, freq=11.0, decay=0.12):
     if tau < 0.0:
         return np.zeros(n)
     return amp * math.exp(-tau / decay) * math.sin(2.0 * math.pi * freq * tau) * np.sin(math.pi * np.linspace(0, 1, n))
+
+
+def twangs(n, taus, amp=0.012, freq=11.0, decay=0.12):
+    """`twang` at many times: [F, n] (each row the same numbers)."""
+    S = np.sin(math.pi * np.linspace(0, 1, n))
+    a = np.array([amp * math.exp(-t / decay) * math.sin(2.0 * math.pi * freq * t) if t >= 0.0 else 0.0
+                  for t in np.asarray(taus, float).tolist()])
+    return a[:, None] * S
 
 
 # ---- the prop (library:marionette): a control and its threads

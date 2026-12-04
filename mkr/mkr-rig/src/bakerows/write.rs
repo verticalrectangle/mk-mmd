@@ -243,7 +243,11 @@ fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [Vec<f32>
         let f = &fr.cameras[c.cam[i]];
         affine(&gl(&w[cam.object]), &mut out[col..col + 12]);
         out[col + 12..col + 15].copy_from_slice(&f[0..3]);
-        out[col + 15] = f[4];
+        // the clip stage's search's keys where it keyed the camera's data (`clipwalk`), else the scene's own
+        out[col + 15] = match &cam.clip {
+            Some(v) => v[k] as f64,
+            None => f[4],
+        };
         out[col + 16] = f[5];
     }
     for (i, t) in p.tints.iter().enumerate() {
@@ -720,6 +724,9 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
     let n = plan.frames;
     if doc.u64_at("frames", "the bake")? as usize != n || doc.at("frame0", "the bake")?.as_f64() != Some(plan.frame0) {
         bail!("the plan's clip ({n} frames from {}) is not the source bake's", plan.frame0);
+    }
+    if let Some(c) = plan.cameras.iter().find(|c| c.clip.as_ref().is_some_and(|v| v.len() != n)) {
+        bail!("camera '{}': its clip_start rows are not the plan's {n} frames", c.name);
     }
     let layout = frames.layout();
     let mut report = Report::default();

@@ -1,19 +1,23 @@
-"""Scene helpers used by every Blender-side op: find armatures, resolve semantic bone names, world-space views."""
+"""Scene helpers used by every Blender-side op: find armatures, resolve semantic bone names, world-space views.
+
+The navigation (`armatures`, `find_armature`, `name_j`, `semantic_map`, `resolve_bone`, `model_meshes`,
+`morph_holders`, the shot table) reads handles of the scene interface (mkmmd.scn: `scn.current()`) and runs without
+Blender; `BoneView`, `ObjView` and `depsgraph` are Blender's evaluated reads (the bake's), importing Blender when
+used."""
 import math
 
-import bpy
-from mathutils import Vector
-
+from .. import scn
 from ..core import bonemap
-from . import freeze as FRZ
+from ..scn import xf
 
 
 def depsgraph():
+    import bpy
     return bpy.context.evaluated_depsgraph_get()
 
 
 def armatures():
-    return [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    return [o for o in scn.current().objects if o.type == "ARMATURE"]
 
 
 def name_j(pb):
@@ -120,7 +124,7 @@ class BoneView:
 
 class ObjView:
     def __init__(self, name):
-        self.ob = bpy.data.objects[name] if isinstance(name, str) else name
+        self.ob = scn.current().objects[name] if isinstance(name, str) else name
         self.name = self.ob.name
 
     def _ev(self):
@@ -140,7 +144,7 @@ class ObjView:
 
     @property
     def euler(self):
-        return Vector([math.degrees(a) for a in self.matrix.to_euler()])
+        return xf.Vector([math.degrees(a) for a in self.matrix.to_euler()])
 
     @property
     def dims(self):
@@ -149,8 +153,9 @@ class ObjView:
     @property
     def bbox(self):
         m = self.matrix
-        pts = [m @ Vector(c) for c in self.ob.bound_box]
-        return [Vector([min(p[i] for p in pts) for i in range(3)]), Vector([max(p[i] for p in pts) for i in range(3)])]
+        pts = [m @ xf.Vector(c) for c in self.ob.bound_box]
+        return [xf.Vector([min(p[i] for p in pts) for i in range(3)]),
+                xf.Vector([max(p[i] for p in pts) for i in range(3)])]
 
     @property
     def visible(self):
@@ -172,7 +177,7 @@ def model_meshes(arm):
 
 def morph_holders(arm):
     """The objects whose shape keys hold `arm`'s morph values: the MMD root's `.placeholder` when the morph sliders are
-    bound (mkmmd.blender.build.cast.bind_morphs: every morph, group, bone and material ones too, is a shape key there and
+    bound (mkmmd.blender.scn_ext_parts.bind_morphs: every morph, group, bone and material ones too, is a shape key there and
     drives the model), else the model's meshes."""
     root = arm.parent or arm
     ph = next((o for o in root.children if o.type == "MESH" and getattr(o, "mmd_type", "") == "PLACEHOLDER"), None)
@@ -192,7 +197,7 @@ def morph_value(arm, name):
 def shot_table(sc=None):
     """The shot table `mk build` stores on the scene: [{name, from, to, cameras: {aspect: camera}}]."""
     import json
-    sc = sc or bpy.context.scene
+    sc = sc or scn.current().scene
     return json.loads(sc.get("mk_shots", "[]"))
 
 
@@ -201,7 +206,7 @@ def show_aspect(aspect, sc=None):
     the text stage) is hidden from the render of every other output. Screen type (`mk_screen`) is not touched: it is hidden
     from every scene render and drawn, for its own output, by the screen layer (mkmmd.blender.styles). Returns how many
     objects it hid."""
-    sc = sc or bpy.context.scene
+    sc = sc or scn.current().scene
     hidden = 0
     for ob in sc.objects:
         if "mk_aspect" in ob.keys() and "mk_screen" not in ob.keys():
@@ -214,7 +219,8 @@ def bind_aspect(aspect, sc=None):
     """Point every shot marker at the given output aspect's camera and show the objects made for that output only
     (`show_aspect`). Returns False when the scene has no shot table or no cameras for that aspect (its markers are left
     alone). A freeze's held markers (mkmmd.blender.freeze) come back first: those are the ones to bind."""
-    sc = sc or bpy.context.scene
+    sc = sc or scn.current().scene
+    from . import freeze as FRZ
     FRZ.release()
     show_aspect(aspect, sc)
     by = {s["name"]: s["cameras"].get(aspect) for s in shot_table(sc)}
@@ -222,6 +228,6 @@ def bind_aspect(aspect, sc=None):
         return False
     for m in sc.timeline_markers:
         cam = by.get(m.name)
-        if cam and cam in bpy.data.objects:
-            m.camera = bpy.data.objects[cam]
+        if cam and cam in scn.current().objects:
+            m.camera = scn.current().objects[cam]
     return True
