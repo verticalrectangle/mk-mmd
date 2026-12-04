@@ -101,3 +101,16 @@ def test_opened_file_changed_runs(project):
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
     b, ran = _build(project, _data())
     assert b.stages[b.first] == "sets" and str(p) in b.why and ran == STAGES
+
+
+def test_kept_scene_carries_material_handover(tmp_path):
+    """A material's hand-over a stage changed (Material.lit: not in the scene file) is in the keep: a build restored
+    from it bakes the same materials (the strings' ring mix was lost: 30 bake entries missing)."""
+    from mkmmd.native.scn_native import Scene
+    sc = Scene.read(NB.START)
+    sc.materials.new("strings").lit = {"settings": {}, "tree": {"nodes": [{"name": "ring_mix"}]}}
+    ex = ST._scene_extras(sc)
+    sc.save(str(tmp_path / "scene"))
+    back = Scene.read(str(tmp_path / "scene"))
+    ST._scene_restore(back, ex)
+    assert back.materials["strings"].lit == {"settings": {}, "tree": {"nodes": [{"name": "ring_mix"}]}}

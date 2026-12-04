@@ -582,12 +582,14 @@ def _is_soft(docs):
     return any(n["type"] == "BSDF_TRANSPARENT" for d in docs if d and d["tree"] for n in d["tree"]["nodes"])
 
 
-def _used(docs, groups):
-    """(groups, images, objects) the graphs reach, groups followed."""
-    gs, ims, obs, todo = set(), set(), set(), [d["tree"] for d in docs if d and d.get("tree")]
-    while todo:
-        t = todo.pop()
-        for n in t["nodes"]:
+def _used(docs, groups, memo=None):
+    """(groups, images, objects) the graphs reach, groups followed. `memo` ({}): each group's own reach, kept across
+    calls on the same `groups` (a group is walked once however many graphs use it)."""
+    memo = {} if memo is None else memo
+
+    def reach(tree):
+        gs, ims, obs = set(), set(), set()
+        for n in tree["nodes"]:
             if n.get("image"):
                 ims.add(n["image"])
             o = n["props"].get("object")
@@ -597,8 +599,19 @@ def _used(docs, groups):
             if g and g not in gs:
                 gs.add(g)
                 if g in groups:
-                    todo.append(groups[g]["tree"])
-    return gs, ims, obs
+                    if g not in memo:
+                        memo[g] = (set(), set(), set())         # a group within itself: reached once
+                        memo[g] = reach(groups[g]["tree"])
+                    gs |= memo[g][0]
+                    ims |= memo[g][1]
+                    obs |= memo[g][2]
+        return gs, ims, obs
+    out = (set(), set(), set())
+    for d in docs:
+        if d and d.get("tree"):
+            for a, b in zip(out, reach(d["tree"])):
+                a |= b
+    return out
 
 
 def _channels(S, kind, owner, doc):
@@ -1663,6 +1676,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     wb_mats = {}
     wb_groups = dict(all_groups)
     wb_images = dict(images)
+    wb_memo = {}
     for o in looks:
         for m in look_mats[o["name"]]:
             if m in wb_mats:
@@ -1670,7 +1684,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             d = _doc_of(m, mat_docs, mat_src, brw)
             if d is None:
                 raise AssembleError(f"material {m!r}: in no part and not handed over")
-            _, ims2, _ = _used([d], wb_groups)
+            _, ims2, _ = _used([d], wb_groups, wb_memo)
             for im in ims2:
                 if im not in wb_images:
                     if im not in image_src:

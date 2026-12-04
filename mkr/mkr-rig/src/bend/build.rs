@@ -464,7 +464,7 @@ pub fn write(out: &Path, job: &Job, results: &[Result<Done>]) -> Result<serde_js
 /// ([`Topology::fit`], `fans`), the corner normals (`meshcache::Normals`), the skin (`skin::Skin::deform`) and the
 /// evaluator's rows they read. Whoever changes what any of these computes BUMPS this (notes/bendfit_doc.md): the
 /// store's keys hold it, not the executable, so a rebuild that changes nothing of them reuses every fit.
-pub const FIT_CODE: &str = "bend code 1";
+pub const FIT_CODE: &str = "bend code 2";
 
 /// The code's identity in the store's keys ([`FIT_CODE`]).
 #[cfg(feature = "eval")]

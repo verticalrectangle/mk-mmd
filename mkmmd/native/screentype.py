@@ -134,6 +134,9 @@ def refuses(kin, outline=False, reveal=False):
         return "screen type: Drip (a per-letter Random Value) is not native"
     if (kin.get("orbit") or {}).get("track"):
         return "screen type: an orbit that tracks an object is not native"
+    if outline and kin.get("wobble"):                 # ported (`_unwelded`), proven on five recorded words; two with
+        return ("screen type: an outline on a wobbling word (its discs' welds are not proven on tightly set letters"
+                " yet) is not native")                # tight letters still differ: refused until they do not
     if kin.get("bend") and (kin.get("wobble") or "weight" in kin or "tracking" in kin):
         return "screen type: bend with tracking, wobble or weight (bent letters moving apart) is not native"
     return None

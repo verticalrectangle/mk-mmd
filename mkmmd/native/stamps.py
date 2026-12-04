@@ -30,10 +30,13 @@ stamp is written).
 
 **What is kept** (`keep`): after a stage that cost at least KEEP_FLOOR CPU seconds since the last keep (and
 KEEP_RATIO times what the last keep cost), the native scene (`sc.save`, the scene file with its hand-over), the
-context's state (`mkmmd.native.build.state_out`: every attribute the stages left on ctx), what the native scene holds
-in memory beyond its file (`_scene_extras`), the log so far; after `save`, a reflinked copy of the saved scene file.
-A build whose first changed stage is S starts from the last kept stage before S (`restore`): the scene file read,
-the state set, the tables' writes replayed, the stages between run again.
+context's state (`mkmmd.native.build.state_out`: every attribute the stages left on ctx), what the native scene and
+its model hold in memory beyond the scene file (`_scene_extras`: the materials' hand-over `Material.lit`, custom
+properties' UI data, F-curve flags, part inputs...), the log so far; after `save`, a reflinked copy of the saved scene
+file. A build whose first changed stage is S starts from the last kept stage before S (`restore`): the scene file
+read, the state set, the tables' writes replayed, the stages between run again. `restore_check` (on with
+`--verify-stamps`, or MK_NATIVE_KEEP=check) restores each keep at once into a fresh scene and context and compares
+them with the live build, so that state the keep does not carry is named, not found by luck.
 
 **What a stage must do so that its reads are traced**: read the project's tables through `ctx.data` (or
 `ctx.project_obj.data`), never a copy taken before the build; open files from Python (a path handed to native code
@@ -57,8 +60,9 @@ SYSTEM = ("/proc", "/sys", "/dev", "/run")
 QUIET_ENV = {"MK_STAGE_DUMPS", "MK_STAGE_DUMPS_SCENES", "MK_STAGE_DUMPER", "MK_STAGE_PROFILE", "MK_KEEP_JOBS",
              "MK_PART_TIMEOUT", "MK_NATIVE_STAMPS", "MK_NATIVE_KEEP",
              "MK_NATIVE_FROM"}  # MK_* variables that change no result
-KEEP_ALL = "MK_NATIVE_KEEP"       # "all": a keep after every stage (to prove each restore boundary); "check": and
-                                  # each keep restored at once and compared with the live build (`restore_check`)
+KEEP_ALL = "MK_NATIVE_KEEP"       # "all": a keep after every stage (to prove each restore boundary); "check": each
+                                  # keep made restored at once and compared with the live build (`restore_check`);
+                                  # "all,check": both
 FROM = "MK_NATIVE_FROM"           # a stage: run from it as if its reads changed (restored from the keep before it)
 SWITCH = "MK_NATIVE_STAMPS"      # "1": stamps on (opt-in until proven on every bed and the bench)
 SIDECARS = (".scene", ".bake", ".wear", ".cloth")   # what a native build makes beside its out
@@ -1117,14 +1121,16 @@ class Build:
         self.ran[st] = rep
         spent = _cpu() - self._since
         if st != self.stages[-1] and (st == "save" or st not in NOT_KEPT and (
-                os.environ.get(KEEP_ALL) in ("all", "check") or spent >= max(KEEP_FLOOR, KEEP_RATIO * self._last_keep))):
+                "all" in os.environ.get(KEEP_ALL, "") or spent >= max(KEEP_FLOOR, KEEP_RATIO * self._last_keep))):
             c0 = _cpu()
             got = self._keep(ctx, st)
             if got is not None:
                 self._last_keep = got["cpu"] = round(_cpu() - c0, 2)
                 self.keeps[st] = got
-                if os.environ.get(KEEP_ALL) == "check":
+                if "check" in os.environ.get(KEEP_ALL, ""):
+                    c0 = _cpu()
                     self.checked[st] = restore_check(self.job, ctx, got["folder"])
+                    self.times["restore_check"] = round(self.times.get("restore_check", 0) + _cpu() - c0, 2)
                 self._since = _cpu()
 
     def failed(self, st):
@@ -1316,7 +1322,8 @@ class Build:
         res["stamps"] = {"stages": stages, "from": self._from(), "why": self.why, "stamp": self.dir,
                          "keeps": {s: {"cpu": k.get("cpu"), "mb": round(k["bytes"] / 1e6, 1)}
                                    for s, k in self.keeps.items()},
-                         "cpu": dict(self.times, total=round(_cpu(), 2))}
+                         "cpu": dict(self.times, total=round(_cpu(), 2)),
+                         "wall": round(time.time() - self._wall, 1)}
         if self.checked:
             res["stamps"]["restore_check"] = self.checked
         doc["result"] = {k: v for k, v in res.items() if k != "stamps"}
@@ -1420,6 +1427,12 @@ def _fc_names(m):
     return out
 
 
+def _records(m):
+    """{id of a datablock's record: (collection, name)} of the native model `m`."""
+    return {id(r): (k, r["name"]) for k, v in m._doc.items() if isinstance(v, list)
+            for r in v if isinstance(r, dict) and isinstance(r.get("name"), str)}
+
+
 def _scene_extras(sc):
     """What the native scene `sc` holds in memory beyond its scene file (scn_native.Scene's own fields)."""
     names = _fc_names(sc.m)
@@ -1431,6 +1444,9 @@ def _scene_extras(sc):
     # scene file read back does not hold it (a stage that changed a part's material, the strings' ring: the save's)
     obs = {id(r): r["name"] for r in sc.m._doc["objects"]}
     ex["_part_inputs"] = {obs[i]: v for i, v in sc._part_inputs.items() if i in obs}
+    recs = _records(sc.m)
+    ex["custom_ui"] = {recs[i]: v for i, v in sc.m._custom_ui.items() if i in recs}   # props' UI data (min, max...):
+    # not in the scene file either (a stage that made a custom property with its range: the ribbons')
     ex["unsettled"] = dict(sc.sync.unsettled)
     return ex
 
@@ -1451,6 +1467,11 @@ def _scene_restore(sc, ex):
     F = {id(r): r for r in sc.m._doc["fcurves"]}
     for i, (d, n) in sc._true_flags.items():  # as they were in memory (the file holds null where no key shows them)
         F[i]["discrete"], F[i]["integer"] = d, n
+    for a, path, index in ex.get("_true_flags", {}):   # owned, as the stage that keyed them left them: the save
+        sc.m.actions[a].fcurves.find(path, index=index)._own()   # measures their flags on what it owns
+    by = {v: k for k, v in _records(sc.m).items()}
+    for k, v in ex.get("custom_ui", {}).items():
+        sc.m._custom_ui[by[k]] = v
 
 
 # ------------------------------------------------------------------------------------------------- the restore check
@@ -1461,8 +1482,9 @@ CHECK_SKIP_CTX = {"t0", "cpu", "log_lines", "part_maker", "project_obj", "projec
 CHECK_SKIP_SC = {"ctx", "_code_memo", "_geo_cache", "_tmp", "times", "_read_meshes", "_keyed_dumps", "sync", "m"}
 SYNC_STATE = ("debts", "unsettled")   # of the scene's evaluator (scn_sync.Sync): what it owes and
                                   # could not write; the rest is its evaluation cache, rebuilt from the model on need
-MODEL_STATE = ("_doc", "_lit", "_custom_ui", "_data_mats")   # of the scene's model (model.Scene): its records
-                                  # and what it holds beside the scene file; the rest are its indexes and caches
+MODEL_STATE = ("_lit", "_custom_ui", "_data_mats")   # of the scene's model (model.Scene): what it holds beside
+                                  # the scene file (its records: the restored scene saved again and diffed); the
+                                  # rest are its indexes and caches
 CHECK_MAX = 40
 
 
@@ -1610,6 +1632,15 @@ def restore_check(job, ctx, folder):
         va["m"] = {k: getattr(live.m, k) for k in MODEL_STATE}
         vb["m"] = {k: getattr(sc2.m, k) for k in MODEL_STATE}
         _differ(va, vb, A, B, "scene", seen, out)
+        again = os.path.join(folder, "again")             # the records: the restored scene saved as the keep was
+        try:
+            sc2.save(again)
+            q = subprocess.run([str(NB.rig_bin()), "diff", os.path.join(folder, "scene"), again, "--tol", "0"],
+                               capture_output=True, text=True)
+            if q.returncode != 0:
+                out.append("scene file saved again: " + " | ".join(q.stdout.strip().splitlines()[-4:]))
+        finally:
+            shutil.rmtree(again, ignore_errors=True)
         return out
     finally:
         scn.use(live)

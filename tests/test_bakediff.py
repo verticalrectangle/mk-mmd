@@ -306,3 +306,56 @@ def test_an_image_with_the_same_pixels_in_another_encoding_is_its_own_class(tmp_
     Image.fromarray(px, "RGB").save(a / "images" / "000_film.png")
     rep = D.diff(str(a), str(b))
     assert not rep["ok"] and any(e["key"] == "images/000_film.png" and e["status"] == "over" for e in rep["arrays"])
+
+
+def _fan_bake(folder, ref, beta):
+    """A bake of one lit mesh bending on a flat hexagon fan round vertex 0 (z = 0), its other vertices' fans their own;
+    vertex 0's normal tilted by alpha 0.2 of its edges' mean angle, at `beta` of a turn round lnor from `ref`."""
+    folder.mkdir()
+    ang = np.radians(60.0 * np.arange(6))
+    pos = np.concatenate([[[0.0, 0.0, 0.0]], np.stack([np.cos(ang), np.sin(ang), 0 * ang], 1)]).astype(np.float32)
+    tris = np.array([[0, 1 + i, 1 + (i + 1) % 6] for i in range(6)], np.uint32)
+    corners, edges = [], []
+    for v in range(7):                            # per vertex (fan) its corners (face, previous, next) and edges
+        cs = [(f, int(t[(j - 1) % 3]), int(t[(j + 1) % 3])) for f, t in enumerate(tris) for j in range(3) if t[j] == v]
+        corners.append(np.array(cs, np.uint32).ravel())
+        edges.append(np.array(sorted({x for c in cs for x in c[1:]}), np.uint32))
+    alpha = np.zeros(7, np.float32)
+    alpha[0] = 0.2
+    bend = np.stack([alpha, np.r_[beta, np.zeros(6)].astype(np.float32)], 1)
+    blob, rec = bytearray(), {}
+
+    def put(a, dt="<u4"):
+        at = len(blob)
+        blob.extend(np.ascontiguousarray(a, dt).tobytes())
+        return at
+
+    def lst(parts):
+        return {"count": len(parts), "offsets": put(np.r_[0, np.cumsum([len(p) for p in parts])]),
+                "items": put(np.concatenate(parts)), "size": int(sum(len(p) for p in parts))}
+    rec["attributes"] = {"position": {"offset": put(pos, "<f4"), "comp": 3, "type": "f32"},
+                         "fan": {"offset": put(np.arange(7)), "comp": 1, "type": "u32"},
+                         "bend": {"offset": put(bend, "<f4"), "comp": 2, "type": "f32"}}
+    rec["triangles"] = {"offset": put(tris), "count": 6}
+    rec["bend"] = {"fans": 7, "center": put(np.arange(7)), "ref": put(np.r_[ref, np.zeros(6)]),
+                   "other": put(np.r_[ref, np.zeros(6)]), "corners": lst(corners), "edges": lst(edges),
+                   "faces": lst([np.array([f], np.uint32) for f in range(6)])}
+    (folder / "lit.bin").write_bytes(bytes(blob))
+    _affine(np.eye(4)[None]).astype("<f4").tofile(folder / "bake.bin")
+    rec.update(name="fan", kind="static", vertices=7, matrix={"offset": 0, "frames": 1}, shown=None, morphs=None)
+    (folder / "bake.json").write_text(json.dumps({"frames": 2, "frame0": 1, "lit": {"file": "lit.bin",
+                                                                                   "meshes": [rec]}}))
+    return folder
+
+
+def test_a_bend_fit_on_another_edge_drawing_the_same_normals_is_its_own_class(tmp_path):
+    """Two tables picking other edges of a flat fan (vertex 1 at beta 0, vertex 2 at 5/6 of a turn on: one direction)
+    draw the same normals: class "bend fit: same normals"; one bending toward vertex 2 instead stays over."""
+    a = _fan_bake(tmp_path / "a", 1, 0.0)
+    rep = D.diff(a, _fan_bake(tmp_path / "b", 2, 5 / 6))
+    bend = [e for e in rep["arrays"] if "/bend" in e["key"] and e["status"] not in ("equal", "within")]
+    assert bend and rep["ok"] and all(e["status"] == D.BEND_SAME for e in bend)
+    assert bend[0]["bend"]["max"] < 1e-4
+    rep = D.diff(a, _fan_bake(tmp_path / "c", 2, 0.0))
+    bend = [e for e in rep["arrays"] if e["key"] == "lit.meshes/fan/bend/ref"]
+    assert not rep["ok"] and bend[0]["status"] == "over" and bend[0]["bend"]["max"] > 10.0

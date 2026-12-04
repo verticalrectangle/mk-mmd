@@ -28,9 +28,12 @@ pub const KEEP: f64 = 0.1 * (PI / 180.0);
 
 // ============================================================================================================ numbers
 
+/// numpy's `np.einsum("ij,ij->i")` for one row: the products summed onto +0.0, so a sum of zeros is +0.0, never -0.0
+/// (`atan2(-0.0, x < 0)` is -pi where numpy's is +pi: a corner on its fan's normal, whose beta is a tie, would get
+/// beta 0.5 where Blender's fit gives 0).
 #[inline]
 fn dot(a: DVec3, b: DVec3) -> f64 {
-    a.x * b.x + a.y * b.y + a.z * b.z
+    0.0 + a.x * b.x + a.y * b.y + a.z * b.z
 }
 
 /// numpy's `np.cross`.

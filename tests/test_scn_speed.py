@@ -158,7 +158,9 @@ def test_a_pose_like_stage_counts(tmp_path):
     g = grew(sc, c0)
     if SY.PATCH:
         assert g["opens"] == 0 and g["patches"] <= 4
-    assert g["key_updates"] <= 4 and g["evals"] == 0 and g["whole"] == 0
+    # (one whole evaluation of the oldest logged change: the walks' held debts of `Switch`, a keyed-hide object
+    # outside them, lengthen the log past KEEP)
+    assert g["key_updates"] <= 4 and g["evals"] <= 1 and g["whole"] == 0
     c1 = counts(sc)
     sc.save(tmp_path / "out")
     assert grew(sc, c1)["whole"] == 1

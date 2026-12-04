@@ -931,6 +931,277 @@ def ribbon_normals(A, B, entries):
     return out
 
 
+# ------------------------------------------------------------------------------------------------- bend fit
+# A bend table's ref/other entries are discrete choices (an edge of the fan: an index, not a size), alpha/beta follow
+# them: two fits of one mesh are compared by what the renderer draws, the corner normals each bake's own tables rebuild
+# (mkmmd.core.bend.normals, mkr/src/bend.rs) on the same posed vertices on BEND_FRAMES frames baked. A mesh whose normals
+# agree within BEND_SHARE of its vertex-frames over BEND_DEG and a 99th percentile within BEND_P99 degrees is class
+# BEND_SAME (bounds from the beds and the bench: docs/native_build.md "bakediff's classes"); else it stays "over".
+BEND_SAME = "bend fit: same normals"
+BEND_DEG, BEND_SHARE, BEND_P99 = 1.0, 1e-3, 0.05
+CLASSES += (BEND_SAME,)
+BEND_CELLS = 1 << 21                 # corner-frames evaluated at once
+BEND_FRAMES = 64                     # frames measured per mesh: evenly over those A shows it (all when fewer)
+
+
+def _bend_tables(X, rec):
+    """A lit mesh's bend arrays as bend.normals reads them, plus its triangles, rest positions and skin; None when
+    the record lacks one."""
+    lb = X.doc["lit"].get("file") or "lit.bin"
+    nv, a, b = int(rec["vertices"]), rec.get("attributes") or {}, rec.get("bend")
+    if not b or "fan" not in a or "bend" not in a:
+        return None
+
+    def arr(off, count, dt="<u4", comp=1):
+        v = X.view(lb, dt)[int(off) // np.dtype(dt).itemsize:][:int(count) * comp]
+        return v.reshape(-1, comp) if comp > 1 else v
+
+    def att(k):
+        return arr(a[k]["offset"], nv, DTYPES[a[k]["type"]], int(a[k]["comp"]))
+    ab = att("bend")
+    t = {"fan": att("fan").reshape(-1).astype(np.int64), "alpha": ab[:, 0].astype(np.float64),
+         "beta": ab[:, 1].astype(np.float64), "pos": att("position").astype(np.float64),
+         "tris": arr(rec["triangles"]["offset"], rec["triangles"]["count"], comp=3).astype(np.int64)}
+    for k in ("center", "ref", "other"):
+        t[k] = arr(b[k], b["fans"]).astype(np.int64)
+    for k in ("corners", "edges", "faces"):
+        t[k] = (arr(b[k]["offsets"], b[k]["count"] + 1).astype(np.int64), arr(b[k]["items"], b[k]["size"]).astype(np.int64))
+    if rec.get("kind") == "skinned":
+        t["joints"] = np.concatenate([att(j) for j in ("joints", "joints2") if j in a], 1).astype(np.int64)
+        t["weights"] = np.concatenate([att(w) for w in ("weights", "weights2") if w in a], 1).astype(np.float64)
+    return t
+
+
+def _runs(off, sel):
+    """Items of the runs `sel` of a list (offsets `off`): (item indices, run of each, run starts in the result)."""
+    ln = off[sel + 1] - off[sel]
+    starts = np.concatenate([[0], np.cumsum(ln)[:-1]]).astype(np.int64)
+    return np.repeat(off[sel], ln) + np.arange(int(ln.sum())) - np.repeat(starts, ln), np.repeat(np.arange(len(sel)), ln), starts
+
+
+def _unit3(v):
+    return v / np.maximum(np.sqrt(np.einsum("...j,...j->...", v, v)), 1e-30)[..., None]
+
+
+def _angle3(a, b):
+    return np.arccos(np.clip(np.einsum("...j,...j->...", _unit3(a), _unit3(b)), -1.0, 1.0))
+
+
+class _BendPlan:
+    """bend.normals on the vertices `verts`, every array renumbered onto the vertices `U` it reads, evaluated on a
+    batch of frames at once (P: [frames, len(U), 3]): the fans (corners, edges, faces) of table `t`, and per table of
+    `sides` (each with `t`'s fans) its reference and other edges, alpha and beta: one normal array per side."""
+
+    def __init__(self, t, verts, U, sides):
+        loc = lambda v: np.searchsorted(U, v)                     # noqa: E731 - U holds every vertex used
+        fans = np.unique(t["fan"][verts])
+        self.vfan = np.searchsorted(fans, t["fan"][verts])
+        ci, self.cfan, self.cstart = _runs(t["corners"][0], fans)
+        c = t["corners"][1].reshape(-1, 3)[ci]
+        faces = np.unique(c[:, 0])
+        ti, tface, self.fstart = _runs(t["faces"][0], faces)
+        self.tris = loc(t["tris"][t["faces"][1][ti]])
+        self.cface, self.cprev, self.cnext = np.searchsorted(faces, c[:, 0]), loc(c[:, 1]), loc(c[:, 2])
+        center = t["center"][fans]
+        self.ccenter = loc(center[self.cfan])
+        ei, self.efan, self.estart = _runs(t["edges"][0], fans)
+        self.efar, self.ecenter = loc(t["edges"][1][ei]), loc(center[self.efan])
+        self.ecount = np.maximum(np.diff(np.r_[self.estart, len(ei)]), 1)
+        self.center = loc(center)
+        self.sides = [(loc(s["ref"][fans]), loc(s["other"][fans]), s["alpha"][verts], s["beta"][verts]) for s in sides]
+        self.cells = len(c) + len(ti) + len(ei)
+
+    def normals(self, P):
+        def seg(x, starts):                                       # sums over runs, along axis 1
+            return np.add.reduceat(x, starts, axis=1) if len(starts) else x[:, :0]
+        T = P[:, self.tris]
+        face_n = _unit3(seg(np.cross(T[:, :, 1] - T[:, :, 0], T[:, :, 2] - T[:, :, 0]), self.fstart))
+        c = P[:, self.ccenter]
+        w = face_n[:, self.cface] * _angle3(P[:, self.cprev] - c, P[:, self.cnext] - c)[..., None]
+        ln = _unit3(seg(w, self.cstart))
+        ra = seg(_angle3(P[:, self.efar] - P[:, self.ecenter], ln[:, self.efan]), self.estart) / self.ecount
+        pc = P[:, self.center]
+        f = self.vfan
+        lnf, raf = ln[:, f], ra[:, f]
+
+        def flat(wv):
+            d = P[:, wv] - pc
+            return _unit3(d - ln * np.einsum("fij,fij->fi", d, ln)[..., None])
+        out = []
+        for ref, other, alpha, beta in self.sides:
+            r, oth = flat(ref), flat(other)
+            o = np.cross(ln, r)
+            d = np.clip(np.einsum("fij,fij->fi", r, oth), -1.0, 1.0)
+            span = np.where(d >= 1.0 - 1e-6, 2 * np.pi,
+                            np.where(np.einsum("fij,fij->fi", o, oth) < 0.0, 2 * np.pi - np.arccos(d), np.arccos(d)))
+            al = np.where(alpha >= 0.0, alpha * raf, 2 * np.pi + alpha * (2 * np.pi - raf))
+            be = beta * span[:, f]
+            out.append(_unit3(np.cos(al)[..., None] * lnf + np.sin(al)[..., None] *
+                              (np.cos(be)[..., None] * r[:, f] + np.sin(be)[..., None] * o[:, f])))
+        return out
+
+
+def _posed(X, rec, t, U, ks):
+    """The vertices U of a lit mesh posed by bake X's rows on bake frames `ks` as the renderer poses them (shape keys,
+    the mesh's matrix, its armature: mkr's skin.wgsl): [len(ks), len(U), 3] float64."""
+    p = np.broadcast_to(t["pos"][U], (len(ks),) + t["pos"][U].shape).copy()
+    mo = rec.get("morphs")
+    if mo:
+        nk = len(mo["names"])
+        vals = _rows_of(X, X.arrays[f"lit.meshes/{rec['name']}/morph_values"])[ks]
+        d = X.view(X.doc["lit"].get("file") or "lit.bin", "<f4")[int(mo["deltas"]) // 4:][:nk * int(rec["vertices"]) * 3]
+        p += np.einsum("fk,kvj->fvj", vals, d.reshape(nk, -1, 3)[:, U].astype(np.float64))
+    M = _rows_of(X, X.arrays[f"lit.meshes/{rec['name']}/matrix"])
+    M = M[ks if len(M) > 1 else np.zeros(len(ks), np.int64)].reshape(-1, 4, 3).transpose(0, 2, 1)
+    p = np.einsum("fij,fvj->fvi", M[:, :, :3], p) + M[:, None, :, 3]
+    if "joints" in t:
+        J = _rows_of(X, X.arrays[f"joints/{rec['armature']}"])[ks]           # [frames, bones, 12]
+        J = J.reshape(len(ks), J.shape[1], 4, 3).transpose(0, 1, 3, 2)
+        W, JI = t["weights"][U], t["joints"][U]
+        S = np.einsum("vk,fvkij->fvij", W, J[:, JI])
+        S[:, W.sum(1) <= 0.0] = np.eye(4)[:3]
+        p = np.einsum("fvij,fvj->fvi", S[:, :, :, :3], p) + S[..., 3]
+    return p
+
+
+def _bend_inputs(A, B, rec, n, tol_of):
+    """The rows feeding a mesh's fit that differ between the bakes on its fit frames (bake_lit.Lit's: eight frames of
+    the clip, the check frames left out): its morph values, and a skinned mesh's matrix and armature's joints (the fit
+    reads the mesh in its own space: a still mesh's matrix moves nothing it fits)."""
+    check = {0, n // 2, n - 1}
+    fit = sorted({int(round(x)) for x in np.linspace(0, n - 1, 10)[1:-1]} - check) or [0]
+    keys = [f"lit.meshes/{rec['name']}/morph_values"]
+    if rec.get("armature"):
+        keys += [f"lit.meshes/{rec['name']}/matrix", f"joints/{rec['armature']}"]
+    out = []
+    for k in keys:
+        if k in A.arrays and k in B.arrays:
+            ra, rb = _rows_of(A, A.arrays[k]), _rows_of(B, B.arrays[k])
+            ra, rb = (r[fit] if len(r) > 1 else r for r in (ra, rb))
+            if ra.shape[1:] == rb.shape[1:] and np.abs(ra - rb).max(initial=0.0) > tol_of(k):
+                out.append(f"{k} (max {np.abs(ra - rb).max():.3g})")
+    return out
+
+
+def bend_measure(A, B, ra, rb, n):
+    """Corner normals of one mesh rebuilt by each bake's own tables on bake A's posed vertices on BEND_FRAMES frames A shows
+    it: {"vertex_frames", "vertices" (rebuilt), "over_1deg" (count), "share", "p99", "max" (degrees), "where",
+    "untouched_deg"}, or a reason (str) it cannot be measured. Only vertices whose fan's frame (center, ref, other,
+    corners, edges) differs or whose alpha or beta differ by more than BEND_ULP are rebuilt; the others count as 0 in
+    the share and percentile, and `untouched_deg` bounds them: a change d of alpha or beta turns a normal by at most
+    2 pi d radians (alpha scales an angle under a whole turn, beta one under a whole turn round lnor). The percentile
+    is a histogram's (bins of 1/100 of a decade from 1e-7 degree: its upper edge, within 2.4 %)."""
+    ta, tb = _bend_tables(A, ra), _bend_tables(B, rb)
+    if ta is None or tb is None:
+        return "a bake has no bend arrays for it"
+    if len(ta["pos"]) != len(tb["pos"]) or not np.array_equal(ta["pos"], tb["pos"]) or \
+            not np.array_equal(ta["tris"], tb["tris"]):
+        return "rest positions or triangles differ"
+
+    def fan_key(t):                  # per vertex what its fan's rebuild reads: center, ref, other, corners, edges
+        f = t["fan"]
+        lc = t["corners"][0][f + 1] - t["corners"][0][f]
+        le = t["edges"][0][f + 1] - t["edges"][0][f]
+        return np.stack([t["center"][f], t["ref"][f], t["other"][f], lc, le], 1)
+    dab = np.abs(ta["alpha"] - tb["alpha"]) + np.abs(ta["beta"] - tb["beta"])
+    diff_v = (dab > BEND_ULP) | (fan_key(ta) != fan_key(tb)).any(1)
+    same_lists = all(np.array_equal(ta[k][0], tb[k][0]) and np.array_equal(ta[k][1], tb[k][1])
+                     for k in ("corners", "edges", "faces")) and np.array_equal(ta["fan"], tb["fan"])
+    if not same_lists:
+        diff_v[:] = True
+    verts = np.flatnonzero(diff_v)
+    shown = f"lit.meshes/{ra['name']}/shown"
+    ks = np.flatnonzero(_rows_of(A, A.arrays[shown]).ravel() > 0) if shown in A.arrays else np.arange(n)
+    if len(ks) > BEND_FRAMES:        # a sample: the share and percentile are estimates over evenly spaced frames
+        ks = ks[np.unique(np.linspace(0, len(ks) - 1, BEND_FRAMES).round().astype(np.int64))]
+    total = len(ta["pos"]) * len(ks)
+    res = {"vertex_frames": total, "vertices": int(len(verts)), "over_1deg": 0, "share": 0.0, "p99": 0.0, "max": 0.0,
+           "where": None, "untouched_deg": float(np.degrees(2 * np.pi * dab[~diff_v].max(initial=0.0)))}
+    if not len(verts) or not len(ks):
+        return res
+    plans = []
+    for t in (ta, tb):
+        fans = np.unique(t["fan"][verts])
+        ci = _runs(t["corners"][0], fans)[0]
+        c = t["corners"][1].reshape(-1, 3)[ci]
+        ti = _runs(t["faces"][0], np.unique(c[:, 0]))[0]
+        plans.append(np.concatenate([t["center"][fans], t["ref"][fans], t["other"][fans], c[:, 1:].ravel(),
+                                     t["edges"][1][_runs(t["edges"][0], fans)[0]], t["tris"][t["faces"][1][ti]].ravel()]))
+    U = np.unique(np.concatenate(plans))
+    if same_lists:                   # one set of fans: their lnor and edge angle once, each bake's frames on them
+        plans = [_BendPlan(ta, verts, U, (ta, tb))]
+    else:
+        plans = [_BendPlan(ta, verts, U, (ta,)), _BendPlan(tb, verts, U, (tb,))]
+    step = max(1, BEND_CELLS // max(max(p.cells for p in plans), len(U), 1))
+    hist = np.zeros(BEND_BINS + 1, np.int64)
+    over, worst, where = 0, 0.0, None
+    for i in range(0, len(ks), step):
+        kk = ks[i:i + step]
+        P = _posed(A, ra, ta, U, kk)
+        na, nb = [n for p in plans for n in p.normals(P)]
+        deg = np.nan_to_num(np.degrees(_angle3(na, nb)), nan=180.0)
+        over += int(np.count_nonzero(deg > BEND_DEG))
+        hist += np.bincount(_bend_bin(deg.ravel()), minlength=BEND_BINS + 1)
+        j = int(np.argmax(deg))
+        if deg.flat[j] > worst:
+            f, v = np.unravel_index(j, deg.shape)
+            worst, where = float(deg.flat[j]), f"{A.label(int(kk[f]), 'frame')}, vertex {int(verts[v])}"
+    hist[0] += total - len(verts) * len(ks)                # the vertices not rebuilt
+    b = int(np.searchsorted(np.cumsum(hist), int(np.ceil(0.99 * total))))
+    p99 = 0.0 if b == 0 else float(10.0 ** (BEND_LOG0 + b / 100.0))
+    res.update(over_1deg=over, share=over / total, p99=p99, max=worst, where=where)
+    return res
+
+
+BEND_ULP = 1e-6                      # alpha/beta differences up to this are not rebuilt (bounded: `bend_measure`)
+BEND_LOG0, BEND_BINS = -7.0, 950     # the percentile's histogram: 1e-7 to 180 degrees, 100 bins a decade
+
+
+def _bend_bin(deg):
+    """Histogram bins of angles (degrees): 0 under 1e-7, else 1 + hundredths of a decade above it."""
+    b = np.floor((np.log10(np.maximum(deg, 1e-300)) - BEND_LOG0) * 100.0) + 1
+    return np.clip(b, 0, BEND_BINS).astype(np.int64)
+def bend_normals(A, B, entries, tol_of):
+    """A mesh whose bend entries (`bend/...`, `attributes/bend`, `attributes/fan`) are over: measured by the normals
+    its tables draw (`bend_measure`); within the bounds, those entries as class BEND_SAME with the numbers in their
+    note, else they stay "over" with the numbers and, either way, the fit's inputs that differ (`_bend_inputs`: a
+    differing input, else the fit's own ties)."""
+    meshes = {}
+    for e in entries:
+        k = e["key"]
+        if e["status"] == "over" and k.startswith("lit.meshes/") and \
+                re.search(r"/(bend/|attributes/bend$|attributes/fan$)", k):
+            meshes.setdefault(k[len("lit.meshes/"):].split("/")[0], []).append(e)
+    if not meshes:
+        return entries
+    recs = [{m["name"]: m for m in (X.doc.get("lit") or {}).get("meshes") or []} for X in (A, B)]
+    verdict = {}
+    for name in meshes:
+        ra, rb = recs[0].get(name), recs[1].get(name)
+        m = bend_measure(A, B, ra, rb, A.n) if ra and rb else "not a lit mesh of both bakes"
+        if isinstance(m, str):
+            verdict[name] = ("over", f"bend fit not measured: {m}")
+            continue
+        inputs = _bend_inputs(A, B, ra, A.n, tol_of)
+        same = m["share"] <= BEND_SHARE and m["p99"] <= BEND_P99
+        cause = ("input: " + ", ".join(inputs)) if inputs else "the fit's own ties (its inputs equal)"
+        verdict[name] = (BEND_SAME if same else "over",
+                         f"bend fit: normals of each bake's tables on A's posed vertices, {m['vertices']} vertices "
+                         f"rebuilt: {m['over_1deg']} of {m['vertex_frames']} vertex-frames over {BEND_DEG:g} deg "
+                         f"({100 * m['share']:.4f} %), p99 {m['p99']:.4f} deg, max {m['max']:.3f} deg at {m['where']} "
+                         f"(the others within {m['untouched_deg']:.1e} deg); "
+                         f"{cause}", m)
+    out = []
+    for e in entries:
+        name = e["key"][len("lit.meshes/"):].split("/")[0] if e["key"].startswith("lit.meshes/") else None
+        if name in verdict and any(e is x for x in meshes[name]):
+            v = verdict[name]
+            e = dict(e, status=v[0], note=v[1])
+            if len(v) > 2:
+                e["bend"] = v[2]
+        out.append(e)
+    return out
+
 def diff(a_dir, b_dir, tols=None):
     """The report of two bakes (module docstring): {"ok", "arrays": [entry, worst first], "json": [...], ...}."""
     t0 = time.time()
@@ -998,7 +1269,7 @@ def diff(a_dir, b_dir, tols=None):
     for side, X in (("A", A), ("B", B)):
         for p in X.problems:
             entries.append(_entry(f"layout:{side}", "problem", note=p))
-    entries = point_positions(ribbon_normals(A, B, entries))
+    entries = bend_normals(A, B, point_positions(ribbon_normals(A, B, entries)), tol_of)
     rank = {"missing_in_a": 0, "missing_in_b": 0, "shape": 0, "marks": 1, "json": 1, "problem": 1}
     entries.sort(key=lambda e: (rank.get(e["status"], 2), -(e.get("max") or 0.0), e["key"]))
     bad = [e for e in entries if e["status"] not in ("equal", "within") + CLASSES]

@@ -88,6 +88,8 @@ class NativeProbe:
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
                    PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get("PYTHONPATH")] if p]))
+        for k in ("MK_STAGE_DUMPS", "MK_STAGE_DUMPS_SCENES", "MK_STAGE_PROFILE"):   # the probe writes nothing but its
+            env.pop(k, None)                                                           # result: no dumps of its own
         self.log = open(self.log_path, "w", encoding="utf-8")
         self.t0 = time.time()
         self.seconds = self.cpu = None

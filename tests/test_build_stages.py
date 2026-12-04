@@ -1802,14 +1802,17 @@ def test_the_lit_mesh_rebuilt_from_the_bake_alone_lands_on_blenders_posed_mesh(l
     bake.bin (rest vertices split by Blender's corner data, the mouth's shape key, its world matrix, up to 8 bones per
     vertex) lands on Blender's own evaluation of the frame, moving, with the mouth half and fully open, and in the freeze
     (the frame it holds), and its normals, rebuilt from its fans on the posed vertices, are Blender's corner normals
-    (where turning the rest normals with the bones misses them by tens of degrees); the bake's own check says so too."""
+    (where turning the rest normals with the bones misses them by tens of degrees); the bake's own check says so too
+    where the bake carries one (Blender's walk: the native bake join writes `lit.check` null, as the native build)."""
     from scipy.spatial import cKDTree
     root, d = lit
     bake = json.loads((d / "bake.json").read_text(encoding="utf-8"))
     assert bake["version"] == 5
     mesh = next(m for m in bake["lit"]["meshes"] if m["kind"] == "skinned")
-    check = bake["lit"]["check"]["meshes"][mesh["name"]]
-    assert "あ" in mesh["morphs"]["names"] and check["mm"] < 0.1 and check["normal_deg"][0] < 1.0, check
+    assert "あ" in mesh["morphs"]["names"]
+    if bake["lit"]["check"] is not None:                         # Blender's walk measures itself; the native join not
+        check = bake["lit"]["check"]["meshes"][mesh["name"]]
+        assert check["mm"] < 0.1 and check["normal_deg"][0] < 1.0, check
     expr = ("(lambda o, dg: (lambda me, M: [np.array([(M @ v.co)[:] for v in me.vertices]).ravel().tolist(), "
             "[c.vertex_index for c in me.loops], np.array([(M.to_3x3().inverted_safe().transposed() @ n.vector)"
             ".normalized()[:] for n in me.corner_normals]).ravel().tolist()])(o.evaluated_get(dg).data, o.matrix_world))"

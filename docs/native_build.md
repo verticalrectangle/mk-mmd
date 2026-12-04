@@ -57,14 +57,16 @@ What is refused today, each from its module's `native_refuses`:
 
 | Stage | Refused when | Why |
 |---|---|---|
-| breathe | the project has `[look] breathe` | the probe is a second build with the other palette, and breathe compares the two builds' material, world and node-group graphs, which only Blender holds |
 | cloth | a cast member has a `[cloth.<cast>]` table switched on | Blender's cloth simulation, and the garment bound to the cloth by Surface Deform, which only Blender evaluates |
 | text | a word drips (`kinetic.drip`, or `leave = "drip"` on lyrics or calls) | its letters fall by Blender's Random Value numbers, which nothing records |
-| bake | `[[freeze]]` windows | their held rows are not baked natively |
+| text | a `[[text]]` with both `value` and `reveal` | their states are captured apart, not as a product |
+| text | a screen word whose orbit tracks an object; a bent word with tracking, wobble or weight; an outline on a wobbling word | [Screen type](#screen-type): bent letters moving apart are no longer one shape, and Blender welds the outlines of letters that come within 1e-5 em of each other, so the outline's mesh changes as the letters move |
 | bake | a `[[ring]]` centred on a point | point rings are not baked natively |
-| bake | screen type | the native maps exist ([Screen type](#screen-type)) but the walk does not plan their rows yet |
-| bake | a `[[text]]` with per-frame words (kinetic, lyrics, calls, outline, backing, `value`, `reveal`) | `mkr-rig bake`'s walk does not draw them yet |
-| bake | `[[ribbon]]`s | their by-frame meshes are not made in the walk yet |
+
+Native since the first cut of this page: `[look] breathe` (its probe is a second NATIVE build of the stages that make
+materials, with the other palette, started beside the main build and joined at the breathe stage:
+`mkmmd/native/breathe_records.py`), `[[freeze]]` windows, `[[ribbon]]`s, screen type and world-placed text with
+per-frame words (kinetic, lyrics, calls, outline, backing, `value`, `reveal`, keyed Weight with an outline).
 
 Falling back costs a project that refuses nothing it did not cost before: the dry check is a second. A refusal that
 only shows while building costs the native stages already run, then a whole Blender build.
@@ -81,15 +83,19 @@ the .blend or there is no .blend, else the .blend. `mk build --native --bake` ba
 
 **What still needs Blender after a native build.** Modelling a part that is missing or stale (one Blender for the
 whole build, [the part maker](#the-part-maker)); frames or layers mkr does not draw (`mk render` hands those to
-Blender, which draws from a .blend: after a native build it says so and asks for `mk build --blender`). A native
-build has no build stamp yet: it always builds.
+Blender, which draws from a .blend: after a native build it says so and asks for `mk build --blender`).
+
+**The native build's stamp** (`mkmmd/native/stamps.py`) is opt-in today (`MK_NATIVE_STAMPS=1`): per stage it records
+what the stage read (the mk.toml paths, files, code) and keeps some stages' results, so the next build runs the first
+stage whose reads changed and the stages after it, and nothing when nothing changed; `mk build --native
+--verify-stamps` builds whole beside it and compares at tolerance 0. Off, a native build always builds every stage.
 
 **Blender's backend bakes through the same assembler.** `mk build` in Blender writes its bake with the native bake
 too (`mkmmd/blender/build/bake_native.py`, `--baker native`, the CLI's default): Blender captures the built scene as
 one whole-scene part, then `mkmmd.native.bake.assemble` and `mkr-rig bake --clip` write the folder in a subprocess on
 mk's Python, and the clip search's keys are put on the cameras before the .blend is saved. `--baker blender` keeps
 Blender's own frame walk (`bake.py`): the reference, and what the stage falls back to, saying why, when the native bake
-refuses the scene (freezes, screen type, point rings, `[[look.span]]`s, a world graph using groups or images no material
+refuses the scene (screen type, point rings, `[[look.span]]`s, a world graph using groups or images no material
 uses, and every `AssembleError`). A job that does not say gets Blender's walk.
 
 ### Environment
@@ -109,7 +115,7 @@ uses, and every `AssembleError`). A job that does not say gets Blender's walk.
 |---|---|---|---|
 | 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench on every frame against Blender's own evaluation (the truth dump) | done: every bone and object IK does not move is Blender's to the bit on the bench's 3101 frames; IK bones within 5.4e-4 near the origin |
 | 2 | **The walks**: the bake's rows and by-frame meshes, the clip search, the bend fit, the checks, read from the evaluator instead of Blender's frame changes | the bake's arrays against a Blender bake's (`bakediff`); mkr's frames | done for every kind but those [refused](#when-mk-build-builds-natively): one walk a bake (`mkr-rig bake --clip`) |
-| 3 | **The stages** on a scene interface with two backends, the assets taken from a part cache | each stage's scene against the one Blender's stages make (`mkr-rig diff`), the bake, frames | every stage ported; every stage runs natively but breathe and cloth; project A and the bench build end to end with no Blender |
+| 3 | **The stages** on a scene interface with two backends, the assets taken from a part cache | each stage's scene against the one Blender's stages make (`mkr-rig diff`), the bake, frames | every stage ported; every stage runs natively but cloth; project A and the bench build end to end with no Blender |
 | 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | open: `BACKEND` is still `"blender"` |
 
 The rules every piece of `mkr-rig` follows:
@@ -907,10 +913,13 @@ What each needed:
   `flight`'s `ctx.flights` from the same run or `--state-in`.
 - **yarn**: the pilot of the port; one `sample` a yarn; its ball's rolled rotation inherits the IK difference (one key
   1.6e-5 off; with Blender's wrist matrices fed in, within 9.6e-7).
-- **breathe, cloth**: refused ([why](#when-mk-build-builds-natively)). What would lift breathe: the native model
-  holding material, world and node-group graphs as writable handles, a second native build with the other palette as
-  the probe, twins of `linked`, `node_settings`, `same_image`. Cloth could be one Blender job (the skinned copy and
-  the body as point caches), but the stage also cuts the garment's faces out of the model's mesh and binds them to the
+- **breathe**: native. The probe is not a measurement but a second build of the stages before breathe with the other
+  palette (sets, props, cast, perform, ribbons, shots, lights, text, keys; pose and motion only when the project has a
+  `[perform]` table), run as a subprocess from the build's start and joined at breathe; the stage compares the two
+  builds' material, world, light and node-group records and the mesh attributes materials read. On project B the
+  stage passes against Blender's golden at tolerance 0; the probe costs 5.5 CPU-s and no wall time.
+- **cloth**: refused ([why](#when-mk-build-builds-natively)). It could be one Blender job (the skinned copy and the
+  body as point caches), but the stage also cuts the garment's faces out of the model's mesh and binds them to the
   cloth by Surface Deform, which neither the native model nor the bake holds.
 - **clip, save, bake**: [The native driver](#the-native-driver-mkmmdnativebuildpy).
 
@@ -941,7 +950,7 @@ one last bit lost re-solves a grip (12 to 33 s) or moves a chaotic solve. What i
 | xf values and their array forms (inverse, products, normalisation, every rotation operation, BVH and KD queries) | bit for bit on recorded cases | `mkmmd/scn/_xf32.py`, `_xf_bvh.py` |
 | **bones under IK** | up to 5.4e-4 near the origin, 1.1e-3 at 400 m; on a test project's toes 2.4e-4 | THE IK FLOOR: an iterative solve stops on a threshold; ours 64-bit, Blender's 32-bit; Blender's own answer moves 4.2e-4 when a rig is moved 430 m out |
 | what rides IK bones | objects within 8e-6 (9.3e-5 at 400 m); marionette wrist and knee threads 4e-6; the yarn's ball 1.6e-5; a joint matrix's translation up to 0.35 for members 400 m out (the lever) | inherited from the IK floor; a constraint near its degenerate line or an integrating stage multiplies it |
-| **hair (strand solves)** | another valid run, not Blender's | CHAOTIC: Blender's exact inputs give the cached result to the bit, but 1e-7 m of noise on the sources moves particles up to 0.75 m and bone keys up to 179 degrees within 100 frames; the sources ride IK bones, so the hair keys are another run of the same solve |
+| **hair (strand solves)** | another valid run, not Blender's | CHAOTIC: Blender's exact inputs give the cached result to the bit; the native inputs are Blender's but the columns of bones under IK (the IK floor); ONE float32 step (3e-7 m) on one knee moves the guitarist's hair up to 0.78 m from a contact 500 frames in (the hair lands on the other side of it). So a strand result is a deterministic function of its input, and the native build's hair must be deterministic (the same input solved alone and in a batch: equal bits) and valid (root pins, stretch, floor margins), not Blender's; the equality proof is the FED build (strands answered from Blender's results): on the bench it draws Blender's frames (0 to 40 pixels of 2 million over 2/255) |
 | the strap's point cache | 6.1e-7 m at the worst vertex | not chaotic: inherits the skinned points under IK |
 | **key handles** | 1 ulp (float32) on some Bezier handles at non-integer frames; the stepped closing key's right handle on some curves | Blender's smoothing order in `FCurve.update`, not recorded |
 | curve meshes' normals | within 7e-5 (1.6e-3 at fold vertices); caps at height ties triangulated otherwise | Blender's float32 Newell sums are noise there; the ring's float32 bits |
@@ -1075,6 +1084,20 @@ frame either bake shows stays "over".
 The other named classes, also printed apart and not failing: "ribbon normals" (within 6e-4 where the ribbon's
 positions are within 2.4e-7), "points" (`lit.points` within 1e-3: world positions far out), and "image: same pixels,
 other encoding" (an image file whose bytes differ but whose decoded pixels are equal; the bake copies images as is).
+"bend fit: same normals": a mesh's bend tables (`bend/ref`, `bend/other`, `attributes/bend`, ...) are a fit whose
+reference edges are discrete choices among about-as-good candidates, so their numbers are not compared; bakediff
+rebuilds the corner normals each bake's own tables give (`mkmmd.core.bend.normals`, numpy over the frames) on bake
+A's posed vertices on 64 frames evenly over those A shows the mesh (all when fewer: the bench's bodies in 14 CPU-s),
+rebuilding only the vertices whose fan or alpha/beta differ (the
+others are bounded: a change d of alpha or beta turns a normal by at most 2 pi d), and counts the mesh as this class
+when at most 0.1 % of its vertex-frames are over 1 degree apart and the 99th percentile is within 0.05 degree; else
+its entries stay "over". Each such entry's note gives the numbers (over 1 degree, p99, max and where) and the cause:
+the fit's inputs that differ on its fit frames (a skinned mesh's joints or matrix, morph values: IK, a strand
+solve), else "the fit's own ties". Measured (2026-12-04, golden or Blender bake against native): every bend entry of
+bed_a (25), bed_c (6) and the bench (73) is in the class; the most, 0.0129 % over 1 degree with p99 3e-4 degree
+(the bench's bodies; a few fans per body reach 110-176 degrees on some frames, where Blender's own tables are as far
+from Blender's normals: the fit's self-check reaches 154 degrees). A table bending a fan the wrong way on every
+frame is "over" unless it is a few fans of a large mesh: the max is printed for that.
 
 ### Frames
 
@@ -1084,13 +1107,13 @@ pixel by pixel. On project A with every solver fed Blender's inputs, 0 to 166 pi
 
 ## Measured speeds
 
-All on one 12-core machine shared with other jobs, 2026-12-02 to 2026-12-04. "Load" is the load average while
-measured; CPU is summed over threads and children. These native numbers were measured on a LOADED machine; a quiet
-rerun will replace them.
+All on one 12-core machine, 2026-12-02 to 2026-12-04. "Load" is the load average while measured; CPU is summed over
+threads and children. The bench's whole-build row was measured on the QUIET machine (4 Dec, 11:27, twice); the other
+native numbers on a loaded one.
 
 | What | Native | Blender | Condition |
 |---|---|---|---|
-| **the bench, whole `mk build --native`** (no Blender process, parts warm) | 676 s wall; CPU per stage: sets 0.4, props 2.2, cast 4.4, pose 29.8, perform 91.4, shots 3.1, sim 121.5, stepped 17.3, marionette 7.2, yarn 10.3, save 5.3, bake 82.2 (≈376 CPU s) | 591 s wall: sets 23, props 4, cast 8, pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225 | native: wall, load 30-50, CPU from the report; Blender: wall, quiet |
+| **the bench, whole `mk build --native`** (no Blender process, parts and solver caches warm) | **56-59 s wall, 89-92 CPU s.** Wall per stage: cast 1.8, pose 11.3, perform 7.4, shots 0.6, keys 0.6, sim 13.4, stepped 2.1, marionette 1.7, yarn 1.8, save 3.8, bake 7.9-13.1 | 591 s wall: sets 23, props 4, cast 8, pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225 | both: wall, quiet machine. Ten times, not a hundred: what is left is the stages' own Python (pose, perform), the solves and their sampling (sim) and the walk with its assembler (bake) |
 | project A, whole native build, nothing fed | CPU pose 13.0, perform 3.2, sim 6.4, bake 8.2; ≈34 CPU s for all stages but sets | pose 12.5, perform 3.6, sim 9.7, bake 23.4 (wall) | load 30-50; grip solves all cache hits |
 | project A, the last three stages | bake 8.0 s wall | bake stage 23.4 s | loaded |
 | the evaluator, the bench's 3101 frames | 1.5 s on 12 cores (8.5 s on one, half of it the 130 IK trees) | 69 s for the bake's walk; 186 s in a build's 78,569 frame changes | wall, load not recorded |
@@ -1124,16 +1147,17 @@ rerun will replace them.
 
 ## Known limits
 
-- **Refused stages and bake kinds** ([the table](#when-mk-build-builds-natively)): breathe, cloth, dripping words;
-  freezes, point rings, screen type, per-frame words and ribbons in the bake. The pieces for screen type, text states
-  and ribbons exist; the walk does not plan or make them yet.
+- **Refused stages and bake kinds** ([the table](#when-mk-build-builds-natively)): cloth, dripping words, a `value`
+  with a `reveal`, three screen-type cases, point rings.
 - **The IK floor and chaotic solves** ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)): a native
   build is not Blender's to the bit wherever IK reaches, and its hair is another run of the same solve.
-- **No build stamp natively**: `mk build --native` always builds. No member build either: Blender's `--member` bakes
-  only what one member reaches; natively that would be the same rule of live objects computed on the scene file, a
-  scoped `mkr-rig bake --scope NAMES --from LAST_BAKE` (`mkr-rig time --scope` evaluates one member's objects in 3 to
-  10 % of a frame's cost), the clip search scoped with the last `clip.reach.npz`, and the static part assembled whole.
-  Camera and look changes on a saved scene (`recamera`, `relook`) are Blender's.
+- **The build stamp is opt-in natively** (`MK_NATIVE_STAMPS=1`) until its restores are proved on every bed and the
+  bench. A member build under the native bake join bakes whole (`"member": {"name", "bake": "whole (native)"}`);
+  Blender's walk (`--baker blender`) keeps its per-member partial. A real per-member native bake would be the same
+  rule of live objects computed on the scene file, a scoped `mkr-rig bake --scope NAMES --from LAST_BAKE`
+  (`mkr-rig time --scope` evaluates one member's objects in 3 to 10 % of a frame's cost), the clip search scoped with
+  the last `clip.reach.npz`, and the static part assembled whole. Look changes on a saved scene (`relook`) are
+  Blender's.
 - **State left after a walk**: the native frame change follows Blender's recorded rules, but some saved values differ
   after the last walk of a stage (driven slots excluded from the write-back, material node-tree driven values, an
   armature's saved box in cases not yet recorded).

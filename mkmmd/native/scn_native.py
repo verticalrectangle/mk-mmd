@@ -306,13 +306,18 @@ class Scene(scn.Scene):
         walk = None
         if F:                                      # the walk's objects and frames (SpeedKeep's held debts: an object
             walk = (keep_in if scoped else None, fr)   # a keyed hide_viewport hides keeps its last shown frame)
-        if then == "last":                         # the walk ended on its last frame inside Blender's scope.only:
-            if F:                                  # what it evaluated took that frame's values; leaving the scope,
-                self._stand_on(fr[-1])             # the objects outside it changed since their last evaluation are
-                self._owe(("exit", SY.depends(self.m, req.objects())), walk)   # evaluated there, the rest keep all
-                #                                    (recorded: ~/mk-scratch/native/nativekeep/cases/scope.json)
+        to = keep if then is None else then
+        if then == "last" or (F and scoped and float(fr[-1]) == float(to)):
+            # the walk ended on its last frame inside Blender's scope.only, and no frame change follows it (a
+            # frame_set to the frame the walk ended on animates nothing again: bed_b/d wire's wings stay as scope.only
+            # put them back): what it evaluated took that frame's values; leaving the scope, the objects outside it
+            # changed since their last evaluation are evaluated there, the rest keep all
+            # (recorded: ~/mk-scratch/native/nativekeep/cases/scope.json)
+            if F:
+                self._stand_on(fr[-1])
+                self._owe(("exit", SY.depends(self.m, req.objects())), walk)
             return out
-        self._stand_on(keep if then is None else then)
+        self._stand_on(to)
         self._owe(walk=walk)                       # stored values follow lazily (`stand`)
         return out
 
@@ -1340,6 +1345,23 @@ class Scene(scn.Scene):
         except ModuleNotFoundError:
             raise NotModelled(f"sc.ext({name!r})", f"no native twin mkmmd/native/scn_ext_{name}.py") from None
 
+    def _bone_matrix_local(self, arm, r, poses):
+        """A BONE-parented child's `matrix_local` as Blender's getter reads it: inverse_f32(P) · its stored world, P
+        the bone's frame (`rig.parent_matrix_f32`: the armature's stored world, the pose bone's matrix of the STORED
+        pose, i.e. of the frame change the sync last paid for the armature (`Sync.posed`; frame_current's: bed_a
+        09/10 worse, CAbiKeep's trial), the bone's length, `use_relative_parent`, `matrix_local`). `poses`: {(armature,
+        bone): pose matrix} kept for the save."""
+        key = (arm["name"], r["parent_bone"])
+        bone = next(b for b in self.m.armatures[arm["data"]]._rec["bones"] if b["name"] == r["parent_bone"])
+        pose = poses.get(key)
+        if pose is None:
+            ev, frame = self.sync.posed[arm["name"]]
+            got = ev.sample([float(frame)], armatures={arm["name"]: [bone["name"]]})
+            pose = poses[key] = got["bones"][arm["name"]][0, 0].astype(np.float32)
+        P = rig.parent_matrix_f32(np.asarray(arm["matrix_world"], np.float32).reshape(4, 4), pose, bone["length"],
+                                  bone["use_relative_parent"], np.asarray(bone["matrix_local"]).reshape(4, 4))
+        return _mul_f32(rig.inverse_f32(P), np.asarray(r["matrix_world"], np.float32).reshape(4, 4))
+
     def save(self, path, frame=None, compress=True):
         """The scene file (a folder): the model written (`scene.json` as the dump writes it, indent 1), the stage's
         hand-over beside it (`handover/`). `frame`: the scene goes there first (a frame change); `compress` means
@@ -1350,8 +1372,10 @@ class Scene(scn.Scene):
         self._skinned_boxes()
         # an OBJECT child's matrix_local as the dump reads it: Blender's getter on the stored world matrices then
         # (Object's rule; every golden dump bit for bit: bed_b 04/09/10/20, bed_a 05/10); a parentless object's is its
-        # stored matrix_world whatever its channels (1086/1086 in the five beds' goldens: flight's `parent = None`)
+        # stored matrix_world whatever its channels (1086/1086 in the five beds' goldens: flight's `parent = None`); a
+        # BONE child's on its armature's stored pose (`_bone_matrix_local`; none paid this stage: as stored)
         recs = {r["name"]: r for r in self.m._doc["objects"]}
+        poses = {}
         for r in self.m._doc["objects"]:
             p = r.get("props", {})
             if "matrix_local" not in p:
@@ -1360,6 +1384,8 @@ class Scene(scn.Scene):
                 p["matrix_local"] = list(r["matrix_world"])
             elif r["parent_type"] == "OBJECT":
                 p["matrix_local"] = SY._f32list(_matrix_local(recs[r["parent"]]["matrix_world"], r["matrix_world"]))
+            elif r["parent_type"] == "BONE" and r["parent"] in self.sync.posed:
+                p["matrix_local"] = SY._f32list(self._bone_matrix_local(recs[r["parent"]], r, poses))
         # a curve made here: its DISCRETE/INT flags as the dump measures them (null where no segment shows them)
         F = self.m._doc["fcurves"]
         kept = []
