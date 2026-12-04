@@ -3,22 +3,27 @@ of every record: ~/mk-scratch/native/specs/native_bake.md).
 
 `assemble(scene_dir, parts, out_dir, project=...)` writes a whole `.bake` folder (specs/bake.md) from
 
-- the scene as the stages left it (a scene file: `scene.json` and its key arrays),
+- the scene as the stages left it (a scene file: `scene.json` and its key arrays) with the stages' hand-over beside it
+  (`handover/`, mkmmd/native/scn_handover.py: the mesh dumps and material records of what a stage made or changed,
+  kind iii: drawn here from the dumps, `_geom`),
 - the parts' captures (`mkmmd/blender/part_dump.py`: each part's `lit.json`, `lit.bin`, `images/`, `meshes/`), merged
   in the build's order for their names (`mkmmd.native.parts.merge_all`),
-- `mkr-rig bake` for the per-frame rows and the by-frame meshes (`bakerows`), which reads its plan off the static
-  bake.json written here (names, kinds, and placeholder offsets in Blender's order of bake.bin),
-- and, FOR NOW, a bake Blender wrote (`borrow`) for what is not native yet, each named in the report: what a stage
-  makes or changes after its parts (kind iii: `handed`), the bend fit and the self-check (v), the scene-level
-  captures (vi: the view LUTs, the view/film/render/EEVEE/world records, Workbench's studio light), scene.glb (vii).
+- the scene's settings (`mkmmd.native.settings.records`: lit.view/film/render/eevee/world, workbench) and the view
+  LUTs as parts of kind "lut" (`mkmmd/blender/scn_ext_bake.py`, made once per view by the part maker),
+- `mkr-rig bend` for the bend fit and its self-check (v), `mkr-rig bake` for the per-frame rows and the by-frame
+  meshes (`bakerows`), which reads its plan off the static bake.json written here (names, kinds, and placeholder
+  offsets in Blender's order of bake.bin),
+- and, while anything is not native, a bake Blender wrote of the same scene (`borrow`), each thing taken named in the
+  report (`borrowed`); without one, a bake that needs it is an AssembleError naming it (BORROWED lists the kinds).
 
-What is computed here (kinds i, ii, iv): every record of bake.json but those borrowed (the clip, the cut, the shot
-table, the outputs, the look records of every object with their materials and `baked`, Workbench's material records,
-the armatures, meshes and cameras the clip shows and how, the lit meshes, materials, node groups and images), and
-lit.bin's static part: slices of the parts' blobs copied (no recomputation), the morph rows the clip moves chosen,
-the images renumbered. Per-frame facts that decide which records exist (whether a mesh shows on some frame, which
-shape keys move it, a driven node value on the export frame) come from the evaluator (`mkmmd.native.rig`).
-No Blender, no per-frame or per-vertex Python loop.
+What is computed here: every record of bake.json (the clip, the cut, the shot table, the outputs, the look records of
+every object with their materials and `baked`, Workbench's material records, the armatures, meshes and cameras the
+clip shows and how, the lit meshes, materials, node groups and images, the scene-level records), and lit.bin's static
+part: slices of the parts' blobs copied (no recomputation), a stage's mesh from its dump, the morph rows the clip
+moves chosen, the bend fit composed, the images renumbered. Per-frame facts that decide which records exist (whether
+a mesh shows on some frame, which shape keys move it, a driven node value on the export frame) come from the
+evaluator (`mkmmd.native.rig`). No scene.glb: what reads it writes it (mkmmd/scene_glb.py). No Blender, no per-frame
+or per-vertex Python loop.
 """
 
 from __future__ import annotations
@@ -47,17 +52,15 @@ SIZES = {"f32": 4, "u16": 2, "u32": 4, "u8": 1}
 DTYPES = {"f32": "<f4", "u16": "<u2", "u32": "<u4", "u8": "u1"}
 _PATH = re.compile(r'^(?:node_tree\.)?nodes\["((?:[^"\\]|\\.)*)"\]\.(inputs|outputs)\[(\d+|"(?:[^"\\]|\\.)*")\]'
                    r'\.default_value$')
-# What is taken from the borrowed bake (a Blender bake of the same scene) until it is native: files (vi, vii), and
-# bake.json's scene-level settings (vi).
-BORROWED_FILES = ("view_lut.bin", "looks_lut.bin", "scene.glb")
-BORROWED_LIT = ("view", "film", "render", "eevee", "world")
-# Everything a native bake still takes from the borrowed bake, by kind (specs/native_bake.md): kept in step with the code.
-BORROWED = ("(vi) view_lut.bin, looks_lut.bin, lit.view/film/render/eevee/world, workbench, looks.lut",
-            "(vii) scene.glb (and the meshes' vertex spaces read off it)",
+# Everything a native bake may still take from a Blender bake of the same scene (`borrow`), by kind
+# (specs/native_bake.md; ~/mk-scratch/native/notes/borrowed.md per bed): kept in step with the code. A bake that needs
+# none of them runs without `borrow`; one that needs one without it is an AssembleError naming it.
+BORROWED = ("(vi) the view LUTs when assemble has no part maker (maker=); the scene-level records (lit.view/film/"
+            "render/eevee/world, workbench) when the scene file has no scene settings",
             "(v) the bend fit of every skinned or shape-keyed lit mesh (attributes fan, bend and the bend record)",
             "(iii) what stages make or change after their parts: their lit meshes, materials, node groups and images, "
-            "their meshes' material slots and vertex spaces (perform's strings, yarn, wear's strap)",
-            "materials of objects whose part captures no slots (curves)")
+            "their meshes' material slots (perform's strings, yarn, wear's strap)",
+            "materials of objects whose part captures no slots (parts made before 2026-12-04: curves)")
 
 
 def borrowed():
@@ -68,6 +71,43 @@ def borrowed():
 
 class AssembleError(RuntimeError):
     pass
+
+
+class _Borrow:
+    """The Blender bake of the same scene a native bake takes what is not native yet from (`borrow`, or None), read
+    when first needed; `take(kind, what)` records each thing taken in the report, or refuses without a bake."""
+
+    def __init__(self, folder, report):
+        self.folder = Path(folder) if folder is not None else None
+        self.report = report
+        self._doc = self._mm = None
+
+    def __bool__(self):
+        return self.folder is not None
+
+    def take(self, kind, what):
+        if self.folder is None:
+            raise AssembleError(f"{kind}: {what} is not native yet and there is no Blender bake of the same scene to "
+                                "borrow it from (borrow=, MK_NATIVE_BORROW)")
+        got = self.report["borrowed"].setdefault(kind, [])
+        if what not in got:
+            got.append(what)
+
+    @property
+    def doc(self):
+        if self._doc is None:
+            if self.folder is None:
+                return {"lit": {"meshes": [], "materials": {}, "groups": {}, "images": {}}, "by_frame": [],
+                        "nodes": []}
+            with open(self.folder / "bake.json", encoding="utf-8") as fh:
+                self._doc = json.load(fh)
+        return self._doc
+
+    @property
+    def mm(self):
+        if self._mm is None:
+            self._mm = np.memmap(self.folder / "lit.bin", np.uint8, "r")
+        return self._mm
 
 
 # ================================================================================================= the scene file
@@ -142,6 +182,21 @@ class _Scene:
                 if n in acts:
                     out.update(fc[i]["data_path"] for i in acts[n]["fcurves"])
             out.update(fc[dr["fcurve"]]["data_path"] for dr in a.get("drivers", []))
+        return out
+
+    def anim_keys(self, *owners):
+        """(data path, array index) of the F-curves keyed (actions, NLA strips) or driven on these owners."""
+        out = set()
+        fc = self.doc["fcurves"]
+        acts = {x["name"]: x for x in self.doc["actions"]}
+        for owner in owners:
+            a = self.anim.get(owner)
+            if not a:
+                continue
+            names = [a.get("action")] + [s.get("action") for t in a.get("nla_tracks", []) for s in t["strips"]]
+            idx = [i for nm in names if nm in acts for i in acts[nm]["fcurves"]] + [d["fcurve"] for d in
+                                                                                  a.get("drivers", [])]
+            out.update((fc[i]["data_path"], fc[i]["array_index"]) for i in idx)
         return out
 
     def drivers(self, owner):
@@ -299,6 +354,8 @@ class _Part:
         self.groups = {k: _rename_doc(v, ob) for k, v in self.lit["groups"].items()}
         self.objects = [self.ob(n) for n in self.meta["objects"]]
         self.mesh_dirs = {self.ob(k): self.folder / v for k, v in (self.meta.get("meshes") or {}).items()}
+        self.objects_rec = {self.ob(k): dict(v, materials=[self.mt(m) for m in v.get("materials", [])])
+                            for k, v in (self.lit.get("objects") or {}).items()}
         with open(self.folder / "scene" / "scene.json", encoding="utf-8") as fh:
             frag = json.load(fh)
         me, ks = mapping.get("meshes", {}), mapping.get("shape_keys", {})
@@ -491,7 +548,8 @@ def _used(docs, groups):
 def _channels(S, kind, owner, doc):
     """bake_lit._channels on the scene file: [(node, input/output socket record, io, path)] of the material's (or
     group's) sockets whose value is keyed or driven, in sorted path order."""
-    owners = [(kind, owner, "node_tree"), (kind, owner, None)] if kind == "materials" else [(kind, owner, None)]
+    owners = [(kind, owner, "node_tree"), (kind, owner, None)] if kind in ("materials", "worlds") else \
+        [(kind, owner, None)]
     paths = S.anim_paths(*owners)
     nodes = {n["name"]: n for n in (doc.get("tree") or {}).get("nodes", [])}
     out = []
@@ -530,46 +588,100 @@ def _values(scene_dir, S, frames, hide, keys, objects, slots):
         out["slots"] = got.get("slots")
     return out
 
+def _scene_records(S, brw):
+    """lit.view (without its LUT), lit.film/render/eevee/world and workbench: from the scene file's settings
+    (`settings.records`), else borrowed; with `world_groups` {name: group record} of the world's graph."""
+    if "render" in S.doc["scene"]:
+        from . import settings as ST
+        rec = ST.records(S.doc)
+        if _view_keyed(S):
+            brw.take("(vi) view spans", "lit.view.spans ([[look.span]]: keyed view settings)")
+            rec["view"]["spans"] = brw.doc["lit"]["view"]["spans"]
+        return rec
+    brw.take("(vi) scene-level records", "lit.view/film/render/eevee/world, workbench (no scene settings in the "
+             "scene file)")
+    L = brw.doc["lit"]
+    return {"view": {k: v for k, v in L["view"].items() if k not in ("lut", "zero", "floor")}, "film": L["film"],
+            "render": L["render"], "eevee": L["eevee"], "world": L["world"], "workbench": brw.doc["workbench"],
+            "world_groups": {}}
 
-def _gl(m):
-    A = np.eye(4)
-    A[:3, :3] = AXES3
-    return A @ np.asarray(m, float) @ A.T
+
+def _view_keyed(S):
+    """Whether the lights stage keyed the view settings ([[look.span]]: the view record's `spans`)."""
+    sname = S.doc["scene"].get("name")
+    return any(p.startswith("view_settings.") for p in S.anim_paths(("scenes", sname, None)))
 
 
-def _glb_doc(path):
-    with open(path, "rb") as fh:
-        head = fh.read(20)
-        n = int.from_bytes(head[12:16], "little")
-        return json.loads(fh.read(n))
+def _lut_part(maker, settings, file):
+    """The LUT part (kind "lut", `scn_ext_bake.lut`) of the view `settings` in the build's part cache, made by the
+    part maker when it misses or is stale: (its file, its record {file, n, lo, hi, zero, floor})."""
+    import hashlib
+    name = hashlib.sha256(json.dumps([settings, file], sort_keys=True).encode()).hexdigest()[:16]
+    folder = Path(NP.folder(maker.ctx.cache)) / f"lut_{name}"
+    meta = None
+    if (folder / "part.json").is_file():
+        with open(folder / "part.json", encoding="utf-8") as fh:
+            meta = json.load(fh)
+        if not NP.fresh(meta, settings, (), None, meta.get("clock"), meta.get("versions")):
+            meta = None
+    if meta is None:
+        meta = maker.make("lut", name, "mkmmd.blender.scn_ext_bake:lut", (settings, file), table=settings,
+                          folder=str(folder))
+    return folder / meta["returns"]["file"], meta["returns"]
 
 
-def _vertex_spaces(glb, names, rest, world0):
-    """bake.vertex_spaces: "local" or "world" for each exported mesh, from scene.glb's POSITION bounds against the
-    mesh's rest vertices (`rest[name]`, Blender axes) in its own space or in the world on the export frame."""
-    doc = _glb_doc(glb)
-    out = {}
-    want = set(names)
-    for node in doc.get("nodes", []):
-        n = node.get("name")
-        if n not in want or "mesh" not in node:
-            continue
-        acc = [doc["accessors"][p["attributes"]["POSITION"]] for p in doc["meshes"][node["mesh"]]["primitives"]]
-        lo, hi = np.min([a["min"] for a in acc], 0), np.max([a["max"] for a in acc], 0)
-        local = rest[n] @ AXES3.T
-        W = _gl(world0[n])
-        world = local @ W[:3, :3].T + W[:3, 3]
-        tol = 1e-3 + 1e-4 * float(np.abs(hi - lo).max())
-
-        def fits(p):
-            return np.allclose(p.min(0), lo, atol=tol) and np.allclose(p.max(0), hi, atol=tol)
-        if fits(local):
-            out[n] = "local"
-        elif fits(world):
-            out[n] = "world"
+def _luts(S, view, maker, luts, brw, report):
+    """The view's LUT and the looks' (the Standard view): ({bake file: source file}, view's {lut, zero, floor},
+    looks.lut) from `luts` {"view" | "looks": part folder}, else the part maker's parts, else borrowed."""
+    ds = (S.doc["scene"].get("display_settings") or {}).get("display_device", view["display"])
+    want = {"view": ({"view_transform": view["transform"], "look": view["look"], "exposure": view["exposure"],
+                      "gamma": view["gamma"], "display_device": view["display"]}, "view_lut.bin"),
+            "looks": ({"view_transform": "Standard", "look": "None", "exposure": 0.0, "gamma": 1.0,
+                       "display_device": ds}, "looks_lut.bin")}
+    files, recs = {}, {}
+    for which, (settings, file) in want.items():
+        if luts and which in luts:
+            with open(Path(luts[which]) / "part.json", encoding="utf-8") as fh:
+                rec = json.load(fh)["returns"]
+            src = Path(luts[which]) / rec["file"]
+        elif maker is not None and not (which == "view" and view["curve"]):
+            src, rec = _lut_part(maker, settings, file)
         else:
-            raise AssembleError(f"scene.glb puts {n}'s vertices neither in its own space nor in the world")
-    return out
+            brw.take("(vi) LUTs", file)
+            rec = brw.doc["lit"]["view"] if which == "view" else brw.doc["looks"]["lut"]
+            rec = dict(rec["lut"], zero=rec["zero"], floor=rec["floor"]) if which == "view" else rec
+            src = brw.folder / file
+            files[file] = src
+            recs[which] = rec
+            continue
+        report["native"].setdefault("LUT parts (vi)", []).append(which)
+        files[file] = src
+        recs[which] = rec
+    v = recs["view"]
+    view_lut = {"lut": {"file": "view_lut.bin", "n": v["n"], "lo": v["lo"], "hi": v["hi"]}, "zero": v["zero"],
+                "floor": v["floor"]}
+    lk = recs["looks"]
+    looks = {"file": "looks_lut.bin", "n": lk["n"], "lo": lk["lo"], "hi": lk["hi"], "zero": lk["zero"],
+             "floor": lk["floor"]}
+    for s in view.get("spans") or []:                   # a span's LUT: borrowed with the spans
+        files[s["lut"]["file"]] = brw.folder / s["lut"]["file"]
+    return files, view_lut, looks
+
+
+
+def _vertex_space(S, o, rest, world0):
+    """bake.vertex_spaces without scene.glb: the glTF exporter writes a mesh deformed by an armature (find_armature)
+    in the world on the export frame, any other in its own space; the bake calls it "local" when those bounds agree
+    with the rest vertices' (an armature at identity), as it tests that first (`rest`: [V, 3] Blender axes, None
+    for a mesh with no armature; `world0`: its 4x4 world matrix on frame0)."""
+    if rest is None or S.find_armature(o) is None:
+        return "local"
+    W = np.asarray(world0, float)
+    world = rest @ W[:3, :3].T + W[:3, 3]
+    lo, hi = world.min(0), world.max(0)
+    tol = 1e-3 + 1e-4 * float(np.abs(hi - lo).max())
+    fits = np.allclose(rest.min(0), lo, atol=tol) and np.allclose(rest.max(0), hi, atol=tol)
+    return "local" if fits else "world"
 
 
 def _rest_positions(mesh_dir):
@@ -581,29 +693,321 @@ def _rest_positions(mesh_dir):
                        offset=a["offset"]).reshape(a["shape"]).astype(float)
 
 
+# ================================================================================================= a stage's mesh (iii)
+PROCEDURAL = ("TEX_NOISE", "TEX_VORONOI", "TEX_WAVE", "TEX_GRADIENT", "TEX_MAGIC", "TEX_BRICK", "TEX_CHECKER",
+              "TEX_WHITE_NOISE", "TEX_MUSGRAVE", "TEX_GABOR")       # bake_lit.PROCEDURAL: an unlinked Vector
+OBJECT_ATTRS = ("OBJECT", "INSTANCER", "VIEW_LAYER")
+ATTR_COMP = {"FLOAT": 1, "INT": 1, "INT8": 1, "BOOLEAN": 1, "FLOAT2": 2, "INT32_2D": 2, "FLOAT_VECTOR": 3,
+             "FLOAT_COLOR": 4, "BYTE_COLOR": 4, "QUATERNION": 4}
+
+
+def _trees(docs, groups):
+    """Every graph the material records `docs` reach, their node groups followed (each once)."""
+    out, seen, todo = [], set(), [d["tree"] for d in docs if d and d.get("tree")]
+    while todo:
+        t = todo.pop()
+        out.append(t)
+        for nd in t["nodes"]:
+            g = nd.get("group")
+            if nd["type"] == "GROUP" and g and g not in seen and g in groups and groups[g].get("tree"):
+                seen.add(g)
+                todo.append(groups[g]["tree"])
+    return out
+
+
+def _reads(docs, groups):
+    """bake_lit._reads on graph records: the attribute keys ("generated", "uv:<map>", "color:<name>", "attr:<name>",
+    "tangent:<map>"; an empty name the render-active one) the materials read off a mesh."""
+    out = set()
+    for t in _trees(docs, groups):
+        into = {(ln[2], ln[3]) for ln in t["links"]}
+        outof = {(ln[0], ln[1]) for ln in t["links"]}
+        for nd in t["nodes"]:
+            ty, p, nm = nd["type"], nd["props"], nd["name"]
+            vec = next((s for s in nd["inputs"] if s["name"] == "Vector"), None) \
+                if ty in IMAGE_NODES + PROCEDURAL else None
+            free = vec is not None and (nm, vec["identifier"]) not in into
+            if ty == "TEX_IMAGE" and free:
+                out.add("uv:")
+            elif ty in PROCEDURAL and free:
+                out.add("generated")
+            elif ty == "TEX_COORD":
+                for s in nd["outputs"]:
+                    if s["name"] in ("UV", "Generated") and (nm, s["identifier"]) in outof:
+                        out.add("uv:" if s["name"] == "UV" else "generated")
+            elif ty == "UVMAP":
+                out.add("uv:" + p.get("uv_map", ""))
+            elif ty == "ATTRIBUTE" and p.get("attribute_type") == "GEOMETRY":
+                out.add("attr:" + p.get("attribute_name", ""))
+            elif ty == "VERTEX_COLOR":
+                out.add("color:" + p.get("layer_name", ""))
+            elif ty == "NORMAL_MAP" and p.get("space") == "TANGENT":
+                out.add("tangent:" + p.get("uv_map", ""))
+            elif ty == "TANGENT":
+                out.add("tangent:" + p.get("uv_map", "") if p.get("direction_type") == "UV_MAP" else "generated")
+            elif ty == "NEW_GEOMETRY" and any(s["name"] == "Tangent" and (nm, s["identifier"]) in outof
+                                               for s in nd["outputs"]):
+                out.add("generated")
+    return out
+
+
+def _object_reads(docs, groups):
+    """bake_lit._object_reads on graph records: the sorted "KIND:name" keys of Attribute nodes read per object."""
+    return sorted({f"{nd['props']['attribute_type']}:{nd['props'].get('attribute_name', '')}"
+                   for t in _trees(docs, groups) for nd in t["nodes"]
+                   if nd["type"] == "ATTRIBUTE" and nd["props"].get("attribute_type") in OBJECT_ATTRS})
+
+
+class _Dump:
+    """A mesh dump (mesh_dump.py format 2: Blender's, or the native hand-over's) memory-mapped."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        with open(self.folder / "mesh.json", encoding="utf-8") as fh:
+            self.meta = json.load(fh)
+        p = self.folder / "mesh.bin"
+        self.raw = np.memmap(p, np.uint8, "r") if p.stat().st_size else np.zeros(0, np.uint8)
+        self.attrs = {a["name"]: a for a in self.meta.get("attributes") or []}
+
+    def __getitem__(self, k):
+        a = self.meta["arrays"][k]
+        n = int(np.prod(a["shape"]))
+        return np.frombuffer(self.raw, a["dtype"], n, a["offset"]).reshape(a["shape"]) if n else \
+            np.zeros(a["shape"], a["dtype"])
+
+    def has(self, k):
+        return k in self.meta["arrays"]
+
+    def attr(self, name):
+        """(domain, values [n, comp] float32) of an attribute, or None."""
+        a = self.attrs.get(name)
+        if a is None or a["data_type"] not in ATTR_COMP:
+            return None
+        return a["domain"], self[a["array"]].reshape(-1, ATTR_COMP[a["data_type"]]).astype(np.float32)
+
+
+def _split(cv, cols, ints=()):
+    """bake_lit._split: corners of one vertex with the same data are one vertex: (each vertex's first corner, each
+    corner's vertex), vertices in the order of the mesh's, then of their first corner."""
+    parts = [cv.astype(np.uint32)[:, None]] + [np.asarray(i).astype(np.uint32).reshape(len(cv), -1) for i in ints]
+    for c in cols:
+        c = np.ascontiguousarray(c, np.float32).reshape(len(cv), -1) + np.float32(0.0)     # -0.0 is 0.0
+        parts.append(c.view(np.uint32))
+    m = np.ascontiguousarray(np.concatenate(parts, 1))
+    key = m.view(np.dtype((np.void, 4 * m.shape[1]))).ravel()
+    _, first, inv = np.unique(key, return_index=True, return_inverse=True)
+    order = np.lexsort((first, cv[first]))
+    rank = np.empty(len(order), np.int64)
+    rank[order] = np.arange(len(order))
+    return first[order], rank[inv.ravel()]
+
+
+def _geom(d, reads, nslots, base=None, bends=False):
+    """bake_lit._geom of a mesh dump `d` (`_Dump`) in its own space: {src, corner, first, attrs {position, normal,
+    generated}, named {source: per-vertex array}, alias {key: source}, tris, slots}, or None (nothing to draw).
+    `reads`: the attribute keys its materials read (`_reads`); `base`: the positions per mesh vertex (the reference
+    shape key's); `bends`: it deforms, so its corner fans split vertices too (bake_lit: `fans`)."""
+    m = d.meta
+    if not m["corners"] or not m["faces"]:
+        return None
+    co = d["position"]
+    cv = d["corner_vert"].astype(np.int32)
+    fo = d["face_offsets"].astype(np.int32)
+    start, tot = fo[:-1], np.diff(fo).astype(np.int32)
+    cpoly = np.repeat(np.arange(len(tot), dtype=np.int32), tot)
+    cn = d["corner_normal"]
+    uvs = list(m.get("uv_maps") or [])
+    act_uv = m.get("uv_active_render") or (uvs[0] if uvs else None)
+    data, alias = {}, {}
+    for key in sorted(reads):
+        kind, _, name = key.partition(":")
+        if kind == "tangent" and (name or act_uv) in uvs:
+            raise AssembleError(f"mesh {m['object']!r}: tangents (MikkTSpace) of a stage's mesh are not native yet")
+        src = (name or act_uv) if kind == "uv" else (name or m.get("color_default")) if kind == "color" else \
+            name if kind == "attr" and name and not name.startswith(".") else None
+        if src is None or (kind == "uv" and src not in uvs):
+            continue
+        if src not in data:
+            a = d.attr(src)
+            if a is None or a[0] not in ("POINT", "CORNER", "FACE"):
+                continue
+            data[src] = a[1][cv] if a[0] == "POINT" else a[1][cpoly] if a[0] == "FACE" else a[1]
+        alias[key] = src
+    srcs = sorted(data)
+    cols = [data[s] for s in srcs]
+    dom = m.get("normals_domain", "CORNER")
+    ints = [cpoly] if dom == "FACE" else []
+    if bends:
+        from ..core import bend as BD
+        sharp = d.attr("sharp_edge")
+        sharp = sharp[1][:, 0] != 0 if sharp is not None else np.zeros(m["edges"], bool)
+        flat = d.attr("sharp_face")
+        smooth = flat[1][:, 0] == 0 if flat is not None else np.ones(m["faces"], bool)
+        ints.append(BD.fans(cv, cpoly, d["corner_edge"].astype(np.int64), start, tot, sharp, smooth)[0])
+    first, corner = _split(cv, cols if dom != "CORNER" else [cn] + cols, ints)
+    src = cv[first]
+    tl = d["tri_corners"].astype(np.int32)
+    mi = d.attr("material_index")
+    mi = mi[1][:, 0].astype(np.int32)[d["tri_face"]] if mi is not None else np.zeros(len(tl), np.int32)
+    mi = np.clip(mi, 0, max(nslots - 1, 0))
+    order = np.argsort(mi, kind="stable")
+    slot, at, count = np.unique(mi[order], return_index=True, return_counts=True)
+    pos = (co if base is None else base)[src].astype(float)
+    nor = cn[first].astype(float)
+    nor /= np.maximum(np.linalg.norm(nor, axis=1, keepdims=True), 1e-12)
+    if "texspace_location" in m:                       # Blender's (auto or set)
+        loc, size = np.array(m["texspace_location"]), np.array(m["texspace_size"])
+    else:                                              # auto: the vertices' bounds, in float32 as Blender's
+        lo, hi, h = co.min(0), co.max(0), np.float32(0.5)
+        loc, size = ((lo + hi) * h).astype(float), ((hi - lo) * h).astype(float)
+    size = np.where(np.abs(size) > 0.0, size, 1.0)
+    attrs = {"position": (pos @ AXES3.T).astype(np.float32), "normal": (nor @ AXES3.T).astype(np.float32),
+             "generated": (((co[src] - loc) / size) * 0.5 + 0.5).astype(np.float32)}
+    return {"src": src, "corner": corner, "first": first, "attrs": attrs,
+            "named": {s: data[s][first] for s in srcs}, "alias": alias,
+            "tris": corner[tl[order]].astype(np.uint32), "tri_loops": tl[order],
+            "slots": [[int(s), int(a), int(c)] for s, a, c in zip(slot, at, count)]}
+
+
+def _dump_morphs(d, blocks, groups):
+    """bake_lit._morphs of a dump: (key block indices, deltas [k, V, 3] per mesh vertex, Blender axes) of the relative
+    keys that can move it; `blocks`: the scene file's key blocks (relative_key, mute, vertex_group)."""
+    P = d["shape_key_position"].astype(float)
+    names = [b["name"] for b in blocks]
+    idx, deltas = [], []
+    for i, b in enumerate(blocks):
+        if i == 0 or b.get("mute") or b.get("relative_key", names[0]) == b["name"]:
+            continue
+        dl = P[i] - P[names.index(b.get("relative_key") or names[0])]
+        if b.get("vertex_group"):
+            w = np.zeros(len(P[i]))
+            if b["vertex_group"] in groups and d.has("deform_offsets"):
+                gi = groups.index(b["vertex_group"])
+                off = d["deform_offsets"].astype(np.int64)
+                vi = np.repeat(np.arange(len(off) - 1), np.diff(off))
+                sel = d["deform_group"] == gi
+                w[vi[sel]] = d["deform_weight"][sel]
+            dl = dl * w[:, None]
+        idx.append(i)
+        deltas.append(dl)
+    return idx, (np.array(deltas) if deltas else np.zeros((0, len(P[0]) if len(P) else 0, 3)))
+
+
+def _put_geom(blob, g):
+    """bake_lit._write_geom into a `_Blob`: (attributes {key: spec}, triangles spec)."""
+    def put(a):
+        return {"offset": blob.put(a, "f32"), "comp": int(a.shape[1]), "type": "f32"}
+    attrs = {k: put(a) for k, a in g["attrs"].items()}
+    named = {s: put(a) for s, a in g["named"].items()}
+    attrs.update({k: named[s] for k, s in g["alias"].items()})
+    return attrs, {"offset": blob.put(g["tris"], "u32"), "count": int(len(g["tris"]))}
+
+
+# ================================================================================================= the bend fit (v)
+def _rig_bin(rig_bin):
+    """`mkr-rig`: the given one, else beside the library `mkmmd.native.rig` loads."""
+    if rig_bin is None:
+        from . import rig
+        rig_bin = rig.library_path().parent / "mkr-rig"
+    return Path(rig_bin)
+
+
+def _bend_frames(n):
+    """bake_lit.Lit's frames (clip indices): the self-check's (first, middle, last) and the fit's 8 others."""
+    check = sorted({0, n // 2, n - 1})
+    return check, sorted({int(round(x)) for x in np.linspace(0, n - 1, 10)[1:-1]} - set(check))
+
+
+def _bend_fits(rig_bin, scene_dir, frame0, n, want, store, work):
+    """`mkr-rig bend` (notes: bendfit_doc) over `want` [(object, mesh dump, part key or None)]: ({object: its fit
+    {fans, check, arrays...} or {error}}, check frames, fit frames)."""
+    check, fit = _bend_frames(n)
+    if not want:
+        return {}, check, fit
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    store.mkdir(parents=True, exist_ok=True)
+    job = {"fit_frames": [frame0 + k for k in fit], "check_frames": [frame0 + k for k in check], "store": str(store),
+           "meshes": [{"name": nm, "mesh": str(Path(d).resolve()), "key": key} for nm, d, key in want]}
+    with open(work / "job.json", "w", encoding="utf-8") as fh:
+        json.dump(job, fh, ensure_ascii=False)
+    r = subprocess.run([str(rig_bin), "bend", str(scene_dir), str(work / "job.json"), str(work / "out")],
+                       capture_output=True, text=True)
+    if r.returncode not in (0, 1) or not (work / "out" / "bend.json").is_file():
+        raise AssembleError(f"mkr-rig bend failed: {r.stderr.strip() or r.stdout.strip()}")
+    with open(work / "out" / "bend.json", encoding="utf-8") as fh:
+        doc = json.load(fh)
+    raw = np.fromfile(work / "out" / "bend.bin", np.uint8)
+    out = {}
+    for m in doc["meshes"]:
+        if "error" not in m:
+            for k, a in m["arrays"].items():
+                m[k] = np.frombuffer(raw, a["dtype"], int(np.prod(a["shape"])), a["offset"]).reshape(a["shape"])
+        out[m["name"]] = m
+    shutil.rmtree(work, ignore_errors=True)
+    return out, check, fit
+
+
+def _put_bend(blob, f, src, corner, tri_loops, d, attrs):
+    """A fit in the mesh's own indexing (`f`: vertex, ref, other per fan; edge_fan, edge_far per fan edge; fan,
+    alpha, beta per corner) composed with the bake's vertices (`src`, `corner`, `tri_loops`) as
+    bake_lit.Lit._capture_track does, written as Lit.finish writes it: attributes `fan`, `bend` into `attrs`; the
+    bend record."""
+    cv = d["corner_vert"].astype(np.int64)
+    fo = d["face_offsets"].astype(np.int64)
+    start, tot = fo[:-1], np.diff(fo)
+    cpoly = np.repeat(np.arange(len(tot)), tot)
+    at = np.arange(len(cv)) - start[cpoly]
+    cnext = start[cpoly] + (at + 1) % tot[cpoly]
+    cprev = start[cpoly] + (at - 1) % tot[cpoly]
+    nface, nv = len(tot), int(d.meta["vertices"])
+    fan, nfan, ns = np.asarray(f["fan"], np.int64), len(f["vertex"]), len(src)
+    anyv = np.zeros(nv, np.int64)
+    anyv[src] = np.arange(ns)
+    per = np.zeros((ns, 3))
+    per[corner] = np.stack([fan, f["alpha"], f["beta"]], 1)
+    tri_face = cpoly[tri_loops[:, 0]]
+
+    def csr(keys, k):
+        return np.r_[0, np.cumsum(np.bincount(keys, minlength=k))]
+    tables = {"corners": (csr(fan, nfan), np.stack([cpoly, anyv[cv[cprev]], anyv[cv[cnext]]],
+                                                   1)[np.argsort(fan, kind="stable")].ravel()),
+              "edges": (csr(np.asarray(f["edge_fan"], np.int64), nfan), anyv[np.asarray(f["edge_far"], np.int64)]),
+              "faces": (csr(tri_face, nface), np.argsort(tri_face, kind="stable"))}
+    attrs["fan"] = {"offset": blob.put(per[:, 0].astype(np.int64), "u32"), "comp": 1, "type": "u32"}
+    attrs["bend"] = {"offset": blob.put(per[:, 1:], "f32"), "comp": 2, "type": "f32"}
+    rec = {"fans": nfan, **{k: blob.put(anyv[np.asarray(f[v], np.int64)], "u32")
+                            for k, v in (("center", "vertex"), ("ref", "ref"), ("other", "other"))}}
+    for k, (offs, items) in tables.items():
+        rec[k] = {"count": len(offs) - 1, "offsets": blob.put(offs, "u32"), "items": blob.put(items, "u32"),
+                  "size": len(items)}
+    return rec
+
+
 # ================================================================================================= the assembler
-def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None, handed=None, meshes=None,
-             rig_bin=None, remap=(), rows=True, clip=False, log=None):
+def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, luts=None, base=None, maps=None,
+             handed=None, meshes=None, rig_bin=None, bend=True, bend_store=None, remap=(), rows=True, clip=False,
+             log=None):
     """Write the bake folder `out_dir` (module docstring). `parts`: part folders in the build's order; `base`: the scene
     file the parts were merged into (the scene stage's), for their names; `maps`: instead, each part's names in the
     scene ({kind: {part name: scene name}}, what `parts.merge` answered when the build merged it); `project`: a
     `mkmmd.project.Project` (or its folder): the clip, outputs and the cut's tables; `borrow`: a bake of the same
-    scene by Blender, for what is not native yet; `handed`: {"meshes": [...], "materials": [...]} the stages made or
-    changed after the parts (kind iii, taken from `borrow`; default: what `stage_work` finds); `meshes`: {object: mesh
-    dump folder} of the meshes stages made (a by-frame mesh's base mesh); `rig_bin`: `mkr-rig` built with `bakerows`
+    scene by Blender, for what is not native yet (BORROWED; None: a bake that needs one is an AssembleError naming
+    it); `maker`: the build's part maker (`mkmmd.native.partmaker.Maker`, Drive's `ctx.part_maker`), which makes the
+    view LUTs as parts of kind "lut" when the cache misses them; `luts`: instead, {"view" | "looks": LUT part folder}
+    (neither: the LUTs are borrowed); `handed`: {"meshes": [...], "materials": [...]} the stages made or changed
+    after the parts (kind iii, taken from `borrow`; default: what `stage_work` finds); `meshes`: {object: mesh dump
+    folder} of the meshes stages made (a by-frame mesh's base mesh); `rig_bin`: `mkr-rig` built with `bakerows`
     (default: beside the library `mkmmd.native.rig` loads); `remap`: [(old, new)] prefixes of a mesh cache's path;
     `rows`: run `mkr-rig bake` (else only the static folder `<out_dir>.static` is written); `clip`: with it, the clip
     stage's search (`mkr-rig bake --clip`: `clip.json` and `clip.reach.npz` beside `out_dir`, report["clip"]).
-    `borrow` None is an AssembleError naming what is still borrowed (BORROWED). Returns the report."""
+    Returns the report (`borrowed`: {kind: [what]} taken from `borrow`)."""
     from ..project import Project
     t_all = time.perf_counter()
     times = {}
     say = log or (lambda *a: None)
     proj = project if isinstance(project, Project) else Project.load(project)
-    if borrow is None:
-        raise AssembleError("a native bake still borrows from a Blender bake of the same scene: "
-                            + "; ".join(BORROWED))
-    out_dir, borrow = Path(out_dir), Path(borrow)
+    out_dir = Path(out_dir)
     t = time.perf_counter()
     S = _Scene(scene_dir)
     times["scene"] = time.perf_counter() - t
@@ -613,9 +1017,11 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     if maps is None:
         _, maps, _, _ = NP.merge_all(base if base is not None else NP.empty(), [(p, None, None) for p in parts])
     caps = [_Part(p, m) for p, m in zip(parts, maps)]
-    cap_mesh, mat_src, group_src, image_src, mesh_dirs = {}, {}, {}, {}, {}
+    cap_mesh, mat_src, group_src, image_src, mesh_dirs, cap_obj = {}, {}, {}, {}, {}, {}
+    shadow_default = []
     for c in caps:
         cap_mesh.update({n: (c, r) for n, r in c.meshes.items()})
+        cap_obj.update(c.objects_rec)
         for k, v in c.materials.items():                # a material shared by name: the later builder's values win
             mat_src[k] = (c, v)
         for k, v in c.groups.items():
@@ -627,20 +1033,36 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     missing = sorted(n for c in caps for n in c.objects if n not in S.objects)
     times["parts"] = time.perf_counter() - t
 
-    with open(borrow / "bake.json", encoding="utf-8") as fh:
-        B = json.load(fh)
-    b_lit = {m["name"]: m for m in B["lit"]["meshes"]}
-    b_mm = np.memmap(borrow / "lit.bin", np.uint8, "r")
+    hand = Path(scene_dir) / "handover"                 # what the stages made or changed, from the native model
+    hand_dumps, hand_mats = {}, {}
+    if (hand / "handover.json").is_file():
+        with open(hand / "handover.json", encoding="utf-8") as fh:
+            ho = json.load(fh)
+        with open(hand / "materials.json", encoding="utf-8") as fh:
+            hand_mats = json.load(fh)
+        hand_dumps = {nm: hand / "meshes" / nm for nm in ho["meshes"] if (hand / "meshes" / nm / "mesh.json").is_file()}
+        mesh_dirs.update(hand_dumps)
+        for k, v in hand_mats.items():
+            mat_src[k] = (None, dict(v, anim=[]))
+        if handed is None:
+            handed = {"meshes": list(ho["meshes"]), "materials": list(ho["materials"])}
     handed = handed if handed is not None else stage_work(S, caps)
     report = {"borrowed": {}, "native": {}, "notes": [], "missing_objects": missing, "handed": handed}
+    brw = _Borrow(borrow, report)
+    B = brw.doc
+    b_lit = {m["name"]: m for m in B["lit"]["meshes"]}
 
     # ---------------------------------------------------------------- the clip
     fps, frame0 = proj.fps, proj.frame0
     n = int(round(proj.duration * fps))
     frames = np.arange(frame0, frame0 + n, dtype=np.float64)
     outputs = [{"name": o.name, "size": list(o.size)} for o in proj.outputs]
-    if not outputs:                       # bake.py falls back on the render resolution, which no scene file holds
-        raise AssembleError("the project has no [[output]]: the render's resolution is not in the scene file")
+    if not outputs:                       # bake.py: the render's resolution (the scene file's render settings)
+        rs = S.doc["scene"].get("render")
+        if rs is None:
+            raise AssembleError("the project has no [[output]] and the scene file no render settings (its "
+                                "resolution)")
+        outputs = [{"name": "main", "size": [int(rs["resolution_x"]), int(rs["resolution_y"])]}]
     shots = S.scene_json("mk_shots", "[]")
     cut = {o["name"]: [{"shot": e["name"], "from": round((e["from"] - frame0) / fps, 4),
                         "to": round((e["to"] - frame0) / fps, 4), "camera": e["cameras"].get(o["name"])}
@@ -683,9 +1105,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
             left[o["name"]] = (UNDRAWN[o["type"]], o["name"])
             continue
         p = o["props"]
-        if p.get("instance_type") == "COLLECTION" and p.get("instance_collection") or \
-                any(m["type"] == "NODES" and m["props"].get("show_render") for m in o.get("modifiers", [])):
-            raise AssembleError(f"object {o['name']!r}: instances are not implemented natively")
+        if p.get("instance_type") == "COLLECTION" and p.get("instance_collection"):   # a geometry-nodes object is a
+            raise AssembleError(f"object {o['name']!r}: instances are not implemented natively")  # by-frame mesh
         if o["type"] == "MESH":
             kind, arm, why = _kind(S, o)
         elif o["type"] in EVALUATED:
@@ -699,21 +1120,35 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     hide_names = sorted({o["name"] for o in looks} | {o["name"] for o in watch} | {o["name"] for o in meshes}
                         | {b["name"] for b, _ in blocks})
     sk_names = sorted({S.shape_keys_of(o)["name"] for o, *_ in tracks if S.shape_keys_of(o)})
-    for (kind_, name_, _), a in S.anim.items():
-        if kind_ in ("node_groups", "worlds") and S.anim_paths((kind_, name_, None)):
-            raise AssembleError(f"{kind_} {name_!r}: animated node values of a node group or world are not "
-                                "implemented natively")
+    gcand = {**B["lit"]["groups"], **{k: v for k, (c, v) in group_src.items()}}
+    sett = _scene_records(S, brw)
+    world = sett["world"]
+    if world is not None and world.get("anim"):
+        raise AssembleError("the borrowed world's animated node values (lit.world.anim) are not implemented natively")
+    wchans = _channels(S, "worlds", world["name"], world) if world is not None and world.get("tree") else []
+    gchans = [(g, *ch) for g, d in gcand.items() if d.get("tree") for ch in _channels(S, "node_groups", g, d)]
     chans = []                     # (material, node, socket record, io, path) of every keyed or driven socket
     cand = {**B["lit"]["materials"], **{k: d for k, (c, d) in mat_src.items()}}
     for m, d in cand.items():
         for node, s, io, path in _channels(S, "materials", m, d):
             chans.append((m, node, s, io, path))
-    slots = []
+    slots, slot_at = [], {}            # what the evaluator samples on frame0; (owner, path) -> [(index, slot)]
+
+    def add_slots(kind, owner, path, s, embedded):
+        """The socket's keyed or driven components (another keeps its stored value)."""
+        owners = [(kind, owner, None)] + ([(kind, owner, "node_tree")] if embedded else [])
+        keyed = S.anim_keys(*owners)
+        emb = "node_tree" if embedded and path in S.anim_paths((kind, owner, "node_tree")) else None
+        for i in range(len(s["value"]) if isinstance(s["value"], list) else 1):
+            if (path, i) in keyed:
+                slot_at.setdefault((owner, path), []).append((i, len(slots)))
+                slots.append((kind, owner, path, i) + ((emb,) if emb else ()))
     for m, node, s, io, path in chans:
-        size = len(s["value"]) if isinstance(s["value"], list) else 1
-        emb = "node_tree" if path in S.anim_paths(("materials", m, "node_tree")) else None
-        for i in range(size):
-            slots.append(("materials", m, path, i) + ((emb,) if emb else ()))
+        add_slots("materials", m, path, s, True)
+    for node, s, io, path in wchans:
+        add_slots("worlds", world["name"], path, s, True)
+    for g, node, s, io, path in gchans:                 # a shader node group's (lit.groups[].anim)
+        add_slots("node_groups", g, path, s, False)
     vals = _values(scene_dir, S, frames, hide_names, sk_names, [o["name"] for o in meshes], slots)
     hpos = {nm: i for i, nm in enumerate(hide_names)}
     shows = {nm: ~vals["hide_render"][:, hpos[nm]] for nm in hide_names}
@@ -729,19 +1164,18 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     # ---------------------------------------------------------------- glb meshes, armatures, cameras, by-frame
     t = time.perf_counter()
     keep = [o for o in meshes if shows[o["name"]].any()]
-    glb = borrow / "scene.glb"
-    rest, b_spaces = {}, {e["name"]: e["vertices"] for e in B["nodes"]}
+    spaces = {}
     for o in keep:
-        if o["name"] in mesh_dirs:
-            rest[o["name"]] = _rest_positions(mesh_dirs[o["name"]])
-        elif o["name"] not in handed["meshes"]:
-            raise AssembleError(f"mesh {o['name']!r}: no part holds its mesh and no stage hands it over")
-    spaces = _vertex_spaces(glb, list(rest), rest, world0)
-    for o in keep:                    # a stage's mesh: its rest vertices come with it (iii); the borrowed bake's for now
-        if o["name"] not in rest and o["name"] in b_spaces:
-            spaces[o["name"]] = b_spaces[o["name"]]
-    report["borrowed"]["scene.glb"] = "Blender's glTF export (vii); vertex spaces read off it natively"
-    times["glb spaces"] = time.perf_counter() - t
+        nm = o["name"]
+        if nm not in mesh_dirs and nm not in handed["meshes"]:
+            raise AssembleError(f"mesh {nm!r}: no part holds its mesh and no stage hands it over")
+        rest = None
+        if S.find_armature(o) is not None:
+            if nm not in mesh_dirs:
+                raise AssembleError(f"mesh {nm!r}: deformed by an armature, and no mesh dump of it (meshes=)")
+            rest = _rest_positions(mesh_dirs[nm])
+        spaces[nm] = _vertex_space(S, o, rest, world0[nm])
+    times["spaces"] = time.perf_counter() - t
     lit_arms = {arm for o, kind, arm, _ in tracks if kind == "skinned" and (always[o["name"]] or shows[o["name"]].any())}
     used_arms = sorted({S.find_armature(o) for o in keep if S.find_armature(o)} | lit_arms)
     armatures = []
@@ -775,12 +1209,25 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
         """An object's material slots: a stage's own object's as the stage hands them over (the borrowed bake's for
         now); the part's capture (meshes); else the active material (a curve: the capture holds no slots of objects
         but meshes yet)."""
+        if o["name"] in hand_dumps:
+            return list(_Dump(hand_dumps[o["name"]]).meta.get("materials") or []) or [None]
         if o["name"] in handed["meshes"] and o["name"] in b_slots:
+            brw.take("(iii) material slots", o["name"])
             return list(b_slots[o["name"]])
+        if o["name"] in cap_obj:                         # the capture's every object (parts made since 2026-12-04)
+            return list(cap_obj[o["name"]]["materials"]) or [None]
         if o["name"] in cap_mesh:
             return list(cap_mesh[o["name"]][1]["materials"])
         am = o["props"].get("active_material")
         return [am["name"]] if am else [None]
+
+    def shadow_of(o):
+        """display.show_shadows: the capture's (parts made since 2026-12-04), else Blender's default."""
+        rec = cap_obj.get(o["name"])
+        if rec is None or "shadow" not in rec:
+            shadow_default.append(o["name"])
+            return True
+        return bool(rec["shadow"])
 
     by_frame = []
     for o in flex:
@@ -799,8 +1246,32 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
             if m is not None and m not in lit_mats:
                 lit_mats.append(m)
     shown_tracks = [(o, kind, arm, why) for o, kind, arm, why in tracks if always[o["name"]] or shows[o["name"]].any()]
+    fits, check_k, fit_k = {}, None, None
+    if bend:                                            # the bend fit (v): `mkr-rig bend` over every bending mesh
+        tb = time.perf_counter()
+        want = [(o["name"], mesh_dirs[o["name"]], (cap_mesh[o["name"]][0].meta.get("key")
+                                                    if o["name"] in cap_mesh and o["name"] not in hand_dumps else None))
+                for o, kind, *_ in shown_tracks if (kind == "skinned" or S.shape_keys_of(o) is not None)
+                and o["name"] in mesh_dirs and (o["name"] in hand_dumps or o["name"] not in handed["meshes"])]
+        store = Path(bend_store) if bend_store is not None else out_dir.with_name(out_dir.name + ".bendfit")
+        fits, check_k, fit_k = _bend_fits(_rig_bin(rig_bin), scene_dir, frame0, n, want, store,
+                                          out_dir.with_name(out_dir.name + ".bend"))
+        times["bend fit"] = time.perf_counter() - tb
+        report["bend"] = {nm: {k: f.get(k) for k in ("reused", "seconds", "error") if k in f} for nm, f in fits.items()}
+
+    def bend_of(nm, nv, attrs, maps):
+        """The mesh's bend record (writing its arrays): the native fit's (`maps()`: the bake's src, corner and
+        tri_loops and the mesh dump), else the borrowed bake's."""
+        f = fits.get(nm)
+        if f is not None and "error" not in f:
+            report["native"].setdefault("bend fit (v)", []).append(nm)
+            return _put_bend(blob, f, *maps(), attrs)
+        brw.take("(v) bend fit", nm + (f": {f['error']}" if f else ""))
+        if nm not in b_lit or b_lit[nm].get("bend") is None or b_lit[nm]["vertices"] != nv:
+            raise AssembleError(f"lit mesh {nm!r}: no bend fit to borrow")
+        return _copy_bend(blob, brw.mm, b_lit[nm], nv, attrs)
     for o, *_ in shown_tracks:
-        add_mats(slots_of(o) if o["name"] not in handed["meshes"] else b_lit[o["name"]]["materials"])
+        add_mats(slots_of(o))
     flex_shown = [(o, why) for o, kind, arm, why in lflex if always[o["name"]] or shows[o["name"]].any()]
     for o, _ in flex_shown:
         add_mats(slots_of(o))
@@ -811,9 +1282,35 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
                     "aspect": (o.get("custom") or {}).get("mk_aspect"), "object": _object_rec(o),
                     "object_attrs": {}, "instance": None, "shown": None, "matrix": None, "armature": None,
                     "dqs": False}
-        if nm in handed["meshes"]:                                   # (iii): the stage's, borrowed for now
-            r = _copy_record(blob, b_mm, b_lit[nm])
-            report["borrowed"].setdefault("lit meshes (iii)", []).append(nm)
+        if nm in hand_dumps and kind == "static":                   # (iii): the stage's, from its hand-over
+            d = _Dump(hand_dumps[nm])
+            mats = slots_of(o)
+            gdocs = {**{k: v for k, (c, v) in group_src.items()}, **B["lit"]["groups"]}
+            docs = [_doc_of(m, {}, mat_src, brw) for m in dict.fromkeys(mats) if m is not None]
+            sk = S.shape_keys_of(o)
+            base = d["shape_key_position"][0] if sk is not None and d.has("shape_key_position") else None
+            g = _geom(d, _reads(docs, gdocs), len(mats), base=base, bends=sk is not None)
+            if g is None:
+                continue
+            nv = len(g["src"])
+            attrs, tris = _put_geom(blob, g)
+            rec = dict(base_rec, materials=mats, vertices=nv, attributes=attrs, triangles=tris, slots=g["slots"],
+                       morphs=None, bend=None, by_frame=None)
+            if sk is not None and len(sk["blocks"]) > 1:
+                idx, dl = _dump_morphs(d, sk["blocks"], d.meta.get("vertex_groups") or [])
+                v = vals["shape_keys"][sk["name"]]
+                live = [j for j, i in enumerate(idx) if np.any(v[:, i] != 0.0)]
+                if live:
+                    rec["morphs"] = {"names": [sk["blocks"][idx[j]]["name"] for j in live],
+                                     "deltas": blob.put((dl[live][:, g["src"]] @ AXES3.T).astype(np.float32), "f32"),
+                                     "values": None}
+            if sk is not None:                                       # it bends: the fit (v)
+                rec["bend"] = bend_of(nm, nv, attrs, lambda: (g["src"], g["corner"], g["tri_loops"], d))
+            rec["object_attrs"] = {k: {"offset": 0, "frames": n} for k in _object_reads(docs, gdocs)}
+            report["native"].setdefault("stage meshes (iii)", []).append(nm)
+        elif nm in handed["meshes"]:                                 # (iii): the stage's, borrowed
+            brw.take("(iii) lit meshes", nm)
+            r = _copy_record(blob, brw.mm, b_lit[nm])
             rec = dict(r, shown=None, **{k: base_rec[k] for k in ("visible", "object", "aspect")})
         else:
             c, r = cap_mesh[nm]
@@ -843,11 +1340,13 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
                     runs = b"".join(_slice(mm, m["deltas"] + j * stride, stride) for j in live)
                     rec["morphs"] = {"names": [m["names"][j] for j in live], "deltas": blob.put_bytes(runs),
                                      "values": None}
-            if kind == "skinned" or sk is not None:                  # it bends: the fit (v), borrowed for now
-                if nm not in b_lit or b_lit[nm].get("bend") is None or b_lit[nm]["vertices"] != nv:
-                    raise AssembleError(f"lit mesh {nm!r}: no bend fit to borrow")
-                rec["bend"] = _copy_bend(blob, b_mm, b_lit[nm], nv, attrs)
-                report["borrowed"].setdefault("bend fit (v)", []).append(nm)
+            if kind == "skinned" or sk is not None:                  # it bends: the fit (v)
+                def maps():
+                    def u4(off, k):
+                        return np.frombuffer(mm, "<u4", k, off).astype(np.int64)
+                    return (u4(g["src"], nv), u4(g["corner"], g["corners"]),
+                            u4(g["tri_loops"], 3 * g["triangles"]["count"]).reshape(-1, 3), _Dump(mesh_dirs[nm]))
+                rec["bend"] = bend_of(nm, nv, attrs, maps)
             keys = r.get("object_reads") or []
             rec["object_attrs"] = {k: {"offset": 0, "frames": n} for k in keys}
             report["native"].setdefault("lit meshes (i, ii)", []).append(nm)
@@ -870,18 +1369,22 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     t = time.perf_counter()
     mat_docs = {}                                       # the records read for this bake: written into in place
     for m in lit_mats:
-        if m in handed["materials"] or m not in mat_src:
+        if m not in hand_mats and (m in handed["materials"] or m not in mat_src):
+            brw.take("(iii) materials", m)
             mat_docs[m] = dict(B["lit"]["materials"][m], anim=[])
-            report["borrowed"].setdefault("materials (iii)", []).append(m)
         else:
             mat_docs[m] = mat_src[m][1]
-    slot_at = {}
-    for j, sl in enumerate(slots):
-        slot_at.setdefault((sl[1], sl[2]), []).append(j)
+
+    def socket_value(owner, path, s):
+        """A keyed or driven socket's value on frame0: its stored value, the evaluator's in each animated component."""
+        v = [float(x) for x in s["value"]] if isinstance(s["value"], list) else [float(s["value"])]
+        for i, j in slot_at.get((owner, path), []):
+            v[i] = float(vals["slots"][0, j])
+        return v
     for m, node, s, io, path in chans:                  # a driven socket's value on the export frame (iv)
         if m not in mat_docs:
             continue
-        v = [float(x) for x in vals["slots"][0, slot_at[(m, path)]]]
+        v = socket_value(m, path, s)
         for nd in mat_docs[m]["tree"]["nodes"]:
             if nd["name"] == node:
                 for sock in nd["inputs" if io == "input" else "outputs"]:
@@ -889,31 +1392,57 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
                         sock["value"] = v if isinstance(sock["value"], list) else v[0]
         mat_docs[m]["anim"].append({"node": node, "socket": s["identifier"], "io": io, "size": len(v), "offset": 0,
                                     "frames": n})
+    for node, s, io, path in wchans:                    # the world's the same (lit.world.anim)
+        v = socket_value(world["name"], path, s)
+        for nd in world["tree"]["nodes"]:
+            if nd["name"] == node:
+                for sock in nd["inputs" if io == "input" else "outputs"]:
+                    if sock["identifier"] == s["identifier"]:
+                        sock["value"] = v if isinstance(sock["value"], list) else v[0]
+        world["anim"].append({"node": node, "socket": s["identifier"], "io": io, "size": len(v), "offset": 0,
+                              "frames": n})
     all_groups = {k: v for k, (c, v) in group_src.items()}
-    for k, v in B["lit"]["groups"].items():
+    for k, v in list(sett["world_groups"].items()) + list(B["lit"]["groups"].items()):
         all_groups.setdefault(k, v)
-    gs, ims, node_obs = _used(list(mat_docs.values()), all_groups)
+    gs, ims, node_obs = _used(list(mat_docs.values()) + ([world] if world and world.get("tree") else []), all_groups)
     groups = {}
     for g in sorted(gs):
         if g in group_src:
-            groups[g] = group_src[g][1]
+            groups[g] = dict(group_src[g][1], anim=[])
+        elif g in sett["world_groups"]:
+            groups[g] = dict(sett["world_groups"][g], anim=[])
         else:
+            brw.take("(iii) node groups", g)
             groups[g] = dict(B["lit"]["groups"][g], anim=[])
-            report["borrowed"].setdefault("node groups (iii)", []).append(g)
+    for g, node, s, io, path in gchans:                 # a group's driven socket on the export frame, its rows
+        if g not in groups:
+            continue
+        v = socket_value(g, path, s)
+        groups[g] = dict(groups[g], tree=json.loads(json.dumps(groups[g]["tree"])))
+        for nd in groups[g]["tree"]["nodes"]:
+            if nd["name"] == node:
+                for sock in nd["inputs" if io == "input" else "outputs"]:
+                    if sock["identifier"] == s["identifier"]:
+                        sock["value"] = v if isinstance(sock["value"], list) else v[0]
+        groups[g]["anim"].append({"node": node, "socket": s["identifier"], "io": io, "size": len(v), "offset": 0,
+                                  "frames": n})
     images = {}
     for i, name in enumerate(sorted(ims)):             # bake_lit._image's numbering: the bake's sorted images
         if name in image_src:
             c, r = image_src[name]
             folder = c.folder
         else:
-            r, folder = B["lit"]["images"][name], borrow
-            report["borrowed"].setdefault("images (iii)", []).append(name)
+            brw.take("(iii) images", name)
+            r, folder = B["lit"]["images"][name], brw.folder
         r = dict(r)
         f = r["file"]
         if f and f.startswith("images/"):               # packed or generated: a file of the part's, renumbered
             safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "image"
             r["file"] = f"images/{i:03d}_{os.path.splitext(safe)[0]}{os.path.splitext(f)[1]}"
             _clone(folder / f, blob_dir / r["file"])
+        elif r.get("project_file"):                     # a file inside the project the part was made in: this one's
+            r["file"] = os.path.normpath(str(proj.root / r["project_file"]))
+        r.pop("project_file", None)
         images[name] = r
     times["materials"] = time.perf_counter() - t
 
@@ -922,8 +1451,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     look_mats = {}
     for o in looks:
         sl = [m for m in slots_of(o) if m is not None]
-        look_mats[o["name"]] = sl + [m for m in dict.fromkeys(sl) if (_doc_of(m, mat_docs, mat_src, B) or {}).get(
-            "settings", {}).get("use_nodes") and _doc_of(m, mat_docs, mat_src, B).get("tree") is not None]
+        look_mats[o["name"]] = sl + [m for m in dict.fromkeys(sl) if (_doc_of(m, mat_docs, mat_src, brw) or {}).get(
+            "settings", {}).get("use_nodes") and _doc_of(m, mat_docs, mat_src, brw).get("tree") is not None]
     baked = {e["name"] for e in nodes} | {e["name"] for e in by_frame}
     objects = []
     for o in looks:
@@ -933,13 +1462,14 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
         if kind is not None and nm not in baked:
             kind, why = None, "never shows in the clip" if not rng else "not exported"
         colls, props = _record(S, o)
-        node_docs = [_doc_of(m, mat_docs, mat_src, B) for m in dict.fromkeys(slots_of(o)) if m is not None]
+        node_docs = [_doc_of(m, mat_docs, mat_src, brw) for m in dict.fromkeys(slots_of(o)) if m is not None]
         objects.append({"name": nm, "type": o["type"], "collections": colls, "props": props, "text": S.is_type(o),
                         "soft": _is_soft([d for d in node_docs if d and d["settings"].get("use_nodes")]),
-                        "materials": look_mats[nm], "shadow": True, "baked": kind, **({"why": why} if why else {}),
-                        "shows": rng})
-    report["notes"].append("objects[].shadow: display.show_shadows is in neither the scene file nor a part: "
-                           "Blender's default (True) written")
+                        "materials": look_mats[nm], "shadow": shadow_of(o), "baked": kind,
+                        **({"why": why} if why else {}), "shows": rng})
+    if shadow_default:
+        report["notes"].append(f"objects[].shadow: {len(shadow_default)} objects in no part's capture of objects: "
+                               "Blender's default (True) written")
     wb_mats = {}
     wb_groups = dict(all_groups)
     wb_images = dict(images)
@@ -947,12 +1477,14 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
         for m in look_mats[o["name"]]:
             if m in wb_mats:
                 continue
-            d = _doc_of(m, mat_docs, mat_src, B)
+            d = _doc_of(m, mat_docs, mat_src, brw)
             if d is None:
                 raise AssembleError(f"material {m!r}: in no part and not handed over")
             _, ims2, _ = _used([d], wb_groups)
             for im in ims2:
                 if im not in wb_images:
+                    if im not in image_src:
+                        brw.take("(iii) images", im)
                     wb_images[im] = (image_src.get(im) or (None, B["lit"]["images"].get(im)))[1]
             wb_mats[m] = _workbench_material(d, wb_groups, wb_images)
 
@@ -1011,6 +1543,11 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     for m in mat_docs.values():
         for a in m["anim"]:
             a["offset"] = at()
+    for a in (world or {}).get("anim") or []:
+        a["offset"] = at()
+    for gd in groups.values():
+        for a in gd["anim"]:
+            a["offset"] = at()
     node_objects = {nm: {"offset": at(), "frames": n} for nm in sorted(node_obs)}
     render_settings = {}
     for o, why in flex_shown:
@@ -1036,14 +1573,18 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
             colls, props = _record(S, ob[rec["record"]])
             records[rec["record"]] = {"collections": colls, "props": props}
 
-    lit_doc = {"file": "lit.bin", **{k: B["lit"][k] for k in BORROWED_LIT if k in ("view", "film", "render", "eevee",
-                                                                                     "world")},
+    lut_files, view_lut, looks_lut = _luts(S, sett["view"], maker, luts, brw, report)
+    lit_doc = {"file": "lit.bin", "view": {**sett["view"], **view_lut}, "film": sett["film"], "render": sett["render"],
+               "eevee": sett["eevee"], "world": world,
                "lights": lit_lights, "materials": mat_docs, "groups": groups, "images": images, "cameras": lit_cams,
                "objects": node_objects, "meshes": lit_meshes, "left_out": left_out, "records": records,
                "screen": None, "points": points, "points_error": points_error, "render_settings": render_settings,
-               "check": None}
-    report["borrowed"]["scene-level captures (vi)"] = ["view_lut.bin", "looks_lut.bin", "lit.view", "lit.film",
-                                                       "lit.render", "lit.eevee", "lit.world", "workbench", "looks.lut"]
+               "check": None if check_k is None else {
+                   "frames": check_k, "fit_frames": fit_k, "native": True,
+                   "meshes": {nm: {"normal_deg": f["check"]["normal_deg"]} for nm, f in fits.items()
+                              if "error" not in f and f.get("check")}}}
+    if "spans" in lit_doc["view"]:                      # after lut, zero and floor, as bake_lit writes it
+        lit_doc["view"]["spans"] = lit_doc["view"].pop("spans")
     tint_recs = [{"object": h, "prop": p, "offset": at()} for h, p in tints]
     doc = {"version": 5, "fps": fps, "frame0": frame0, "frames": n, "duration": proj.duration, "glb": "scene.glb",
            "outputs": outputs, "cut": cut, "shots": shots, "freezes": freezes, "armatures": armatures,
@@ -1051,15 +1592,15 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
            "objects": objects,
            "blocks": [{"name": b["name"], "why": why, "shows": _ranges(shows[b["name"]])} for b, why in blocks],
            "materials": wb_mats, "rings": {"table": ring_tab or None, "points": {}, "errors": {}},
-           "workbench": B["workbench"], "screen": 0, "medium": S.scene_json("mk_medium", "[]"),
-           "looks": {"tints": tint_recs, "lut": B["looks"]["lut"]}, "lit": lit_doc, "per_frame": []}
+           "workbench": sett["workbench"], "screen": 0, "medium": S.scene_json("mk_medium", "[]"),
+           "looks": {"tints": tint_recs, "lut": looks_lut}, "lit": lit_doc, "per_frame": []}
     times["records"] = time.perf_counter() - t
     t = time.perf_counter()
     with open(blob_dir / "bake.json", "w", encoding="utf-8") as fh:
         fh.write(json.dumps(doc, ensure_ascii=False))   # one shot: C's encoder (json.dump streams in Python)
     open(blob_dir / "bake.bin", "wb").close()
-    for f in BORROWED_FILES:
-        _clone(borrow / f, blob_dir / f)
+    for f, src in lut_files.items():
+        _clone(src, blob_dir / f)
     times["write"] = time.perf_counter() - t
     report["static"] = str(blob_dir)
     report["sizes"] = {"lit.bin": (blob_dir / "lit.bin").stat().st_size,
@@ -1082,12 +1623,14 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow, base=None, maps=None
     return report
 
 
-def _doc_of(m, mat_docs, mat_src, B):
+def _doc_of(m, mat_docs, mat_src, brw):
     if m in mat_docs:
         return mat_docs[m]
     if m in mat_src:
         return mat_src[m][1]
-    return B["lit"]["materials"].get(m)
+    if m in brw.doc["lit"]["materials"]:
+        brw.take("(iii) materials", m)
+    return brw.doc["lit"]["materials"].get(m)
 
 
 def _clone(src, dst):
@@ -1096,6 +1639,32 @@ def _clone(src, dst):
     r = subprocess.run(["cp", "--reflink=auto", str(src), str(dst)], capture_output=True)
     if r.returncode:
         shutil.copyfile(src, dst)
+
+
+def native_refuses(ctx):
+    """What the native bake refuses that the project's tables already tell (`ctx.data`), before any stage runs
+    (mkmmd.native.build.refusal): a sentence, or None."""
+    from ..core import rings as RG
+    from ..core import screentype as SR
+    data = ctx.data
+    if data.get("freeze"):
+        return "[[freeze]] windows are not baked natively (their held rows)"
+    try:
+        rings = RG.normalize(data.get("ring", []), getattr(ctx, "palette", None))
+    except Exception:  # noqa: BLE001 - a bad table is the shots stage's to report
+        rings = []
+    if any(r["center"]["mode"] != "frame" for r in rings):
+        return "a [[ring]] centred on a point is not baked natively (point rings)"
+    for spec in data.get("text", []) or []:
+        try:
+            screen = SR.screen_spec(spec)
+        except Exception:  # noqa: BLE001 - a bad table is the text stage's to report
+            screen = None
+        if screen is not None:
+            return f"text {spec.get('name', '?')!r} is screen type, which the native bake does not draw yet"
+    if data.get("ribbon"):
+        return "[[ribbon]]s' by-frame meshes are not made natively yet"
+    return None
 
 
 def stage_work(S, caps):
@@ -1127,9 +1696,7 @@ def stage_work(S, caps):
 
 def _rows(scene_dir, S, static, out_dir, mesh_dirs, remap, rig_bin, clip=False):
     """`mkr-rig bake SCENE STATIC OUT`: the rows and by-frame meshes into `out_dir` beside the static files."""
-    if rig_bin is None:
-        from . import rig
-        rig_bin = rig.library_path().parent / "mkr-rig"
+    rig_bin = _rig_bin(rig_bin)
     work = static.with_name(static.name + ".inputs")       # beside the static folder: mkr-rig copies all of that
     shutil.rmtree(work, ignore_errors=True)
     md = work / "meshes"

@@ -1043,15 +1043,25 @@ def point_at(P, u):
 
 
 def points_at(P, u):
-    """`point_at` on F polylines at once: P [F, n, 3] -> [F, 3] (np.interp's arithmetic, row by row)."""
+    """`point_at` on F polylines at once: P [F, n, 3] -> [F, 3], with np.interp's arithmetic row by row (the segment
+    x lies in, from its left end: slope (x - x0) + y0; a share on a knot its value; past the ends the end's)."""
     P = np.asarray(P, float)
+    F, n = P.shape[:2]
     seg = np.linalg.norm(np.diff(P, axis=1), axis=2)
-    cum = np.concatenate([np.zeros((len(P), 1)), np.cumsum(seg, axis=1)], 1)
-    x = u * cum[:, -1]
-    out = np.empty((len(P), 3))
-    for r in range(len(P)):                    # per polyline: np.interp's own (its search and its rounding)
-        out[r] = [np.interp(x[r], cum[r], P[r, :, j]) for j in range(3)]
-    return out
+    cum = np.concatenate([np.zeros((F, 1)), np.cumsum(seg, axis=1)], 1)
+    x = (u * cum[:, -1])[:, None]
+    r = np.arange(F)
+    j = np.clip((cum <= x).sum(1) - 1, 0, n - 2)
+    x0, x1 = cum[r, j][:, None], cum[r, j + 1][:, None]
+    y0, y1 = P[r, j], P[r, j + 1]
+    with np.errstate(all="ignore"):
+        slope = (y1 - y0) / (x1 - x0)
+        out = slope * (x - x0) + y0
+        out = np.where(np.isnan(out), slope * (x - x1) + y1, out)
+        out = np.where(np.isnan(out) & (y0 == y1), y0, out)
+    out = np.where(x == x0, y0, out)
+    out = np.where(x >= cum[:, -1:], P[:, -1], out)
+    return np.where(x < cum[:, :1], P[:, 0], out)
 
 
 def twang(n, tau, amp=0.012, freq=11.0, decay=0.12):

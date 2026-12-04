@@ -117,19 +117,33 @@ def _part(ctx, coll, spec, name, ref):
                        makers=makers)
 
 
-def _measure(prop):
+def _measure(prop, measured=None):
     """Put `bounds`, `size` and `layers` on the card: the visible geometry in the prop's own frame (what the placement
-    rules use); a prop without geometry takes them from the card's `size` and `origin`."""
+    rules use); a prop without geometry takes them from the card's `size` and `origin`. `measured`: what
+    `place.local_bounds` and `place.local_layers` gave when the prop was made, alone ({"local_bounds": [lo, hi],
+    "local_layers": [...]}, a prop part's `measure`), used instead of measuring the scene again."""
     card = prop.card
     lo, hi = (None, None)
     if "bounds" not in card:
-        lo, hi = PLACE.local_bounds(prop.root)
+        lo, hi = PLACE.local_bounds(prop.root) if measured is None else measured["local_bounds"]
         if not any(h - l for l, h in zip(lo, hi)) and card.get("size"):
             lo, hi = PL.bounds_from_size(card["size"], card.get("origin", "floor_center"))
         card["bounds"] = {"min": [round(x, 4) for x in lo], "max": [round(x, 4) for x in hi]}
         card.setdefault("size", [round(h - l, 4) for l, h in zip(lo, hi)])
     if "layers" not in card:
-        card["layers"] = [list(layer) for layer in PLACE.local_layers(prop.root)]
+        layers = PLACE.local_layers(prop.root) if measured is None else measured["local_layers"]
+        card["layers"] = [list(layer) for layer in layers]
+
+
+def held(name, root, card, measured=None):
+    """What the props stage leaves of a prop for every later stage (`ctx.props[name]`): a Prop of its root and its
+    maker's card (as `sc.part` returns it: the builder's card, `card_extra` merged), measured (`_measure`: bounds,
+    size, layers in the root's own frame, so placement does not change them). A build after its props stage (the
+    native one-stage form) makes `ctx.props` with it from the scene and the prop part, passing the part's `measure`
+    as `measured` (the scene then holds what later stages parented to the prop: a seated member)."""
+    prop = Prop(name, root, card)
+    _measure(prop, measured)
+    return prop
 
 
 def _report(ref, card):
@@ -173,8 +187,7 @@ def _prop(ctx, coll, placer, spec):
         raise BuildError(f"{who}: give `place` or `at`/`rot`, not both (yaw is the rule's default facing)")
     root, card = _part(ctx, coll, spec, name, ref)
     _parent(root, spec, name)
-    prop = Prop(name, root, card)
-    _measure(prop)
+    prop = held(name, root, card)
     res = None
     if spec.get("place") is None:
         _explicit(ctx, root, spec)
@@ -217,8 +230,7 @@ def _scatter(ctx, coll, placer, spec):
         if item in ctx.props:
             raise BuildError(f"{who}: the prop name {item!r} is used twice")
         root, card = _part(ctx, coll, spec, item, ref)
-        prop = Prop(item, root, card)
-        _measure(prop)
+        prop = held(item, root, card)
         built.append((item, ref, prop))
     results = placer.solve_scatter([b[2] for b in built], spec, who)
     out = {}

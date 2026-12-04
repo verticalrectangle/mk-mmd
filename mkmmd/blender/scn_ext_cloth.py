@@ -1,8 +1,13 @@
 """Group 7's extension of Blender's scene backend (mkmmd.scn, `sc.ext("cloth")`): what the sim and cloth stages do
-that only Blender does, moved here as it was. Blender's cloth simulation and the garment modelling around it (moving a
-garment's faces to objects of their own, binding them to the cloth, hanging trims on its triangles) stay Blender's
-(docs/native_build.md: What stays in Blender): Blender only, modelling, becomes a part. The helper meshes the stages
-evaluate are made here. Every function takes the scene `sc` first."""
+that only Blender does, moved here as it was. Every function takes the scene `sc` first. The kinds (docs: wave 4C):
+
+- COMPUTES on the scene, a native twin in mkmmd/native/scn_ext_cloth.py: `skin_walk` (the sim's straps: points
+  skinned to an armature on every frame, read in one walk with what else the stage reads).
+- BLENDER ONLY: Blender's cloth simulation and the garment modelling around it (docs/native_build.md: What stays in
+  Blender): `skinned_mesh`, `plain_mesh`, `open_shape`, `group`, `version`, `simulate` (the cloth and collision
+  modifiers and ptcache.bake), `separate` (a garment's faces moved out of the model's meshes in edit mode), `ride`
+  (trims parented to the cloth's triangles), `bind` (Surface Deform's bind). No twin: the native build refuses the
+  cloth stage (mkmmd.blender.build.cloth)."""
 import time
 
 import bmesh
@@ -14,12 +19,11 @@ from .build import BuildError
 from .build.cast import material_name
 
 
-def strap_probe(sc, arm, points, bones, weights):
+def _strap_probe(sc, arm, points, bones, weights):
     """A helper mesh object `mk_strap_points` (Blender's unique name) of loose points `points` (n, 3: the armature's
     rest frame), linked to the scene's own collection, parented to the armature object `arm` and skinned to it (an
     Armature modifier) with `weights` (n, len(bones)): a vertex group per bone in `bones`' order, each holding the
-    points of weight > 0 in index order. Evaluated on a frame (`req.mesh`), it is where her skin takes each point.
-    The caller removes it (`sc.remove`)."""
+    points of weight > 0 in index order. Evaluated on a frame (`req.mesh`), it is where her skin takes each point."""
     me = bpy.data.meshes.new("mk_strap_points")
     me.from_pydata([tuple(float(c) for c in p) for p in points], [], [])
     ob = bpy.data.objects.new("mk_strap_points", me)
@@ -31,6 +35,32 @@ def strap_probe(sc, arm, points, bones, weights):
             vg.add([int(i)], float(weights[i, j]), "REPLACE")
     ob.modifiers.new("armature", "ARMATURE").object = arm
     return ob
+
+
+def skin_walk(sc, req, frames, skins):
+    """One walk (`sc.sample(req, frames, then="last")`) reading what `req` asks and where an armature's skin takes
+    points on every frame: `skins` [(armature object, points (n, 3) in its rest space, bone names, weights (n, len
+    bones))], each point moved by its bones as the armature deforms a mesh skinned with those weights (Blender: a
+    helper mesh with a vertex group a bone and an Armature modifier, `_strap_probe`, evaluated and removed after).
+    Returns (the Sample, [(F, n, 3) float64 world points a skin])."""
+    probes = []
+    try:
+        for arm, points, bones, weights in skins:
+            probes.append(_strap_probe(sc, arm, points, bones, weights))
+        for p in probes:
+            req.world(p).mesh(p)
+        got = sc.sample(req, frames, then="last")
+        out = []
+        for p in probes:
+            V, M = got.mesh(p), got.matrix_world(p).astype(np.float64)
+            s = np.zeros((len(frames), V.shape[1], 3))
+            for i in range(len(frames)):                        # a frame's (n, 3) @ (3, 3) as the stage did: its bits
+                s[i] = V[i].astype(np.float64) @ M[i, :3, :3].T + M[i, :3, 3]
+            out.append(s)
+        return got, out
+    finally:
+        for p in probes:
+            sc.remove(p)
 
 
 def skinned_mesh(sc, name, verts, faces, coll, arm, bones, weights):

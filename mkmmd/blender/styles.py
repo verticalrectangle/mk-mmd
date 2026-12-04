@@ -61,9 +61,8 @@ from ..core import screentype as SR
 from ..core import shotstyle as SS
 from . import fisheye as FE
 from . import mirror as MR
-from .looks_build import (FLAT_TYPES, TEXT_GROUP, LookTable, _collections, _keyed_visibility, _materials,  # noqa: F401
-                          _truthy_props, is_soft, is_type, look_materials, look_objects, object_records, record,
-                          renders, ring_point)    # the build's reads of the looks, kept here for the renderer's callers
+from .looks_build import (FLAT_TYPES, LookTable, _materials, is_soft, is_type, look_materials, look_objects, record,
+                          ring_point)
 
 WORKBENCH = "BLENDER_WORKBENCH"
 EEVEE = "BLENDER_EEVEE_NEXT"

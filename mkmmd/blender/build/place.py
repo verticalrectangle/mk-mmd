@@ -50,12 +50,13 @@ def local_layers(root, step=0.05):
         if o.type not in MESH_TYPES or o.get("mk_collider") or o.hide_render:
             continue
         M = inv @ np.array(sc.world(o))
-        if o.type == "MESH" and len(o.data.polygons):
-            g = sc.geometry(o, cache=True)
+        g = sc.geometry(o, cache=True) if o.type == "MESH" else None
+        faced = g is not None and len(g.loop_start) > 0
+        if faced:
             V = g.vertices.astype(float) @ M[:3, :3].T + M[:3, 3]
             if len(g.triangles):
                 tris.append(V[g.triangles])
-        if o.modifiers or o.type != "MESH" or not len(o.data.polygons):
+        if o.modifiers or not faced:
             B = np.c_[sc.bounds(o).astype(float), np.ones(8)]
             pts.append(np.array([M @ c for c in B])[:, :3])
     if not tris and not pts:

@@ -455,13 +455,251 @@ def bits_bones(files):
         write(f"bits_bone_{k}.json", bits_record(objs, parents, bones_of, bone_rows, dg))
 
 
-write("hierarchy.json", hierarchy())
-write("bones.json", bones())
-write("cameras.json", cameras())
-bits_family("unparented", 4, 1, False)
-bits_family("unparented_far", 4, 1, True)
-bits_family("one_deep", 4, 2, False)
-bits_family("three_deep", 4, 3, False)
-bits_family("three_deep_far", 4, 3, True)
-bits_bones(4)
-bits_near_axes(4)
+# Place families: what Blender stores when `matrix_world = M` is assigned (the write direction), as float32 bits.
+# Each file: mode[i], kind[i] (0 no parent, 1 an object, 2 a bone, 3 a bone with use_relative_parent),
+#   before / after: the 30 channels (as in the bits files) before and right after the assignment,
+#   M, parent_world (the parent object's or armature's matrix_world; zeros without a parent), parent_inverse,
+#   and what reads right after: basis (matrix_basis), local (matrix_local), world (matrix_world): 16 floats each;
+#   bone files also pose (pose_bone.matrix), length (bone.length), rest (bone.matrix_local).
+
+prng = random.Random(777)
+PLACE_CHUNK = 220
+
+
+def chan(o):
+    return [*o.location, *o.rotation_euler, *o.rotation_quaternion, *o.rotation_axis_angle, *o.scale,
+            *o.delta_location, *o.delta_rotation_euler, *o.delta_rotation_quaternion, *o.delta_scale]
+
+
+def place_matrix(far, shear=0.25):
+    reach = 400.0 if far else 3.0
+    r = prng.random()
+    if r < shear:
+        m = Matrix([[prng.uniform(-1.5, 1.5) + (1.0 if i == j else 0.0) for j in range(3)] for i in range(3)])
+    else:
+        if r < shear + 0.15:
+            e = Euler([prng.randrange(-4, 5) * math.pi / 2 + prng.choice([0.0, 1e-5, -1e-3, 1e-2]) for _ in range(3)])
+        else:
+            e = Euler([prng.uniform(-math.pi, math.pi) for _ in range(3)])
+        s = [prng.uniform(0.3, 2.5)] * 3 if prng.random() < 0.25 else [prng.uniform(0.3, 2.5) for _ in range(3)]
+        q = prng.random()
+        if q < 0.2:
+            s[prng.randrange(3)] *= -1                     # a mirror
+        elif q < 0.3:
+            i = prng.randrange(3)
+            s[i] *= -1
+            s[(i + 1) % 3] *= -1                           # two flips: a turn
+        m = e.to_matrix() @ Matrix.Diagonal(s)
+    m = m.to_4x4()
+    m.translation = Vector([prng.uniform(-reach, reach) for _ in range(3)])
+    return m
+
+
+def place_channels(o, far):
+    o.rotation_mode = MODES[prng.randrange(8)]
+    reach = 400.0 if far else 3.0
+    o.location = [prng.uniform(-reach, reach) for _ in range(3)]
+    o.rotation_euler = [prng.uniform(-7, 7) for _ in range(3)]
+    o.rotation_quaternion = [prng.uniform(-1, 1) for _ in range(4)]
+    o.rotation_axis_angle = [prng.uniform(-7, 7)] + [prng.uniform(-1, 1) for _ in range(3)]
+    o.scale = [prng.uniform(0.5, 2) for _ in range(3)]
+    if prng.random() < 0.5:
+        o.delta_location = [prng.uniform(-reach / 3, reach / 3) for _ in range(3)]
+        o.delta_rotation_euler = [prng.uniform(-math.pi, math.pi) for _ in range(3)]
+        o.delta_rotation_quaternion = [prng.uniform(-1, 1) for _ in range(4)]
+        o.delta_scale = [prng.uniform(0.3, 2.0) * (-1 if prng.random() < 0.15 else 1) for _ in range(3)]
+
+
+def place_inverse_matrix(p, far):
+    r = prng.random()
+    if r < 0.2:
+        return Matrix.Identity(4)
+    if r < 0.5:
+        return p.inverted()
+    while True:
+        m = Matrix([[prng.uniform(-1, 1) + (0.8 if i == j else 0.0) for j in range(3)] for i in range(3)])
+        if abs(m.determinant()) > 0.25:
+            break
+    m = m.to_4x4()
+    m.translation = Vector([prng.uniform(-1, 1) * (300.0 if far else 2.0) for _ in range(3)])
+    return m
+
+
+def place_parent(far):
+    """An empty whose world is scaled, often sheared (a rotated child of a non-uniformly scaled one), maybe mirrored."""
+    reach = 400.0 if far else 3.0
+    top = link(bpy.data.objects.new("top", None))
+    top.location = [prng.uniform(-reach, reach) for _ in range(3)]
+    top.rotation_euler = [prng.uniform(-3, 3) for _ in range(3)]
+    top.scale = [prng.uniform(0.3, 2.5) * (-1 if prng.random() < 0.2 else 1) for _ in range(3)]
+    if prng.random() < 0.4:
+        return top
+    mid = link(bpy.data.objects.new("mid", None))
+    mid.parent = top
+    mid.location = [prng.uniform(-3, 3) for _ in range(3)]
+    mid.rotation_euler = [prng.uniform(-3, 3) for _ in range(3)]
+    mid.scale = [prng.uniform(0.5, 2) for _ in range(3)]
+    return mid
+
+
+def place_record(cases, extra):
+    out = {"mode": [], "kind": [], "before": [], "M": [], "parent_world": [], "parent_inverse": [],
+           "after": [], "basis": [], "local": [], "world": []}
+    for o, kind, before, M in cases:
+        out["mode"].append(MODES.index(o.rotation_mode))
+        out["kind"].append(kind)
+        out["before"] += before
+        out["M"] += rows(M)
+        out["parent_world"] += rows(o.parent.matrix_world) if o.parent else [0.0] * 16
+        out["parent_inverse"] += rows(o.matrix_parent_inverse)
+        out["after"] += chan(o)
+        out["basis"] += rows(o.matrix_basis)
+        out["local"] += rows(o.matrix_local)
+        out["world"] += rows(o.matrix_world)
+    for key in list(out):
+        if key not in ("mode", "kind"):
+            out[key] = hexf(out[key])
+    out.update({k: hexf(v) for k, v in extra.items()})
+    return out
+
+
+def place_assign(objs, far, identity=False):
+    bpy.context.view_layer.update()
+    cases = []
+    for o, kind in objs:
+        before = chan(o)
+        M = Matrix.Identity(4) if identity else place_matrix(far)
+        o.matrix_world = M
+        cases.append((o, kind, before, M))
+    return cases
+
+
+def place_free(name, files, far):
+    for k in range(files):
+        clear()
+        objs = []
+        for i in range(PLACE_CHUNK):
+            o = link(bpy.data.objects.new(f"p{i}", None))
+            place_channels(o, far)
+            objs.append((o, 0))
+        write(f"place_{name}_{k}.json", place_record(place_assign(objs, far), {}))
+
+
+def place_gimbal(name, files):
+    """Euler objects given matrices whose middle angle (in the object's order) is a quarter turn off by 10^-8 to
+    10^-2: where the decomposition gives up the third angle."""
+    for k in range(files):
+        clear()
+        cases = []
+        objs = []
+        for i in range(PLACE_CHUNK):
+            o = link(bpy.data.objects.new(f"p{i}", None))
+            place_channels(o, False)
+            o.rotation_mode = MODES[1 + prng.randrange(6)]
+            if prng.random() < 0.7:
+                o.delta_rotation_euler = (0.0, 0.0, 0.0)
+            e = [prng.uniform(-math.pi, math.pi) for _ in range(3)]
+            off = 10 ** prng.uniform(-8, -2) if prng.random() < 0.5 else prng.uniform(3.6e-5, 3.9e-5)
+            e["XYZ".index(o.rotation_mode[1])] = prng.choice([1, -1]) * math.pi / 2 + prng.choice([1, -1]) * off
+            M = (Euler(e, o.rotation_mode).to_matrix() @ Matrix.Diagonal([prng.uniform(0.5, 2) for _ in range(3)])).to_4x4()
+            M.translation = Vector([prng.uniform(-3, 3) for _ in range(3)])
+            objs.append((o, M))
+        bpy.context.view_layer.update()
+        for o, M in objs:
+            before = chan(o)
+            o.matrix_world = M
+            cases.append((o, 0, before, M))
+        write(f"place_{name}_{k}.json", place_record(cases, {}))
+
+
+def place_object(name, files, far, identity=False):
+    """Children of scaled, sheared parents; `identity`: M and the parent inverse the identity, so that matrix_local
+    is the parent's inverse as Blender forms it."""
+    for k in range(files):
+        clear()
+        objs = []
+        for i in range(PLACE_CHUNK):
+            p = place_parent(far)
+            o = link(bpy.data.objects.new(f"p{i}", None))
+            place_channels(o, far)
+            o.parent = p
+            bpy.context.view_layer.update()
+            o.matrix_parent_inverse = Matrix.Identity(4) if identity else place_inverse_matrix(p.matrix_world, far)
+            objs.append((o, 1))
+        write(f"place_{name}_{k}.json", place_record(place_assign(objs, far, identity), {}))
+
+
+def place_bone(name, files, far):
+    for k in range(files):
+        clear()
+        rigs = []
+        for a in range(6):
+            arm = bpy.data.armatures.new(f"rig{a}")
+            rig = link(bpy.data.objects.new(f"rig{a}", arm))
+            rig.location = [prng.uniform(-1, 1) * (400.0 if far else 3.0) for _ in range(3)]
+            rig.rotation_euler = [prng.uniform(-3, 3) for _ in range(3)]
+            rig.scale = [prng.uniform(0.4, 2) * (-1 if prng.random() < 0.15 else 1) for _ in range(3)]
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            prev = None
+            for i in range(6):
+                b = arm.edit_bones.new(f"b{i}")
+                b.head = prev.tail if prev is not None and i % 3 else Vector([prng.uniform(-2, 2) for _ in range(3)])
+                b.tail = b.head + Vector([prng.uniform(-1, 1) for _ in range(3)]).normalized() * prng.uniform(0.05, 3)
+                b.roll = prng.uniform(-math.pi, math.pi)
+                if prev is not None:
+                    b.parent = prev
+                    b.use_connect = i % 3 != 0
+                prev = b
+            bpy.ops.object.mode_set(mode="OBJECT")
+            for i, b in enumerate(arm.bones):
+                b.use_relative_parent = i % 2 == 1
+            for pb in rig.pose.bones:
+                pb.rotation_quaternion = [prng.uniform(-1, 1) for _ in range(4)]
+                pb.location = [prng.uniform(-0.5, 0.5) for _ in range(3)]
+                pb.scale = [prng.uniform(0.4, 2.0) * (-1 if prng.random() < 0.1 else 1) for _ in range(3)]
+            rigs.append(rig)
+        objs = []
+        for i in range(PLACE_CHUNK):
+            rig = rigs[prng.randrange(len(rigs))]
+            bone = rig.data.bones[prng.randrange(6)]
+            o = link(bpy.data.objects.new(f"p{i}", None))
+            place_channels(o, far)
+            o.parent = rig
+            o.parent_type = "BONE"
+            o.parent_bone = bone.name
+            o.matrix_parent_inverse = place_inverse_matrix(Matrix.Identity(4), far)
+            objs.append((o, 3 if bone.use_relative_parent else 2))
+        cases = place_assign(objs, far)
+        dg = bpy.context.evaluated_depsgraph_get()
+        pose, length, rest = [], [], []
+        for o, _, _, _ in cases:
+            pb = o.parent.evaluated_get(dg).pose.bones[o.parent_bone]
+            pose += rows(pb.matrix)
+            length.append(pb.bone.length)
+            rest += rows(pb.bone.matrix_local)
+        write(f"place_{name}_{k}.json", place_record(cases, {"pose": pose, "length": length, "rest": rest}))
+
+
+FAMILIES = sys.argv[sys.argv.index("--") + 2:]
+if not FAMILIES or "forward" in FAMILIES:
+    write("hierarchy.json", hierarchy())
+    write("bones.json", bones())
+    write("cameras.json", cameras())
+    bits_family("unparented", 4, 1, False)
+    bits_family("unparented_far", 4, 1, True)
+    bits_family("one_deep", 4, 2, False)
+    bits_family("three_deep", 4, 3, False)
+    bits_family("three_deep_far", 4, 3, True)
+    bits_bones(4)
+    bits_near_axes(4)
+if not FAMILIES or "place" in FAMILIES:
+    place_free("free", 2, False)
+    place_free("free_far", 2, True)
+    place_gimbal("gimbal", 2)
+    place_object("inverse", 2, False, identity=True)
+    place_object("inverse_far", 1, True, identity=True)
+    place_object("object", 3, False)
+    place_object("object_far", 3, True)
+    place_bone("bone", 3, False)
+    place_bone("bone_far", 2, True)

@@ -112,6 +112,8 @@ fn main() -> ExitCode {
         }
         #[cfg(feature = "scenediff")]
         Some("diff") => mkr_rig::scenediff::cli(&args[1..]).map(|code| code == 0),
+        #[cfg(feature = "bend")]
+        Some("bend") => mkr_rig::bend::cli(&args[1..]),
         _ => Err(anyhow!("{USAGE}")),
     };
     match r {
@@ -540,7 +542,7 @@ fn bake(_: &[String]) -> Result<()> {
 #[cfg(feature = "bakerows")]
 fn bake(args: &[String]) -> Result<()> {
     use mkr_rig::anim::Animation;
-    use mkr_rig::bakerows::{self, Inputs, Plan, Report, TruthFrames};
+    use mkr_rig::bakerows::{Inputs, Plan, Report, TruthFrames};
     use std::collections::HashMap;
 
     let t_start = Instant::now();
@@ -576,7 +578,7 @@ fn bake(args: &[String]) -> Result<()> {
     let t_anim = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let inputs = Inputs { anim: Some(&anim), bone_names: names, meshes, remap };
-    let mut plan = Plan::from_bake(src, &scene, &inputs)?;
+    let plan = Plan::from_bake(src, &scene, &inputs)?;
     let t_plan = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let (report, source, t_source): (Report, &str, f64) = match &truth_dir {
@@ -584,19 +586,13 @@ fn bake(args: &[String]) -> Result<()> {
             let truth = Truth::read(d)?;
             let frames = TruthFrames::new(&truth, &scene, Some(&anim))?;
             let ts = t.elapsed().as_secs_f64();
-            if clip {
-                clip_search(&mut plan, &scene, &inputs, &frames, out.as_ref())?;
-            }
-            (bakerows::write(&plan, &scene, &frames, src, out)?, "truth dump", ts)
+            (bake_with(&plan, &scene, &inputs, &frames, src.as_ref(), out.as_ref(), clip)?, "truth dump", ts)
         }
         None => {
             let ev = Evaluator::new(&scene, false)?;
             print_unsupported(&ev);
             let ts = t.elapsed().as_secs_f64();
-            if clip {
-                clip_search(&mut plan, &scene, &inputs, &ev, out.as_ref())?;
-            }
-            (bakerows::write(&plan, &scene, &ev, src, out)?, "evaluator", ts)
+            (bake_with(&plan, &scene, &inputs, &ev, src.as_ref(), out.as_ref(), clip)?, "evaluator", ts)
         }
     };
     println!("frames from the {source}");
@@ -604,10 +600,11 @@ fn bake(args: &[String]) -> Result<()> {
         "read: scene {t_scene:.2} s, property store {t_anim:.2} s, plan (bake.json) {t_plan:.2} s, frame source {t_source:.2} s"
     );
     println!(
-        "compute {:.2} s (summed over threads: frames {:.2} s, rows {:.2} s, joints' writes {:.2} s); by-frame meshes \
-         {:.2} s; write {:.2} s (of which lit.bin {:.2} s); static copy {:.2} s; bake.bin {} bytes, {} per-frame marks",
-        report.compute_s, report.frames_cpu_s, report.rows_cpu_s, report.joints_write_cpu_s, report.by_frame_s,
-        report.write_s, report.lit_s, report.copy_s, report.bytes, report.marks
+        "compute {:.2} s, {} frames evaluated ({} for the clip alone) (summed over threads: frames {:.2} s, rows {:.2} s, \
+         joints' writes {:.2} s, by-frame meshes {:.2} s, storing them {:.2} s); write {:.2} s (of which lit.bin {:.2} s); \
+         static copy {:.2} s; bake.bin {} bytes, {} per-frame marks",
+        report.compute_s, report.evals, report.extra, report.frames_cpu_s, report.rows_cpu_s, report.joints_write_cpu_s,
+        report.by_frame_s, report.by_frame_store_s, report.write_s, report.lit_s, report.copy_s, report.bytes, report.marks
     );
     for f in &report.families {
         println!(
@@ -626,25 +623,35 @@ fn bake(args: &[String]) -> Result<()> {
     for n in &report.notes {
         println!("note: {n}");
     }
+    if !report.dropped.is_empty() {
+        println!("left out (never shown): {}: {}", report.dropped.len(), report.dropped.join(", "));
+    }
     println!("total {:.2} s", t_start.elapsed().as_secs_f64());
     Ok(())
 }
 
-/// `--clip`: the clip stage's search on `frames`; the plan's `camera_clip` rows from its keys; `clip.json` and
-/// `clip.reach.npz` beside `out`.
+/// The rows from `frames`, in one walk over them; with `clip`, the clip stage's search riding it (the `camera_clip`
+/// rows from its keys; `clip.json` and `clip.reach.npz` beside `out`).
 #[cfg(feature = "bakerows")]
-fn clip_search<F: mkr_rig::bakerows::Frames>(
-    plan: &mut mkr_rig::bakerows::Plan,
+fn bake_with<F: mkr_rig::bakerows::Frames>(
+    plan: &mkr_rig::bakerows::Plan,
     scene: &Scene,
     inputs: &mkr_rig::bakerows::Inputs,
     frames: &F,
+    src: &std::path::Path,
     out: &std::path::Path,
-) -> Result<()> {
-    use mkr_rig::bakerows::clipwalk::{self, Meshes};
+    clip: bool,
+) -> Result<mkr_rig::bakerows::Report> {
+    use mkr_rig::bakerows::clipwalk::{Meshes, Searcher};
+    use mkr_rig::bakerows::{write, write_with};
+    if !clip {
+        return write(plan, scene, frames, src, out);
+    }
     let t = Instant::now();
     let meshes = Meshes::read(scene, inputs.meshes.as_deref())?;
-    let c = clipwalk::search(scene, inputs, &meshes, frames, &plan.outputs)?;
-    let keyed = c.rows(plan, scene)?;
+    let searcher = Searcher::new(scene, inputs, &meshes, frames, &plan.outputs)?;
+    let (report, c) = write_with(plan, scene, frames, src, out, Some(searcher))?;
+    let c = c.ok_or_else(|| anyhow!("the walk gave back no clip"))?;
     let dir = match out.parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
         _ => std::path::PathBuf::from("."),
@@ -654,30 +661,30 @@ fn clip_search<F: mkr_rig::bakerows::Frames>(
     std::fs::write(dir.join("clip.reach.npz"), c.reach_npz()).with_context(|| format!("{}", dir.display()))?;
     let (tm, n) = (&c.times, c.live.values().map(Vec::len).sum::<usize>());
     println!(
-        "clip: {n} searches on {} frames, {} cameras keyed, {keyed} of the bake's cameras' rows from them; report {}",
+        "clip: {n} searches on {} frames, {} cameras keyed, {} of the bake's cameras' rows from them; report {}",
         c.live.len(),
         c.run.keys.len(),
+        report.clip_keyed,
         c.report().text()
     );
     println!(
-        "clip times: mesh dumps {:.2} s ({} read), things {:.2} s, the walk {:.2} s on {} threads (summed over threads: \
-         {} frames evaluated {:.2} s; made: {} skinned meshes {:.2} s, {} cached {:.2} s, {} curves {:.2} s), records \
-         {:.2} s; total {:.2} s",
+        "clip times: mesh dumps {:.2} s ({} read), things {:.2} s; riding the walk on {} threads (summed over threads: \
+         searches {:.2} s, of which made: {} skinned meshes {:.2} s, {} cached {:.2} s, {} curves {:.2} s); keys and \
+         rows {:.2} s, records {:.2} s; total {:.2} s with the walk",
         meshes.read_s,
         meshes.dumps,
         tm.build_s,
-        tm.walk_s,
         tm.threads,
-        tm.evals,
-        tm.eval_cpu_s,
+        tm.search_cpu_s,
         tm.made[0],
         tm.make_cpu_s[0],
         tm.made[1],
         tm.make_cpu_s[1],
         tm.made[2],
         tm.make_cpu_s[2],
+        report.clip_s,
         t_write.elapsed().as_secs_f64(),
         t.elapsed().as_secs_f64()
     );
-    Ok(())
+    Ok(report)
 }

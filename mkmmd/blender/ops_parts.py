@@ -4,7 +4,8 @@
 A request (the op's args, JSON):
 
     {"kind", "name", "build": "package.module:function", "args": [...], "kw": {...}, "table", "files", "palette",
-     "makers": [...], "out": the part's folder, "cache": the build's ctx.cache, "deps": [requests]}
+     "makers": [...], "out": the part's folder, "cache": the build's ctx.cache, "deps": [requests],
+     "frame": the build's frame when it asked (None: the scene stage's)}
 
 The arguments are encoded (`partmaker.encode`): `{"$sc": 1}` is the scene (Blender's backend), `{"$ctx": 1}` the
 build's context, `{"$id": [bpy.data collection, name]}` a datablock (a collection is made as the stage makes it, under
@@ -34,7 +35,10 @@ def _clean():
     bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
 
 
-def _decode(v, ctx):
+def _decode(v, ctx, soft=False):
+    """A request's value in this file. `soft` (inside a plain object's attributes: a cast `Member` carries handles of
+    things later stages made, such as its IK goals): a datablock the file lacks is None, and a maker that reads it
+    fails on its own; elsewhere a missing datablock is an error."""
     if isinstance(v, dict):
         if len(v) == 1 and "$sc" in v:
             return ctx.sc
@@ -45,20 +49,20 @@ def _decode(v, ctx):
             if coll == "collections":
                 return ctx.sc.make("collection", name)
             got = getattr(bpy.data, coll).get(name)
-            if got is None:
+            if got is None and not soft:
                 raise LookupError(f"{coll} {name!r} is not in the part's file (made by no dependency)")
             return got
         if len(v) == 1 and "$tuple" in v:
-            return tuple(_decode(x, ctx) for x in v["$tuple"])
+            return tuple(_decode(x, ctx, soft) for x in v["$tuple"])
         if "$obj" in v:
             mod, _, cls = v["$obj"].partition(":")
             k = getattr(importlib.import_module(mod), cls)
             o = k.__new__(k)
-            o.__dict__.update({a: _decode(x, ctx) for a, x in v["attrs"].items()})
+            o.__dict__.update({a: _decode(x, ctx, True) for a, x in v["attrs"].items()})
             return o
-        return {k: _decode(x, ctx) for k, x in v.items()}
+        return {k: _decode(x, ctx, soft) for k, x in v.items()}
     if isinstance(v, list):
-        return [_decode(x, ctx) for x in v]
+        return [_decode(x, ctx, soft) for x in v]
     return v
 
 
@@ -76,6 +80,8 @@ def make_part(args):
     job = {"project": CTX["project"], "config": CTX["config"], "args": {"cache": args["cache"]}}
     ctx = Ctx(job)
     importlib.import_module("mkmmd.blender.build.scene").run(ctx)
+    if args.get("frame") is not None:                  # the build's frame when it asked for the part
+        bpy.context.scene.frame_set(int(args["frame"]))
     for dep in args.get("deps") or []:
         build, a, kw = _build(dep, ctx)
         build(*a, **kw)
@@ -85,7 +91,7 @@ def make_part(args):
     tmp = f"{out}.making.{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    request = {k: args[k] for k in ("build", "args", "kw", "deps") if k in args}
+    request = {k: args[k] for k in ("build", "args", "kw", "makers", "deps") if k in args}
     extra = {"request": request, "deps": {f"{d['kind']}_{d['name']}": d.get("key") for d in args.get("deps") or []}}
     PD.make(tmp, args["kind"], args["name"], build, a, kw, table=args.get("table"), files=args.get("files") or (),
             palette=args.get("palette"), makers=args.get("makers") or (), extra=extra)

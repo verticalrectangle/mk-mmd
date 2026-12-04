@@ -432,15 +432,14 @@ def _set_free(ctx, name, m, P, prop, card, frames, ts, idx, shown, D, B, world, 
     ax = D["axes"]
     for j, p in enumerate(MR.PARTS):
         sd = ax[:, :, 0] * MAR.SIDE[p]
-        for i in np.flatnonzero(held[p]):                         # one her fist has come to while its hand is still on
-            taut = swept[p][i] > 1e-4                             # its way up runs straight from the control to it
-            line = MR.sag_points(A[i, j], D["B"][i, j], 0.0 if taut else lengths[p], npts, sd[i])
-            w = gw[p][i]
-            if w > 1e-4:
-                line = MT.resample(_gathering(D, i, j, p, A[i], X[i], fist[i], w), npts)
-            main[i, j] = line
-            show_main[i, j] = True
-            snip_at[i, j] = X[i]
+        hi = np.flatnonzero(held[p])                              # one her fist has come to while its hand is still
+        if not len(hi):                                           # on its way up runs straight from the control to it
+            continue
+        main[hi, j] = MR.sags(A[hi, j], D["B"][hi, j], np.where(swept[p][hi] > 1e-4, 0.0, lengths[p]), npts, sd[hi])
+        for i in hi[gw[p][hi] > 1e-4]:                            # gathered into her fist
+            main[i, j] = MT.resample(_gathering(D, i, j, p, A[i], X[i], fist[i], gw[p][i]), npts)
+        show_main[hi, j] = True
+        snip_at[hi, j] = X[hi]
     rep = {"tails": [], "lengths_m": {p: round(v, 3) for p, v in lengths.items()}}
     # after each snip: the pieces on the falling control and her tails, held in her fist until she lets go
     runs = MF.tail_runs(M)

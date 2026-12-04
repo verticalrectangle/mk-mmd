@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import __version__
+from ..scene_glb import scene_glb
 from . import api as API
 from . import draft as DR
 from . import music as MU
@@ -298,7 +299,7 @@ def export(proj, out, *, outputs=None, video="final", side=1280, crf=23, tex_sid
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         raise ExportError("ffmpeg and ffprobe must be on PATH")
     bake_dir = API.bake_dir(proj)
-    for name in ("bake.json", "bake.bin", "scene.glb"):
+    for name in ("bake.json", "bake.bin"):
         if not (bake_dir / name).is_file():
             raise ExportError(f"no baked scene in {bake_dir}: `mk build` bakes it (`mk build --bake` a saved scene)")
     bake = json.loads((bake_dir / "bake.json").read_text(encoding="utf-8"))
@@ -317,7 +318,7 @@ def export(proj, out, *, outputs=None, video="final", side=1280, crf=23, tex_sid
     (data / "bake.json").write_text(json.dumps(bake, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     blob = np.fromfile(bake_dir / "bake.bin", dtype="<f4")
     (data / "bake.mkz").write_bytes(pack(blob, bake))
-    (data / "scene.glb.gz").write_bytes(gzip.compress(web_glb((bake_dir / "scene.glb").read_bytes(), tex_side),
+    (data / "scene.glb.gz").write_bytes(gzip.compress(web_glb(scene_glb(bake_dir).read_bytes(), tex_side),
                                                       compresslevel=9, mtime=0))
 
     drafts = []

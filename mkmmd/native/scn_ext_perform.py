@@ -2,7 +2,8 @@
 
 - `ring_material(sc, mat, prefix, rim, rim_gain)`: the strings' rebuilt material (kind iii): the same change Blender's
   makes to the node graph, made on the material's lit record (`sc.materials[name].lit`: `bake_lit._material_doc`'s
-  {settings, tree, anim, keyed, receives_shadow}, which the native scene keeps and saves for the bake's assembler).
+  {settings, tree, anim, keyed, receives_shadow}, which the native scene keeps and saves for the bake's assembler; a
+  part's material without one yet gets its part's capture first, `_lit`).
   The change is replayed from `perform_ring.json`, recorded in Blender by `tests/blender_perform_ring_case.py`: the
   settings it changes, the node records it adds and the links after it (the old ones but the one into the active
   output's Surface, then the new ones, `@surface` standing for what fed the Surface). `rim` and `rim_gain` are the
@@ -24,11 +25,33 @@ def _ring():
     return _RING
 
 
+def _lit(sc, mat):
+    """The material's lit record (`mat.lit`); a part's material that has none yet gets its part's capture (the one
+    part folder under `sc.parts_dir` whose lit.json holds a material of that name: two such parts are refused)."""
+    rec = getattr(mat, "lit", None)
+    if rec is not None or not getattr(sc, "parts_dir", None):
+        return rec
+    found = []
+    for p in sorted(os.listdir(sc.parts_dir)):
+        f = os.path.join(sc.parts_dir, p, "lit.json")
+        if os.path.exists(f):
+            with open(f, encoding="utf-8") as fh:
+                m = json.load(fh).get("materials", {}).get(mat.name)
+            if m is not None:
+                found.append((p, m))
+    if len(found) > 1:
+        raise ValueError(f"ring_material: material {mat.name!r} is in parts {[p for p, _ in found]}: which is it?")
+    if not found:
+        return None
+    mat.lit = copy.deepcopy(found[0][1])
+    return mat.lit
+
+
 def ring_material(sc, mat, prefix, rim, rim_gain):
     """As Blender's: put the coverage mix into the string material `mat` once; False (nothing changed) for no material,
     one without nodes, one that has it already (a node `<prefix>_mix`), or one whose active output's Surface is not
     linked."""
-    rec = getattr(mat, "lit", None) if mat else None
+    rec = _lit(sc, mat) if mat else None
     if not rec or not getattr(mat, "use_nodes", True) or not rec.get("tree"):
         return False
     t = _ring()

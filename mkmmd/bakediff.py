@@ -700,7 +700,11 @@ def diff(a_dir, b_dir, tols=None):
     entries = []
     if A.n != B.n or A.frame0 != B.frame0:
         entries.append(_entry("frames", "shape", note=f"A frames {A.frame0} + {A.n}, B {B.frame0} + {B.n}"))
-    for key in sorted(set(A.arrays) | set(B.arrays)):
+    # a bake without scene.glb (the native build's: what reads it writes it, mkmmd/scene_glb.py) is not missing its
+    # entries: the glb is compared only when both bakes have one
+    no_glb = A.glb is None or B.glb is None
+    glb_file = {X.doc.get("glb") or "scene.glb" for X in (A, B)} if no_glb else set()
+    for key in sorted(k for k in set(A.arrays) | set(B.arrays) if not (no_glb and k.startswith("glb/"))):
         if key not in B.arrays:
             entries.append(_entry(key, "missing_in_b", shape_a=list(A.arrays[key].shape)))
         elif key not in A.arrays:
@@ -720,14 +724,14 @@ def diff(a_dir, b_dir, tols=None):
     # the files no array covers: compared as bytes
     covered = {x.file for x in A.arrays.values()} | {x.file for x in B.arrays.values()} | A.covers | B.covers
     covered.add("bake.json")
-    for f in sorted((A.files() | B.files()) - covered):
+    for f in sorted((A.files() | B.files()) - covered - glb_file):
         if f not in B.files() or f not in A.files():
             entries.append(_entry(f, "missing_in_b" if f in A.files() else "missing_in_a"))
             continue
         same, at = _bytes_equal(os.path.join(a_dir, f), os.path.join(b_dir, f))
         entries.append(_entry(f, "equal", max=0.0) if same else
                        _entry(f, "over", max=float("inf"), where=f"byte {at}", note="bytes differ"))
-    for f in sorted(covered - {"bake.json"}):
+    for f in sorted(covered - {"bake.json"} - glb_file):
         gone = [side for side, X in (("a", A), ("b", B)) if not os.path.exists(os.path.join(X.folder, f))]
         if len(gone) == 2:
             entries.append(_entry(f, "problem", note="named by both bakes, in neither"))

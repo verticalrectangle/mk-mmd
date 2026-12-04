@@ -23,6 +23,7 @@ from ...core import flight as FL
 from ...core import paper_theatre as PT
 from .. import scene as S
 from ..keys import set_fcurve
+from ..library.props.dragonfly_films import key_films
 from . import BuildError, targets
 
 CONSTRAINT = "mk_flight"
@@ -248,10 +249,9 @@ def finish(ctx):
         d = prop.card.get("dragonfly", {})
         if d.get("objects", {}).get("variants"):                      # the wings' film stops shifting perched
             var = d["objects"]["variants"]
-            from ..library.props import dragonfly as DFB             # the library's (a part builder in Blender)
             objs_v = [[ctx.sc.objects[names[v]] for names in var.values()] for v in range(len(next(iter(var.values()))))]
-            DFB.key_films(objs_v, ctx.start, ctx.end, ctx.frame0, ctx.fps, float(d.get("step", 0.0)),
-                          float(d.get("step_from", 0.0)), hold=pr["rest"] > 0.5)
+            key_films(objs_v, ctx.start, ctx.end, ctx.frame0, ctx.fps, float(d.get("step", 0.0)),
+                      float(d.get("step_from", 0.0)), hold=pr["rest"] > 0.5)
         free = pr["perch"] < 0.5
         gap = np.linalg.norm(P - T, axis=1) - F["clear"]
         rep = {"frames": [int(frames[0]), int(frames[-1])], "legs": pr["legs"],

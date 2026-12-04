@@ -4,16 +4,17 @@
 //! reports a mesh's `normal_deg` (here in object space on the evaluator's own positions: the encoding's error, not the
 //! rows').
 //!
-//! Reuse: a fit is kept in a store under a key of its inputs (the code's identity, the part's key or the mesh dump's
-//! bytes, the skin's settings, and per fit frame the rows the skin reads: the object's matrix, its shape key values,
-//! its armatures' matrices and pose matrices); a build whose member did not move on the fit frames refits nothing.
-//! The store also keeps each mesh's last fit, the prior of the next one ([`KEEP`]: a fan keeps its edges while they
-//! are about as good), as `bake_lit` takes the bake it replaces.
+//! Reuse: a fit is kept in a store (`<key>.fit`, with its corners' fans) under a key of its inputs (the code's
+//! identity, the part's key or the mesh dump's bytes, the skin's settings, and per fit frame the rows the skin reads:
+//! the object's matrix, its shape key values, its armatures' matrices and pose matrices), its self-check
+//! (`<key>.check`) under the fit's key and the check frames' rows; a build whose member did not move on those frames
+//! reads, skins and fits nothing of it. The store also keeps each mesh's last fit (`last/`), the prior of the next one
+//! ([`super::KEEP`]: a fan keeps its edges while they are about as good), as `bake_lit` takes the bake it replaces.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use rayon::prelude::*;
 use serde::Deserialize;
 
@@ -132,10 +133,28 @@ fn rows_of(scene: &Scene, layout: &Layout, name: &str, spec: &Spec) -> Result<(u
     Ok((index(name)?, keys, arms))
 }
 
-/// The store's key of a mesh's fit (module doc).
-fn key_of(code: &str, m: &MeshJob, scene: &Scene, layout: &Layout, fits: &[&Frame]) -> Result<String> {
+/// The rows the skin reads on `frames` (module doc), into `h`.
+fn hash_rows(h: &mut Hasher, frames: &[&Frame], (ob, keys, arms): &(usize, Option<usize>, Vec<(usize, usize)>)) {
+    h.word(frames.len() as u64);
+    for fr in frames {
+        h.f64s(fr.matrix_world[*ob].to_cols_array());
+        if let Some(k) = keys {
+            h.f64s(fr.shape_keys[*k].iter().copied());
+        }
+        for &(a, slot) in arms {
+            h.f64s(fr.matrix_world[a].to_cols_array());
+            for b in &fr.bones[slot] {
+                h.f64s(b.to_cols_array());
+            }
+        }
+    }
+}
+
+/// The store's keys of a mesh (module doc): its fit's, and its self-check's (the fit's key and the check frames'
+/// rows).
+fn keys_of(code: &str, m: &MeshJob, scene: &Scene, layout: &Layout, fits: &[&Frame], checks: &[&Frame]) -> Result<(String, String)> {
     let mut h = Hasher::new();
-    h.bytes(b"mkr-rig bend fit 1");
+    h.bytes(b"mkr-rig bend fit 2");
     h.bytes(code.as_bytes());
     match &m.key {
         Some(k) => h.bytes(k.as_bytes()),
@@ -148,29 +167,31 @@ fn key_of(code: &str, m: &MeshJob, scene: &Scene, layout: &Layout, fits: &[&Fram
     }
     let spec = Spec::from_scene(scene, &m.name)?;
     h.bytes(format!("{spec:?}").as_bytes());
-    let (ob, keys, arms) = rows_of(scene, layout, &m.name, &spec)?;
-    h.word(fits.len() as u64);
-    for fr in fits {
-        h.f64s(fr.matrix_world[ob].to_cols_array());
-        if let Some(k) = keys {
-            h.f64s(fr.shape_keys[k].iter().copied());
-        }
-        for &(a, slot) in &arms {
-            h.f64s(fr.matrix_world[a].to_cols_array());
-            for b in &fr.bones[slot] {
-                h.f64s(b.to_cols_array());
-            }
-        }
-    }
-    Ok(h.hex())
+    let rows = rows_of(scene, layout, &m.name, &spec)?;
+    hash_rows(&mut h, fits, &rows);
+    let fit = h.hex();
+    let mut h = Hasher::new();
+    h.bytes(b"mkr-rig bend check 1");
+    h.bytes(fit.as_bytes());
+    hash_rows(&mut h, checks, &rows);
+    Ok((fit, h.hex()))
 }
 
 // ======================================================================================================= the store
 
-const MAGIC: &[u8; 8] = b"MKBEND01";
+const MAGIC: &[u8; 8] = b"MKBEND02";
 
-fn save(path: &Path, fit: &Fit) -> Result<()> {
-    let mut b = Vec::with_capacity(64 + 4 * (3 * fit.vertex.len() + fit.edge_far.len()) + 16 * fit.alpha.len());
+/// Write `bytes` at `path` whole (a temporary file renamed).
+fn put(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    std::fs::write(&tmp, bytes).with_context(|| format!("{}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("{}", path.display()))?;
+    Ok(())
+}
+
+/// A fit and its corners' fans as the store keeps them.
+fn save(path: &Path, fit: &Fit, fan: &[u32]) -> Result<()> {
+    let mut b = Vec::with_capacity(64 + 4 * (4 * fit.vertex.len() + fit.edge_far.len()) + 20 * fit.alpha.len());
     b.extend_from_slice(MAGIC);
     for n in [fit.vertex.len(), fit.edge_far.len(), fit.alpha.len()] {
         b.extend_from_slice(&(n as u64).to_le_bytes());
@@ -181,34 +202,42 @@ fn save(path: &Path, fit: &Fit) -> Result<()> {
     for a in [&fit.alpha, &fit.beta] {
         b.extend(a.iter().flat_map(|x| x.to_le_bytes()));
     }
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, b).with_context(|| format!("{}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("{}", path.display()))?;
-    Ok(())
+    b.extend(fan.iter().flat_map(|x| x.to_le_bytes()));
+    put(path, &b)
 }
 
-fn load(path: &Path) -> Option<Fit> {
+fn load(path: &Path) -> Option<(Fit, Vec<u32>)> {
     let b = std::fs::read(path).ok()?;
     if b.len() < 32 || &b[..8] != MAGIC {
         return None;
     }
     let n = |i: usize| u64::from_le_bytes(b[8 + 8 * i..16 + 8 * i].try_into().unwrap()) as usize;
     let (nfan, ne, nl) = (n(0), n(1), n(2));
-    if b.len() != 32 + 4 * (3 * nfan + nfan + 1 + ne) + 16 * nl {
+    if b.len() != 32 + 4 * (4 * nfan + 1 + ne) + 20 * nl {
         return None;
     }
-    let mut at = 32;
-    let mut u32s = |k: usize| {
-        let v: Vec<u32> = b[at..at + 4 * k].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
-        at += 4 * k;
-        v
+    let u32s = |at: usize, k: usize| -> Vec<u32> {
+        b[at..at + 4 * k].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
     };
-    let (vertex, reference, other, edge_offsets, edge_far) = (u32s(nfan), u32s(nfan), u32s(nfan), u32s(nfan + 1), u32s(ne));
     let f64s = |at: usize, k: usize| -> Vec<f64> {
         b[at..at + 8 * k].chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
     };
     let at = 32 + 4 * (4 * nfan + 1 + ne);
-    Some(Fit { vertex, reference, other, edge_offsets, edge_far, alpha: f64s(at, nl), beta: f64s(at + 8 * nl, nl) })
+    let fit = Fit {
+        vertex: u32s(32, nfan),
+        reference: u32s(32 + 4 * nfan, nfan),
+        other: u32s(32 + 8 * nfan, nfan),
+        edge_offsets: u32s(32 + 12 * nfan, nfan + 1),
+        edge_far: u32s(32 + 4 * (4 * nfan + 1), ne),
+        alpha: f64s(at, nl),
+        beta: f64s(at + 8 * nl, nl),
+    };
+    Some((fit, u32s(at + 16 * nl, nl)))
+}
+
+fn load_check(path: &Path) -> Option<[f64; 3]> {
+    let b = std::fs::read(path).ok()?;
+    (b.len() == 24).then(|| std::array::from_fn(|i| f64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap())))
 }
 
 /// The store's file naming a mesh's last fit (by a hash of the object's name).
@@ -249,40 +278,59 @@ pub fn run(scene: &Scene, layout: &Layout, job: &Job, frames: &[Frame], code: &s
         .collect()
 }
 
-fn one(
+fn one<'f>(
     scene: &Scene,
     layout: &Layout,
     job: &Job,
     m: &MeshJob,
-    at: &(dyn Fn(f64) -> Result<&Frame> + Sync),
+    at: &(dyn Fn(f64) -> Result<&'f Frame> + Sync),
     code: &str,
     given: Option<&Given>,
 ) -> Result<Done> {
     let t = Instant::now();
+    let fits: Vec<&Frame> = job.fit_frames.iter().map(|&f| at(f)).collect::<Result<_>>()?;
+    let checks: Vec<&Frame> = job.check_frames.iter().map(|&f| at(f)).collect::<Result<_>>()?;
+    let store = job.store.as_deref().filter(|_| given.is_none());
+    let (key, check_key) = keys_of(code, m, scene, layout, &fits, &checks)?;
+    let fit_path = store.map(|s| s.join(format!("{key}.fit")));
+    let check_path = store.map(|s| s.join(format!("{check_key}.check")));
+    let mark_last = || -> Result<()> {
+        if let Some(s) = store {
+            let p = last_path(s, &m.name);
+            std::fs::write(&p, &key).with_context(|| format!("{}", p.display()))?;
+        }
+        Ok(())
+    };
+    // the same inputs as a build before: its fit and its self-check, nothing read, skinned or fitted
+    if job.dump_frames.is_empty() {
+        if let (Some((fit, fan)), Some(check)) =
+            (fit_path.as_deref().and_then(load), check_path.as_deref().and_then(load_check))
+        {
+            mark_last()?;
+            return Ok(Done { fit, fan, reused: true, key, check, dump: None, seconds: [t.elapsed().as_secs_f64(), 0.0, 0.0, 0.0] });
+        }
+    }
     let mesh = Mesh::read(&m.mesh)?;
     let skin = SceneSkin::new(scene, layout, &m.name, &mesh)?;
     let normals = Normals::new(&mesh)?;
     let topo = Topology::of_mesh(&mesh);
     let (nv, nl) = (mesh.positions.len(), mesh.corner_verts.len());
-    let fits: Vec<&Frame> = job.fit_frames.iter().map(|&f| at(f)).collect::<Result<_>>()?;
-    let store = job.store.as_deref().filter(|_| given.is_none());
-    let key = key_of(code, m, scene, layout, &fits)?;
     let t_read = t.elapsed().as_secs_f64();
     // a frame's native shape: positions, and Blender's corner normals as `Normals` computes them
     let shape = |fr: &Frame| -> Result<(Vec<[f32; 3]>, Vec<DVec3>)> {
-        let (mut work, mut out) = (skin.skin.work(), skin.skin.evaluated());
+        let (mut work, mut out) = (skin.skin.work(), skin.skin.evaluated_local());
         skin.deform_frame(fr, &mut work, &mut out)?;
         let mut cn = vec![DVec3::ZERO; nl];
         normals.corner_normals(&out.positions, &mut normals.work(), &mut cn)?;
         Ok((out.positions, cn))
     };
     let mut seconds = [t_read, 0.0, 0.0, 0.0];
-    let cached = store.and_then(|s| load(&s.join(format!("{key}.fit")))).filter(|f| {
-        f.vertex == topo.vertex && f.alpha.len() == nl && f.edge_far.len() == topo.edge_far.len()
+    let cached = fit_path.as_deref().and_then(load).filter(|(f, fan)| {
+        f.vertex == topo.vertex && f.alpha.len() == nl && f.edge_far.len() == topo.edge_far.len() && *fan == topo.fans.fan
     });
     let reused = cached.is_some();
     let fit = match cached {
-        Some(f) => f,
+        Some((f, _)) => f,
         None => {
             let t = Instant::now();
             let shapes: Vec<(Vec<DVec3>, Vec<DVec3>)> = match given {
@@ -297,47 +345,41 @@ fn one(
                     let v3 = |x: &[f32]| x.chunks_exact(3).map(|c| DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64)).collect();
                     (0..k).map(|i| (v3(&p[i * nv * 3..(i + 1) * nv * 3]), v3(&n[i * nl * 3..(i + 1) * nl * 3]))).collect()
                 }
-                None => fits
-                    .par_iter()
-                    .map(|fr| shape(fr).map(|(p, n)| (dvec(&p), n)))
-                    .collect::<Result<_>>()?,
+                None => fits.par_iter().map(|fr| shape(fr).map(|(p, n)| (dvec(&p), n))).collect::<Result<_>>()?,
             };
             seconds[1] = t.elapsed().as_secs_f64();
             let t = Instant::now();
-            let last = store.map(|s| last_path(s, &m.name));
-            let prior = last
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|k| load(&store.unwrap().join(format!("{}.fit", k.trim()))))
-                .filter(|f| f.vertex == topo.vertex);
+            let prior = store
+                .and_then(|s| std::fs::read_to_string(last_path(s, &m.name)).ok().map(|k| s.join(format!("{}.fit", k.trim()))))
+                .and_then(|p| load(&p))
+                .filter(|(f, _)| f.vertex == topo.vertex);
             let rest = dvec(&mesh.positions);
             let rest_cn: Vec<DVec3> =
                 mesh.rest_corner_normals.chunks_exact(3).map(|c| DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64)).collect();
             let sh: Vec<Shape> = shapes.iter().map(|(p, n)| Shape { positions: p, normals: n }).collect();
-            let fit = topo.fit(&rest, &rest_cn, &sh, prior.as_ref().map(|f| (&f.reference[..], &f.other[..])));
+            let fit = topo.fit(&rest, &rest_cn, &sh, prior.as_ref().map(|(f, _)| (&f.reference[..], &f.other[..])));
             seconds[2] = t.elapsed().as_secs_f64();
-            if let Some(s) = store {
-                save(&s.join(format!("{key}.fit")), &fit)?;
+            if let Some(p) = &fit_path {
+                save(p, &fit, &topo.fans.fan)?;
             }
             fit
         }
     };
-    if let Some(s) = store {
-        let p = last_path(s, &m.name);
-        std::fs::write(&p, &key).with_context(|| format!("{}", p.display()))?;
-    }
+    mark_last()?;
     // the self-check on the check frames
     let t = Instant::now();
-    let mut ang: Vec<f64> = job
-        .check_frames
+    let mut ang: Vec<f64> = checks
         .par_iter()
-        .map(|&f| {
-            let (p, cn) = shape(at(f)?)?;
+        .map(|fr| {
+            let (p, cn) = shape(fr)?;
             Ok(degrees(&topo.corner_normals(&fit, &dvec(&p)), &cn))
         })
         .collect::<Result<Vec<_>>>()?
         .concat();
     let check = stats(&mut ang);
+    if let Some(p) = &check_path {
+        put(p, &check.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+    }
     seconds[3] = t.elapsed().as_secs_f64();
     let dump = if job.dump_frames.is_empty() {
         None
@@ -420,6 +462,7 @@ pub fn write(out: &Path, job: &Job, results: &[Result<Done>]) -> Result<serde_js
 
 /// The identity of this executable (its size and modification time) for the store's keys: a rebuilt fit or
 /// normals is another code.
+#[cfg(feature = "eval")]
 fn code_identity() -> String {
     std::env::current_exe()
         .and_then(std::fs::metadata)
@@ -447,11 +490,11 @@ pub fn cli(args: &[String]) -> Result<bool> {
         match a.as_str() {
             "--shapes" => shapes = Some(PathBuf::from(it.next().ok_or_else(|| anyhow!("--shapes needs a folder"))?)),
             "--threads" => threads = Some(it.next().ok_or_else(|| anyhow!("--threads needs N"))?.parse::<usize>()?),
-            s if s.starts_with("--") => bail!("unknown option {s}\n{USAGE}"),
+            s if s.starts_with("--") => anyhow::bail!("unknown option {s}\n{USAGE}"),
             s => pos.push(s.to_string()),
         }
     }
-    let [scene_dir, job_file, out] = pos.as_slice() else { bail!("{USAGE}") };
+    let [scene_dir, job_file, out] = pos.as_slice() else { anyhow::bail!("{USAGE}") };
     let job: Job = serde_json::from_reader(std::io::BufReader::new(
         std::fs::File::open(job_file).with_context(|| job_file.clone())?,
     ))
@@ -477,9 +520,9 @@ pub fn cli(args: &[String]) -> Result<bool> {
             )
             .collect::<Result<_>>()?;
         let t_eval = t.elapsed().as_secs_f64();
-        let t = Instant::now();
+        let (t, c) = (Instant::now(), cpu_seconds());
         let results = run(&scene, ev.layout(), &job, &frames, &code_identity(), shapes.as_deref().map(Given));
-        let t_run = t.elapsed().as_secs_f64();
+        let (t_run, c_run) = (t.elapsed().as_secs_f64(), cpu_seconds() - c);
         write(Path::new(out), &job, &results)?;
         let mut ok = true;
         for (m, r) in job.meshes.iter().zip(&results) {
@@ -508,10 +551,11 @@ pub fn cli(args: &[String]) -> Result<bool> {
         let reused = results.iter().filter(|r| r.as_ref().is_ok_and(|d| d.reused)).count();
         println!(
             "{} meshes ({reused} reused); scene {t_scene:.2} s, evaluator and {} frames {t_eval:.2} s, fits and checks \
-             {t_run:.2} s; total {:.2} s",
+             {t_run:.2} s ({c_run:.2} CPU s); total {:.2} s ({:.2} CPU s)",
             job.meshes.len(),
             frames.len(),
-            t_all.elapsed().as_secs_f64()
+            t_all.elapsed().as_secs_f64(),
+            cpu_seconds()
         );
         Ok(ok)
     };
@@ -519,4 +563,18 @@ pub fn cli(args: &[String]) -> Result<bool> {
         Some(n) => rayon::ThreadPoolBuilder::new().num_threads(n).build()?.install(work),
         None => work(),
     }
+}
+
+/// This process's CPU seconds so far (user and system, all threads; `/proc/self/stat`, 100 ticks a second), 0 where
+/// that cannot be read.
+#[cfg(feature = "eval")]
+fn cpu_seconds() -> f64 {
+    std::fs::read_to_string("/proc/self/stat")
+        .ok()
+        .and_then(|s| {
+            let rest = &s[s.rfind(')')? + 2..];
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            Some((f.get(11)?.parse::<f64>().ok()? + f.get(12)?.parse::<f64>().ok()?) / 100.0)
+        })
+        .unwrap_or(0.0)
 }

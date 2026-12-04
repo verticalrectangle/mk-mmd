@@ -101,8 +101,9 @@ pub fn live(shots: &[Shot]) -> BTreeMap<i64, Vec<Live>> {
     out
 }
 
-/// The scene the stage searches, frame by frame. Every call may come from any thread, for any frame, in any order.
-pub trait Scene: Sync {
+/// The scene the stage searches, frame by frame. Through [`run`] every call may come from any thread (the scene is
+/// `Sync` there), for any frame, in any order; through [`Stage::frame`] a caller may hand a scene of one frame's.
+pub trait Scene {
     /// What a render draws on `frame`, in the order of Blender's `depsgraph.object_instances` (`Depth.frame`: the
     /// order breaks ties between equally near things), into `out` (cleared).
     fn drawn(&self, frame: i64, out: &mut Vec<Drawn>) -> Result<()>;
@@ -308,9 +309,9 @@ struct Slot {
     held: Held,
 }
 
-/// A thread's buffers, kept from frame to frame.
+/// A thread's buffers for [`Stage::frame`], kept from frame to frame.
 #[derive(Default)]
-struct Work {
+pub struct Work {
     drawn: Vec<Drawn>,
     items: Vec<Item>,
     scratch: Scratch,
@@ -384,8 +385,9 @@ impl<S: Scene> Pieces for FramePieces<'_, S> {
     }
 }
 
-/// One frame's work: what each camera found, and each drawn thing's box in the world (`Reach.add`).
-struct FrameOut {
+/// One frame's work ([`Stage::frame`]): what each camera found, and each drawn thing's box in the world
+/// (`Reach.add`); gathered by [`finish`].
+pub struct FrameOut {
     seen: Vec<Seen>,
     boxes: Vec<(usize, [f64; 3], [f64; 3])>,
 }
@@ -493,56 +495,96 @@ fn merge(m: &mut Boxes, i: u32, lo: [f64; 3], hi: [f64; 3]) {
 
 /// The stage over the live frames (`Clip.frame` on each, in ascending order, then `Clip.key`): every frame of `live`
 /// searched for each camera live on it, frames in parallel.
-pub fn run<S: Scene>(scene: &S, live: &BTreeMap<i64, Vec<Live>>) -> Result<Run> {
-    let frames: Vec<i64> = live.iter().filter(|(_, c)| !c.is_empty()).map(|(&f, _)| f).collect();
-    // The pieces chunked by runs: one per run of frames each thing is drawn with the same counts.
-    let mut runs: HashMap<usize, Vec<PieceRun>> = HashMap::new();
-    for group in frames.chunks(GROUP).filter(|_| scene.runs()) {
-        let got: Vec<Vec<(usize, [usize; 2])>> = group
-            .par_iter()
-            .map(|&f| {
-                let mut v = Vec::new();
-                scene.meshes(f, &mut v)?;
-                Ok(v)
-            })
-            .collect::<Result<_>>()?;
-        for (&f, list) in group.iter().zip(got) {
-            for (name, counts) in list {
-                if scene.chunks(name) != Chunks::Runs {
-                    continue;
-                }
-                let r = runs.entry(name).or_default();
-                if r.last().is_none_or(|l| l.counts != counts) {
-                    r.push(PieceRun { from: f, counts, piece: OnceLock::new() });
+/// The stage's pieces over a set of live frames: [`Stage::frame`] on each (any order, any thread), then [`finish`].
+pub struct Stage {
+    store: Store,
+}
+
+impl Stage {
+    /// The pieces chunked by runs (`Chunks::Runs`: one per run of frames each thing is drawn with the same counts),
+    /// read off `scene.meshes` on every live frame when `scene.runs()`.
+    pub fn new<S: Scene + Sync>(scene: &S, live: &BTreeMap<i64, Vec<Live>>) -> Result<Stage> {
+        let frames: Vec<i64> = live.iter().filter(|(_, c)| !c.is_empty()).map(|(&f, _)| f).collect();
+        let mut runs: HashMap<usize, Vec<PieceRun>> = HashMap::new();
+        for group in frames.chunks(GROUP).filter(|_| scene.runs()) {
+            let got: Vec<Vec<(usize, [usize; 2])>> = group
+                .par_iter()
+                .map(|&f| {
+                    let mut v = Vec::new();
+                    scene.meshes(f, &mut v)?;
+                    Ok(v)
+                })
+                .collect::<Result<_>>()?;
+            for (&f, list) in group.iter().zip(got) {
+                for (name, counts) in list {
+                    if scene.chunks(name) != Chunks::Runs {
+                        continue;
+                    }
+                    let r = runs.entry(name).or_default();
+                    if r.last().is_none_or(|l| l.counts != counts) {
+                        r.push(PieceRun { from: f, counts, piece: OnceLock::new() });
+                    }
                 }
             }
         }
+        Ok(Stage { store: Store { runs: Runs(runs), fixed: Mutex::default() } })
     }
-    let store = Store { runs: Runs(runs), fixed: Mutex::default() };
+
+    /// `Clip.frame` on live frame `f` for the cameras `cams` live there (`live[&f]`).
+    pub fn frame<S: Scene>(&self, scene: &S, f: i64, cams: &[Live], w: &mut Work) -> Result<FrameOut> {
+        frame(scene, &self.store, f, cams, w)
+    }
+
+    /// No pieces chunked by runs: for a scene whose `runs()` is false (its things are chunked `Fixed` or
+    /// `EachFrame`), which [`Stage::frame`] may then be handed one frame at a time.
+    pub fn fixed() -> Stage {
+        Stage { store: Store { runs: Runs(HashMap::new()), fixed: Mutex::default() } }
+    }
+}
+
+/// `Reach.add` and `Clip.key` over the frames' work in ascending frame order: `outs` holds every live frame of
+/// `live` (with cameras) once, in any order.
+pub fn finish(live: &BTreeMap<i64, Vec<Live>>, mut outs: Vec<(i64, FrameOut)>) -> Result<Run> {
+    outs.sort_unstable_by_key(|o| o.0);
+    let want = live.values().filter(|c| !c.is_empty()).count();
+    if outs.len() != want || outs.windows(2).any(|w| w[0].0 == w[1].0) {
+        bail!("clip: {} frames searched, {want} live", outs.len());
+    }
     let mut out = Run::default();
     let mut reach = ReachBuild::default();
     let mut keyed: HashMap<String, usize> = HashMap::new();
-    for group in frames.chunks(GROUP) {
-        let got: Vec<FrameOut> = group
-            .par_iter()
-            .map_init(Work::default, |w, &f| frame(scene, &store, f, &live[&f], w))
-            .collect::<Result<_>>()?;
-        for (&f, fo) in group.iter().zip(got) {
-            reach.add(f, &fo.boxes);
-            for (cam, s) in live[&f].iter().zip(&fo.seen) {
-                if let Some(n) = s.near {
-                    let k = *keyed.entry(cam.camera.clone()).or_insert_with(|| {
-                        out.keys.push((cam.camera.clone(), Vec::new()));
-                        out.keys.len() - 1
-                    });
-                    out.keys[k].1.push((f, n));
-                }
+    for (f, fo) in outs {
+        let cams = live.get(&f).ok_or_else(|| anyhow!("clip: frame {f} searched, not live"))?;
+        reach.add(f, &fo.boxes);
+        for (cam, s) in cams.iter().zip(&fo.seen) {
+            if let Some(n) = s.near {
+                let k = *keyed.entry(cam.camera.clone()).or_insert_with(|| {
+                    out.keys.push((cam.camera.clone(), Vec::new()));
+                    out.keys.len() - 1
+                });
+                out.keys[k].1.push((f, n));
             }
-            out.frames.push((f, fo.seen));
         }
+        out.frames.push((f, fo.seen));
     }
     out.reach = reach.finish();
     Ok(out)
+}
+
+/// The stage over the live frames (`Clip.frame` on each, in ascending order, then `Clip.key`): every frame of `live`
+/// searched for each camera live on it, frames in parallel.
+pub fn run<S: Scene + Sync>(scene: &S, live: &BTreeMap<i64, Vec<Live>>) -> Result<Run> {
+    let stage = Stage::new(scene, live)?;
+    let frames: Vec<i64> = live.iter().filter(|(_, c)| !c.is_empty()).map(|(&f, _)| f).collect();
+    let mut outs = Vec::with_capacity(frames.len());
+    for group in frames.chunks(GROUP) {
+        let got: Vec<FrameOut> = group
+            .par_iter()
+            .map_init(Work::default, |w, &f| stage.frame(scene, f, &live[&f], w))
+            .collect::<Result<_>>()?;
+        outs.extend(group.iter().copied().zip(got));
+    }
+    finish(live, outs)
 }
 
 /// A camera's clip_start on `frame` from the keys the stage wrote for it (CONSTANT, constant extrapolation, as

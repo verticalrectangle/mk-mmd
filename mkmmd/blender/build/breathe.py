@@ -63,6 +63,17 @@ def _spec(ctx):
     return sp
 
 
+def native_refuses(ctx):
+    """Why the native build cannot build this project's breathe (from the tables alone), or None: the probe is a second
+    build with the other palette and breathe compares the two builds' material graphs, which are Blender's. A bad
+    table is the stage's own error, not a refusal."""
+    try:
+        sp = _spec(ctx)
+    except BuildError:
+        return None
+    return "[look] breathe: the probe and the material graphs are Blender's" if sp is not None else None
+
+
 def start(ctx):
     """Start the probe build beside this one when the project breathes (build/__init__.py, before the first stage), or
     take the one `mk build` built before this build (`probe_ready`: when the memory would not hold both at once)."""

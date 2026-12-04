@@ -20,11 +20,16 @@ runs first in the clean file: a motion is made on its model; the scene says wher
 class and the attributes that encode: a cast `Member`), numbers, strings, lists, dicts.
 
 `stats`: Blender's start (seconds), the processes started (0 or 1), each part's seconds (Blender's clean file and the
-make, and the round trip).
+make, the round trip, and `cpu`: the CPU seconds Blender spent on it).
+
+The Blender dies with the process that started it (Linux: the parent-death signal, SIGKILL): a build that is killed
+leaves no Blender waiting on its socket.
 """
 
+import ctypes
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -39,6 +44,23 @@ from . import parts as P
 class PartError(RuntimeError):
     pass
 
+
+
+def _die_with(parent):
+    """A `preexec_fn`: the child is killed (SIGKILL) when the process `parent` ends (Linux's parent-death signal;
+    nothing elsewhere). The signal follows the thread that started the child: a Maker is used from one thread."""
+    def pre():
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+        except OSError:
+            return
+        prctl = getattr(libc, "prctl", None)
+        if prctl is None:
+            return
+        prctl(1, signal.SIGKILL, 0, 0, 0)                 # PR_SET_PDEATHSIG
+        if os.getppid() != parent:                         # the parent died before the signal was set
+            os._exit(1)
+    return pre
 
 def encode(v, sc=None, ctx=None, origin=None, deps=None):
     """`v` as the request's JSON (module docstring); `deps` collects the parts a `$from` names."""
@@ -79,6 +101,12 @@ def encode(v, sc=None, ctx=None, origin=None, deps=None):
     raise PartError(f"cannot send a {type(v).__name__} to Blender's part maker")
 
 
+def _plain(v):
+    """A key's input (a table, a palette) as JSON as mkmmd.cache.key reads it (tuples as lists, numpy as numbers):
+    Blender's side keys exactly what the native side's `parts.fresh` will."""
+    return json.loads(json.dumps(v, default=lambda x: x.tolist() if hasattr(x, "tolist") else str(x)))
+
+
 def _maker_name(m):
     """A maker or a builder as Blender's side names it: "package.module:function", "library:<builder>"."""
     if isinstance(m, str):
@@ -93,7 +121,7 @@ class Maker:
         self.ctx = ctx
         self.timeout = float(timeout or os.environ.get("MK_PART_TIMEOUT", 1800))
         self.proc = self.sock = self.log = self.jobdir = None
-        self.stats = {"processes": 0, "start": None, "parts": []}
+        self.stats = {"processes": 0, "start": None, "start_cpu": None, "parts": []}
 
     # ------------------------------------------------------------------------------------------------ the process
     def _job(self, op, args):
@@ -117,15 +145,21 @@ class Maker:
         self.sock = str(self.jobdir / "s.sock")
         job_path.write_text(json.dumps(self._job("__serve__", {"socket": self.sock}), ensure_ascii=False),
                             encoding="utf-8")
+        # Python's string hashes fixed (PYTHONHASHSEED=0: Blender reads it only with --python-use-system-env, and
+        # then every PYTHON* variable, so the others are dropped): mmd_tools names its morph bindings
+        # `mmd_bind<hash(name)>`, and a part made twice must be the same bytes.
+        bl = bridge.blender_command(job_path, ready, None, cfg)
+        bl = [bl[0], "--python-use-system-env", *bl[1:]]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+        env.update(PYTHONHASHSEED="0", PYTHONDONTWRITEBYTECODE="1")
         try:
-            cmd = JS.wrap(bridge.blender_command(job_path, ready, None, cfg), "Blender part maker",
-                          JS.share(cfg["blender_memory"]))
+            cmd = JS.wrap(bl, "Blender part maker", JS.share(cfg["blender_memory"]))
         except JS.JobScopeError as e:
             raise PartError(str(e)) from None
         self.log = self.jobdir / "blender.log"
         with open(self.log, "w", encoding="utf-8") as log:
-            self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+            self.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                         preexec_fn=_die_with(os.getpid()))
         self.stats["processes"] += 1
         while not ready.exists():
             if self.proc.poll() is not None:
@@ -136,6 +170,7 @@ class Maker:
                 raise PartError("the part maker's Blender was not ready after 300 s\n" + self._tail())
             time.sleep(0.05)
         self.stats["start"] = round(time.perf_counter() - t0, 3)
+        self.stats["start_cpu"] = round(self._cpu(), 3)
 
     def _tail(self, n=40):
         try:
@@ -148,6 +183,17 @@ class Maker:
             self.proc.kill()
             self.proc.wait()
         self.proc = None
+
+    def _cpu(self):
+        """The CPU seconds (user and system, every thread) Blender has spent so far; 0 when it is not running."""
+        if self.proc is None:
+            return 0.0
+        try:
+            with open(f"/proc/{self.proc.pid}/stat", encoding="ascii") as fh:
+                f = fh.read().rsplit(")", 1)[1].split()
+        except OSError:
+            return 0.0
+        return (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
 
     def _ask(self, job, what):
         """Send one job and wait for its answer, watching the process: (answer, seconds)."""
@@ -187,10 +233,10 @@ class Maker:
         req = {"kind": kind, "name": name, "build": _maker_name(build),
                "args": [encode(a, sc, self.ctx, origin, deps) for a in args],
                "kw": {k: encode(x, sc, self.ctx, origin, deps) for k, x in (kw or {}).items()},
-               "table": encode(table), "files": [str(f) for f in files], "palette": encode(palette),
+               "table": _plain(table), "files": [str(f) for f in files], "palette": _plain(palette),
                "makers": [_maker_name(m) for m in makers],
                "out": os.path.abspath(folder or os.path.join(P.folder(self.ctx.cache), f"{kind}_{name}")),
-               "cache": self.ctx.cache, "deps": []}
+               "cache": self.ctx.cache, "deps": [], "frame": getattr(sc, "frame_current", None)}
         base = os.path.dirname(req["out"])
         for dkind, dname in deps:
             p = os.path.join(base, f"{dkind}_{dname}", "part.json")
@@ -209,10 +255,12 @@ class Maker:
         req = self.request(kind, name, build, args, kw, table, files, palette, makers, folder, sc)
         if self.proc is None:
             self._start()
+        cpu = self._cpu()
         res, took = self._ask(self._job("make_part", req), what)
         if not res.get("ok"):
             raise PartError(f"{what}: {res.get('error')}\n{res.get('trace') or ''}")
-        self.stats["parts"].append({"part": f"{kind}_{name}", "seconds": round(took, 3), **res["data"]})
+        self.stats["parts"].append({"part": f"{kind}_{name}", "seconds": round(took, 3),
+                                    "cpu": round(self._cpu() - cpu, 3), **res["data"]})
         with open(os.path.join(req["out"], "part.json"), encoding="utf-8") as fh:
             return json.load(fh)
 
@@ -235,8 +283,10 @@ class Maker:
 
 
 def origins(meta, names, kind, name):
-    """{(collection, name in the scene): (kind, part name, name in the part)} of a merged part's objects (part.json
-    `meta`, the merge's mapping `names`): what the native backend keeps as `sc.part_origin`, so a later request that
-    hands one of them to Blender has its part made first."""
-    ob = names.get("objects", {})
-    return {("objects", ob.get(n, n)): (kind, name, n) for n in meta.get("objects", [])}
+    """{(collection, name in the scene): (kind, part name, name in the part)} of a merged part's datablocks (part.json
+    `meta`, its `order` of every kind (else its objects), the merge's mapping `names`): what the native backend keeps
+    as `sc.part_origin`, so a later request that hands one of them to Blender has its part made first (a motion on
+    its model, a ribbon's node group on its material parts). Collections (made by name) and images are left out."""
+    held = meta.get("order") or {"objects": meta.get("objects", [])}
+    return {(coll, names.get(coll, {}).get(n, n)): (kind, name, n)
+            for coll, ns in held.items() if coll not in ("collections", "images") for n in ns}

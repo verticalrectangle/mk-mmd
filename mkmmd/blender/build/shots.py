@@ -391,6 +391,8 @@ def _walk(ctx, shots):
             if mount is not None:
                 req.world(mount)
             for ref in refs:
+                for ob in targets.objects(ctx, ref):     # the walk evaluates what the old one did (a member's
+                    req.world(ob)                        # armature beside its root), so the scene is left the same
                 try:
                     targets.ask(ctx, ref, req)
                 except BuildError:

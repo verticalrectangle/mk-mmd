@@ -60,7 +60,8 @@ def sc():
 
 def test_small_round_trip_is_byte_for_byte(tmp_path):
     Scene.read(SMALL).write(tmp_path, indent=1)
-    for f in os.listdir(SMALL):
+    doc = json.loads((SMALL / "scene.json").read_text())
+    for f in ["scene.json"] + [a["file"] for a in doc["arrays"].values()]:
         assert (tmp_path / f).read_bytes() == (SMALL / f).read_bytes(), f
 
 
@@ -91,7 +92,7 @@ def test_bench_round_trip_lossless_and_timed():
         t2 = time.perf_counter()
         print(f"\nbench: read {t1 - t0:.2f} s, write {t2 - t1:.2f} s")
         assert same(BENCH, out)
-        assert t1 - t0 < 2.0 and t2 - t1 < 4.0  # 0.4 s and 0.3 s measured; generous for a loaded machine
+        assert t1 - t0 < 10.0 and t2 - t1 < 10.0  # 0.4 s and 0.3 s measured on a quiet machine; a guard, not the figure
         # one curve rewritten: the others streamed from the maps, still lossless
         a = s.actions[len(s.actions) // 2]
         fc = next(iter(a.fcurves))
@@ -449,8 +450,10 @@ def test_nla(sc):
     assert str(err.value) == CASES["strip_overlap"]["message"]
     st.blend_type = "ADD"
     assert st._rec["blend_type"] == st._rec["props"]["blend_type"] == "ADD"
+    st.frame_start_ui = 3
+    assert (st.frame_start, st.frame_end) == (3.0, 23.0)
     with pytest.raises(NotModelled):
-        st.frame_start = 3
+        st.use_auto_blend = True
     d = sc.objects["Dancer"].animation_data
     assert [s.name for s in d.nla_tracks["Moves"].strips] == ["StepA", "StepB"]
     assert d.nla_tracks["Moves"].strips["StepB"].fcurves.find("influence") is not None
@@ -710,13 +713,22 @@ def test_store_values_and_before_read(sc):
     assert ik._rec["influence"] == 0.5 == ik._rec["props"]["influence"]
     assert rig._rec["hide_render"] is True
     calls = []
-    sc.before_read = lambda: (calls.append(1), sc.store_values([("objects", "Rig", "location", 0)], [9.0]))
+
+    def hook(who):
+        calls.append(who)
+        rig.location[2]  # a read inside the hook does not call it again
+        sc.store_values([("objects", "Rig", "location", 0)], [9.0])
+
+    sc.before_read = hook
     assert sc.objects["Rig"] is rig and calls == []  # navigation is not a read of a stored value
-    assert rig.location[0] == 9.0 and calls == [1]
-    assert rig.location[0] == 9.0 and calls == [1]  # once, until set again
-    sc.before_read = lambda: calls.append(2)
+    assert rig.location[0] == 9.0 and calls == [("objects", "Rig")]
+    rig.pose.bones["tip"].constraints["IK"].influence
+    face.key_blocks["Smile"].value
     rig.get("anything")
-    assert calls == [1, 2] and sc.before_read is None
+    sc.scene.frame_end
+    assert calls[1:] == [("objects", "Rig"), ("shape_keys", "FaceKeys"), ("objects", "Rig"), ("scenes", "Scene")]
+    assert sc.before_read is hook  # armed until its owner disarms it
+    sc.before_read = None
 
 
 def test_absorb_keys_and_reindex(sc):
@@ -774,24 +786,29 @@ def test_keys_changed_since(sc):
 def test_before_read_fires_before_writes_but_not_key_writes(sc):
     calls = []
     fc = list(sc.actions["RigAction"].fcurves)[0]
-    sc.before_read = lambda: calls.append(1)
+    sc.before_read = calls.append
     fc.keyframe_points.add(1)
     fc.keyframe_points[-1].co = (99.0, 1.0)
     fc.extrapolation = "LINEAR"
     sc.actions["RigAction"].fcurves.new("scale", index=2)
     assert calls == []
     sc.objects["Rig"]["mk_y"] = 2  # an ID property: the hook first
-    assert calls == [1] and sc.before_read is None
-    for f in (lambda: setattr(sc.objects["Goal"], "hide_render", True), lambda: sc.objects.new("n", None),
-              lambda: setattr(sc.objects["Goal"], "name", "Goal2"), lambda: sc.objects.remove(sc.objects["n"])):
-        sc.before_read = lambda: calls.append(2)
+    assert calls and set(calls) == {("objects", "Rig")}
+    for f, who in ((lambda: setattr(sc.objects["Goal"], "hide_render", True), ("objects", "Goal")),
+                   (lambda: sc.objects["Goal"].constraints.new("IK"), ("objects", "Goal")),
+                   (lambda: setattr(sc.objects["Goal"], "name", "Goal2"), ("objects", "Goal")),  # by its old name
+                   (lambda: sc.objects.remove(sc.objects["Goal2"]), ("objects", "Goal2")),
+                   (lambda: sc.objects.new("made", None), ("objects", "made"))):
         f()
-        assert calls[-1] == 2 and sc.before_read is None
+        assert calls[-1] == who
+    sc.objects["Pole"].name = "Pole2"
+    sc.objects["Pole2"].location
+    assert calls[-1] == ("objects", "Pole2")  # filed under its new name
 
 
 def test_reads_in_the_keys_domain_are_hook_free(sc):
     calls = []
-    sc.before_read = lambda: calls.append(1)
+    sc.before_read = lambda who: calls.append(1)
     rig = sc.objects["Rig"]
     act = rig.animation_data.action
     fc = act.fcurves.find(act.fcurves[0].data_path, index=act.fcurves[0].array_index)
@@ -870,3 +887,203 @@ def test_material_slots_follow_materials(sc):
     assert [s.material for s in face.material_slots] == [None, None]
     with pytest.raises(TypeError):
         slots[0].material = sc.meshes["FaceData"]
+
+
+def test_material_lit_hand_over(sc, tmp_path):
+    m = sc.materials["Paint"]
+    assert m.lit is None
+    g = sc.generation
+    m.lit = {"settings": {}, "tree": None}
+    m.lit["keyed"] = []
+    assert sc.generation == g
+    m.name = "Paint2"
+    assert sc.materials["Paint2"].lit == {"settings": {}, "tree": None, "keyed": []}
+    sc.write(tmp_path)
+    assert "keyed" not in (tmp_path / "scene.json").read_text()
+    m.lit = None
+    assert m.lit is None
+
+
+def test_data_materials_and_slots(sc, tmp_path):
+    face = sc.objects["Face"]
+    me = face.data
+    assert [m.name if m else None for m in me.materials] == ["Skin", None]  # read off the DATA slots
+    paint = sc.materials["Paint"]
+    me.materials.append(paint)
+    assert [m.name if m else None for m in me.materials] == ["Skin", None, "Paint"]
+    assert "materials" not in me._rec  # the scene file's meshes do not keep it (yet): the model's own
+    assert face._rec["props"]["active_material"] == {"id_type": "MATERIAL", "name": "Skin"}
+    assert face.material_slots[2].link == "DATA" and face.material_slots[2].material is paint
+    other = sc.objects.new("other", me)
+    assert [s.material.name if s.material else None for s in other.material_slots] == ["Skin", None, "Paint"]
+    me.materials[0] = paint
+    assert face.material_slots[0].material is paint and face.material_slots[1].material.name == "Paint"
+    assert face._rec["props"]["active_material"]["name"] == "Paint"
+    me.materials.clear()
+    assert len(me.materials) == 0 and len(face.material_slots) == 0
+    cu = sc.curves.new("c", "CURVE")
+    cu.materials.append(None)
+    assert list(cu.materials) == [None]
+    assert "materials" not in cu._rec
+
+
+def test_new_records_carry_only_the_fields_the_file_has(sc):
+    for o in sc._doc["objects"]:
+        o.pop("material_slots")
+    e = sc.objects.new("e", None)
+    assert "material_slots" not in e._rec
+
+
+CON = json.loads((ROOT / "tests/data/native_model_constraints.json").read_text())  # Blender's is_valid, active
+
+
+def test_constraint_validity_and_active_follow_blender():
+    sc = Scene.read(SMALL)
+    rig = sc.objects["Rig"]  # bones root, upper, ... tip
+    bones = [b.name for b in rig.data.bones]
+    own, other_bone = "tip", bones[0]
+    goal = sc.objects["Goal"]
+    other = sc.objects.new("other", rig.data)
+    from mkmmd.native.model_objects import TARGET_RULE
+    for t, r in CON["single"].items():
+        if not isinstance(r, dict) or t not in TARGET_RULE and r["new"][0] is False:
+            continue  # a type whose validity needs what is not recorded (kept as stored)
+        pb = rig.pose.bones[own]
+        c = pb.constraints.new(t)
+        assert [c.is_valid, c.active] == r["new"], t
+        if "target_empty" in r and t in TARGET_RULE:
+            c.target = goal
+            assert c.is_valid == r["target_empty"], t
+            c.target = rig
+            assert c.is_valid == r["target_self_armature"], t
+            if "subtarget_bone" in r:
+                c.subtarget = other_bone
+                assert c.is_valid == r["subtarget_bone"], t
+                c.subtarget = "nope"
+                assert c.is_valid == r["subtarget_missing"], t
+                c.subtarget = own
+                assert c.is_valid == r["subtarget_self"], t
+                c.subtarget = ""
+            c.target = None
+            assert c.is_valid == r["target_none"], t
+        pb.constraints.remove(c)
+    for t, r in CON["more"].items():
+        if t.startswith("object_"):
+            continue
+        c = rig.pose.bones[own].constraints.new(t)
+        c.target = other
+        assert c.is_valid == r["other_armature_no_sub"], t
+        c.subtarget = other_bone
+        assert c.is_valid == r["other_armature_sub"], t
+        c.target = goal
+        c.subtarget = "anything"
+        assert c.is_valid == r["empty_with_sub_text"], t
+        if t == "IK":
+            c.subtarget = ""
+            c.pole_target = rig
+            assert c.is_valid == r["pole_self_armature_no_sub"]
+            c.pole_subtarget = "nope"
+            assert c.is_valid == r["pole_sub_missing"]
+            c.pole_target = None
+            assert c.is_valid == r["pole_none"]
+            c.target = rig
+            c.subtarget = own
+            assert c.is_valid == r["self_bone"]
+    pb = rig.pose.bones[bones[1]]
+    for t in ("COPY_LOCATION", "IK", "LIMIT_ROTATION"):
+        pb.constraints.new(t)
+    assert [c.active for c in pb.constraints] == CON["single"]["active_after_three"]
+    e = sc.objects.new("e", None)
+    c = e.constraints.new("COPY_LOCATION")
+    assert [c.is_valid, c.active] == CON["single"]["object_new"]
+    c.target = goal
+    assert c.is_valid == CON["single"]["object_target_other"]
+    c.target = e
+    assert c.is_valid == CON["single"]["object_target_self"]
+
+
+def test_spline_resolutions_follow_the_curve(sc):
+    c = json.loads((ROOT / "tests/data/native_model_curves.json").read_text())
+    cu = sc.curves.new("c", "CURVE")
+    assert [cu.resolution_u, cu.resolution_v, cu.render_resolution_u] == c["new_curve"]
+    cu.resolution_u, cu.resolution_v, cu.render_resolution_u = 12, 7, 5
+    sp = cu.splines.new("NURBS")
+    assert [sp.resolution_u, sp.resolution_v] == c["spline_new_after_curve_12_7"]
+    assert [[s.resolution_u, s.resolution_v] for s in (cu.splines.new("POLY"), cu.splines.new("BEZIER"))] == \
+        c["poly_bezier_new"]
+    sp.resolution_u = 20
+    cu.resolution_u = 3
+    assert [s.resolution_u for s in cu.splines] == c["after_curve_resolution_u_3"]
+    cu.resolution_v = 2
+    assert [s.resolution_v for s in cu.splines] == c["after_curve_resolution_v_2"]
+    cu.render_resolution_u = 9
+    assert [s.resolution_u for s in cu.splines] == c["after_render_resolution_u_9"]
+
+
+
+def test_watched_values_are_dropped_once_only_the_model_holds_them(sc):
+    ob = sc.objects["Rig"]
+    loc = ob.location
+    fc = list(sc.actions["RigAction"].fcurves)[0]
+    co = fc.keyframe_points[0].co
+    sc.generation
+    assert len(sc._watched) == 2
+    g = sc.generation
+    loc[0] = 3.0
+    co[1] = 4.0
+    assert sc.generation == g + 2
+    del loc, co
+    sc.generation
+    assert not sc._watched
+    loc = ob.location  # handed out again: watched again
+    loc[1] = 5.0
+    assert sc.generation > g + 2 and ob._rec["location"][1] != 5.0 or ob._flush() is None
+    assert ob.location[1] == 5.0
+
+
+def test_colour_management_and_units_follow_blender(sc):
+    c = json.loads((ROOT / "tests/data/native_model_colour_units.json").read_text())
+    vs = sc.scene.view_settings
+    vs.view_transform = "Standard"
+    vs.look = "High Contrast"
+    vs.view_transform = "Filmic"
+    assert vs.look == c["std_high_to_filmic"]
+    vs.view_transform = "Raw"
+    assert vs.look == c["to_raw"]
+    vs.view_transform = "AgX"
+    vs.look = "AgX - Punchy"
+    vs.view_transform = "Standard"
+    assert vs.look == c["agx_punchy_to_standard"]
+    vs.look = "Very High Contrast"
+    vs.view_transform = "AgX"
+    assert vs.look == table().rules["colour"]["look_after_transform"]["look_after"]
+    with pytest.raises(TypeError):
+        vs.look = "High Contrast"  # not a look of AgX
+    with pytest.raises(TypeError):
+        vs.view_transform = "No such"
+    if "unit_settings" in sc.scene._rec:
+        u = sc.scene.unit_settings
+        for system in ("IMPERIAL", "NONE", "METRIC"):
+            u.system = system
+            assert [u.length_unit, u.mass_unit, u.time_unit, u.temperature_unit] == c[system]
+        u.length_unit = "CENTIMETERS"
+        u.system = "IMPERIAL"
+        assert u.length_unit == c["cm_then_imperial"]
+
+
+def test_nla_strip_frames_follow_each_other_as_blender(sc):
+    c = json.loads((ROOT / "tests/data/native_model_nla.json").read_text())
+    act = sc.actions.new("a")
+    g = act.fcurves.new("location", index=0)
+    g.keyframe_points.add(2)
+    g.keyframe_points[0].co = (10.0, 0.0)
+    g.keyframe_points[1].co = (30.0, 1.0)
+    ad = sc.objects.new("o", None).animation_data_create()
+    for case in c["cases"]:
+        st = ad.nla_tracks.new().strips.new("s", 5, act)
+        assert {k: getattr(st, k) for k in c["fields"]} == c["initial"]
+        for step in case:
+            k, v = step["set"]
+            setattr(st, k, v)
+            got = {f: getattr(st, f) for f in c["fields"]}
+            assert got == step["after"], (case, step)

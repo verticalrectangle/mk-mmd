@@ -55,7 +55,7 @@ use crate::scene::{CurveKeys, KeyExt, Scene};
 pub const TOL: f64 = 1e-6;
 
 /// The top-level kinds, as `--only` and the paths name them.
-pub const KINDS: [&str; 13] = [
+pub const KINDS: [&str; 15] = [
     "file",
     "scene",
     "collection",
@@ -67,12 +67,14 @@ pub const KINDS: [&str; 13] = [
     "curve",
     "camera",
     "light",
+    "world",
+    "material",
     "action",
     "anim",
 ];
 
 /// `scene.json`'s lists of datablocks: (key, kind, how its records are compared).
-const LISTS: [(&str, &str, Item); 11] = [
+const LISTS: [(&str, &str, Item); 13] = [
     ("collections", "collection", Item::Collection),
     ("view_layers", "view_layer", Item::Plain),
     ("objects", "object", Item::Object),
@@ -82,6 +84,8 @@ const LISTS: [(&str, &str, Item); 11] = [
     ("curves", "curve", Item::Plain),
     ("cameras", "camera", Item::Plain),
     ("lights", "light", Item::Plain),
+    ("worlds", "world", Item::Plain),
+    ("materials", "material", Item::Plain),
     ("actions", "action", Item::Action),
     ("anim", "anim", Item::Anim),
 ];

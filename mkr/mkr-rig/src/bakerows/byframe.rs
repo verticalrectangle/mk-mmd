@@ -21,7 +21,6 @@
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Result};
-use rayon::prelude::*;
 
 use super::json::J;
 use super::plan::Src;
@@ -92,9 +91,9 @@ pub(crate) struct Made {
     pub tie_frames: usize,
 }
 
-/// One frame's mesh, in both forms (reused frame after frame).
+/// One frame's mesh, in both forms.
 #[derive(Default)]
-struct FrameMesh {
+pub(crate) struct FrameMesh {
     bb: bool,
     bb_v: Vec<f32>,
     bb_t: Vec<f32>,
@@ -105,8 +104,8 @@ struct FrameMesh {
     ties: usize,
 }
 
-/// A thread's scratch.
-struct Work {
+/// A thread's scratch for one object ([`Maker::work`]).
+pub(crate) struct Work {
     tube: Option<curvemesh::Work>,
     normals: Option<crate::meshcache::NormalsWork>,
     p: Vec<[f32; 3]>,
@@ -147,114 +146,145 @@ fn unit(n: [f64; 3]) -> [f64; 3] {
     [n[0] / l, n[1] / l, n[2] / l]
 }
 
-/// Frames made a chunk at a time: in parallel, then stored in order.
-const CHUNK: usize = 64;
+/// What makes one by-frame object's frames: the object, and a point cache's playback and normals.
+pub(crate) struct Maker<'a> {
+    bf: &'a ByFrame,
+    cache: Option<CacheParts<'a>>,
+}
 
-/// Makes one object's geometry on every frame. `row(k)` reads frame k's inputs; `fps` the scene's.
-pub(crate) fn make<'r>(bf: &ByFrame, n: usize, fps: f64, row: &(dyn Fn(usize) -> Row<'r> + Sync)) -> Result<Made> {
-    let cache = match &bf.make {
-        Make::Cache { mesh, settings, .. } => {
-            let file = crate::meshcache::PointCache::open(&settings.file, settings.format)?;
-            let player = MeshCache::new(mesh, settings.clone(), file, fps)?;
-            let normals = Normals::new(mesh)?;
-            let domain = normals.domain();
-            if domain == NormalsDomain::Face {
-                bail!("by-frame mesh '{}': face normals (flat shading) are not implemented", bf.name);
-            }
-            let nv = mesh.vertex_count();
-            let mut count = vec![0u32; nv + 1];
-            for &v in &mesh.corner_verts {
-                count[v as usize + 1] += 1;
-            }
-            for v in 0..nv {
-                count[v + 1] += count[v];
-            }
-            let mut fill = count.clone();
-            let mut corners_at = vec![0u32; mesh.corner_verts.len()];
-            for (c, &v) in mesh.corner_verts.iter().enumerate() {
-                corners_at[fill[v as usize] as usize] = c as u32;
-                fill[v as usize] += 1;
-            }
-            Some(CacheParts { player, normals, domain, corners_of: count, corners_at })
-        }
-        Make::Tube { .. } => None,
-        Make::Copy { .. } => bail!("'{}' is copied, not made", bf.name),
-    };
-    let new_work = || Work {
-        tube: match &bf.make {
-            Make::Tube { tube, .. } => Some(tube.work()),
-            _ => None,
-        },
-        normals: cache.as_ref().map(|c| c.normals.work()),
-        p: match (&bf.make, &cache) {
-            (Make::Tube { tube, .. }, _) => vec![[0.0; 3]; tube.max_vertices()],
-            (_, Some(c)) => vec![[0.0; 3]; c.player.mesh().vertex_count()],
-            _ => Vec::new(),
-        },
-        n: match &bf.make {
-            Make::Tube { tube, .. } => vec![[0.0; 3]; tube.max_vertices()],
-            _ => Vec::new(),
-        },
-        cn: cache.as_ref().map_or(Vec::new(), |c| vec![DVec3::ZERO; c.player.mesh().corner_count()]),
-        t: match (&bf.make, &cache) {
-            (Make::Tube { tube, .. }, _) => vec![[0; 3]; tube.max_triangles()],
-            (_, Some(c)) => vec![[0; 3]; c.normals.triangle_count()],
-            _ => Vec::new(),
-        },
-        points: match &bf.make {
-            Make::Tube { tube, .. } => vec![[0.0; 4]; tube.points()],
-            _ => Vec::new(),
-        },
-        rank: Vec::new(),
-        first: Vec::new(),
-    };
-    let mut made = Made { bb_frames: vec![-1; n], lit_frames: vec![-1; n], ..Made::default() };
-    let mut bufs: Vec<FrameMesh> = (0..CHUNK.min(n)).map(|_| FrameMesh::default()).collect();
-    let mut lit_last: Option<usize> = None; // the last stored lit geometry
-    let mut lit_at: Vec<[usize; 3]> = Vec::new(); // per stored lit geometry: its arrays' offsets in the part
-    let mut lit_counts: Vec<[usize; 3]> = Vec::new(); // and their lengths (pos, nor floats; tri u32s)
-    let mut bb_size = 0usize;
-    for k0 in (0..n).step_by(CHUNK) {
-        let k1 = (k0 + CHUNK).min(n);
-        bufs[..k1 - k0].par_iter_mut().enumerate().try_for_each_init(new_work, |w, (i, fm)| {
-            frame_mesh(bf, cache.as_ref(), &row(k0 + i), w, fm)
-        })?;
-        for (i, fm) in bufs[..k1 - k0].iter().enumerate() {
-            let k = k0 + i;
-            if fm.ties > 0 {
-                made.ties += fm.ties;
-                made.tie_frames += 1;
-            }
-            if fm.bb {
-                let last = made.bb_geoms.last().copied();
-                if let Some([vi, _, ti, _]) = last {
-                    if made.bb_verts[vi] == fm.bb_v && made.bb_tris[ti] == fm.bb_t {
-                        made.bb_frames[k] = made.bb_geoms.len() as i64 - 1;
-                        continue_lit(bf, &mut made, fm, k, &mut lit_last, &mut lit_at, &mut lit_counts)?;
-                        continue;
-                    }
+impl<'a> Maker<'a> {
+    /// `fps` the scene's. A copied object ([`Make::Copy`]) is an `Err`.
+    pub(crate) fn new(bf: &'a ByFrame, fps: f64) -> Result<Maker<'a>> {
+        let cache = match &bf.make {
+            Make::Cache { mesh, settings, .. } => {
+                let file = crate::meshcache::PointCache::open(&settings.file, settings.format)?;
+                let player = MeshCache::new(mesh, settings.clone(), file, fps)?;
+                let normals = Normals::new(mesh)?;
+                let domain = normals.domain();
+                if domain == NormalsDomain::Face {
+                    bail!("by-frame mesh '{}': face normals (flat shading) are not implemented", bf.name);
                 }
+                let nv = mesh.vertex_count();
+                let mut count = vec![0u32; nv + 1];
+                for &v in &mesh.corner_verts {
+                    count[v as usize + 1] += 1;
+                }
+                for v in 0..nv {
+                    count[v + 1] += count[v];
+                }
+                let mut fill = count.clone();
+                let mut corners_at = vec![0u32; mesh.corner_verts.len()];
+                for (c, &v) in mesh.corner_verts.iter().enumerate() {
+                    corners_at[fill[v as usize] as usize] = c as u32;
+                    fill[v as usize] += 1;
+                }
+                Some(CacheParts { player, normals, domain, corners_of: count, corners_at })
+            }
+            Make::Tube { .. } => None,
+            Make::Copy { .. } => bail!("'{}' is copied, not made", bf.name),
+        };
+        Ok(Maker { bf, cache })
+    }
+
+    /// A thread's scratch.
+    pub(crate) fn work(&self) -> Work {
+        let (bf, cache) = (self.bf, &self.cache);
+        Work {
+            tube: match &bf.make {
+                Make::Tube { tube, .. } => Some(tube.work()),
+                _ => None,
+            },
+            normals: cache.as_ref().map(|c| c.normals.work()),
+            p: match (&bf.make, cache) {
+                (Make::Tube { tube, .. }, _) => vec![[0.0; 3]; tube.max_vertices()],
+                (_, Some(c)) => vec![[0.0; 3]; c.player.mesh().vertex_count()],
+                _ => Vec::new(),
+            },
+            n: match &bf.make {
+                Make::Tube { tube, .. } => vec![[0.0; 3]; tube.max_vertices()],
+                _ => Vec::new(),
+            },
+            cn: cache.as_ref().map_or(Vec::new(), |c| vec![DVec3::ZERO; c.player.mesh().corner_count()]),
+            t: match (&bf.make, cache) {
+                (Make::Tube { tube, .. }, _) => vec![[0; 3]; tube.max_triangles()],
+                (_, Some(c)) => vec![[0; 3]; c.normals.triangle_count()],
+                _ => Vec::new(),
+            },
+            points: match &bf.make {
+                Make::Tube { tube, .. } => vec![[0.0; 4]; tube.points()],
+                _ => Vec::new(),
+            },
+            rank: Vec::new(),
+            first: Vec::new(),
+        }
+    }
+
+    /// The object's mesh on one frame (`r`), in both forms as far as each is wanted, into `fm`.
+    pub(crate) fn frame(&self, r: &Row, w: &mut Work, fm: &mut FrameMesh) -> Result<()> {
+        frame_mesh(self.bf, self.cache.as_ref(), r, w, fm)
+    }
+}
+
+/// One object's frames stored in their order as the bake stores them ([`Store::push`] frame after frame, from 0).
+pub(crate) struct Store {
+    made: Made,
+    /// The last stored lit geometry; per stored lit geometry its arrays' offsets in the part and their lengths
+    /// (pos, nor floats; tri u32s).
+    lit_last: Option<usize>,
+    lit_at: Vec<[usize; 3]>,
+    lit_counts: Vec<[usize; 3]>,
+    bb_size: usize,
+}
+
+impl Store {
+    pub(crate) fn new(n: usize) -> Store {
+        Store {
+            made: Made { bb_frames: vec![-1; n], lit_frames: vec![-1; n], ..Made::default() },
+            lit_last: None,
+            lit_at: Vec::new(),
+            lit_counts: Vec::new(),
+            bb_size: 0,
+        }
+    }
+
+    /// Frame `k`'s mesh: shown by the last stored geometry when equal, else stored (its arrays taken from `fm`).
+    pub(crate) fn push(&mut self, bf: &ByFrame, k: usize, fm: &mut FrameMesh) -> Result<()> {
+        let made = &mut self.made;
+        if fm.ties > 0 {
+            made.ties += fm.ties;
+            made.tie_frames += 1;
+        }
+        if fm.bb {
+            let same = made.bb_geoms.last().is_some_and(|&[vi, _, ti, _]| made.bb_verts[vi] == fm.bb_v && made.bb_tris[ti] == fm.bb_t);
+            if same {
+                made.bb_frames[k] = made.bb_geoms.len() as i64 - 1;
+            } else {
                 let ti = match made.bb_tris.last() {
                     Some(t) if *t == fm.bb_t => made.bb_tris.len() - 1,
                     _ => {
-                        bb_size += fm.bb_t.len();
-                        made.bb_tris.push(fm.bb_t.clone());
+                        self.bb_size += fm.bb_t.len();
+                        made.bb_tris.push(std::mem::take(&mut fm.bb_t));
                         made.bb_tris.len() - 1
                     }
                 };
-                bb_size += fm.bb_v.len();
-                made.bb_verts.push(fm.bb_v.clone());
-                made.bb_geoms.push([made.bb_verts.len() - 1, fm.bb_v.len() / 6, ti, fm.bb_t.len() / 4]);
+                let nt = made.bb_tris[ti].len() / 4;
+                self.bb_size += fm.bb_v.len();
+                let nv = fm.bb_v.len() / 6;
+                made.bb_verts.push(std::mem::take(&mut fm.bb_v));
+                made.bb_geoms.push([made.bb_verts.len() - 1, nv, ti, nt]);
                 made.bb_frames[k] = made.bb_geoms.len() as i64 - 1;
-                if bb_size > BAKE_BIN_CAP {
+                if self.bb_size > BAKE_BIN_CAP {
                     bail!("by-frame mesh '{}': over bake.bin's cap ({} MB): left out by Blender's bake, not implemented",
                         bf.name, BAKE_BIN_CAP * 4 / 1_000_000);
                 }
             }
-            continue_lit(bf, &mut made, fm, k, &mut lit_last, &mut lit_at, &mut lit_counts)?;
         }
+        continue_lit(bf, made, fm, k, &mut self.lit_last, &mut self.lit_at, &mut self.lit_counts)
     }
-    Ok(made)
+
+    pub(crate) fn finish(self) -> Made {
+        self.made
+    }
 }
 
 /// The lit section's part of frame k: shared with the last stored geometry when all its arrays are equal, else a

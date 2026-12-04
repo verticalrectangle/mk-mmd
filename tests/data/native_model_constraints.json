@@ -1,0 +1,316 @@
+{
+ "single": {
+  "CAMERA_SOLVER": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "FOLLOW_TRACK": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "OBJECT_SOLVER": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "COPY_LOCATION": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "COPY_ROTATION": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "COPY_SCALE": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "COPY_TRANSFORMS": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "LIMIT_DISTANCE": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "LIMIT_LOCATION": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "LIMIT_ROTATION": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "LIMIT_SCALE": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "MAINTAIN_VOLUME": {
+   "new": [
+    true,
+    true
+   ]
+  },
+  "TRANSFORM": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "TRANSFORM_CACHE": {
+   "new": [
+    false,
+    true
+   ]
+  },
+  "CLAMP_TO": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": false,
+   "target_self_armature": false,
+   "target_none": false
+  },
+  "DAMPED_TRACK": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "IK": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": true,
+   "target_none": false
+  },
+  "LOCKED_TRACK": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "SPLINE_IK": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": false,
+   "target_self_armature": false,
+   "target_none": false
+  },
+  "STRETCH_TO": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "TRACK_TO": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "ACTION": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": false,
+   "target_self_armature": false,
+   "subtarget_bone": false,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "ARMATURE": {
+   "new": [
+    false,
+    true
+   ],
+   "targets": 0
+  },
+  "CHILD_OF": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "FLOOR": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": false,
+   "target_none": false
+  },
+  "FOLLOW_PATH": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": false,
+   "target_self_armature": false,
+   "target_none": false
+  },
+  "PIVOT": {
+   "new": [
+    true,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "subtarget_bone": true,
+   "subtarget_missing": false,
+   "subtarget_self": true,
+   "target_none": true
+  },
+  "SHRINKWRAP": {
+   "new": [
+    false,
+    true
+   ],
+   "target_empty": true,
+   "target_self_armature": false,
+   "target_none": false
+  },
+  "active_after_three": [
+   false,
+   false,
+   true
+  ],
+  "active_after_remove_last": [
+   false,
+   false
+  ],
+  "object_new": [
+   false,
+   true
+  ],
+  "object_target_other": true,
+  "object_target_self": false
+ },
+ "more": {
+  "IK": {
+   "other_armature_no_sub": true,
+   "other_armature_sub": true,
+   "empty_with_sub_text": true,
+   "sub_kept": "anything",
+   "pole_self_armature_no_sub": false,
+   "pole_sub_missing": false,
+   "pole_none": true,
+   "self_bone": true
+  },
+  "COPY_LOCATION": {
+   "other_armature_no_sub": true,
+   "other_armature_sub": true,
+   "empty_with_sub_text": true,
+   "sub_kept": "anything"
+  },
+  "DAMPED_TRACK": {
+   "other_armature_no_sub": true,
+   "other_armature_sub": true,
+   "empty_with_sub_text": true,
+   "sub_kept": "anything"
+  },
+  "object_on_armature_target_self_with_sub": false,
+  "object_on_armature_target_self_sub_bone": false
+ }
+}

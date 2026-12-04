@@ -8,19 +8,18 @@ import sys
 
 import mkmmd
 
+_BUILD = ["blocktype", "breathe", "calltype", "cast", "cloth", "flight", "folds", "form_warn", "ink", "keys",
+          "lights", "marionette", "marionette_free", "motion", "moves", "perform", "place", "pmxprop", "pose", "props",
+          "reads", "recamera", "relook", "scene", "sets", "shots", "sim", "stepped", "sticks", "strings", "targets",
+          "text", "textring", "vehicles", "wear", "wire", "wordtype", "yarn", "bake_native"]
 PORTED = [
     "mkmmd.scn", "mkmmd.scn.xf",
     "mkmmd.blender.runtime", "mkmmd.blender.scene", "mkmmd.blender.keys",
     "mkmmd.blender.build",
-    "mkmmd.blender.build.scene", "mkmmd.blender.build.sets", "mkmmd.blender.build.props",
-    "mkmmd.blender.build.place", "mkmmd.blender.build.pmxprop", "mkmmd.blender.build.cast",
-    "mkmmd.blender.build.targets", "mkmmd.blender.build.yarn",
-]
-NOT_YET = {   # build/ modules that still import Blender (or are Blender-side tools of the build: stagedump, walkmemo)
-    "bake", "bake_lit", "blocktype", "breathe", "calltype", "clip", "cloth", "flight", "folds", "form_warn", "ink",
-    "keys", "lights", "marionette", "marionette_free", "motion", "moves", "partial", "perform", "pose", "reads",
-    "recamera", "relook", "ribbon_nodes", "ribbons", "shots", "sim", "stagedump", "stepped", "sticks", "strings",
-    "text", "textring", "vehicles", "walkmemo", "wear", "wire", "wordtype",
+] + [f"mkmmd.blender.build.{m}" for m in _BUILD]
+NOT_YET = {   # build/ modules that still import Blender: the bake's own (Blender's bake, its lit export, the member
+    #           build, the clip search) and the Blender-side tools of the build (stagedump, walkmemo); ribbons not yet
+    "bake", "bake_lit", "partial", "clip", "stagedump", "walkmemo", "ribbons", "ribbon_nodes",
 }
 
 _PROBE = """

@@ -1,0 +1,14 @@
+The native build's start scene (mkmmd.native.build.START): the scene file of the file Blender's build starts from,
+mk's empty start file (mkmmd.bridge.empty_blend: a factory-default empty scene, made by a Blender whose extension,
+config and script folders point at a scratch place), as mkmmd/blender/scene_dump.py writes it. `mk build --native`
+reads it, sets its `file` to where mk keeps that start file (here null: no machine's path is shipped), and the scene
+stage clears it as on Blender's side. 19,047 bytes (scene.json; the five key arrays are empty).
+
+Recorded from Blender 4.2.3 LTS (~/blender-portable/blender-4.2.3-linux-x64/blender). To make it again (after a change
+to scene_dump.py's fields, from the repository's root; then set "file" back to null):
+
+    S=$PWD/scratch/factory
+    BLENDER_USER_EXTENSIONS=$S/extensions BLENDER_USER_CONFIG=$S/config BLENDER_USER_SCRIPTS=$S/scripts \
+      blender -b --factory-startup --python-expr "import bpy; bpy.ops.wm.read_homefile(use_factory_startup=True, \
+      use_empty=True); bpy.ops.wm.save_as_mainfile(filepath='$PWD/scratch/empty.blend', compress=False)"
+    blender -b scratch/empty.blend --python mkmmd/blender/scene_dump.py -- mkmmd/native/start

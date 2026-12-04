@@ -118,7 +118,12 @@ def run(ctx):
                 raise BuildError(f"motion.{name}[{i}] legs = {legs!r}: \"ik\" or \"fk\"")
             try:                                   # the VMD made into actions (mmd_tools' import: Blender's, a part)
                 acts = ctx.sc.part("motion", key, "mkmmd.blender.scn_ext_perform:motion_action", m, src, key, legs,
-                                   it.get("bones", "all"))
+                                   it.get("bones", "all"),
+                                   table={"vmd": it["vmd"], "mirror": bool(it.get("mirror")), "legs": legs,
+                                          "bones": it.get("bones", "all")},
+                                   files=[path] + ([m.pmx] if m.pmx else []),
+                                   makers=["mkmmd.blender.scn_ext_perform:motion_action",
+                                           "mkmmd.blender.build.motion:run"])
             finally:
                 if src != path:
                     os.unlink(src)

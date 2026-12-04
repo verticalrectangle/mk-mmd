@@ -107,6 +107,7 @@ class Ctx:
         self.look_owned = None                   # the cast's materials as the shots stage found them (shots._owned)
         self.clip_reach = None                   # where the objects the clip search saw were (clip.Reach)
         self.member = job["args"].get("member")   # the cast member whose tables alone changed: its bake (partial.py)
+        self.baker = job["args"].get("baker") or "blender"   # the bake stage's: "native" (bake_native.py) or Blender's walk
         self.camera_states = self.camera_facts = None   # for a camera made again on the built scene (recamera.py)
         self.log_lines = []
         self.before_save = []          # checks on the finished scene (a pattern that must match what later stages make)

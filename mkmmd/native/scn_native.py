@@ -35,6 +35,37 @@ from .scn_sync import Sync, basis
 _CORNERS = ((0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0), (1, 0, 0), (1, 0, 1), (1, 1, 1), (1, 1, 0))
 
 
+class Made:
+    """A mesh made here (`make("mesh", mesh=)`, `make("mesh_data")`), kept whole: `V` [V, 3] float32, `loop_total`
+    [P], `loops` [L], `material_index` [P], `uv` {name: [L, 2]}, `normals` [L, 3] or None, `smooth`, `attributes`
+    {name: (domain, array, type)} (FLOAT [n], FLOAT_VECTOR [n, 3]), `edges` [E, 2] given (loose ones: an edge-only
+    mesh), `keys` {block name: [V, 3]} (shape keys written here)."""
+
+    def __init__(self, V, loop_total, loops, material_index=None, uv=None, normals=None, smooth=True,
+                 attributes=None, edges=None):
+        self.V = np.asarray(V, np.float32).reshape(-1, 3)
+        self.loop_total = np.asarray(loop_total, np.int32).ravel()
+        self.loops = np.asarray(loops, np.int32).ravel()
+        self.material_index = np.zeros(len(self.loop_total), np.int32) if material_index is None else \
+            np.asarray(material_index, np.int32).ravel()
+        self.uv = dict(uv or {})
+        self.normals = None if normals is None else np.asarray(normals, np.float32).reshape(-1, 3)
+        self.smooth = bool(smooth)
+        self.attributes = {k: _attribute(d, a) for k, (d, a) in (attributes or {}).items()}
+        self.edges = np.zeros((0, 2), np.int32) if edges is None else np.asarray(edges, np.int32).reshape(-1, 2)
+        self.keys = {}
+
+    @classmethod
+    def from_shell(cls, mesh):
+        """A core.shell.Mesh as Blender's backend makes it (quads then triangles; slots: the sorted roles)."""
+        Q, T = np.asarray(mesh.Q, np.int64), np.asarray(mesh.T, np.int64)
+        loops = np.concatenate([Q.ravel(), T.ravel()])
+        roles = np.concatenate([mesh.Qm, mesh.Tm]).astype(np.int64)
+        uv = {} if mesh.UV is None else {"UVMap": np.asarray(mesh.UV, np.float32)[loops]}
+        return cls(mesh.V, np.concatenate([np.full(len(Q), 4), np.full(len(T), 3)]), loops,
+                   np.searchsorted(np.unique(roles), roles), uv)
+
+
 class Store:
     """A `bpy.data` collection the scene file does not hold (materials, node groups): by name, Blender's order."""
 
@@ -88,16 +119,21 @@ class Scene(scn.Scene):
         self.merged = []                   # [(part folder, merge's {kind: {part name: scene name}})] in order
         self.ctx = ctx
         self.sync = Sync(model)
+        self.sync.box_of = self._box_of             # the saved-bounds rules; scn_sync decides when they run
+        self.sync.curve_boxes = self._curve_boxes
+        self.sync.texspace = self._texspace
+        self.sync.dimensions = _dimensions
         self.node_groups = Store()
         self.principled = {}       # material name -> the Principled values `make` set (no node tree in the file)
         self.mesh_dirs = dict(mesh_dirs or {})
         self._made = {}            # mesh datablock name -> the core.shell.Mesh it was made of
         self._geo_cache = {}       # geometry read before (`geometry(cache=True)`)
         self.part_origin = {}      # (collection, scene name) -> (kind, part name, name in the part): partmaker
-        self._mat_names = {}       # mesh/curve datablock name -> its slots' material names
-        self._settled = None       # (frame, model version) of the last write-back
-        self._debts = []           # frame changes whose write-back is owed (`stand`): [(frame, pinned rig, scope)]
         self._new_fc = set()       # F-curve records `key` made
+        self._written_keys = {}    # part mesh name -> {block: [V, 3]} key blocks written here
+        self._written_attrs = {}   # part mesh name -> {name: (domain, array, kind)} attributes written here
+        self._handed = set()       # ("meshes"|"materials", datablock name) a stage made or changed: handed over
+        self._true_flags = {}      # F-curve record id -> (discrete, integer) as Blender set them (key_insert)
         self.times = {"sample": 0.0, "samples": 0, "settle": 0.0}
 
     @classmethod
@@ -221,26 +257,34 @@ class Scene(scn.Scene):
         self.times["sample"] += time.perf_counter() - t0
         self.times["samples"] += 1
         if then == "last":                         # the walk ended on its last frame inside Blender's scope.only:
-            if F:                                  # only what it evaluated took that frame's values
-                self._stand_on(fr[-1])
-                self._owe(SY.depends(self.m, req.objects()))
+            if F:                                  # what it evaluated took that frame's values (a frame change);
+                self._stand_on(fr[-1])             # leaving the scope shows the objects it hid and updates: their
+                walk = SY.depends(self.m, req.objects())    # matrices follow that frame (their animation evaluated)
+                self._owe(walk)                    # but their stored values stay (no frame change for them)
+                self._owe(("update", {r["name"] for r in self.m._doc["objects"]
+                                      if r["name"] not in walk and not r.get("hide_viewport")}))
             return out
         self._stand_on(keep if then is None else then)
         self._owe()                                # stored values follow lazily (`stand`)
         return out
 
     def _stand_on(self, frame):
-        """The frame the scene stands on (the record: the evaluator does not read it, so no change to hand over)."""
-        self.m._doc["scene"]["frame_current"] = int(frame)
+        """The frame the scene stands on (the record: the evaluator does not read it, so no change to hand over), and
+        Blender's camera switch of a frame change: the scene's camera becomes the camera of the last marker at or
+        before the frame that has one (none: it stays)."""
+        doc = self.m._doc["scene"]
+        doc["frame_current"] = int(frame)
+        cam = None
+        for mk in doc.get("markers") or ():
+            if mk.get("camera") and mk["frame"] <= int(frame) and (cam is None or mk["frame"] >= cam[0]):
+                cam = (mk["frame"], mk["camera"])
+        if cam is not None:
+            doc["camera"] = cam[1]
 
     def _owe(self, scope=None):
-        """A frame change happened: the stored values are brought to it before anything reads or changes them
-        (the model's hook), as the scene was then: its evaluator's version is pinned (keys written after the frame
-        change do not reach the stored values, as in Blender). `scope`: only those objects were evaluated (a walk
-        ended inside scope.only): owed after what was owed before, which a whole frame change replaces."""
-        debt = (self.frame_current, self.sync.scene().pin(), scope)
-        self._debts = [debt] if scope is None else self._debts + [debt]   # ("update": matrices and bounds only)
-        self.m.before_read = self.stand
+        """A frame change happened: owed (scn_sync.Sync.owe: pinned, paid lazily per datablock read). `scope`: None
+        (every object), names (a walk that ended inside scope.only), ("update", names) (matrices and bounds)."""
+        self.sync.owe(self.frame_current, scope)
 
     @staticmethod
     def _check_unsupported(s, req):
@@ -274,82 +318,45 @@ class Scene(scn.Scene):
             out[f] = basis(r, x[:3], x[3:3 + nrot], x[3 + nrot:])
         return out
 
-    def stand(self):
-        """Bring the stored values to the frame changes owed (`_owe`), in order, as Blender's frame changes left
-        them (every animated or driven property, every object's stored matrices, the saved bounds of what was
-        evaluated): done lazily, once, before what reads or changes stored values (`save`, `world`, `place`, the
-        model's hook), never by `sample` itself."""
-        if not self._debts:
-            return
-        debts, self._debts = self._debts, []
-        self.m.before_read = None
-        t0 = time.perf_counter()
-        for f, pinned, scope in debts:
-            key = (f, pinned.version, self.sync.mark)
-            if scope is None and self._settled == key:
-                continue
-            if scope == "update":
-                self.sync.settle(f, pinned, None, values=False)
-                self._bounds(f, pinned, None)
-            else:
-                self.sync.settle(f, pinned, scope)    # neither writes a change (the model's mark stands)
-                self._bounds(f, pinned, scope)
-            self._settled = key if scope is None else None
-        self.times["settle"] += time.perf_counter() - t0
-        self.times["settles"] = self.times.get("settles", 0) + 1
+    def stand(self, who=None):
+        """Every frame change owed written into the stored data (save; a test)."""
+        self.sync.stand()
 
-    def _bounds(self, f, rs, scope=None):
-        """The evaluated bounds Blender saves: a mesh made here (its vertices: no modifier, no key), a curve object
-        (`rig.Scene.curve_bounds`); a curve's auto texspace from its control points (Blender's numbers: the points'
-        box centre, half its size plus 1)."""
-        boxes, curves = {}, []
-        for o in self.m.objects:
-            r = o._rec
-            p = r["props"]
-            if "bound_box" not in p or not r.get("in_scene", True) or (scope is not None and o.name not in scope):
-                continue
-            if r["type"] == "MESH" and r["data"] not in self._made:
-                d = self.mesh_dirs.get(o.name)
-                deformed = any(md["type"] == "ARMATURE" for md in r["modifiers"]) or \
-                    self.m.meshes[r["data"]]._rec.get("shape_keys")
-                if d is None or not deformed:
-                    continue                      # unchanged data: its saved bounds stand
-                try:
-                    boxes[o.name] = (r, rs.skin(o.name, d).bound_box(np.array([float(f)]))[0])
-                except rig.RigError as e:
-                    self.sync.unsettled[("objects", o.name, "bound_box")] = str(e)
-                continue
-            if r["type"] == "MESH":
-                made = self._made.get(r["data"])
-                V = np.asarray(made.V, np.float32)
-                lo, hi = (V.min(0), V.max(0)) if len(V) else (np.zeros(3, np.float32),) * 2
-                x, y, z = zip(lo, hi)
-                boxes[o.name] = (r, np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32))
-            elif r["type"] == "CURVE":
-                self._texspace(o.data)
-                curves.append((o.name, r))
-        if curves:                                # every moving curve's bevel mesh bounds in one pass
-            got, refused = rs.curves_bounds([n for n, _ in curves], float(f))
-            for (n, r), box in zip(curves, got):
-                if n in refused:
-                    self.sync.unsettled[("objects", n, "bound_box")] = refused[n]
-                else:
-                    boxes[n] = (r, box)
-        for r, box in boxes.values():
-            r["props"]["bound_box"] = [float(c) for c in box.ravel()]
-        # every object's dimensions: its box's far corner minus its near one times its world matrix's column
-        # lengths (Blender's numbers, 2 golden dumps: a child of a scaled parent measures scaled; an armature's
-        # reversed box negative)
-        for o in self.m.objects:
-            r = o._rec
-            p = r["props"]
-            if "dimensions" not in p or "bound_box" not in p or (scope is not None and o.name not in scope):
-                continue
-            box = np.asarray(p["bound_box"], np.float32).reshape(8, 3)
-            W = np.asarray(r["matrix_world"], np.float32).reshape(4, 4)
-            size = np.sqrt((W[:3, :3].astype(np.float64) ** 2).sum(0))
-            p["dimensions"] = [float(v) for v in ((box[6] - box[0]) * size).astype(np.float32)]   # signed: a box
-            #                                                     whose corners are reversed measures negative
+    def _box_of(self, r, f, rs):
+        """The bound box [8, 3] float32 Blender saves for object record `r` evaluated on frame `f` by the rig scene
+        `rs`, or None when its saved box stands (unchanged data, an empty, a curve: `_curve_boxes`): a mesh made here
+        (its vertices' box: no modifier, no key), a part mesh deformed by an armature or shape keys (`rig.Scene.skin`).
+        A refusal is recorded in `sync.unsettled` and the saved box stands."""
+        if r["type"] != "MESH":
+            return None
+        made = self._made.get(r["data"])
+        if made is None:
+            d = self.mesh_dirs.get(r["name"])
+            deformed = any(md["type"] == "ARMATURE" for md in r["modifiers"]) or \
+                self.m.meshes[r["data"]]._rec.get("shape_keys")
+            if d is None or not deformed:
+                return None                       # unchanged data: its saved bounds stand
+            try:
+                return rs.skin(r["name"], d).bound_box(np.array([float(f)]))[0]
+            except rig.RigError as e:
+                self.sync.unsettled[("objects", r["name"], "bound_box")] = str(e)
+                return None
+        V = made.V
+        lo, hi = (V.min(0), V.max(0)) if len(V) else (np.zeros(3, np.float32),) * 2
+        x, y, z = zip(lo, hi)
+        return np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32)
+
+    def _curve_boxes(self, names, f, rs):
+        """Curve objects' saved bound boxes on frame `f` (their bevel meshes', one `rig.Scene.curves_bounds`):
+        ({name: [8, 3] float32}, {name: refusal}); a refused one's saved box stands (recorded in `sync.unsettled`)."""
+        got, refused = rs.curves_bounds(list(names), float(f))
+        out = {}
+        for n, box in zip(names, got):
+            if n in refused:
+                self.sync.unsettled[("objects", n, "bound_box")] = refused[n]
+            else:
+                out[n] = box
+        return out, refused
 
     @staticmethod
     def _texspace(cu):
@@ -365,28 +372,43 @@ class Scene(scn.Scene):
         p["texspace_size"] = [float(v) for v in ((hi - lo) * np.float32(0.5) + np.float32(1)).astype(np.float32)]
 
     def update(self):
-        """Blender's `view_layer.update()`: no frame change, but every object's stored matrix and the saved bounds
-        follow the stored channels: owed (`stand`) at the frame the scene is on."""
-        self._owe(scope="update")
+        """Blender's `view_layer.update()`: no frame change, but the stored matrices and saved bounds of the objects
+        written since the last write-back (and their children) follow their stored channels: owed (`stand`)."""
+        ch = self.m.changes_since(self.sync.stood)
+        if ch["all"]:
+            names = None
+        else:
+            names = {n for k, n in ch["records"] if k == "objects"}
+            kids = {}
+            for r in self.m._doc["objects"]:
+                if r["parent"]:
+                    kids.setdefault(r["parent"], []).append(r["name"])
+            todo = list(names)
+            while todo:
+                for c in kids.get(todo.pop(), ()):
+                    if c not in names:
+                        names.add(c)
+                        todo.append(c)
+        self._owe(scope=("update", names))
 
     def goto(self, frame):
         self._stand_on(frame)
         self._owe()
 
     def world(self, ob):
-        f = self.frame_current
-        self.stand()
-        W = self._read(scn.Request().world(ob), [f]).matrix_world(ob)[0]
-        return xf.Matrix(W.tolist())
+        """The stored `matrix_world` once the frame changes owed are paid: the evaluator's own float32 result (or
+        the matrix `place` gave), as Blender's backend copies `ob.matrix_world`: no product recomputed here."""
+        self.sync.stand(("objects", ob.name), matrices=True)
+        return xf.Matrix(np.asarray(ob._rec["matrix_world"], np.float64).reshape(4, 4).tolist())
 
     def _read(self, req, frames):
         """`sample` as a read where the scene stands (no frame change owed after it: Blender's backend reads
         `matrix_world` there without one)."""
-        debts, hook = self._debts, self.m.before_read
+        debts, hook = self.sync.debts, self.m.before_read
         try:
             return self.sample(req, frames)
         finally:
-            self._debts, self.m.before_read = debts, hook
+            self.sync.debts, self.m.before_read = debts, hook
 
     def _parent_matrix(self, ob):
         """The matrix a child's `matrix_parent_inverse @ matrix_basis` is carried by, where the scene stands."""
@@ -414,11 +436,18 @@ class Scene(scn.Scene):
         keep = self.frame_current
         if frame is not None:
             self.goto(frame)
-        self.stand()
+        self.sync.stand(("objects", ob.name))
         P = self._parent_matrix(ob)
         PI = np.array(ob.matrix_parent_inverse, np.float64)
         B = np.linalg.solve(P @ PI, np.asarray(matrix, np.float64))
         ob.matrix_basis = xf.Matrix(B.tolist())       # the model decomposes it as Blender does (deltas)
+        # Blender's `matrix_world =` keeps the matrix given (until the next evaluation recomputes it from the
+        # channels); matrix_basis and matrix_local read after it follow the new channels and that matrix
+        p = ob.parent
+        if p is not None:
+            self.sync.stand(("objects", p.name), matrices=True)
+        Pw = None if p is None else np.asarray(p._rec["matrix_world"], np.float64).reshape(4, 4)
+        SY._store_matrices(ob._rec, np.asarray(matrix, np.float64), Pw)
         if frame is not None:
             self.goto(keep)
 
@@ -455,7 +484,11 @@ class Scene(scn.Scene):
         key = (ob.name, name, d)
         g = self._geo_cache.get(key) if cache else None
         if g is None:
-            g = self._geo_cache[key] = _geometry_from_dump(d)
+            g = _geometry_from_dump(d)
+            if name in self._written_keys:
+                g.shape_keys = {**(g.shape_keys or {"Basis": g.vertices}), **self._written_keys[name]}
+            g.attributes = {**g.attributes, **{k: (dm, a) for k, (dm, a, _) in self._written_attrs.get(name, {}).items()}}
+            self._geo_cache[key] = g
         return g
 
     def _made_geometry(self, name):
@@ -463,27 +496,130 @@ class Scene(scn.Scene):
         if g is not None:
             return g
         made = self._made[name]
-        V = np.asarray(made.V, np.float32)
-        Q, Tq = np.asarray(made.Q, np.int64), np.asarray(made.T, np.int64)
-        nq, nt = len(Q), len(Tq)
-        loops = np.concatenate([Q.ravel(), Tq.ravel()]).astype(np.int32)
-        lt = np.concatenate([np.full(nq, 4), np.full(nt, 3)]).astype(np.int32)
+        V, lt, loops = made.V, made.loop_total, made.loops
         ls = (np.cumsum(lt) - lt).astype(np.int32)
-        roles = np.concatenate([made.Qm, made.Tm]).astype(np.int64)
-        used = np.unique(roles)
-        T, P = _triangles(made)
+        T, P = _triangles(V, ls, lt, loops)
         area, centre = _polygon_area_centre(V, ls, lt, loops)
-        uv = {} if made.UV is None else {"UVMap": np.asarray(made.UV, np.float32)[loops]}
+        shapes = {}
+        if made.keys:
+            shapes = {"Basis": V, **made.keys} if "Basis" not in made.keys else dict(made.keys)
         g = scn.Geometry(vertices=V, loop_start=ls, loop_total=lt, loops=loops, triangles=T, triangle_polygon=P,
-                         edges=_edges(ls, lt, loops), material_index=np.searchsorted(used, roles).astype(np.int32),
-                         polygon_area=area, polygon_center=centre, weights={}, group_names=[],
+                         edges=_edges(ls, lt, loops, made.edges), material_index=made.material_index, polygon_area=area,
+                         polygon_center=centre, weights={}, group_names=[],
                          deform=(np.zeros(len(V) + 1, np.int64), np.zeros(0, np.int32), np.zeros(0, np.float32)),
-                         shape_keys={}, uv=uv, materials=list(self._mat_names.get(name, [])))
+                         shape_keys=shapes, uv=dict(made.uv),
+                         attributes={k: (d, a) for k, (d, a, _) in made.attributes.items()},
+                         materials=[getattr(x, "name", None) for x in self.m.meshes[name].materials])
         self._geo_cache[("made", name)] = g
         return g
 
+    def shape_key(self, ob, name, co, slider_max=1.0):
+        """Key block `name` of `ob`'s mesh at positions `co` [V, 3] (stored float32): "Basis" from the mesh's
+        vertices first when it has no keys; slider 0..`slider_max`, value 0. Its positions are handed over."""
+        me = ob.data
+        V = self.geometry(ob).vertices
+        co = np.asarray(co, np.float32).reshape(-1, 3)
+        if len(co) != len(V):
+            raise ValueError(f"shape_key {name!r} of {ob.name!r}: {len(co)} positions, the mesh has {len(V)}")
+        keys = self._keys_of(me.name)
+        if me.shape_keys is None:
+            ob.shape_key_add(name="Basis", from_mix=False)
+            keys.setdefault("Basis", np.asarray(V, np.float32).copy())
+        kb = me.shape_keys.key_blocks.get(name)
+        if kb is None:
+            kb = ob.shape_key_add(name=name, from_mix=False)
+        kb.slider_min = 0.0
+        kb.slider_max = float(slider_max)
+        kb.value = 0.0
+        keys[kb.name] = co
+        self._handed.add(("meshes", me.name))
+        self._geo_cache = {k: v for k, v in self._geo_cache.items() if me.name not in k}
+        return kb
+
+    def attribute(self, ob, name, values, domain="POINT", kind="FLOAT"):
+        """Attribute `name` of `ob`'s mesh (`kind` FLOAT | FLOAT_VECTOR | FLOAT_COLOR | INT on `domain`; an existing
+        one keeps its type): stored float32 (int32 for INT), read back in `geometry(ob).attributes`, handed over."""
+        me = ob.data
+        a = np.asarray(values)
+        old = self._attrs_of(me.name).get(name)
+        if old is not None:
+            domain, kind = old[0], old[2]
+        self._attrs_of(me.name)[name] = (domain, a.astype(np.int32 if kind == "INT" else np.float32), kind)
+        self._handed.add(("meshes", me.name))
+        self._geo_cache = {k: v for k, v in self._geo_cache.items() if me.name not in k}
+
+    def _keys_of(self, mesh):
+        made = self._made.get(mesh)
+        return made.keys if made is not None else self._written_keys.setdefault(mesh, {})
+
+    def _attrs_of(self, mesh):
+        made = self._made.get(mesh)
+        if made is not None:
+            return made.attributes
+        return self._written_attrs.setdefault(mesh, {})
+
     def view(self, cam, frames, points, size=None):
-        raise NotModelled("sc.view", "the camera projection is not in the native backend yet")
+        """World points `points` [F, 3] through camera object `cam` on `frames`: [F, 3] float64 (x, y in 0..1 from the
+        picture's bottom left for `size` (default the scene's resolution), depth). A perspective camera: a pinhole
+        of the camera's lens and sensor (its fit: AUTO the larger side), shifts in units of the larger side, depth
+        the distance along the view axis; orthographic: `ortho_scale` across the larger side; a fisheye through
+        mkmmd.core.fisheye (depth its distance from the camera, negative past its field). Camera settings keyed on
+        the frames are taken there."""
+        from ..core import fisheye as FE
+        fr = np.asarray(frames, np.float64).ravel()
+        pts = np.asarray(points, np.float64).reshape(len(fr), 3)
+        r = self.scene.render
+        if size is None:
+            size = (r.resolution_x, r.resolution_y)
+        w, h = float(size[0]), float(size[1])
+        aspect = (r.pixel_aspect_y / r.pixel_aspect_x) if hasattr(r, "pixel_aspect_x") else 1.0
+        cd = cam.data
+        names = ("lens", "shift_x", "shift_y", "ortho_scale", "sensor_width", "sensor_height")
+        animated = self.sync.animated()
+        req = scn.Request().world(cam)
+        got = self._read(req, fr)
+        W = got.matrix_world(cam).astype(np.float64)
+        slots = [("cameras", cd.name, n, 0) for n in names if ("cameras", cd.name, n, 0) in animated]
+        vals = {n: np.full(len(fr), float(getattr(cd, n))) for n in names}
+        if slots:
+            s = self.sync.sampler(repr(("view", slots)), slots=slots)
+            out = s.sample(fr)["slots"]
+            for j, (_, _, n, _) in enumerate(slots):
+                vals[n] = out[:, j]
+        R = W[:, :3, :3] / np.linalg.norm(W[:, :3, :3], axis=1, keepdims=True)    # matrix_world.normalized()
+        local = np.einsum("fji,fj->fi", R, pts - W[:, :3, 3])                    # camera axes: x right, y up, -z
+        res = np.empty((len(fr), 3))
+        if cd.type == "PANO":
+            fields = {k: getattr(cd, k) for k in ("type", "panorama_type", "fisheye_lens", "fisheye_fov",
+                                                  "sensor_width", "sensor_height", "sensor_fit")}
+            fields.update({f"fisheye_polynomial_k{i}": getattr(cd, f"fisheye_polynomial_k{i}") for i in range(5)})
+            for f in range(len(fr)):                      # (a lens a frame: its shifts may be keyed)
+                fl = FE.from_blender(dict(fields, shift_x=vals["shift_x"][f], shift_y=vals["shift_y"][f]),
+                                     (int(w), int(h)))
+                uv, d = fl.project(local[f:f + 1])
+                res[f] = (uv[0, 0], uv[0, 1], d[0])
+            return res
+        fit = cd.sensor_fit
+        horizontal = fit == "HORIZONTAL" or (fit == "AUTO" and w * aspect >= h)
+        if cd.type == "ORTHO":
+            span = vals["ortho_scale"]
+            x, y, depth = local[:, 0], local[:, 1], -local[:, 2]
+        else:
+            sensor = vals["sensor_width"] if (fit != "VERTICAL" and (fit == "HORIZONTAL" or fit == "AUTO")) \
+                else vals["sensor_height"]
+            span = sensor / vals["lens"]
+            depth = -local[:, 2]
+            x, y = local[:, 0] / depth, local[:, 1] / depth
+        if horizontal:
+            sw, sh = span, span * (h / (w * aspect))
+        else:
+            sh, sw = span, span * (w * aspect / h)
+        unit = span if fit != "AUTO" else np.maximum(sw, sh)    # shifts in units of the fitted side (AUTO: larger)
+        sx, sy = vals["shift_x"] * unit, vals["shift_y"] * unit
+        res[:, 0] = (x - sx) / sw + 0.5
+        res[:, 1] = (y - sy) / sh + 0.5
+        res[:, 2] = depth
+        return res
 
     # ---------------------------------------------------------------------------------------------- animation
     def _action(self, owner, name=None):
@@ -589,8 +725,61 @@ class Scene(scn.Scene):
         return rig.curve_eval(k.frame, k.value, k.interpolation, at, handles=h, extrapolation=k.extrapolation,
                               discrete=bool(rec.get("discrete")), integer=bool(rec.get("integer")))
 
+    def key_columns(self, fcs):
+        """(native only, for twins) The keys of the F-curve handles `fcs` as columns (Model's `key_columns`:
+        key_start [C+1] u64, key_frame/key_value f32, key_interp u8, ext_start [C] i64 (-1 none), key_ext_f32
+        [M, 7], key_ext_u8 [M, 3]) plus per curve `extrapolation`, `auto_smoothing`, `discrete`, `integer`,
+        `modifiers`, `sampled`."""
+        idx = [fc.index for fc in fcs]
+        cols = self.m.key_columns(idx)
+        recs = [fc._rec for fc in fcs]
+        cols.update(extrapolation=[r["extrapolation"] for r in recs], auto_smoothing=[r["auto_smoothing"] for r in recs],
+                    discrete=[r.get("discrete") for r in recs], integer=[r.get("integer") for r in recs],
+                    modifiers=[len(r["modifiers"]) for r in recs], sampled=[bool(r.get("sampled")) for r in recs])
+        return cols
+
+    def put_columns(self, fcs, cols):
+        """(native only) Each curve's keys replaced by its rows of `cols` (the `key_columns` layout; handles as
+        given, no update): one keys change a curve, which the evaluator takes without reopening."""
+        self.m.put_keys([fc.index for fc in fcs], cols)
+
     def key_insert(self, owner, path, frame, index=-1):
-        raise NotModelled("sc.key_insert", "Blender's inserted-key defaults are not recorded for the native backend")
+        """`keyframe_insert`: the stored value of `owner.path` (every index when -1) keyed on `frame` (a key there
+        takes the value), BEZIER with AUTO_CLAMPED handles, in the owner's action (a new one `<owner>Action`);
+        the curve's DISCRETE/INT flags as keyframe_insert sets them (a boolean or enum both, an integer INT)."""
+        from .model_base import resolve
+        v = resolve(owner, path)
+        multi = hasattr(v, "__len__") and not isinstance(v, str)
+        vals = list(v) if multi else [v]
+        idxs = range(len(vals)) if (multi and index == -1) else [max(index, 0)]
+        ad = owner.animation_data or owner.animation_data_create()
+        if ad.action is None:
+            ad.action = self.m.actions.new(f"{owner.name}Action")
+        act = ad.action
+        for i in idxs:
+            x = vals[i]
+            fc = act.fcurves.find(path, index=i)
+            if fc is None:
+                fc = act.fcurves.new(path, index=i)
+                self._new_fc.add(id(fc._rec))
+            self._true_flags[id(fc._rec)] = (True, True) if isinstance(x, (bool, str)) else \
+                (False, True) if isinstance(x, int) else (False, False)
+            fc._rec["discrete"], fc._rec["integer"] = self._true_flags[id(fc._rec)]
+            val = float(x) if not isinstance(x, str) else float(_enum_value(owner, path, x))
+            o = fc._own()
+            at = np.flatnonzero(np.abs(o.co[:, 0] - float(frame)) < 1e-3) if len(o) else []
+            if len(at):
+                o.co[at[0], 1] = float(np.float32(val))
+                fc.keyframe_points[int(at[0])].co = (float(o.co[at[0], 0]), val)
+            else:
+                kp = fc.keyframe_points
+                kp.add(1)
+                k = kp[len(kp) - 1]
+                k.co = (float(frame), val)
+                k.interpolation = "BEZIER"
+                k.handle_left_type = k.handle_right_type = "AUTO_CLAMPED"
+            fc.update()
+        return True
 
     def drive(self, owner, path, index=None, kind="SCRIPTED", expression="", variables=()):
         fc = owner.driver_add(path, index) if index is not None else owner.driver_add(path)
@@ -643,8 +832,20 @@ class Scene(scn.Scene):
             c = m.collections.get(name)
             if c is None:
                 c = m.collections.new(name)
-                m.scene.collection.children.link(c)
+                (collection if collection is not None else m.scene.collection).children.link(c)
             return c
+        if kind == "mesh_data":
+            me = m.meshes.new(name)
+            V = np.asarray(kw["vertices"], np.float32).reshape(-1, 3)
+            me._rec["vertices"] = int(len(V))
+            attrs = {k: (d, a) for k, (d, a) in (kw.get("attributes") or {}).items()}
+            self._made[me.name] = Made(V, kw.get("loop_total", ()), kw.get("loops", ()), kw.get("material_index"),
+                                       normals=kw.get("normals"), smooth=kw.get("smooth", False), attributes=attrs,
+                                       edges=kw.get("edges"))
+            for mat in kw.get("materials", ()):
+                me.materials.append(mat)
+            self._handed.add(("meshes", me.name))
+            return me
         if kind == "material":
             from ..core import palette as PAL
             mat = m.materials.get(name) or m.materials.new(name)
@@ -678,12 +879,14 @@ class Scene(scn.Scene):
             mesh = kw["mesh"]
             me = m.meshes.new(name)
             me._rec["vertices"] = int(len(mesh.V))
-            self._made[me.name] = mesh
+            self._made[me.name] = Made.from_shell(mesh)
+            self._handed.add(("meshes", me.name))
             roles = np.unique(np.concatenate([mesh.Qm, mesh.Tm]).astype(np.int64))
             mats = kw.get("materials")
-            self._mat_names[me.name] = [getattr(mats(int(r)), "name", None) for r in roles] if mats else []
+            for r in roles if mats else ():
+                me.materials.append(mats(int(r)))    # the object's DATA slots follow (the model)
             o = self._object(name, me, collection, parent)
-            self._active_material(o, self._mat_names[me.name])
+            self._active_material(o, [getattr(x, "name", None) for x in me.materials])
             o.location = tuple(kw.get("location", (0.0, 0.0, 0.0)))
             o.rotation_euler = tuple(math.radians(a) for a in kw.get("rotation", (0.0, 0.0, 0.0)))
             return o
@@ -701,14 +904,15 @@ class Scene(scn.Scene):
                     sp = data.splines.new(typ)
                     sp.points.add(len(pts) - 1)
                     sp.points.foreach_set("co", pts.astype(np.float32).ravel())
-                self._mat_names[data.name] = [x.name for x in kw.get("materials", ())]
+                for x in kw.get("materials", ()):
+                    data.materials.append(x)
             elif kind == "camera":
                 data = m.cameras.new(name)
             else:
                 data = m.lights.new(name, kw.get("light_type", "POINT"))
             o = self._object(name, data, collection, parent)
             if kind == "curve":
-                self._active_material(o, self._mat_names[data.name])
+                self._active_material(o, [getattr(x, "name", None) for x in data.materials])
             return o
         raise NotModelled(f"sc.make({kind!r})", "not in the native backend (materials' nodes, fonts, node groups)")
 
@@ -745,7 +949,8 @@ class Scene(scn.Scene):
         folder = self._part_folder(kind, name)
         s = self.m.scene
         clock = {"frame_start": s.frame_start, "frame_end": s.frame_end, "fps": s.render.fps,
-                 "fps_base": s.render.fps_base, "frame0": float(s["mk_frame0"]) if "mk_frame0" in s else None}
+                 "fps_base": s.render.fps_base, "frame0": float(s["mk_frame0"]) if "mk_frame0" in s else None,
+                 "frame": self.frame_current}
         meta, why = None, None
         meta_path = os.path.join(folder, "part.json")
         if not os.path.exists(meta_path):
@@ -764,6 +969,8 @@ class Scene(scn.Scene):
                 raise NotModelled(f"sc.part({kind!r}, {name!r})", f"{why}: Blender makes it (no part maker here)")
             meta = maker.make(kind, name, build, args, kw, table=table, files=files, palette=palette,
                               makers=makers, folder=folder, sc=self)
+        if not os.path.isdir(os.path.join(folder, "scene")):   # a data part: its maker's value, nothing to merge
+            return P.decode(meta["returns"], lambda coll, n: self._datablock(coll, n), {})
         placement = None
         if kind in ("set", "model") and table is not None:
             placement = {"location": list(table.get("at", (0.0, 0.0, 0.0))), "rotation_mode": "XYZ",
@@ -779,6 +986,8 @@ class Scene(scn.Scene):
         obn = names.get("objects", {})
         for obj, rel in (meta.get("meshes") or {}).items():
             self.mesh_dirs[obn.get(obj, obj)] = os.path.join(folder, rel)
+        if kind == "model":                       # Blender's import of a model re-evaluates the scene on its frame
+            self._owe()                           # (bed_b's cast: the truck's keys reach its stored values)
         m.absorb_keys({k: scene.array(k) for k in P.ARRAYS})
         m.reindex()
         return P.decode(meta["returns"], lambda coll, n: self._datablock(coll, n), names)
@@ -836,11 +1045,10 @@ class Scene(scn.Scene):
         for mat in list(m.materials):             # (no object is left to use one)
             m.materials.remove(mat)
         self.principled = {}
-        self._mat_names = {}
 
     def bounds(self, ob):
         """`ob`'s evaluated bound box (object space, [8, 3] float32, Blender's corner order) where the scene stands."""
-        self.stand()
+        self.sync.stand(("objects", ob.name))
         r = ob._rec
         f = float(self.frame_current)
         if r["type"] == "CURVE":
@@ -869,11 +1077,33 @@ class Scene(scn.Scene):
         if frame is not None:
             self.goto(frame)
         self.stand()
-        self.m.write(path, indent=1)
+        # a curve made here: its DISCRETE/INT flags as the dump measures them (null where no segment shows them)
+        F = self.m._doc["fcurves"]
+        kept = []
+        for r in F:
+            if id(r) in self._true_flags:
+                o = self.m._own.get(id(r))
+                if o is not None:
+                    seg = (o.co[1:, 1] != o.co[:-1, 1]) & (o.ip[:-1] != self.m._codes["interpolation"]["CONSTANT"])
+                    if not seg.any():
+                        kept.append((r, r["discrete"], r["integer"]))
+                        r["discrete"] = r["integer"] = None
+        try:
+            self.m.write(path, indent=1)
+            from . import scn_handover
+            scn_handover.write(self, path)
+        finally:
+            for r, d, i in kept:
+                r["discrete"], r["integer"] = d, i
         self.m.path = None
 
 
 # ------------------------------------------------------------------------------------------------------ helpers
+def _enum_value(owner, path, item):
+    """An enum's value as keyed (the item's index in its RNA items)."""
+    raise NotModelled(f"key_insert of the enum {path!r} ({item!r})", "an enum's item values are not wired yet")
+
+
 def _is_float(owner, path, index):
     from .model_base import resolve
     try:
@@ -912,25 +1142,41 @@ def _keys_of(fc):
     return k
 
 
-def _triangles(mesh):
-    """Loop triangles of a core.shell.Mesh's quads and triangles (polygons: the quads, then the triangles): a quad
-    is cut on its 0-2 diagonal, on 1-3 when the 0-2 cut folds it (Blender's flip test)."""
-    Q, T, V = mesh.Q.astype(np.int64), mesh.T.astype(np.int64), np.asarray(mesh.V, np.float64)
-    nq = len(Q)
-    if nq:
-        a, b, c, d = (V[Q[:, i]] for i in range(4))
-        n1 = np.cross(b - a, c - a)
-        n2 = np.cross(c - a, d - a)
-        flip = (n1 * n2).sum(1) <= 0.0
-        t1 = np.where(flip[:, None], Q[:, [0, 1, 3]], Q[:, [0, 1, 2]])
-        t2 = np.where(flip[:, None], Q[:, [1, 2, 3]], Q[:, [0, 2, 3]])
-        qt = np.stack([t1, t2], 1).reshape(-1, 3)
-        qp = np.repeat(np.arange(nq), 2)
-    else:
-        qt, qp = np.zeros((0, 3), np.int64), np.zeros(0, np.int64)
-    tris = np.concatenate([qt, T]).astype(np.int32)
-    poly = np.concatenate([qp, nq + np.arange(len(T))]).astype(np.int32)
-    return tris, poly
+def _triangles(V, ls, lt, loops):
+    """Loop triangles as vertex indices [T, 3] and their polygons [T] (`_tri_corners`)."""
+    C, P = _tri_corners(V, ls, lt, loops)
+    return np.asarray(loops, np.int32)[C].astype(np.int32).reshape(-1, 3), P
+
+
+def _tri_corners(V, ls, lt, loops):
+    """Loop triangles as corner indices [T, 3] and their polygons [T], in polygon order: a triangle as it is; a quad
+    cut on its 0-2 diagonal, on 1-3 when the 0-2 cut folds it (Blender's flip test); an n-gon fanned from its first
+    corner (Blender fills it by its own polyfill: n-gons other than convex ones may differ)."""
+    V = np.asarray(V, np.float64)
+    loops = np.asarray(loops, np.int64)
+    out, poly = [], []
+    tri = np.flatnonzero(lt == 3)
+    if len(tri):
+        out.append(ls[tri][:, None] + np.arange(3))
+        poly.append(tri)
+    quad = np.flatnonzero(lt == 4)
+    if len(quad):
+        Qc = ls[quad][:, None] + np.arange(4)
+        a, b, c, d = (V[loops[Qc[:, i]]] for i in range(4))
+        flip = (np.cross(b - a, c - a) * np.cross(c - a, d - a)).sum(1) <= 0.0
+        t1 = np.where(flip[:, None], Qc[:, [0, 1, 3]], Qc[:, [0, 1, 2]])
+        t2 = np.where(flip[:, None], Qc[:, [1, 2, 3]], Qc[:, [0, 2, 3]])
+        out.append(np.stack([t1, t2], 1).reshape(-1, 3))
+        poly.append(np.repeat(quad, 2))
+    for p in np.flatnonzero(lt > 4):
+        c = np.arange(ls[p], ls[p] + lt[p])
+        out.append(np.stack([np.full(len(c) - 2, c[0]), c[1:-1], c[2:]], 1))
+        poly.append(np.full(len(c) - 2, p))
+    if not out:
+        return np.zeros((0, 3), np.int32), np.zeros(0, np.int32)
+    T, P = np.concatenate(out), np.concatenate(poly)
+    order = np.argsort(P, kind="stable")
+    return T[order].astype(np.int32), P[order].astype(np.int32)
 
 
 def _polygon_area_centre(V, ls, lt, loops):
@@ -945,7 +1191,52 @@ def _polygon_area_centre(V, ls, lt, loops):
     return (0.5 * np.linalg.norm(n, axis=1)).astype(np.float32), c.astype(np.float32)
 
 
-def _edges(ls, lt, loops):
+def _dimensions(bound_box, matrix_world):
+    """An object's `dimensions` as Blender saves them (12 of 12 recorded armature cases bit for bit, golden dumps):
+    its box's far corner minus its near one (float32; a box whose corners are reversed measures negative) times its
+    world matrix's column lengths in float32 (each column's squares summed (a0 a0 + a1 a1) + a2 a2, square root)."""
+    box = np.asarray(bound_box, np.float32).reshape(8, 3)
+    W = np.asarray(matrix_world, np.float32).reshape(4, 4)[:3, :3]
+    sq = W * W
+    size = np.sqrt((sq[0] + sq[1]) + sq[2]).astype(np.float32)
+    return [float(v) for v in ((box[6] - box[0]) * size).astype(np.float32)]
+
+
+def _armature_box(heads_tails, matrix_world):
+    """An armature object's bound box as Blender saves it (recorded: ~/mk-scratch/native/nativekeep/cases, 12 posed
+    armatures under random object matrices, within 7e-7, not bit for bit): the box in WORLD space of its pose bones'
+    heads and tails, its low and high corners carried back by the inverse world matrix, and the box spanned by those
+    two points (so a turned armature's box can be reversed: negative dimensions)."""
+    from ..scn import xf
+    W = np.asarray(matrix_world, np.float32).reshape(4, 4)
+    P = xf.matvec(W, np.asarray(heads_tails, np.float32).reshape(-1, 3))
+    Wi = xf.inverted(W)
+    lo, hi = xf.matvec(Wi, P.min(0)), xf.matvec(Wi, P.max(0))
+    x, y, z = zip(lo, hi)
+    return np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32)
+
+
+def _attribute(domain, a):
+    """A float attribute written to a made mesh: (domain, float32 array, type by its shape: FLOAT [n], FLOAT_VECTOR
+    [n, 3])."""
+    a = np.asarray(a, np.float32)
+    return domain, a, "FLOAT" if a.ndim == 1 else {3: "FLOAT_VECTOR", 2: "FLOAT2", 4: "FLOAT_COLOR"}[a.shape[1]]
+
+
+def _edges(ls, lt, loops, given=None):
+    """The mesh's edges [E, 2] int32: the edges given first, as given (an edge-only mesh's), then the polygons' each
+    once (smaller vertex first) not given, in the order the corners first meet them."""
+    given = np.zeros((0, 2), np.int32) if given is None else np.asarray(given, np.int32).reshape(-1, 2)
+    if not len(loops):
+        return given
+    poly = _poly_edges(ls, lt, loops)
+    if len(given):
+        have = {tuple(e) for e in np.sort(given, axis=1).tolist()}
+        poly = poly[[tuple(e) not in have for e in poly.tolist()]]
+    return np.concatenate([given, poly]).astype(np.int32)
+
+
+def _poly_edges(ls, lt, loops):
     """The polygons' edges [E, 2] int32, each once (smaller vertex first), in the order the corners first meet them."""
     if not len(loops):
         return np.zeros((0, 2), np.int32)
@@ -994,6 +1285,8 @@ def _geometry_from_dump(d):
         shapes = {n: Pk[i] for i, n in enumerate(meta["shape_keys"])}
     attrs = {a["name"]: a for a in meta.get("attributes", ())}
     uv = {n: arr(attrs[n]["array"]) for n in (meta.get("uv_maps") or []) if n in attrs}
+    floats = {n: (a["domain"], arr(a["array"])) for n, a in attrs.items()
+              if a["data_type"].startswith("FLOAT") and n not in uv and not n.startswith(".")}
     mi = arr("attr:material_index").astype(np.int32) if "attr:material_index" in meta["arrays"] else \
         np.zeros(len(ls), np.int32)
     area, centre = _polygon_area_centre(V, ls, lt, loops)
@@ -1001,4 +1294,4 @@ def _geometry_from_dump(d):
                         triangles=loops[tri].astype(np.int32), triangle_polygon=arr("tri_face").astype(np.int32),
                         edges=arr("edge_verts").astype(np.int32), material_index=mi, polygon_area=area,
                         polygon_center=centre, weights=weights, group_names=names, deform=(start, grp, wt),
-                        shape_keys=shapes, uv=uv, materials=meta.get("materials") or [])
+                        shape_keys=shapes, uv=uv, attributes=floats, materials=meta.get("materials") or [])

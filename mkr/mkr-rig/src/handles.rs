@@ -50,14 +50,21 @@
 //! gap (gaps of 0.011 at frame 12,000). At a cyclic curve's ends held flat the handles are a third of the gap across the
 //! cycle; else a third of the first (last) segment on both sides.
 //!
-//! Outputs are rounded to 32-bit floats as Blender stores them.
+//! Outputs are rounded to 32-bit floats as Blender stores them, and the frames of automatic and VECTOR handles are
+//! computed in Blender's 32-bit order of operations, which shows in the last bit: an inner handle `x ± gap/k` (`k` 3
+//! with smoothing, `2.5614` without, the gap `min(gap, 5·other)` there), a VECTOR one `x + (neighbour − x)·(1/3)`; an end
+//! key's outer handle from the key mirrored through it, `p = 2x − neighbour`, as `x + (p − x)/k` (VECTOR:
+//! `·(1/3)`), except with smoothing at a LINEAR curve's ends of three keys or more and at a cyclic curve's ends not held
+//! flat, where it is the inner handle mirrored, `x − (inner − x)`; a cyclic curve's wrapped neighbours `x[n−2] −
+//! (x[n−1] − x[0])` and `x[1] + (x[n−1] − x[0])`.
 //!
 //! Largest differences from Blender over the cases (`tests/handles.rs`; a handle's frame measured against its key's
 //! gap on that side, its value against the larger of the curve's value range and the handle's height above its key,
 //! beyond one 32-bit step of Blender's stored number): the build's curves (CONT_ACCEL, AUTO_CLAMPED; `set_fcurve` and
-//! `keyframe_points.insert`, 2 to 2,500 keys) 1.6e-6; CONT_ACCEL with AUTO handles 1.7e-6; without smoothing, every
+//! `keyframe_points.insert`, 2 to 2,500 keys) 1.2e-6; CONT_ACCEL with AUTO handles 1.7e-6; without smoothing, every
 //! handle type, 1.3e-5 (Blender turns an ALIGNED handle to its partner as stored in 32-bit floats; where the partner is
-//! short and far from the origin that leaves a rounding's turn we follow only in part). Keys: exact.
+//! short and far from the origin that leaves a rounding's turn we follow only in part). Keys: exact. The frames of
+//! AUTO, AUTO_CLAMPED and VECTOR handles: Blender's bits on every key of every case (35,258).
 //!
 //! An `Err` names what is not implemented: CONT_ACCEL with handle types other than all AUTO_CLAMPED or all AUTO (its
 //! VECTOR sides become natural ends of the solve, FREE ones enter it with their own frames, mixed keys follow other
@@ -214,9 +221,6 @@ pub fn normalise_keys(frames: &[f64]) -> Result<Vec<Kept>> {
     }
     Ok(out)
 }
-
-/// Handles' frame offset of an automatic handle without smoothing, per frame of gap (`1 / 2.5614`).
-const AUTO_LEN: f64 = 1.0 / 2.5614;
 
 fn f32r(v: f64) -> f64 {
     v as f32 as f64
@@ -380,9 +384,15 @@ fn correct_stored(h: &mut [f64; 4], x: f64) {
 /// The key before key 0 and after key n-1 across a cycle.
 fn wrapped(frames: &[f64], values: &[f64], i: usize) -> ([f64; 2], [f64; 2]) {
     let n = frames.len();
-    let (dx, dy) = (frames[n - 1] - frames[0], values[n - 1] - values[0]);
-    let prev = if i == 0 { [frames[n - 2] - dx, values[n - 2] - dy] } else { [frames[i - 1], values[i - 1]] };
-    let next = if i == n - 1 { [frames[1] + dx, values[1] + dy] } else { [frames[i + 1], values[i + 1]] };
+    // Frames in Blender's 32-bit arithmetic.
+    let dx = frames[n - 1] as f32 - frames[0] as f32;
+    let dy = values[n - 1] - values[0];
+    let prev = if i == 0 {
+        [(frames[n - 2] as f32 - dx) as f64, values[n - 2] - dy]
+    } else {
+        [frames[i - 1], values[i - 1]]
+    };
+    let next = if i == n - 1 { [(frames[1] as f32 + dx) as f64, values[1] + dy] } else { [frames[i + 1], values[i + 1]] };
     (prev, next)
 }
 
@@ -407,57 +417,58 @@ fn none(frames: &[f64], values: &[f64], left: &[HandleType], right: &[HandleType
                 (i + 1 < n).then(|| [frames[i + 1], values[i + 1]]),
             )
         };
-        let (slope, len_l, len_r) = match (prev, next) {
-            (Some(p), Some(q)) => {
-                let (a, b) = (x - p[0], q[0] - x);
-                (((y - p[1]) / a + (q[1] - y) / b) / 2.0, AUTO_LEN * a.min(5.0 * b), AUTO_LEN * b.min(5.0 * a))
-            }
-            (o, None) | (None, o) => {
-                let o = o.expect("two keys or more");
-                let flat = !ends.linear && tl.is_auto() && tr.is_auto();
-                let s = if flat { 0.0 } else { (o[1] - y) / (o[0] - x) };
-                let g = (o[0] - x).abs();
-                (s, AUTO_LEN * g, AUTO_LEN * g)
-            }
+        // In Blender's 32-bit order. An end key is a key between its neighbour and that neighbour mirrored through it
+        // (`p = 2·key − neighbour`); its slope is 0 when the extrapolation is CONSTANT and both handles automatic.
+        let (xf, yf) = (x as f32, y as f32);
+        let mirror = |o: [f64; 2]| [2.0 * xf - o[0] as f32, 2.0 * yf - o[1] as f32];
+        let f32s = |o: [f64; 2]| [o[0] as f32, o[1] as f32];
+        let flat_end = (prev.is_none() || next.is_none()) && !ends.linear && tl.is_auto() && tr.is_auto();
+        let (p, q) = match (prev, next) {
+            (Some(p), Some(q)) => (f32s(p), f32s(q)),
+            (Some(p), None) => (f32s(p), mirror(p)),
+            (None, Some(q)) => (mirror(q), f32s(q)),
+            (None, None) => unreachable!("two keys or more"),
         };
+        // Inner handles `x ± min(gap, 5·other)/2.5614`, the slope the mean of the two segments' slopes.
+        let (a, b) = (xf - p[0], q[0] - xf);
+        let (len_l, len_r) = (a.min(5.0 * b) / 2.5614f32, b.min(5.0 * a) / 2.5614f32);
+        let slope = if flat_end { 0.0 } else { ((yf - p[1]) / a + (q[1] - yf) / b) * 0.5 };
+        let mut hf = [h[0] as f32, h[1] as f32, h[2] as f32, h[3] as f32];
         if tl.is_auto() {
-            h[0] = f32r(x - len_l);
-            h[1] = y - slope * len_l;
+            hf[0] = xf - len_l;
+            hf[1] = yf - slope * len_l;
         }
         if tr.is_auto() {
-            h[2] = f32r(x + len_r);
-            h[3] = y + slope * len_r;
+            hf[2] = xf + len_r;
+            hf[3] = yf + slope * len_r;
         }
-        if let (Some(p), Some(q)) = (prev, next) {
-            if tl == AutoClamped || tr == AutoClamped {
-                let (dya, dyb) = (y - p[1], q[1] - y);
-                if dya * dyb <= 0.0 {
-                    if tl == AutoClamped {
-                        h[1] = y;
-                    }
-                    if tr == AutoClamped {
-                        h[3] = y;
-                    }
-                } else {
-                    for (t, side, ny) in [(tl, 0, p[1]), (tr, 2, q[1])] {
-                        if t == AutoClamped && (h[side + 1] - y).abs() > (ny - y).abs() {
-                            let s = (ny - y) / (h[side] - x);
-                            h[1] = y + s * (h[0] - x);
-                            h[3] = y + s * (h[2] - x);
-                        }
-                    }
+        if tl == AutoClamped || tr == AutoClamped {
+            if (yf - p[1]) * (q[1] - yf) <= 0.0 {
+                if tl == AutoClamped {
+                    hf[1] = yf;
+                }
+                if tr == AutoClamped {
+                    hf[3] = yf;
+                }
+            } else {
+                // A handle past its neighbour's value is put on it; the key's other handle turned onto that slope.
+                if tl == AutoClamped && (hf[1] - yf).abs() > (p[1] - yf).abs() {
+                    let s = (p[1] - yf) / (hf[0] - xf);
+                    hf[1] = p[1];
+                    hf[3] = yf + s * (hf[2] - xf);
+                }
+                if tr == AutoClamped && (hf[3] - yf).abs() > (q[1] - yf).abs() {
+                    let s = (q[1] - yf) / (hf[2] - xf);
+                    hf[3] = q[1];
+                    hf[1] = yf + s * (hf[0] - xf);
                 }
             }
         }
-        let vl = prev.map(|p| [x + (p[0] - x) / 3.0, y + (p[1] - y) / 3.0]);
-        let vr = next.map(|q| [x + (q[0] - x) / 3.0, y + (q[1] - y) / 3.0]);
-        let mirror = |v: [f64; 2]| [2.0 * x - v[0], 2.0 * y - v[1]];
-        let (vl, vr) = match (vl, vr) {
-            (Some(l), Some(r)) => (l, r),
-            (Some(l), None) => (l, mirror(l)),
-            (None, Some(r)) => (mirror(r), r),
-            (None, None) => unreachable!("two keys or more"),
-        };
+        *h = [hf[0] as f64, hf[1] as f64, hf[2] as f64, hf[3] as f64];
+        // VECTOR: a third of the way to the neighbour (at an end key, the outer one to the mirrored neighbour),
+        // `key + (neighbour − key)·(1/3)`.
+        let toward = |o: [f32; 2]| [(xf + (o[0] - xf) * (1.0f32 / 3.0)) as f64, (yf + (o[1] - yf) * (1.0f32 / 3.0)) as f64];
+        let (vl, vr) = (toward(p), toward(q));
         if tl == Vector {
             h[0] = vl[0];
             h[1] = vl[1];
@@ -576,8 +587,33 @@ fn cont_accel(frames: &[f64], values: &[f64], clamped: bool, ends: Ends, handles
         out_l[0] = gap(n - 2) / 3.0;
         out_r[n - 1] = gap(0) / 3.0;
     }
-    let hx_l: Vec<f64> = (0..n).map(|i| f32r(frames[i] - out_l[i])).collect();
-    let hx_r: Vec<f64> = (0..n).map(|i| f32r(frames[i] + out_r[i])).collect();
+    // Frames as Blender stores them, in its 32-bit order: inner `x ± gap/3`; an end key's outer one from the key
+    // mirrored through it (`p = 2x − neighbour`, `x + (p − x)/3`), but the inner handle mirrored (`x − (inner − x)`)
+    // at a LINEAR curve's ends when it has three keys or more; a cyclic curve's ends held flat reach across the cycle.
+    let xf = |i: usize| frames[i] as f32;
+    let (hx_l, hx_r): (Vec<f64>, Vec<f64>) = (0..n)
+        .map(|i| {
+            let x = xf(i);
+            if i > 0 && i + 1 < n {
+                return (((x - (x - xf(i - 1)) / 3.0) as f64), ((x + (xf(i + 1) - x) / 3.0) as f64));
+            }
+            let nb = if i == 0 { xf(1) } else { xf(n - 2) };
+            let inner = x + (nb - x) / 3.0;
+            let outer = if cyclic && clamped && locked[0] {
+                if i == 0 {
+                    x - (x - wrapped(frames, values, 0).0[0] as f32) / 3.0
+                } else {
+                    x + (wrapped(frames, values, n - 1).1[0] as f32 - x) / 3.0
+                }
+            } else if cyclic || (ends.linear && n >= 3) {
+                x - (inner - x)
+            } else {
+                x + ((2.0 * x - nb) - x) / 3.0
+            };
+            let (l, r) = if i == 0 { (outer, inner) } else { (inner, outer) };
+            (l as f64, r as f64)
+        })
+        .unzip();
     // The rows: at key v, f''(end of the segment before) − f''(start of the segment after) = 0; an end of a LINEAR
     // curve: the one segment's f'' = 0. Row v: sub·m[v-1] + diag·m[v] + sup·m[v+1] = rhs (indices mod nv if cyclic).
     let mut sys = Tri::new(nv, cyclic);

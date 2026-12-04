@@ -1,7 +1,11 @@
-"""Group 6's extension of Blender's backend (colour and ribbons: build/breathe.py, build/ribbons.py): the Blender-only
-tooling and modelling those stages do, moved here as it was (docs/native_build.md, "Layer 3"; the porting guide's
-"When a verb is missing"). A stage calls them as `ctx.sc.ext("g6").fn(ctx.sc, ...)`; each docstring is the contract a
-native twin (`mkmmd/native/scn_ext_g6.py`) is written from, or says "Blender only"."""
+"""Group 6's extension of Blender's backend (colour: build/breathe.py): the Blender-only tooling those stages do,
+moved here as it was (docs/native_build.md, "Layer 3"; the porting guide's "When a verb is missing"). A stage calls
+them as `ctx.sc.ext("g6").fn(ctx.sc, ...)`; each docstring is the contract. Kinds (wave 4C):
+  computes on the scene (a native twin in mkmmd/native/scn_ext_g6.py): animated, driver, extend_driver,
+    escape_identifier; attribute, set_attribute (refused natively: mesh attributes are not in the native model);
+  Blender only (serve `breathe`, refused natively): probe_argv, linked, node_settings, same_image, copy_image.
+The ribbons' centre-line mesh is the core `sc.make("mesh_data", ..., edges=)`; their materials and node groups are
+parts (`sc.part("material" | "node_group", ...)`, made by build/ribbon_nodes.py)."""
 import os
 from contextlib import contextmanager
 
@@ -15,34 +19,6 @@ ATTR_KEY = {"FLOAT": ("value", 1), "INT": ("value", 1), "INT8": ("value", 1), "B
             "FLOAT2": ("vector", 2), "INT32_2D": ("value", 2), "FLOAT_VECTOR": ("vector", 3), "FLOAT_COLOR": ("color", 4),
             "BYTE_COLOR": ("color", 4), "QUATERNION": ("value", 4)}
 LINKED = ("materials", "node_groups", "lights", "worlds", "meshes")      # what `linked` links, in this order
-
-
-# ------------------------------------------------------------------------------------------------------ ribbons
-def centre_line_object(sc, name, P, F, wscale, s, mats, collection, parent):
-    """A ribbon's centre line as a mesh object `name` (mesh datablock of the same name) in `collection`, parented to
-    `parent` (identity parent inverse): `P` [n, 3] its vertices, n - 1 edges joining each to the next (no faces), the
-    POINT attributes `mk_f` (FLOAT_VECTOR, `F` [n, 3]), `mk_w` (FLOAT, `wscale` [n]), `mk_s` (FLOAT, `s` [n]) stored
-    as float32 in that order, `mats` (material handles) its slots in order. A mesh of the name that nothing uses is
-    removed first; an object of the name must not exist (the stage refuses one). Returns the object."""
-    old = bpy.data.meshes.get(name)
-    if old is not None and old.users == 0:
-        bpy.data.meshes.remove(old)
-    me = bpy.data.meshes.new(name)
-    n = len(P)
-    me.vertices.add(n)
-    me.vertices.foreach_set("co", np.asarray(P, np.float32).ravel())
-    me.edges.add(n - 1)
-    me.edges.foreach_set("vertices", np.stack([np.arange(n - 1), np.arange(1, n)], 1).astype(np.int32).ravel())
-    for key, vals, kind in (("mk_f", F, "FLOAT_VECTOR"), ("mk_w", wscale, "FLOAT"), ("mk_s", s, "FLOAT")):
-        a = me.attributes.new(key, kind, "POINT")
-        a.data.foreach_set("vector" if kind == "FLOAT_VECTOR" else "value", np.asarray(vals, np.float32).ravel())
-    for m in mats:
-        me.materials.append(m)
-    me.update()
-    ob = bpy.data.objects.new(name, me)
-    collection.objects.link(ob)
-    ob.parent = parent
-    return ob
 
 
 # ------------------------------------------------------------------------------------------------------ breathe

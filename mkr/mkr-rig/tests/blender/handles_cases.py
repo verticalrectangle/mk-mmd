@@ -331,6 +331,38 @@ for i in range(90):
                        types, interps, pre))
 groups["keys"] = cases
 
+# End keys at large and fractional frames (Blender's 32-bit order of operations shows in a handle's last bit): the
+# first and last keys of curves near frames 600.5 and 1358, spans tiny to hundreds of frames, every automatic and
+# vector type and ALIGNED, both smoothings, both extrapolations, some cyclic; handles at the key as a stage writes them.
+cases = []
+for i in range(320):
+    n = rng.choice([2, 2, 3, 3, 4, 6])
+    x = rng.choice([600.5, 1358.0, 1358.6666, 600.5 - rng.uniform(0, 1500), rng.uniform(-3000, 3000),
+                    float(rng.randint(-2000, 2000)) + rng.choice([0.0, 0.5, 0.25, 0.75])])
+    xs = []
+    for _ in range(n):
+        xs.append(f32(x))
+        x += rng.choice([rng.uniform(0.011, 0.1), rng.uniform(0.5, 5.0), rng.uniform(10, 1500), float(rng.randint(1, 900)),
+                         rng.randint(1, 50) + 0.5, 1.0 / 3.0 * rng.randint(1, 3000)])
+    if rng.random() < 0.5:  # the window's closing key last
+        shift = 600.5 - xs[-1]
+        xs = [f32(v + shift) for v in xs]
+    ys = [f32(rng.uniform(-3, 3) * rng.choice([1.0, 1.0, 1e-3, 1e3])) for _ in range(n)]
+    smoothing = rng.choice(["NONE", "CONT_ACCEL"])
+    t = rng.choice(["AUTO", AC, AC, "VECTOR", "ALIGNED"])
+    if smoothing == "CONT_ACCEL" and t not in ("AUTO", AC):
+        smoothing = "NONE"
+    if smoothing == "NONE" and i % 3 == 0:
+        types = [(rng.choice(["AUTO", AC, "VECTOR", "ALIGNED"]), rng.choice(["AUTO", AC, "VECTOR", "ALIGNED"]))
+                 for _ in range(n)]
+    else:
+        types = [(t, t)] * n
+    pre = [[xs[j], ys[j], xs[j], ys[j]] for j in range(n)]
+    mods = [CYCLES] if rng.random() < 0.15 else []
+    cases.append(build(f"ends_{i}", "ends", list(zip(xs, ys)), smoothing, rng.choice(["CONSTANT", "LINEAR"]), types,
+                       None, pre, mods))
+groups["ends"] = cases
+
 for name, cs in groups.items():
     part, size = [], 0
     k = 0

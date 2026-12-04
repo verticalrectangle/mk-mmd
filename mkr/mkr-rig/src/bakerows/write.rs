@@ -4,18 +4,22 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
 use rayon::prelude::*;
 
 use super::json::J;
-use super::byframe::{self, Make, Made, Row};
+use super::byframe::{self, FrameMesh, Make, Made, Row};
+use super::clipwalk::{Clip, Searcher};
 use super::plan::{unfed, LightKind, Plan, PointAt, ShowsList, Src};
 use super::source::Frames;
 use super::{affine, gl, gl3, held, ranges};
+use crate::clip::walk;
 use crate::frame::Frame;
 use crate::math::{DMat4, DVec4};
 use crate::scene::Scene;
@@ -53,9 +57,20 @@ pub struct Report {
     pub write_s: f64,
     /// Copying the static files (lit.bin, scene.glb, the LUTs, images).
     pub copy_s: f64,
-    /// Making the by-frame meshes (objects in parallel), and writing lit.bin's by-frame parts.
+    /// Making the by-frame meshes in the walk (summed over the threads), and storing them in frame order (the
+    /// equal frames' sharing; summed over the threads that stored, waits included); writing lit.bin's by-frame parts.
     pub by_frame_s: f64,
+    pub by_frame_store_s: f64,
     pub lit_s: f64,
+    /// Frames evaluated (each once), of which live frames outside the bake's clip (for the clip's search alone).
+    pub evals: usize,
+    pub extra: usize,
+    /// The clip's search riding the walk ([`write_with`]): gathering its keys and the `camera_clip` rows from them
+    /// (seconds), and how many of the bake's cameras it keyed.
+    pub clip_s: f64,
+    pub clip_keyed: usize,
+    /// Records left out because they never show (`members_in.json`'s candidates).
+    pub dropped: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -714,11 +729,108 @@ fn copy_static(src: &Path, dst: &Path, skip_lit: bool) -> Result<()> {
     Ok(())
 }
 
+/// The by-frame meshes of the walk's blocks, stored in frame order: a block waits in `pending` until the ones before
+/// it are stored; whichever thread finds the next one there stores it (and those after it) while the others go on.
+struct Sink {
+    queue: Mutex<Queue>,
+    stores: Mutex<Vec<byframe::Store>>,
+}
+
+struct Queue {
+    next: usize,
+    /// Block -> its first frame and per by-frame object its frames' meshes.
+    pending: BTreeMap<usize, (usize, Vec<Vec<FrameMesh>>)>,
+    draining: bool,
+}
+
+impl Sink {
+    fn submit(&self, blk: usize, k0: usize, meshes: Vec<Vec<FrameMesh>>, objects: &[byframe::ByFrame]) -> Result<()> {
+        let mut q = self.queue.lock().expect("a thread failed");
+        q.pending.insert(blk, (k0, meshes));
+        if q.draining {
+            return Ok(());
+        }
+        q.draining = true;
+        loop {
+            let at = q.next;
+            let Some((k0, mut meshes)) = q.pending.remove(&at) else {
+                q.draining = false;
+                return Ok(());
+            };
+            q.next += 1;
+            drop(q);
+            let stored = {
+                let mut stores = self.stores.lock().expect("a thread failed");
+                meshes.iter_mut().enumerate().try_for_each(|(i, list)| {
+                    list.iter_mut().enumerate().try_for_each(|(j, fm)| stores[i].push(&objects[i], k0 + j, fm))
+                })
+            };
+            q = self.queue.lock().expect("a thread failed");
+            if let Err(e) = stored {
+                q.draining = false;
+                return Err(e).with_context(|| format!("by-frame mesh of frames from {k0}"));
+            }
+        }
+    }
+}
+
+/// The assembler's candidates (`members_in.json` in the source bake's folder: `{"objects": [...], "shape_keys":
+/// [...]}`): the walk tells which of them show and which shape key blocks live (`members.json` in the new bake), and
+/// leaves out the records that never show.
+struct Members {
+    /// Scene object indices, and per one its column in a frame's scratch row (1 where shown).
+    objects: Vec<usize>,
+    col: usize,
+    /// Scene shape-key datablock indices.
+    keys: Vec<usize>,
+}
+
+fn members_in(src: &Path, scene: &Scene) -> Result<Option<Members>> {
+    let path = src.join("members_in.json");
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let doc = J::read(&path)?;
+    let names = |k: &str| -> Result<Vec<&str>> {
+        doc.arr_at(k, "members_in.json")?
+            .iter()
+            .map(|j| j.as_str().ok_or_else(|| anyhow!("members_in.json: {k}: a name is not a string")))
+            .collect()
+    };
+    let objects = names("objects")?
+        .into_iter()
+        .map(|n| scene.objects.iter().position(|o| o.name == n).ok_or_else(|| anyhow!("members_in.json: no object '{n}' in the scene")))
+        .collect::<Result<_>>()?;
+    let keys = names("shape_keys")?
+        .into_iter()
+        .map(|n| scene.shape_keys.iter().position(|k| k.name == n).ok_or_else(|| anyhow!("members_in.json: no shape keys '{n}' in the scene")))
+        .collect::<Result<_>>()?;
+    Ok(Some(Members { objects, col: 0, keys }))
+}
+
 /// Writes `plan`'s rows from `frames` into a new bake folder `out` (replaced when there), beside the static files
 /// of the source bake `src` (copied unchanged; its bake.json is the template of the new one: every record the walk
 /// makes is rewritten, the rest kept as it is). Every row is computed in 64-bit as bake.py and bake_lit.py compute
 /// it and stored as float32; frames are computed in parallel. Returns what was written.
 pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Report> {
+    Ok(write_with(plan, scene, frames, src, out, None)?.0)
+}
+
+/// [`write`], with the clip stage's search riding the same walk: every frame is evaluated once, and `clip` is fed
+/// each one it is live on (and the live frames outside the bake's clip, evaluated for it alone); its keys then make
+/// the `camera_clip` rows of the cameras whose data it keyed (`walk::clip_start_at`: the values before the first key
+/// and after the last are the end keys', so they are written after the walk). With `members_in.json` in `src`, the
+/// walk also writes `members.json` (which candidates show, which shape key blocks live) and leaves out the records
+/// that never show (nodes with their `shown` and `morphs`, by-frame objects, lit meshes, lights, the armatures no
+/// record left names) and the lit morph rows of blocks that never move.
+pub fn write_with<F: Frames>(
+    plan: &Plan,
+    scene: &Scene,
+    frames: &F,
+    src: impl AsRef<Path>,
+    out: impl AsRef<Path>,
+    clip: Option<Searcher>,
+) -> Result<(Report, Option<Clip>)> {
     let (src, out) = (src.as_ref(), out.as_ref());
     let mut doc = J::read(&src.join("bake.json"))?;
     let n = plan.frames;
@@ -776,9 +888,16 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
     let mut st = frames.state();
     frames.frame(&mut st, plan.frame0, &mut probe)?;
     let w0inv = plan.nodes.iter().map(|nd| nd.world.then(|| gl(&probe.matrix_world[nd.object]).inverse())).collect();
+    let key_blocks: Vec<usize> = probe.shape_keys.iter().map(Vec::len).collect();
     drop((probe, st));
 
     let (mut items, cols, stride) = items(plan);
+    let mut members = members_in(src, scene)?;
+    let mut stride = stride;
+    if let Some(m) = &mut members {
+        m.col = stride;
+        stride += m.objects.len();
+    }
     let stride = stride.max(1);
     let mut joints_at = Vec::new();
     let mut at = 0u64;
@@ -808,71 +927,289 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
     std::fs::create_dir_all(&part)?;
     let bin = File::create(part.join("bake.bin"))?;
 
-    // pass 1: every frame's rows; the joints straight into bake.bin, the rest into a scratch row a frame
+    // pass 1, the walk: every frame evaluated once, its rows (the joints straight into bake.bin, the rest into a
+    // scratch row a frame), its shown candidates and moving shape keys, the clip's search on it, the by-frame meshes
+    // on it. Blocks of frames are handed out in frame order; their by-frame meshes are stored in that order as the
+    // blocks finish (a block's wait for the ones before it, so few are held at once).
     let t0 = Instant::now();
+    let fps = scene.scene.fps as f64 / scene.scene.fps_base;
+    let makers: Vec<Option<byframe::Maker>> = plan
+        .by_frame
+        .iter()
+        .map(|b| match b.make {
+            Make::Copy { .. } => Ok(None),
+            _ => byframe::Maker::new(b, fps).map(Some).with_context(|| format!("by-frame mesh '{}'", b.name)),
+        })
+        .collect::<Result<_>>()?;
     let mut scratch = vec![0.0f64; n * stride];
     let chunk = BLOCK * stride;
     let (t_frames, t_rows, t_joints) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let (t_meshes, t_store) = (AtomicU64::new(0), AtomicU64::new(0));
     let ns = |t: Instant| t.elapsed().as_nanos() as u64;
-    scratch.par_chunks_mut(chunk).enumerate().try_for_each_init(
-        || (frames.new_frame(), frames.state(), plan.armatures.iter().map(|a| vec![0f32; BLOCK * a.bones.len() * 12]).collect::<Vec<_>>()),
-        |(fr, st, jb), (blk, rows)| -> Result<()> {
-            let k0 = blk * BLOCK;
-            let k1 = (k0 + BLOCK).min(n);
-            for k in k0..k1 {
+    let moving = Mutex::new(key_blocks.iter().map(|&b| vec![false; b]).collect::<Vec<_>>());
+    let (members, sref) = (&members, clip.as_ref());
+    let sink = Sink {
+        queue: Mutex::new(Queue { next: 0, pending: BTreeMap::new(), draining: false }),
+        stores: Mutex::new(makers.iter().map(|_| byframe::Store::new(n)).collect()),
+    };
+    {
+        let blocks: Vec<Mutex<&mut [f64]>> = scratch.chunks_mut(chunk).map(Mutex::new).collect();
+        let next = AtomicUsize::new(0);
+        let failed: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let worker = || -> Result<()> {
+            let (mut fr, mut st) = (frames.new_frame(), frames.state());
+            let mut jb: Vec<Vec<f32>> = plan.armatures.iter().map(|a| vec![0f32; BLOCK * a.bones.len() * 12]).collect();
+            let mut cl = sref.map(Searcher::local);
+            let mut mv: Vec<Vec<bool>> = key_blocks.iter().map(|&b| vec![false; b]).collect();
+            let mut works: Vec<Option<byframe::Work>> = makers.iter().map(|_| None).collect();
+            loop {
+                if failed.lock().expect("a thread failed").is_some() {
+                    return Ok(());
+                }
+                let blk = next.fetch_add(1, Relaxed);
+                if blk >= blocks.len() {
+                    return Ok(());
+                }
+                let mut rows = blocks[blk].lock().expect("a thread failed");
+                let k0 = blk * BLOCK;
+                let k1 = (k0 + BLOCK).min(n);
+                let mut fms: Vec<Vec<FrameMesh>> = makers
+                    .iter()
+                    .map(|m| if m.is_some() { (k0..k1).map(|_| FrameMesh::default()).collect() } else { Vec::new() })
+                    .collect();
+                for k in k0..k1 {
+                    let t = Instant::now();
+                    frames.frame(&mut st, plan.frame0 + k as f64, &mut fr)?;
+                    t_frames.fetch_add(ns(t), Relaxed);
+                    let t = Instant::now();
+                    let r = &mut rows[(k - k0) * stride..(k - k0 + 1) * stride];
+                    frame_rows(&ctx, &fr, k, r, &mut jb, k - k0);
+                    if let Some(m) = members {
+                        for (j, &o) in m.objects.iter().enumerate() {
+                            r[m.col + j] = !fr.hide_render[o] as u8 as f64;
+                        }
+                        for (seen, v) in mv.iter_mut().zip(&fr.shape_keys) {
+                            for (s, &x) in seen.iter_mut().zip(v) {
+                                *s |= x != 0.0;
+                            }
+                        }
+                    }
+                    t_rows.fetch_add(ns(t), Relaxed);
+                    if let (Some(c), Some(l)) = (sref, cl.as_mut()) {
+                        c.frame(l, &fr)?;
+                    }
+                    let t = Instant::now();
+                    for (i, m) in makers.iter().enumerate() {
+                        let Some(m) = m else { continue };
+                        let col = ctx.cols.by_frame[i];
+                        let r = &r[col..col + 18 + plan.by_frame[i].inputs()];
+                        let row = Row {
+                            matrix: DMat4::from_cols_slice(&r[..16]),
+                            hide: r[16] != 0.0,
+                            watch: r[17] != 0.0,
+                            frame: plan.frame0 + k as f64,
+                            inputs: &r[18..],
+                        };
+                        let w = works[i].get_or_insert_with(|| m.work());
+                        m.frame(&row, w, &mut fms[i][k - k0]).with_context(|| format!("by-frame mesh '{}'", plan.by_frame[i].name))?;
+                    }
+                    t_meshes.fetch_add(ns(t), Relaxed);
+                }
+                drop(rows);
                 let t = Instant::now();
-                frames.frame(st, plan.frame0 + k as f64, fr)?;
+                for (i, a) in plan.armatures.iter().enumerate() {
+                    let per = a.bones.len() * 12;
+                    let off = (ctx.joints_at[i] + (k0 * per) as u64) * 4;
+                    bin.write_all_at(f32_bytes(&jb[i][..(k1 - k0) * per]), off)?;
+                }
+                t_joints.fetch_add(ns(t), Relaxed);
+                if members.is_some() {
+                    let mut all = moving.lock().expect("a thread failed");
+                    for (a, b) in all.iter_mut().zip(mv.iter()) {
+                        for (x, &y) in a.iter_mut().zip(b) {
+                            *x |= y;
+                        }
+                    }
+                }
+                let t = Instant::now();
+                sink.submit(blk, k0, fms, &plan.by_frame)?;
+                t_store.fetch_add(ns(t), Relaxed);
+            }
+        };
+        rayon::scope(|s| {
+            for _ in 0..rayon::current_num_threads() {
+                s.spawn(|_| {
+                    if let Err(e) = worker() {
+                        failed.lock().expect("a thread failed").get_or_insert(e);
+                    }
+                });
+            }
+        });
+        if let Some(e) = failed.into_inner().expect("a thread failed") {
+            return Err(e);
+        }
+    }
+    let stores = sink.stores.into_inner().expect("a thread failed");
+    let made: Vec<Option<Made>> = makers.iter().zip(stores).map(|(m, s)| m.as_ref().map(|_| s.finish())).collect();
+    report.by_frame_s = t_meshes.into_inner() as f64 * 1e-9;
+    report.by_frame_store_s = t_store.into_inner() as f64 * 1e-9;
+    report.evals = n;
+    // the live frames outside the bake's clip: evaluated for the search alone
+    if let Some(c) = sref {
+        let extra: Vec<i64> = c
+            .frames()
+            .filter(|&f| {
+                let k = f as f64 - plan.frame0;
+                !(k >= 0.0 && k.fract() == 0.0 && (k as usize) < n)
+            })
+            .collect();
+        report.extra = extra.len();
+        report.evals += extra.len();
+        extra.par_iter().try_for_each_init(
+            || (frames.new_frame(), frames.state(), c.local()),
+            |(fr, st, l), &f| -> Result<()> {
+                let t = Instant::now();
+                frames.frame(st, f as f64, fr)?;
                 t_frames.fetch_add(ns(t), Relaxed);
-                let t = Instant::now();
-                let r = (k - k0) * stride;
-                frame_rows(&ctx, fr, k, &mut rows[r..r + stride], jb, k - k0);
-                t_rows.fetch_add(ns(t), Relaxed);
-            }
-            let t = Instant::now();
-            for (i, a) in plan.armatures.iter().enumerate() {
-                let per = a.bones.len() * 12;
-                let off = (ctx.joints_at[i] + (k0 * per) as u64) * 4;
-                bin.write_all_at(f32_bytes(&jb[i][..(k1 - k0) * per]), off)?;
-            }
-            t_joints.fetch_add(ns(t), Relaxed);
-            Ok(())
-        },
-    )?;
+                c.frame(l, fr)
+            },
+        )?;
+    }
     report.compute_s = t0.elapsed().as_secs_f64();
     report.frames_cpu_s = t_frames.into_inner() as f64 * 1e-9;
     report.rows_cpu_s = t_rows.into_inner() as f64 * 1e-9;
     report.joints_write_cpu_s = t_joints.into_inner() as f64 * 1e-9;
 
-    // pass 3: the by-frame meshes, object by object (frames in parallel within one), from the frames' inputs
-    let t3 = Instant::now();
-    let fps = scene.scene.fps as f64 / scene.scene.fps_base;
-    let made: Vec<Option<Made>> = plan
-        .by_frame
-        .par_iter()
-        .enumerate()
-        .map(|(i, b)| -> Result<Option<Made>> {
-            if matches!(b.make, Make::Copy { .. }) {
-                return Ok(None);
+    // the clip's keys: the camera_clip rows of the cameras whose data it keyed (each frame: the last key at or
+    // before it, the first one's before it: known once every frame is searched)
+    let t = Instant::now();
+    let clip = clip.map(Searcher::finish).transpose()?;
+    if let Some(c) = &clip {
+        let keys = c.data_keys();
+        for (i, cam) in plan.cameras.iter().enumerate() {
+            let data = scene.objects[cam.object].data.as_deref().unwrap_or("");
+            if let Some(k) = keys.get(data) {
+                let col = ctx.cols.cameras[i] + 15;
+                for kk in 0..n {
+                    scratch[kk * stride + col] = walk::clip_start_at(k, plan.frame0 + kk as f64)? as f64;
+                }
+                report.clip_keyed += 1;
             }
-            let (col, ni) = (ctx.cols.by_frame[i], b.inputs());
-            let scratch = &scratch;
-            let row = move |k: usize| {
-                let r = &scratch[k * stride + col..k * stride + col + 18 + ni];
-                Row {
-                    matrix: DMat4::from_cols_slice(&r[..16]),
-                    hide: r[16] != 0.0,
-                    watch: r[17] != 0.0,
-                    frame: plan.frame0 + k as f64,
-                    inputs: &r[18..],
+        }
+    }
+    report.clip_s = t.elapsed().as_secs_f64();
+
+    // membership: which candidates show, which shape key blocks move; the records that never show are left out
+    let moving = moving.into_inner().expect("a thread failed");
+    let shows = |o: usize| (0..n).any(|k| scratch[k * stride + o] != 0.0);
+    let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut drop_rec: Vec<(Vec<Seg>, String)> = Vec::new();
+    let mut kept_by_frame = vec![true; plan.by_frame.len()];
+    let mut kept_lit = vec![true; plan.lit_meshes.len()];
+    let mut live_blocks: Vec<Option<Vec<usize>>> = vec![None; plan.lit_meshes.len()];
+    let mut kept_arm = vec![true; plan.armatures.len()];
+    if let Some(m) = members {
+        let mut members_doc = vec![("frame0".to_string(), doc.at("frame0", "the bake")?.clone()), ("frames".into(), J::int(n as u64))];
+        let shows_doc = m
+            .objects
+            .iter()
+            .enumerate()
+            .map(|(j, &o)| {
+                let r = ranges((0..n).map(|k| scratch[k * stride + m.col + j] != 0.0));
+                (scene.objects[o].name.clone(), J::Arr(r.iter().map(|r| J::Arr(vec![J::int(r[0] as u64), J::int(r[1] as u64)])).collect()))
+            })
+            .collect();
+        members_doc.push(("shows".into(), J::Obj(shows_doc)));
+        let live_doc = m
+            .keys
+            .iter()
+            .map(|&k| {
+                let idx = moving[k].iter().enumerate().filter(|x| *x.1).map(|(b, _)| J::int(b as u64)).collect();
+                (scene.shape_keys[k].name.clone(), J::Arr(idx))
+            })
+            .collect();
+        members_doc.push(("live".into(), J::Obj(live_doc)));
+        std::fs::write(part.join("members.json"), J::Obj(members_doc).text())?;
+
+        let mut drop = |recs: &[Vec<Seg>], name: &str, keys: Vec<String>, what: &str| {
+            dropped.extend(keys);
+            for rec in recs {
+                drop_rec.push((rec.clone(), name.to_string()));
+            }
+            report.dropped.push(format!("{what} {name}"));
+        };
+        let mut kept_nodes: Vec<&str> = Vec::new();
+        for (i, nd) in plan.nodes.iter().enumerate() {
+            if shows(ctx.cols.nodes[i].1) {
+                kept_nodes.push(&nd.name);
+                continue;
+            }
+            let keys = vec![format!("nodes/{}", nd.name), format!("shown/{}", nd.name), format!("morphs/{}", nd.name)];
+            let mut recs = vec![vec![key("nodes")]];
+            if nd.morphs.is_some() {
+                recs.push(vec![key("morphs")]);
+            }
+            drop(&recs, &nd.name, keys, "node");
+        }
+        for (i, b) in plan.by_frame.iter().enumerate() {
+            // hide_render off on some frame (its scratch columns: matrix, hide, watch)
+            let c = ctx.cols.by_frame[i];
+            if b.bake_bin && !(0..n).any(|k| scratch[k * stride + c + 16] == 0.0) {
+                drop(&[vec![key("by_frame")]], &b.name, vec![format!("by_frame/{}", b.name)], "by-frame object");
+                kept_by_frame[i] = false;
+            }
+        }
+        let mut kept_skinned: Vec<String> = Vec::new();
+        for (i, lm) in plan.lit_meshes.iter().enumerate() {
+            let (_, sh, _, _) = &ctx.cols.lit[i];
+            let on = match lm.by_frame {
+                false => shows(*sh),
+                true => {
+                    let bi = plan.by_frame.iter().position(|b| b.name == lm.name && b.lit).expect("a by-frame lit mesh's object");
+                    let c = ctx.cols.by_frame[bi] + 17;
+                    (0..n).any(|k| scratch[k * stride + c] != 0.0)
                 }
             };
-            byframe::make(b, n, fps, &row).map(Some).with_context(|| format!("by-frame mesh '{}'", b.name))
-        })
-        .collect::<Result<_>>()?;
-    report.by_frame_s = t3.elapsed().as_secs_f64();
+            if !on {
+                let mut keys: Vec<String> = ["shown", "matrix", "morph_values"].iter().map(|s| format!("lit.meshes/{}/{s}", lm.name)).collect();
+                keys.extend(lm.attrs.iter().map(|a| format!("lit.meshes/{}/object_attrs/{}", lm.name, a.key)));
+                drop(&[vec![key("lit"), key("meshes")]], &lm.name, keys, "lit mesh");
+                kept_lit[i] = false;
+                continue;
+            }
+            let rec = nav(&mut doc, &[key("lit"), key("meshes"), Seg::Named(lm.name.clone())])?;
+            if rec.get("kind").and_then(J::as_str) == Some("skinned") {
+                if let Some(a) = rec.get("armature").and_then(J::as_str) {
+                    kept_skinned.push(a.to_string());
+                }
+            }
+            if let Some(mm) = &lm.morphs {
+                live_blocks[i] = Some((0..mm.blocks.len()).filter(|&j| moving[mm.key][mm.blocks[j]]).collect());
+            }
+        }
+        for (i, l) in plan.lights.iter().enumerate() {
+            if !shows(ctx.cols.lights[i] + 21) {
+                drop(&[vec![key("lit"), key("lights")]], &l.name, vec![format!("lit.lights/{}", l.name)], "light");
+            }
+        }
+        // an armature stays when a node or a skinned lit mesh that stays names it
+        let named: Vec<String> = doc
+            .arr_at("nodes", "the bake")?
+            .iter()
+            .filter(|e| e.get("name").and_then(J::as_str).is_some_and(|nm| kept_nodes.contains(&nm)))
+            .filter_map(|e| e.get("armature").and_then(J::as_str).map(str::to_string))
+            .chain(kept_skinned)
+            .collect();
+        for (i, a) in plan.armatures.iter().enumerate() {
+            if !named.contains(&a.name) {
+                kept_arm[i] = false;
+                drop_rec.push((vec![key("armatures")], a.name.clone()));
+                report.dropped.push(format!("armature {}", a.name));
+            }
+        }
+    }
+
     for (b, m) in plan.by_frame.iter().zip(&made) {
-        let f = report.families.len();
-        let _ = f;
         match (m, &b.make) {
             (Some(m), _) => {
                 if m.ties > 0 {
@@ -881,7 +1218,7 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
                         b.name, m.ties, m.tie_frames
                     ));
                 }
-                if (b.bake_bin && m.bb_geoms.is_empty()) || (b.lit && m.lit_geoms.is_empty()) {
+                if members.is_none() && ((b.bake_bin && m.bb_geoms.is_empty()) || (b.lit && m.lit_geoms.is_empty())) {
                     report.notes.push(format!("by-frame mesh '{}' never shows: Blender's bake would leave it out", b.name));
                 }
             }
@@ -890,7 +1227,7 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
         }
     }
     // a by-frame lit mesh: shown where it has a geometry; a hidden frame's matrix the last shown one's
-    for m in plan.lit_meshes.iter().filter(|m| m.by_frame) {
+    for (li, m) in plan.lit_meshes.iter().enumerate().filter(|(li, m)| m.by_frame && kept_lit[*li]) {
         let i = plan
             .by_frame
             .iter()
@@ -901,7 +1238,6 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
             (None, Make::Copy { lit_frames: Some(f), .. }) => f,
             _ => bail!("lit mesh '{}': its by-frame frames are not known", m.name),
         };
-        let li = plan.lit_meshes.iter().position(|x| std::ptr::eq(x, m)).expect("a plan's own");
         let sh = ctx.cols.lit[li].1;
         for k in 0..n {
             scratch[k * stride + sh] = (f[k] >= 0) as u8 as f64;
@@ -922,11 +1258,37 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
     }
     let t1 = Instant::now();
 
+    // the joints of the armatures that stay, one after another (moved down over a left-out one's)
+    let mut joints_at = ctx.joints_at.clone();
+    if kept_arm.iter().any(|k| !k) {
+        let mut to = 0u64;
+        let mut buf = Vec::new();
+        for (i, a) in plan.armatures.iter().enumerate() {
+            let len = (n * a.bones.len() * 12) as u64;
+            if !kept_arm[i] {
+                continue;
+            }
+            if to != ctx.joints_at[i] {
+                let mut done = 0;
+                while done < len {
+                    let step = (len - done).min(1 << 22);
+                    buf.resize(4 * step as usize, 0u8);
+                    bin.read_exact_at(&mut buf, 4 * (ctx.joints_at[i] + done))?;
+                    bin.write_all_at(&buf, 4 * (to + done))?;
+                    done += step;
+                }
+            }
+            joints_at[i] = to;
+            to += len;
+        }
+        at = to;
+    }
+
     // pass 2: the rest in the source's order after the joints, each held once or not by its own values
     let mut marks: Vec<J> = Vec::new();
-    for (i, a) in plan.armatures.iter().enumerate() {
-        nav(&mut doc, &[key("armatures"), Seg::Named(a.name.clone())])?.set("offset", J::int(ctx.joints_at[i]));
-        marks.push(J::Arr(vec![J::int(ctx.joints_at[i]), J::int((a.bones.len() * 12) as u64), J::str(&format!("armature:{}", a.name))]));
+    for (i, a) in plan.armatures.iter().enumerate().filter(|(i, _)| kept_arm[*i]) {
+        nav(&mut doc, &[key("armatures"), Seg::Named(a.name.clone())])?.set("offset", J::int(joints_at[i]));
+        marks.push(J::Arr(vec![J::int(joints_at[i]), J::int((a.bones.len() * 12) as u64), J::str(&format!("armature:{}", a.name))]));
     }
     fn fam(families: &mut Vec<Family>, name: &'static str) -> usize {
         match families.iter().position(|f| f.name == name) {
@@ -938,9 +1300,28 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
         }
     }
     let ji = fam(&mut report.families, "joints");
-    report.families[ji].arrays = plan.armatures.len();
-    report.families[ji].per_frame = plan.armatures.len();
-    let mut order: Vec<usize> = (0..items.len()).collect();
+    let arms = kept_arm.iter().filter(|&&k| k).count();
+    report.families[ji].arrays = arms;
+    report.families[ji].per_frame = arms;
+    // the lit morphs that stay: their live blocks' names, and value rows for those alone
+    let mut picks: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (i, lm) in plan.lit_meshes.iter().enumerate() {
+        let (Some(live), Some(mm)) = (&live_blocks[i], &lm.morphs) else { continue };
+        let key_name = format!("lit.meshes/{}/morph_values", lm.name);
+        let sk = &scene.shape_keys[mm.key];
+        let rec = nav(&mut doc, &[key("lit"), key("meshes"), Seg::Named(lm.name.clone())])?;
+        if live.is_empty() {
+            rec.set("morphs", J::Null);
+            dropped.insert(key_name);
+            continue;
+        }
+        let names = live.iter().map(|&j| J::str(&sk.blocks[mm.blocks[j]].name)).collect();
+        rec.at_mut("morphs", &lm.name)?.set("names", J::Arr(names));
+        if live.len() != mm.blocks.len() {
+            picks.insert(key_name, live.clone());
+        }
+    }
+    let mut order: Vec<usize> = (0..items.len()).filter(|&i| !dropped.contains(&items[i].key)).collect();
     order.sort_by_key(|&i| items[i].order); // stable: equal orders keep the plan's
     let srcbin = File::open(src.join("bake.bin")).with_context(|| format!("{}", src.join("bake.bin").display()))?;
     (&bin).seek(SeekFrom::Start(at * 4))?; // after the joints, which pass 1 wrote at their offsets
@@ -1002,9 +1383,17 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
             }
             Fill::Col(c) => {
                 rows.clear();
+                let pick = picks.get(&it.key);
+                if let Some(p) = pick {
+                    it.row = p.len();
+                }
                 for k in 0..n {
                     let kk = it.remap.as_ref().map_or(k, |m| m[k]);
-                    rows.extend_from_slice(&scratch[kk * stride + c..kk * stride + c + it.row]);
+                    let r = &scratch[kk * stride + c..];
+                    match pick {
+                        Some(p) => rows.extend(p.iter().map(|&j| r[j])),
+                        None => rows.extend_from_slice(&r[..it.row]),
+                    }
                 }
                 let still = match it.held {
                     Held::Never => false,
@@ -1063,6 +1452,7 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
     }
     w.flush()?;
     drop(w);
+    bin.set_len(at * 4)?;
     report.bytes = at * 4;
     node_shown.sort_unstable();
     let shown_list = node_shown
@@ -1080,17 +1470,24 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
         };
         nav(&mut doc, &path)?.set("shows", J::Arr(r.iter().map(|r| J::Arr(vec![J::int(r[0] as u64), J::int(r[1] as u64)])).collect()));
     }
-    for (i, nd) in plan.nodes.iter().enumerate() {
-        let s = ctx.cols.nodes[i].1;
-        if (0..n).all(|k| scratch[k * stride + s] == 0.0) {
-            report.notes.push(format!("node '{}' never shows: Blender's bake would leave it out", nd.name));
+    if members.is_none() {
+        for (i, nd) in plan.nodes.iter().enumerate() {
+            let s = ctx.cols.nodes[i].1;
+            if (0..n).all(|k| scratch[k * stride + s] == 0.0) {
+                report.notes.push(format!("node '{}' never shows: Blender's bake would leave it out", nd.name));
+            }
+        }
+        for (i, l) in plan.lights.iter().enumerate() {
+            let c = ctx.cols.lights[i] + 21;
+            if (0..n).all(|k| scratch[k * stride + c] == 0.0) {
+                report.notes.push(format!("light '{}' never shows: Blender's bake would leave it out", l.name));
+            }
         }
     }
-    for (i, l) in plan.lights.iter().enumerate() {
-        let c = ctx.cols.lights[i] + 21;
-        if (0..n).all(|k| scratch[k * stride + c] == 0.0) {
-            report.notes.push(format!("light '{}' never shows: Blender's bake would leave it out", l.name));
-        }
+    // the records left out
+    for (path, name) in &drop_rec {
+        let list = nav(&mut doc, path)?.as_arr_mut().ok_or_else(|| anyhow!("bake.json: {path:?} is not a list"))?;
+        list.retain(|e| e.get("name").and_then(J::as_str) != Some(name.as_str()));
     }
     let t4 = Instant::now();
     let lit_written = write_lit(&mut doc, src, &part, &made_by_name(plan, &made))?;
@@ -1104,9 +1501,8 @@ pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<
     copy_static(src, &part, lit_written)?;
     std::fs::rename(&part, out)?;
     report.copy_s = t2.elapsed().as_secs_f64();
-    Ok(report)
+    Ok((report, clip))
 }
-
 
 
 fn made_by_name<'a>(plan: &'a Plan, made: &'a [Option<Made>]) -> Vec<(&'a str, Option<&'a Made>)> {

@@ -246,7 +246,7 @@ class Keyframe(Struct):
             if col is not None:
                 return float(o.bap[self._i, col])
             row = getattr(o, k)[self._i]
-            self._sc._watch(row, self._fc._rec)  # an in-place write to it is a change (Scene.generation)
+            self._sc._watch(row, self._fc._rec, self._sc.ROW)  # an in-place write to it is a change (Scene.generation)
             return wrap(p, row)
         if name in ENUM_ATTRS:
             k, enum = ENUM_ATTRS[name]
@@ -680,7 +680,7 @@ class NlaStrips(RecList):
         rec = table().record("strip")
         names = [x["name"] for t in ad._rec["nla_tracks"] for x in _all_strips(t["strips"])]
         vals = {"name": unique_in(names, action.name, "NlaStrip"), "frame_start": s, "frame_end": f32(e),
-                "action_frame_start": a0, "action_frame_end": a1}
+                "frame_start_ui": s, "frame_end_ui": f32(e), "action_frame_start": a0, "action_frame_end": a1}
         for k, v in vals.items():
             rec[k] = v
             if k in rec["props"]:
@@ -697,13 +697,86 @@ class NlaStrips(RecList):
         self._sc._forget(strip._rec)
 
 
+def _f(x):
+    return np.float32(num_in(x))
+
+
 class NlaStrip(Struct):
-    """A strip; writes to its frames are refused (Blender moves the others with them: not recorded yet)."""
+    """A strip. Its frames follow each other as Blender's setters make them (recorded: tests/data/
+    native_model_nla.json), in 32-bit arithmetic: `action_frame_start` (at most the end), `action_frame_end` (at
+    least the start), `scale` (0.0001 to 1000), `repeat` (0.01 to 1000) set the end to start + length x scale x repeat
+    (an action length of 0 counts 1); `frame_start_ui` moves the strip (its length kept); `frame_end_ui` sets the end
+    and the action end that gives it; `frame_start`, `frame_end` set only themselves; a blend is kept within the
+    length less the other blend (after a change of length: in first, then out); `use_auto_blend = False` zeroes the
+    blends. Another strip of the track is not moved (overlaps are not checked: not recorded)."""
 
     __slots__ = ("_ad",)
     STRUCT = "NlaStrip"
     TOP = STRIP_FIELDS
-    REFUSED = {k: "a strip's frames move each other in Blender: not recorded yet" for k in STRIP_FRAMES}
+    CLAMP = {"scale": (0.0001, 1000.0), "repeat": (0.01, 1000.0)}
+
+    def _set(self, name, v):
+        r = self._rec
+        if name in ("use_auto_blend",):
+            if v:
+                raise NotModelled("NlaStrip.use_auto_blend = True",
+                                  "Blender then computes the blends from the strip's neighbours (not recorded)")
+            self._put("use_auto_blend", False)
+            self._put("blend_in", 0.0)
+            self._put("blend_out", 0.0)
+            return
+        if name not in STRIP_FRAMES and name not in ("blend_in", "blend_out"):
+            return super()._set(name, v)
+        p = self._schema()[name]
+        if p["type"] == "BOOLEAN":
+            return self._put(name, scalar("NlaStrip", name, p, v))
+        x = np.float32(scalar("NlaStrip", name, dict(p, range=["-inf", "inf"]), v))
+        s, e = _f(r["frame_start"]), _f(r["frame_end"])
+        a0, a1 = _f(r["action_frame_start"]), _f(r["action_frame_end"])
+        sc_, rep = _f(r["scale"]), _f(r["repeat"])
+        if name in self.CLAMP:
+            lo, hi = self.CLAMP[name]
+            x = np.float32(min(max(x, np.float32(lo)), np.float32(hi)))
+        if name == "action_frame_start":
+            a0 = min(x, a1)
+        elif name == "action_frame_end":
+            a1 = max(x, a0)
+        elif name == "scale":
+            sc_ = x
+        elif name == "repeat":
+            rep = x
+        elif name == "frame_start_ui":
+            e = np.float32(x + (e - s))
+            s = x
+        elif name == "frame_end_ui":
+            a1 = np.float32(a0 + np.float32(np.float32(x - s) / np.float32(sc_ * rep)))
+            e = x
+        elif name == "frame_start":
+            s = x
+        elif name == "frame_end":
+            e = x
+        elif name in ("blend_in", "blend_out"):
+            other = _f(r["blend_out" if name == "blend_in" else "blend_in"])
+            self._put(name, float(min(max(x, np.float32(0)), max(np.float32(e - s - other), np.float32(0)))))
+            return
+        if name in ("action_frame_start", "action_frame_end", "scale", "repeat"):
+            length = a1 - a0 if a1 != a0 else np.float32(1)
+            e = np.float32(s + np.float32(np.float32(length * sc_) * rep))
+        for k, val in (("frame_start", s), ("frame_end", e), ("frame_start_ui", s), ("frame_end_ui", e),
+                       ("action_frame_start", a0), ("action_frame_end", a1), ("scale", sc_), ("repeat", rep)):
+            self._put(k, float(val))
+        n = np.float32(e - s)
+        bi = min(max(_f(r["blend_in"]), np.float32(0)), max(np.float32(n - _f(r["blend_out"])), np.float32(0)))
+        self._put("blend_in", float(bi))
+        self._put("blend_out", float(min(max(_f(r["blend_out"]), np.float32(0)), max(np.float32(n - bi), np.float32(0)))))
+
+    def _put(self, name, raw):
+        """Stored where the record keeps it (its top level and `props`)."""
+        r = self._rec
+        if name in r:
+            r[name] = raw
+        if name in r.get("props", {}):
+            r["props"][name] = raw
 
     def __init__(self, sc, rec, ad):
         super().__init__(sc, rec)

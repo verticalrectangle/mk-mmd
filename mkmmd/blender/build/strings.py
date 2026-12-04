@@ -124,19 +124,21 @@ def play(ctx, name, m, side, prop, strokes, keep, sigma, entry, neck):
     for s, ob in sorted(objs.items()):
         M = root_inv @ np.array(sc.world(ob))                          # the string's own space -> the prop's frame (rigid)
         R, o = M[:3, :3], M[:3, 3]
-        V = sc.geometry(ob).vertices.astype(float)
+        g = sc.geometry(ob)
+        V = g.vertices.astype(float)
+        basis = (next(iter(g.shape_keys.values())) if g.shape_keys else g.vertices).astype(float)   # the reference key
         P = V.reshape(-1, 3) @ R.T + o
         Rinv = np.linalg.inv(R)
         u = CS.u_of(neck, s, P)
-        ext.point_floats(sc, ob, "mk_u", u)
+        sc.attribute(ob, "mk_u", u)
         ob["mk_r"] = float(FR.string_entry(neck, s).get("radius", 0.0006))
         d = shown[s]
         for fret, v in sorted(d["press"].items()):
-            ext.shape_key(sc, ob, f"press_{fret}", CS.press_offsets(neck, s, P, fret, press) @ Rinv.T, SLIDER)
+            sc.shape_key(ob, f"press_{fret}", basis + CS.press_offsets(neck, s, P, fret, press) @ Rinv.T, SLIDER)
             nkeys += _key(ob.data.shape_keys, f'key_blocks["press_{fret}"].value', frames, v)
         for fret in sorted(set(int(f) for f in d["fret"][d["amp"] > 0])):
-            ext.shape_key(sc, ob, f"ring_{fret}", CS.ring_offsets(neck, s, P, CS.fret_u(neck, s, fret), REF) @ Rinv.T,
-                          SLIDER)
+            sc.shape_key(ob, f"ring_{fret}", basis + CS.ring_offsets(neck, s, P, CS.fret_u(neck, s, fret), REF) @ Rinv.T,
+                         SLIDER)
             v = np.where((d["fret"] == fret) & (d["amp"] > 0), d["amp"] / REF, 0.0)
             nkeys += _key(ob.data.shape_keys, f'key_blocks["ring_{fret}"].value', frames, v)
         for key, v, interp in (("mk_amp", d["amp"], "LINEAR"), ("mk_u0", np.where(d["amp"] > 0, d["u0"], 0.0), "CONSTANT"),

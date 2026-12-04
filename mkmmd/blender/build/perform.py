@@ -413,7 +413,7 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
         t_s = min(downs, key=lambda s: abs(s.t - tw)).t
         j = int(np.argmin(np.abs(ts - t_s)))
         p_s, q_s = L[j].copy(), Quaternion(Q[j])
-        req = Request().world(m.arm).world(prop.root).world(tgt).world(pole)
+        req = Request().world(m.arm).world(prop.root).world(tgt).world(pole).basis(tgt).basis(pole)
         names = [smap[f"{b}.{side}"] for b in ("arm", "elbow", "wrist")] + ([smap["head"]] if "head" in smap else [])
         req.bones(m.arm, names, head=True, tail=True)
         x = int(round(ctx.frame(t_s - 0.5 * dur)))               # her shoulder as she stands and leans while it goes round
@@ -423,9 +423,9 @@ def _windmill(ctx, m, side, prop, normal, fr, locs, rots, strokes, times, dur, w
         shoulder_w = joints[0]
         full = (joints[1] - joints[0]).length + (joints[2] - joints[1]).length + _length(got, m.arm, smap[f"wrist.{side}"])
         Mp = _mat(got, prop.root)
-        Gp = _mat(got, tgt) @ tgt.matrix_basis.inverted()        # what carries the goal: its keys are in this frame
+        Gp = _mat(got, tgt) @ Matrix(got.basis(tgt)[0].tolist()).inverted()   # what carries the goal: its keys are in this frame
         pole0 = pole.location.copy()
-        Pp = _mat(got, pole) @ pole.matrix_basis.inverted()      # ... and the pole
+        Pp = _mat(got, pole) @ Matrix(got.basis(pole)[0].tolist()).inverted()  # ... and the pole
         normal_w = Mp.to_3x3().normalized() @ axis
         centre = np.array(Gp.inverted() @ shoulder_w)
         g_axis = (Gp.to_3x3().normalized().inverted() @ normal_w).normalized()
@@ -478,7 +478,7 @@ def _neck_kick(ctx, prop, normal, times, deg):
     origin) on each, easing back. The hands ride the prop, so they go with it."""
     root = prop.root
     if root.rotation_mode != "QUATERNION":
-        q = root.matrix_basis.to_quaternion()
+        q = Matrix(ctx.sc.sample(Request().basis(root), [ctx.sc.frame_current]).basis(root)[0].tolist()).to_quaternion()
         root.rotation_mode = "QUATERNION"
         root.rotation_quaternion = q
     q_base = root.rotation_quaternion.copy()
@@ -769,7 +769,8 @@ def _ball(m, smap, s):
     """The toes' joint of foot `s` where the toes have their own skin: the ball of the foot, what a heel lifts about
     while they stay flat on the floor. None for a foot in one piece (it rises on the tip of its toes)."""
     toe = smap.get(f"toe.{s}")
-    return toe if toe and any(toe in ob.vertex_groups for ob in m.meshes) else None
+    sc = current()
+    return toe if toe and any(toe in sc.geometry(ob, cache=True).group_names for ob in m.meshes) else None
 
 
 def _soft_knees(m, smap, W, centre0, feet0, settle, offs, turns, feet, soft, wave, win):
@@ -1011,7 +1012,8 @@ def _arm_swing(ctx, m, walk, frames):
         sides.append((s, off))
     req = Request().world(arm)
     for s, _off in sides:
-        req.world(m.ik[s][0]).world(m.ik[s][1]).bones(arm, [S.resolve_bone(arm, f"arm.{s}")], head=True)
+        req.world(m.ik[s][0]).world(m.ik[s][1]).basis(m.ik[s][0]).basis(m.ik[s][1])
+        req.bones(arm, [S.resolve_bone(arm, f"arm.{s}")], head=True)
     f1 = int(ctx.start + ctx.settle)
     got = ctx.sc.sample(req, [f1], then=f1)          # the settled pose: the goals' and poles' channels are read there
     Wa = _mat(got, arm)
@@ -1027,7 +1029,7 @@ def _arm_swing(ctx, m, walk, frames):
 
     for s, off in sides:
         goal, pole = m.ik[s]
-        P = _mat(got, goal) @ goal.matrix_basis.inverted()        # the frame the goal's keys are in
+        P = _mat(got, goal) @ Matrix(got.basis(goal)[0].tolist()).inverted()   # the frame the goal's keys are in
         Pi, k = P.inverted(), float(P.to_scale()[0])
         R = P.to_3x3().normalized().inverted()
         upper, fore, wrist = (S.resolve_bone(arm, f"{b}.{s}") for b in ("arm", "elbow", "wrist"))
@@ -1037,7 +1039,7 @@ def _arm_swing(ctx, m, walk, frames):
         loc, rot = keyed(goal, "location", goal.location), keyed(goal, "rotation_quaternion", goal.rotation_quaternion)
         rot /= np.linalg.norm(rot, axis=1)[:, None]
         joint = np.array([loc[i] + np.array(Quaternion(rot[i]) @ hold) for i in range(n)])
-        Q = _mat(got, pole) @ pole.matrix_basis.inverted()        # the pole's keys, read in the goal's frame
+        Q = _mat(got, pole) @ Matrix(got.basis(pole)[0].tolist()).inverted()   # the pole's keys, read in the goal's frame
         to_goal = Pi @ Q
         poles = np.array([to_goal @ Vector(p) for p in keyed(pole, "location", pole.location)])
         at, poles, turns = PF.swing_arm(ts, np.array(shoulder), joint, poles, np.asarray(off, float) / k,

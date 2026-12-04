@@ -12,6 +12,8 @@ import operator
 
 import numpy as np
 
+from mkmmd.scn import _xf32
+
 __all__ = ["Vector", "Matrix", "Quaternion", "Euler", "BVHTree", "KDTree"]
 
 _ORDERS = ("XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX")
@@ -56,6 +58,16 @@ def _vec_n(o, n, what):
     return a
 
 
+def _f32(x):
+    """A Python number as the 32-bit float mathutils takes it as (a float64 of its value)."""
+    return float(np.float32(x))
+
+
+def _r32(a):
+    """Blender keeps 32-bit floats: a value's array rounded to them (kept as float64, exact)."""
+    return a.astype(np.float32).astype(np.float64)
+
+
 def _step1(s, name):
     """A slice of step 1 (mathutils refuses others)."""
     if s.step not in (None, 1):
@@ -67,6 +79,9 @@ def _normalize_in(a):
     """Vector.normalize on the array `a`: a 4D vector's xyz only (its w kept, Blender's numbers); a vector of squared
     length at or below 1e-35 to zero."""
     v = a[:3]
+    if len(v) == 3:                                   # mathutils' 32-bit bits (`_xf32.normalized`)
+        v[:] = _xf32.normalized(v)
+        return
     d = v @ v
     if d > _TINY2:
         v /= math.sqrt(d)
@@ -82,7 +97,7 @@ class _Base:
     @classmethod
     def _n(cls, a, owner=None):
         o = object.__new__(cls)
-        o._a, o._frozen, o._owner, o._wrapped = a, False, owner, False
+        o._a, o._frozen, o._owner, o._wrapped = (a if owner is not None else _r32(a)), False, owner, False
         return o
 
     @classmethod
@@ -90,7 +105,8 @@ class _Base:
         """A value over the caller's own float64 array (no copy): writes go to it, as Blender's wrapped values do."""
         if not isinstance(a, np.ndarray) or a.dtype != np.float64:
             raise TypeError(f"{cls.__name__}.wrap: expected a float64 numpy array")
-        o = cls._n(a)
+        o = cls._n(a, owner=a)                        # no rounding copy: the caller's storage itself
+        o._owner = None
         o._wrapped = True
         return o
 
@@ -210,7 +226,7 @@ class Vector(_Base):
         a = np.zeros(3) if seq is None else _seq(seq, "mathutils.Vector()")
         if a.size < 2:
             raise ValueError(f"mathutils.Vector(): sequence size is {a.size}, expected >= 2")
-        self._a, self._frozen, self._owner, self._wrapped = a, False, None, False
+        self._a, self._frozen, self._owner, self._wrapped = _r32(a), False, None, False
 
     # class methods
     @classmethod
@@ -251,7 +267,7 @@ class Vector(_Base):
 
     @property
     def length(self):
-        return float(math.sqrt(self._a @ self._a))
+        return float(_xf32.length(self._a)) if len(self._a) == 3 else float(math.sqrt(self._a @ self._a))
 
     @length.setter
     def length(self, v):
@@ -358,13 +374,13 @@ class Vector(_Base):
 
     def dot(self, other):
         o = _vec_n(other, len(self._a), "Vector.dot(other), invalid 'other' arg")
-        return float(self._a @ o)
+        return float(_xf32.dot(self._a, o))
 
     def cross(self, other):
         n = len(self._a)
         o = _vec_n(other, n, "Vector.cross(other), invalid 'other' arg")
         if n == 3:
-            return Vector._n(np.cross(self._a, o))
+            return Vector._n(_xf32.cross(self._a, o).astype(np.float64))
         if n == 2:
             return float(self._a[0] * o[1] - self._a[1] * o[0])
         raise ValueError("Vector must be 2D or 3D")
@@ -497,14 +513,14 @@ class Vector(_Base):
         if f is None:
             raise TypeError(f"Element-wise multiplication: not supported between 'Vector' and "
                             f"'{type(o).__name__}' types")
-        return Vector._n(self._a * f)
+        return Vector._n(self._a * _f32(f))
 
     def __rmul__(self, o):
         f = _scalar(o)
         if f is None:
             raise TypeError(f"Element-wise multiplication: not supported between '{type(o).__name__}' and "
                             f"'Vector' types")
-        return Vector._n(self._a * f)
+        return Vector._n(self._a * _f32(f))
 
     def __imul__(self, o):
         if isinstance(o, Vector):
@@ -518,7 +534,7 @@ class Vector(_Base):
             raise TypeError(f"In place element-wise multiplication: not supported between 'Vector' and "
                             f"'{type(o).__name__}' types")
         self._w()
-        self._a *= f
+        self._a[:] = _r32(self._a * _f32(f))
         return self
 
     def __truediv__(self, o):
@@ -527,7 +543,7 @@ class Vector(_Base):
             raise TypeError("Vector division: Vector must be divided by a float")
         if f == 0.0:
             raise ZeroDivisionError("Vector division: divide by zero error")
-        return Vector._n(self._a * (1.0 / f))
+        return Vector._n(self._a * _f32(1.0 / _f32(f)))
 
     def __itruediv__(self, o):
         f = _scalar(o)
@@ -536,14 +552,14 @@ class Vector(_Base):
         if f == 0.0:
             raise ZeroDivisionError("Vector division: divide by zero error")
         self._w()
-        self._a *= 1.0 / f
+        self._a[:] = _r32(self._a * _f32(1.0 / _f32(f)))
         return self
 
     def __matmul__(self, o):
         if isinstance(o, Vector):
             if len(o._a) != len(self._a):
                 raise ValueError("Vector multiplication: vectors must have the same dimensions for this operation")
-            return float(self._a @ o._a)
+            return float(_xf32.dot(self._a, o._a))
         if isinstance(o, Matrix):
             m = o._a
             n = len(self._a)
@@ -683,7 +699,7 @@ class Matrix(_Base):
 
     def __init__(self, rows=None):
         a = np.eye(4) if rows is None else _rows(rows)
-        self._a, self._frozen, self._owner, self._wrapped = a, False, None, False
+        self._a, self._frozen, self._owner, self._wrapped = _r32(a), False, None, False
 
     def __repr__(self):
         rows = [f"({', '.join(_fmt(x) for x in r)})" for r in self._a]
@@ -999,8 +1015,10 @@ class Matrix(_Base):
 
     def to_scale(self):
         m = self._m3()
-        s = _col_len(m)
+        s = _len32(m)                                 # column lengths in 32 bits (Port7: Blender's 0.99999994)
         return Vector._n(-s if _det3(m) < 0.0 else s)
+
+    # (helper beside the class: see `_len32` below)
 
     def to_quaternion(self):
         return Quaternion._n(_m3_to_quat(self._m3()))
@@ -1018,7 +1036,7 @@ class Matrix(_Base):
         if self._a.shape != (4, 4):
             raise ValueError("Matrix.decompose(): inappropriate matrix size - expects 4x4 matrix")
         m = self._a[:3, :3]
-        s = _col_len(m)
+        s = _len32(m)
         neg = _det3(m) < 0.0
         return (Vector._n(self._a[:3, 3].copy()), Quaternion._n(_m3_to_quat(m)), Vector._n(-s if neg else s))
 
@@ -1031,14 +1049,12 @@ class Matrix(_Base):
             if self._a.shape[1] != o._a.shape[0]:
                 raise ValueError("matrix1 * matrix2: matrix1 number of columns and the matrix2 number of rows "
                                  "must be the same")
-            return Matrix._n(self._a @ o._a)
+            return Matrix._n(_xf32.matmul(self._a, o._a).astype(np.float64))
         if isinstance(o, Vector):
             n = len(o._a)
             r, c = self._a.shape
-            if c == n:
-                return Vector._n(self._a @ o._a)
-            if (r, c) == (4, 4) and n == 3:
-                return Vector._n(self._a[:3, :3] @ o._a + self._a[:3, 3])
+            if c == n or ((r, c) == (4, 4) and n == 3):      # mathutils' 32-bit bits (`_xf32.matvec`)
+                return Vector._n(_xf32.matvec(self._a, o._a).astype(np.float64))
             raise ValueError("matrix * vector: len(matrix.col) and len(vector) must be the same, except for 4x4 "
                              "matrix * 3D vector.")
         raise TypeError(f"Matrix multiplication: not supported between 'Matrix' and '{type(o).__name__}' types")
@@ -1107,7 +1123,7 @@ class Quaternion(_Base):
             a = np.array([1.0, 0.0, 0.0, 0.0])
         elif angle is not _NO:
             ax = _vec_n(seq, 3, "Quaternion(axis, angle)")
-            a = _axis_angle_quat(ax, _wrap_angle(float(angle)))
+            a = _axis_angle_quat(ax, _wrap_angle(_f32(angle)))     # the angle taken as float32 first, as mathutils
         else:
             v = _seq(seq, "mathutils.Quaternion()")
             if v.size == 4:
@@ -1116,7 +1132,7 @@ class Quaternion(_Base):
                 a = _expmap_quat(v)
             else:
                 raise ValueError(f"mathutils.Quaternion(): sequence size is {v.size}, expected 4 or 3")
-        self._a, self._frozen, self._owner, self._wrapped = a, False, None, False
+        self._a, self._frozen, self._owner, self._wrapped = _r32(a), False, None, False
 
     def __repr__(self):
         return f"Quaternion(({', '.join(_fmt(x) for x in self._a)}))"
@@ -1325,12 +1341,12 @@ class Euler(_Base):
             raise ValueError(f"mathutils.Euler(): sequence size is {a.size}, expected 3")
         if order not in _ORDERS:
             raise ValueError(f"Euler(): order '{order}' not found")
-        self._a, self._frozen, self._owner, self._wrapped, self._order = a, False, None, False, order
+        self._a, self._frozen, self._owner, self._wrapped, self._order = _r32(a), False, None, False, order
 
     @classmethod
     def _n(cls, a, owner=None, order="XYZ"):
         o = object.__new__(cls)
-        o._a, o._frozen, o._owner, o._wrapped, o._order = a, False, owner, False, order
+        o._a, o._frozen, o._owner, o._wrapped, o._order = (a if owner is not None else _r32(a)), False, owner, False, order
         return o
 
     @classmethod
@@ -1479,27 +1495,35 @@ def _adjugate(a):
     return adj
 
 
+def _inv32(a):
+    """(inverse as float64 of its 32-bit values, singular): mathutils' bits for 3x3 and 4x4 (`_xf32.inverted`)."""
+    if len(a) == 2:
+        d = _det(a.astype(np.float32))
+        return (None if d == 0.0 else np.linalg.inv(a)), d == 0.0
+    inv, singular = _xf32.inverted(a)
+    return inv.astype(np.float64), bool(singular)
+
+
 def _singular(a):
     """Blender finds no inverse where the determinant, in its 32-bit floats, is 0 (underflow included)."""
-    return _det(a.astype(np.float32)) == 0.0
+    return _inv32(a)[1]
 
 
 def _inverse(a):
-    """The inverse, or None where Blender finds none."""
-    if _singular(a):
-        return None
-    return np.linalg.inv(a)
+    """The inverse (mathutils' 32-bit bits for 3x3 and 4x4), or None where Blender finds none."""
+    inv, singular = _inv32(a)
+    return None if singular else inv
 
 
 def _inverse_safe(a):
     """Matrix.inverted_safe() (Blender's numbers): a singular matrix has 1e-8 added to its diagonal in 32-bit floats
     (an entry of 1 stays 1, the all-zero matrix inverts to 1e8); still singular, the identity."""
-    if not _singular(a):
-        return np.linalg.inv(a)
+    inv, singular = _inv32(a)
+    if not singular:
+        return inv
     b = (a.astype(np.float32) + np.eye(len(a), dtype=np.float32) * np.float32(1e-8)).astype(np.float32)
-    if _singular(b):
-        return np.eye(len(a))
-    return np.linalg.inv(b.astype(np.float64))
+    inv, singular = _inv32(b.astype(np.float64))
+    return np.eye(len(a)) if singular else inv
 
 
 def _axis_rot(i, angle):
@@ -2067,3 +2091,10 @@ class KDTree:
         d = self._dist(co)
         ks = np.flatnonzero(d <= float(radius))
         return [self._hit(int(k), d) for k in ks[np.argsort(d[ks], kind="stable")]]
+
+
+def _len32(m):
+    """A 3x3's column lengths as Matrix.to_scale forms them: ((a0 a0 + a1 a1) + a2 a2) and its root, all in 32 bits."""
+    c = m.astype(np.float32)
+    s = (c[0] * c[0] + c[1] * c[1]) + c[2] * c[2]
+    return np.sqrt(s).astype(np.float64)

@@ -30,7 +30,6 @@ from ...core import timeline as TL
 from .. import keys as K
 from .. import scene as S
 from . import BuildError, targets
-from . import stepped as STEPPED
 
 ENDS = {"head": ("head", (0.0, 0.0, 0.175)), "back": ("upper_body2", None), "wrist_L": ("wrist.L", (0.0, 0.0, 0.02)),
         "wrist_R": ("wrist.R", (0.0, 0.0, 0.02)), "knee_L": ("knee.L", (0.0, -0.045, 0.0)),
@@ -897,15 +896,10 @@ def run(ctx):
         bars = [sc.objects[v] for v in card["bars"].values()]
         if P["world"]["on"]:                                      # the surface and the grab step with her too
             bars += [o for o in (sc.objects.get(f"{prop.name}_{k}") for k in ("rest", "grab")) if o is not None]
-        held = 0
-        for w in _windows(ctx, name):                             # the bars step with her
-            for ob in bars:
-                ad = ob.animation_data
-                for path, index in [(fc.data_path, fc.array_index) for fc in (ad.action.fcurves if ad and ad.action
-                                                                             else ())]:
-                    if len(sc.keys(ob, path, index)):
-                        STEPPED.hold(ob, path, index, w)
-                        held += 1
+        ws = _windows(ctx, name)                                  # the bars step with her, window by window
+        curves = [(ob, fc.data_path, fc.array_index, ws) for ob in bars if ws
+                  for fc in (ob.animation_data.action.fcurves if ob.animation_data and ob.animation_data.action else ())]
+        held = sc.ext("stepped").hold(sc, curves, each=True).count("held") * len(ws)
         if not P["control"] or P["world"].get("free"):            # set free, or tails alone (build/marionette_free.py)
             from . import marionette_free as MFREE
             out[name] = MFREE.run(ctx, name, m, P, prop, card, held)
@@ -969,9 +963,25 @@ def run(ctx):
             ups = [e["up"][part] for e in P["slack"] if part in e["up"]]
             C = B_slide = None
             ta = P["from"] - P["drop"]
+            low[:] = B[:, j, None, :]
+            on = np.flatnonzero((ts >= P["from"]) & (ts < tc))   # on her, held: every such frame at once
+            if len(on):
+                a, b = A[on, j], B[on, j]
+                Ls = np.full(len(on), L)
+                k = sl[on] > 0.0                                  # let go: paid out past her
+                if k.any():
+                    ex = np.sqrt(MR._dot(a[k] - b[k], a[k] - b[k])) - L
+                    Ls[k] = L + sl[on][k] * (give + np.where(0.0 > ex, 0.0, ex))
+                main[on] = MR.sags(a, b, Ls, npts, side)
+                main[on] += MR.twangs(npts, ts[on] - P["from"])[:, :, None] * side
+                for u in ups:                                     # drawn tight again: it twangs
+                    main[on] += MR.twangs(npts, ts[on] - u)[:, :, None] * side
+                show_main[on] = True
+            free = n                                              # the first frame cut free (C set)
             for i, t in enumerate(ts):
+                if P["from"] <= t < tc:
+                    continue
                 a, b = A[i, j], B[i, j]
-                low[i] = b
                 if t < ta:
                     main[i] = MR.dangle(a, L, 0.0, npts, side)
                 elif t < P["from"] - MR.ATTACH:
@@ -982,16 +992,10 @@ def run(ctx):
                     e = (1.0 - s) * (a + np.array([0.0, 0.0, -L])) + s * b
                     main[i] = (1.0 - s) * MR.dangle(a, L, t - ta, npts, side) + s * MR.sag_points(a, e, L * 1.03, npts, side)
                     show_main[i] = True
-                elif t < tc:
-                    Ls = L + sl[i] * (give + max(float(np.linalg.norm(a - b)) - L, 0.0)) if sl[i] > 0.0 else L
-                    main[i] = MR.sag_points(a, b, Ls, npts, side)
-                    main[i] += np.outer(MR.twang(npts, t - P["from"]), side)
-                    for u in ups:                                 # drawn tight again: it twangs
-                        main[i] += np.outer(MR.twang(npts, t - u), side)
-                    show_main[i] = True
                 else:
                     if C is None:
                         C = MR.point_at(main[i - 1] if i else MR.sag_points(a, b, L, npts, side), cut["at"])
+                        free = i
                     tau = t - tc
                     main[i] = MR.cut_upper(a, C, tau, npts, side)
                     show_main[i] = tau < MR.YANK + 0.08
@@ -999,7 +1003,9 @@ def run(ctx):
                         B_slide = b.copy()
                     low[i] = MR.cut_lower(b, C, tau, drape, floor, B_slide, float(card["thread"]["radius"]), npts)
                     show_low[i] = True
-                snip[i] = MR.point_at(main[i], cut["at"] if cut else 0.5) if C is None else C
+            snip[:free] = MR.points_at(main[:free], cut["at"] if cut else 0.5)
+            if C is not None:
+                snip[free:] = C
             for kind, pts, shown in (("thread", main, show_main), ("cut", low, show_low)):
                 ob = sc.objects[f"{prop.name}_{kind}_{part}"]
                 local = pts @ Ri[:3, :3].T + Ri[:3, 3]

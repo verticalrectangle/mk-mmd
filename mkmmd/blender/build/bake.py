@@ -592,34 +592,10 @@ def bake(ctx, out_dir):
     sc.frame_set(ctx.frame0)                       # the export frame: each node's matrix on it is nodes[...][0]
     st["node_objects"] = dict(lit.node_objects)    # all the loop read: capture keeps those the materials use
     lit.capture()                                  # the node graphs as they are, before plain_materials relinks them
-    plain_materials(keep)
-    bpy.ops.object.select_all(action="DESELECT")
-    chain = {o.name: o for o in keep + [bpy.data.objects[a] for a in used_arms]}
-    for o in list(chain.values()):                 # with their parents: the exporter leaves out a child of one it skips
-        p = o.parent
-        while p is not None:
-            chain.setdefault(p.name, p)
-            p = p.parent
-    for o in chain.values():
-        try:
-            o.hide_set(False)
-            o.select_set(True)
-        except RuntimeError:                       # not in the view layer: the exporter cannot see it either
-            ctx.log("bake: not in the view layer, left out:", o.name)
     t_glb = time.time()
     glb = os.path.join(part, "scene.glb")
-    if keep:
-        # exported on frame0, where nodes[...][0] is; not on frame 0, where a root keyed by a walk or a vehicle stands
-        # elsewhere
-        with quick_links():
-            bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", use_selection=True, export_apply=False,
-                                      export_animations=False, export_skins=True, export_morph=True,
-                                      export_morph_normal=False, export_cameras=False, export_lights=False,
-                                      export_yup=True, export_current_frame=True)
-        spaces = vertex_spaces(glb, keep, nodes)
-    else:
-        _empty_glb(glb)
-        spaces = {}
+    export_glb(keep, [bpy.data.objects[a] for a in used_arms], glb, ctx.log)
+    spaces = vertex_spaces(glb, keep, nodes) if keep else {}
     t_glb = time.time() - t_glb
 
     blob, size = [], 0
@@ -736,6 +712,36 @@ def bake(ctx, out_dir):
     return report
 
 
+def export_glb(keep, arms, glb, log):
+    """scene.glb: the meshes `keep` with their armatures `arms` (and every parent: the exporter leaves out a child of
+    one it skips) as Blender's glTF exporter writes them on the frame the scene stands on (the bake's: frame0, where
+    nodes[...][0] is; not frame 0, where a root keyed by a walk or a vehicle stands elsewhere), their MMD materials
+    given a Principled BSDF first (`plain_materials`: the materials change; the bake captured them before). An empty
+    glb when `keep` is empty."""
+    if not keep:
+        _empty_glb(glb)
+        return
+    plain_materials(keep)
+    bpy.ops.object.select_all(action="DESELECT")
+    chain = {o.name: o for o in list(keep) + list(arms)}
+    for o in list(chain.values()):
+        p = o.parent
+        while p is not None:
+            chain.setdefault(p.name, p)
+            p = p.parent
+    for o in chain.values():
+        try:
+            o.hide_set(False)
+            o.select_set(True)
+        except RuntimeError:                       # not in the view layer: the exporter cannot see it either
+            log("bake: not in the view layer, left out:", o.name)
+    with quick_links():
+        bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", use_selection=True, export_apply=False,
+                                  export_animations=False, export_skins=True, export_morph=True,
+                                  export_morph_normal=False, export_cameras=False, export_lights=False,
+                                  export_yup=True, export_current_frame=True)
+
+
 def _empty_glb(path):
     """A glb with an empty scene (every mesh the clip shows is baked frame by frame)."""
     doc = json.dumps({"asset": {"version": "2.0", "generator": "mk bake"}, "scenes": [{"nodes": []}], "scene": 0,
@@ -816,8 +822,19 @@ def run(ctx):
     if not blend:
         raise BuildError("bake: the scene is not saved (the bake goes beside the .blend)")
     out = os.path.splitext(blend)[0] + ".bake"
+    refused = None
+    if ctx.baker == "native":                      # the native assembler on a capture of the scene (bake_native.py)
+        from . import bake_native as BN
+        try:
+            return BN.bake(ctx, out)
+        except BN.Refused as e:
+            refused = str(e)
+            ctx.log(f"WARNING bake: the native bake refused this scene ({refused}): Blender's walk bakes it")
     try:
-        return bake(ctx, out)
+        rep = bake(ctx, out)
+        if refused is not None:
+            rep["native_refused"] = refused
+        return rep
     except PT.Refused as e:                        # the readings a partial bake keeps could not all be had
         ctx.log(f"bake: whole after all, not for {ctx.member} alone: {e}")
         ctx.member = None

@@ -82,6 +82,8 @@ pub struct Animation<'a> {
     /// Drivers that read a transform (or a property such a driver drives), in dependency order.
     deferred: Vec<CDriver>,
     transform: Vec<TransformDriver>,
+    /// Every driver variable and where its value comes from ([`Animation::driver_variables`]).
+    variables: Vec<DriverVariable>,
     max_vars: usize,
     by_owner: HashMap<Owner, usize>,
     by_slot: HashMap<(usize, String, usize), usize>,
@@ -172,6 +174,27 @@ pub struct TransformDriver {
     pub reads: Vec<usize>,
 }
 
+/// A driver variable: its driver (`Scene::anim[anim].drivers[driver]`), its index there, and where its value on a
+/// frame comes from (what Blender writes into `variables[var].targets[0].value` when it runs the driver).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DriverVariable {
+    pub anim: usize,
+    pub driver: usize,
+    pub var: usize,
+    pub source: VarSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VarSource {
+    /// The slot's value on the frame (stored as a 32-bit float).
+    Slot(usize),
+    /// The value the scene file resolved (a property nothing animates, or a driver the store does not run).
+    Const(f64),
+    /// Read from transforms: [`Animation::transform_variable_value`] of transform driver `driver`'s variable `var`
+    /// (the evaluator's `transform_variable`).
+    Transform { driver: usize, var: usize },
+}
+
 /// A transform a driver reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetRef {
@@ -236,6 +259,8 @@ struct CurveRef {
 
 #[derive(Debug, Clone)]
 struct CDriver {
+    /// `Scene::anim[.0].drivers[.1]`.
+    origin: (u32, u32),
     slot: u32,
     what: String,
     kind: DKind,
@@ -290,6 +315,7 @@ impl<'a> Animation<'a> {
             drivers: Vec::new(),
             deferred: Vec::new(),
             transform: Vec::new(),
+            variables: Vec::new(),
             max_vars: 0,
             by_owner: scene.anim.iter().enumerate().map(|(i, ad)| (ad.owner.clone(), i)).collect(),
             by_slot: HashMap::new(),
@@ -348,7 +374,7 @@ impl<'a> Animation<'a> {
         let mut pending = Vec::new();
         for (oi, ad) in scene.anim.iter().enumerate() {
             let who = owner_label(&ad.owner);
-            for d in &ad.drivers {
+            for (di, d) in ad.drivers.iter().enumerate() {
                 let fc = &scene.fcurves[d.fcurve];
                 let at = format!("driver of {who} on '{}[{}]'", fc.data_path, fc.array_index);
                 if fc.mute {
@@ -358,21 +384,26 @@ impl<'a> Animation<'a> {
                 let prop = property(scene, &ad.owner, &fc.data_path, fc.array_index.max(0) as usize);
                 let Some((write, stored)) = a.resolve(&at, prop) else { continue };
                 let slot = a.slot_for(oi, &fc.data_path, fc.array_index.max(0) as usize, write, stored);
-                pending.push((oi, d, slot, at));
+                pending.push((oi, di, d, slot, at));
             }
         }
         written.resize(a.slots.len(), false);
         a.reset = (0..a.slots.len() as u32).filter(|&s| !written[s as usize]).collect();
         // Compile them.
         let mut compiled: Vec<(CDriver, Vec<TargetRef>)> = Vec::new();
-        for (oi, d, slot, at) in pending {
-            match a.compile_driver(scene, oi, d, slot, &at) {
+        let mut refused = Vec::new();
+        for (oi, di, d, slot, at) in pending {
+            match a.compile_driver(scene, oi, di, d, slot, &at) {
                 Ok(Some(c)) => compiled.push(c),
                 Ok(None) => {}
-                Err(e) => a.note(&at, &format!("{e:#}: holds its stored value")),
+                Err(e) => {
+                    a.note(&at, &format!("{e:#}: holds its stored value"));
+                    refused.push((oi, di, d));
+                }
             }
         }
         a.order_drivers(compiled)?;
+        a.list_variables(&refused);
         a.max_vars = a.drivers.iter().chain(&a.deferred).map(|d| d.vars.len()).max().unwrap_or(0);
         Ok(a)
     }
@@ -515,6 +546,32 @@ impl<'a> Animation<'a> {
             targets.len()
         );
         self.run_driver(d, state, frame, values, targets)
+    }
+
+    /// Every variable of every driver Blender runs (not the muted ones, nor those on a path that names nothing), in
+    /// (anim, driver, variable) order: where its value on a frame comes from.
+    pub fn driver_variables(&self) -> &[DriverVariable] {
+        &self.variables
+    }
+
+    /// A variable's value on a frame as Blender writes it into `targets[0].value` (32-bit), `values` the frame's
+    /// slots; `None` for a [`VarSource::Transform`] (the evaluator's `transform_variable`).
+    pub fn variable_value(&self, v: &DriverVariable, values: &[f64]) -> Option<f64> {
+        match v.source {
+            VarSource::Slot(s) => Some(values[s] as f32 as f64),
+            VarSource::Const(c) => Some(c as f32 as f64),
+            VarSource::Transform { .. } => None,
+        }
+    }
+
+    /// Transform driver `driver`'s variable `var` (a [`VarSource::Transform`]) from its targets as
+    /// [`Animation::eval_transform_driver`] takes them (32-bit, as Blender stores it).
+    pub fn transform_variable_value(&self, driver: usize, var: usize, targets: &[shapes::Target]) -> Result<f64> {
+        let d = self.deferred.get(driver).ok_or_else(|| anyhow!("anim: no transform driver {driver}"))?;
+        match d.vars.get(var) {
+            Some(Var::Transform { first, kind }) => Ok(transform_value(targets, *first, *kind)? as f32 as f64),
+            _ => bail!("anim: variable {var} of {} does not read a transform", d.what),
+        }
     }
 
     /// What the store does not compute as Blender does, named.
@@ -810,6 +867,7 @@ impl<'a> Animation<'a> {
         &mut self,
         scene: &Scene,
         oi: usize,
+        di: usize,
         d: &scene::Driver,
         slot: usize,
         at: &str,
@@ -894,7 +952,7 @@ impl<'a> Animation<'a> {
             }
         };
         let _ = oi;
-        Ok(Some((CDriver { slot: slot as u32, what: at.to_string(), kind, vars, map }, targets)))
+        Ok(Some((CDriver { origin: (oi as u32, di as u32), slot: slot as u32, what: at.to_string(), kind, vars, map }, targets)))
     }
 
     /// A `SINGLE_PROP` variable: the slot of the property it reads, else the value the scene file resolved.
@@ -929,6 +987,46 @@ impl<'a> Animation<'a> {
                 stored()
             }
         }
+    }
+
+    /// [`Animation::variables`]: the compiled drivers' variables as they read them, a refused driver's as the scene
+    /// file resolved them (a variable without a number there left out); in (anim, driver, variable) order.
+    fn list_variables(&mut self, refused: &[(usize, usize, &scene::Driver)]) {
+        let mut out = Vec::new();
+        for d in &self.drivers {
+            for (k, v) in d.vars.iter().enumerate() {
+                let source = match *v {
+                    Var::Slot(s) => VarSource::Slot(s as usize),
+                    Var::Const(c) => VarSource::Const(c),
+                    Var::Transform { .. } => unreachable!("a driver reading a transform is deferred"),
+                };
+                out.push(DriverVariable { anim: d.origin.0 as usize, driver: d.origin.1 as usize, var: k, source });
+            }
+        }
+        for (i, d) in self.deferred.iter().enumerate() {
+            for (k, v) in d.vars.iter().enumerate() {
+                let source = match *v {
+                    Var::Slot(s) => VarSource::Slot(s as usize),
+                    Var::Const(c) => VarSource::Const(c),
+                    Var::Transform { .. } => VarSource::Transform { driver: i, var: k },
+                };
+                out.push(DriverVariable { anim: d.origin.0 as usize, driver: d.origin.1 as usize, var: k, source });
+            }
+        }
+        for &(oi, di, d) in refused {
+            for (k, v) in d.variables.iter().enumerate() {
+                let c = match v.targets.first().and_then(|t| t.value.as_ref()) {
+                    Some(Value::Number(n)) => n.as_f64(),
+                    Some(Value::Bool(b)) => Some(*b as u8 as f64),
+                    _ => None,
+                };
+                if let Some(c) = c {
+                    out.push(DriverVariable { anim: oi, driver: di, var: k, source: VarSource::Const(c) });
+                }
+            }
+        }
+        out.sort_by_key(|v| (v.anim, v.driver, v.var));
+        self.variables = out;
     }
 
     /// Topological order of the drivers among themselves; those reading transforms (or their slots) deferred.

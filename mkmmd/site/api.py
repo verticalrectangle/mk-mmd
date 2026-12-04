@@ -16,6 +16,7 @@ import numpy as np
 from .. import __version__
 from .. import brief as BR
 from .. import review as RV
+from ..scene_glb import scene_glb
 from . import draft as DR
 from . import music as MU
 from . import show as SHOW
@@ -194,7 +195,7 @@ def scene(site, query, body):
         raise HttpError(404, f"no baked scene in {d}: `mk build` bakes it (`mk build --bake` a saved scene)")
     site.allow(d)
     blend = Path(proj.blend)
-    return 200, {"json": file_url(d / "bake.json"), "bin": file_url(d / "bake.bin"), "glb": file_url(d / "scene.glb"),
+    return 200, {"json": file_url(d / "bake.json"), "bin": file_url(d / "bake.bin"), "glb": file_url(scene_glb(d)),
                  "stale": blend.is_file() and blend.stat().st_mtime > (d / "bake.json").stat().st_mtime,
                  "drafts": [o.name for o in proj.outputs if DR.path(proj, o.name).is_file()]}
 

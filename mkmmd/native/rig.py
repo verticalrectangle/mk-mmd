@@ -51,7 +51,80 @@ def library_path() -> Path:
     return Path(__file__).resolve().parents[2] / "mkr" / "target" / "release" / "libmkr_rig.so"
 
 
-def lib() -> C.CDLL:
+# Every function's argument types (all return an `int32` status but those in `_RESTYPE`).
+_SIG = {
+    "mkr_rig_open": [_P, _SZ, _P],
+    "mkr_rig_open_parts": [_P, _SZ, _P, _SZ, _P, _P, _P, _SZ, _P, _P, _SZ, _P],
+    "mkr_rig_sampler": [_P, _P, _SZ, C.c_bool, _P],
+    "mkr_rig_scene_set_keys": [_P, _P, _P, _P, _SZ, _P, _P, _SZ, _SZ, _P, _P, _P, _P, _P, _P, _P],
+    "mkr_rig_settle_info": [_P, _P],
+    "mkr_rig_scene_pin": [_P, _P],
+    "mkr_rig_settle": [_P, C.c_double, _P, _SZ, _P, _SZ],
+    "mkr_rig_settle_variables": [_P, C.c_double, _P, _SZ, _P, _SZ, _P, _SZ],
+    "mkr_rig_sample": [_P, _P, _SZ, _P, _P, _SZ],
+    "mkr_rig_curves_eval": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _SZ, _P, _SZ],
+    "mkr_rig_curve_eval": [_SZ, _P, _P, _P, _P, C.c_uint8, C.c_uint8, _P, _SZ, _P],
+    "mkr_rig_mesh_counts": [_P, _SZ, _P, _P],
+    "mkr_rig_skin": [_P, _P, _SZ, _P, _SZ, _P],
+    "mkr_rig_skin_counts": [_P, _P],
+    "mkr_rig_skin_topology": [_P, _P, _SZ, _P, _SZ],
+    "mkr_rig_skin_eval": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ],
+    "mkr_rig_bvh": [_P, _SZ, _P, _SZ, _P, _SZ, _P],
+    "mkr_rig_bvh_query": [_P, _P, _P, _P, _SZ, _P, _P, _P, _P],
+    "mkr_rig_normalise_keys": [_P, _SZ, _P, _P, _P],
+    "mkr_rig_recalc_handles": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P],
+    "mkr_rig_curve_bounds": [_P, _P, _SZ, _P, _SZ, _P, _SZ, C.c_uint8],
+    "mkr_rig_curves_bounds": [_P, _P, _SZ, _P, _SZ, C.c_uint8, _P, _SZ, _P],
+    "mkr_rig_skin_points": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _P, _SZ, _P, _SZ],
+    "mkr_rig_held_counts": [_P, _P],
+    "mkr_rig_hold": [_P, _P, _P],
+    "mkr_rig_clock": [_P, _P, C.c_uint8, _P],
+    "mkr_rig_scene_oldest_version": [_P],
+    "mkr_rig_scene_version": [_P],
+    "mkr_rig_bvh_triangle_count": [_P],
+    "mkr_rig_scene_free": [_P],
+    "mkr_rig_sampler_free": [_P],
+    "mkr_rig_skin_free": [_P],
+    "mkr_rig_bvh_free": [_P],
+    "mkr_rig_sampler_info": [_P],
+    "mkr_rig_last_error": [],
+}
+_RESTYPE = {
+    "mkr_rig_scene_oldest_version": C.c_uint64,
+    "mkr_rig_scene_version": C.c_uint64,
+    "mkr_rig_bvh_triangle_count": _SZ,
+    "mkr_rig_scene_free": None,
+    "mkr_rig_sampler_free": None,
+    "mkr_rig_skin_free": None,
+    "mkr_rig_bvh_free": None,
+    "mkr_rig_sampler_info": C.c_char_p,
+    "mkr_rig_last_error": C.c_char_p,
+}
+
+
+class _Lib:
+    """The library's functions, each looked up at its first call (its prototype set then): a library older than
+    this binding fails only the calls that need what it lacks."""
+
+    def __init__(self, cdll: C.CDLL, path: Path):
+        self._cdll = cdll
+        self._path = path
+
+    def __getattr__(self, name: str):
+        if name not in _SIG:
+            raise AttributeError(name)
+        try:
+            f = getattr(self._cdll, name)
+        except AttributeError:
+            raise RigError(f"{self._path} lacks {name}: the shared library is older than rig.py: ask the director "
+                           f"to rebuild") from None
+        f.argtypes = _SIG[name]
+        f.restype = _RESTYPE.get(name, C.c_int32)
+        setattr(self, name, f)
+        return f
+
+
+def lib() -> _Lib:
     """The loaded library (once); `RigError` when it is missing or of another interface version."""
     global _lib
     if _lib is not None:
@@ -63,50 +136,8 @@ def lib() -> C.CDLL:
     L.mkr_rig_abi_version.restype = C.c_uint32
     if L.mkr_rig_abi_version() != ABI_VERSION:
         raise RigError(f"{path}: interface version {L.mkr_rig_abi_version()}, this binding speaks {ABI_VERSION}")
-    L.mkr_rig_last_error.restype = C.c_char_p
-    sig = {
-        "mkr_rig_open": [_P, _SZ, _P],
-        "mkr_rig_open_parts": [_P, _SZ, _P, _SZ, _P, _P, _P, _SZ, _P, _P, _SZ, _P],
-        "mkr_rig_sampler": [_P, _P, _SZ, C.c_bool, _P],
-        "mkr_rig_scene_set_keys": [_P, _P, _P, _P, _SZ, _P, _P, _SZ, _SZ, _P, _P, _P, _P, _P, _P, _P],
-        "mkr_rig_settle_info": [_P, _P],
-        "mkr_rig_scene_pin": [_P, _P],
-        "mkr_rig_settle": [_P, C.c_double, _P, _SZ, _P, _SZ],
-        "mkr_rig_sample": [_P, _P, _SZ, _P, _P, _SZ],
-        "mkr_rig_curves_eval": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _SZ, _P, _SZ],
-        "mkr_rig_curve_eval": [_SZ, _P, _P, _P, _P, C.c_uint8, C.c_uint8, _P, _SZ, _P],
-        "mkr_rig_mesh_counts": [_P, _SZ, _P, _P],
-        "mkr_rig_skin": [_P, _P, _SZ, _P, _SZ, _P],
-        "mkr_rig_skin_counts": [_P, _P],
-        "mkr_rig_skin_topology": [_P, _P, _SZ, _P, _SZ],
-        "mkr_rig_skin_eval": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ],
-        "mkr_rig_bvh": [_P, _SZ, _P, _SZ, _P, _SZ, _P],
-        "mkr_rig_bvh_query": [_P, _P, _P, _P, _SZ, _P, _P, _P, _P],
-        "mkr_rig_normalise_keys": [_P, _SZ, _P, _P, _P],
-        "mkr_rig_recalc_handles": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P],
-        "mkr_rig_curve_bounds": [_P, _P, _SZ, _P, _SZ, _P, _SZ, C.c_uint8],
-        "mkr_rig_curves_bounds": [_P, _P, _SZ, _P, _SZ, C.c_uint8, _P, _SZ, _P],
-        "mkr_rig_held_counts": [_P, _P],
-        "mkr_rig_hold": [_P, _P, _P],
-        "mkr_rig_clock": [_P, _P, C.c_uint8, _P],
-    }
-    for name, args in sig.items():
-        f = getattr(L, name)
-        f.argtypes = args
-        f.restype = C.c_int32
-    L.mkr_rig_scene_version.argtypes = [_P]
-    L.mkr_rig_scene_version.restype = C.c_uint64
-    L.mkr_rig_scene_oldest_version.argtypes = [_P]
-    L.mkr_rig_scene_oldest_version.restype = C.c_uint64
-    L.mkr_rig_bvh_triangle_count.argtypes = [_P]
-    L.mkr_rig_bvh_triangle_count.restype = _SZ
-    for name in ("mkr_rig_scene_free", "mkr_rig_sampler_free", "mkr_rig_skin_free", "mkr_rig_bvh_free"):
-        getattr(L, name).argtypes = [_P]
-        getattr(L, name).restype = None
-    L.mkr_rig_sampler_info.argtypes = [_P]
-    L.mkr_rig_sampler_info.restype = C.c_char_p
-    _lib = L
-    return L
+    _lib = _Lib(L, path)
+    return _lib
 
 
 def _check(status: int) -> None:
@@ -238,13 +269,23 @@ class Scene:
             info = self._infos[v] = json.loads(p.value.decode())
         return info
 
-    def settle(self, frame: float) -> tuple[np.ndarray, np.ndarray]:
-        """Every slot `[S]` and every object's `matrix_world` `[N, 4, 4]` on `frame` (`settle_info`'s order)."""
+    def settle(self, frame: float, variables: bool = False) -> tuple:
+        """Every slot `[S]` and every object's `matrix_world` `[N, 4, 4]` on `frame` (`settle_info`'s order); with
+        `variables`, also every driver variable's value `[V]` (`settle_info()["variables"]`: what Blender writes into
+        `driver.variables[i].targets[0].value` on a frame change; NaN where the evaluator does not run the driver)."""
         info = self.settle_info()
         slots = np.empty(len(info["slots"]))
         mats = np.empty((len(info["objects"]), 4, 4))
-        _check(lib().mkr_rig_settle(self._h, float(frame), slots.ctypes.data, slots.size, mats.ctypes.data, mats.size))
-        return slots, mats
+        if not variables:
+            _check(lib().mkr_rig_settle(self._h, float(frame), slots.ctypes.data, slots.size, mats.ctypes.data,
+                                        mats.size))
+            return slots, mats
+        if "variables" not in info:
+            raise RigError(f"{library_path()} gives no driver variables: a library older than this binding (rebuild it)")
+        vs = np.empty(len(info["variables"]))
+        _check(lib().mkr_rig_settle_variables(self._h, float(frame), slots.ctypes.data, slots.size, mats.ctypes.data,
+                                              mats.size, vs.ctypes.data, vs.size))
+        return slots, mats, vs
 
     def skin(self, obj: str, mesh_dir) -> "Skin":
         """Mesh object `obj` evaluated (its relative shape keys and Armature modifiers, from the scene's whole
@@ -254,6 +295,23 @@ class Scene:
         _check(lib().mkr_rig_skin(self._h, o, len(o), d, len(d), C.byref(out)))
         return Skin(out.value, self)
 
+
+    def skin_points(self, arm: str, points, bone_names, weights, frames) -> np.ndarray:
+        """Loose points skinned by armature object `arm` on `frames`, as Blender evaluates a helper mesh of them
+        parented to `arm` (identity parent inverse) with one Armature modifier on `arm` and a vertex group per bone
+        of `bone_names` (`weights` `[n, B]`: a point is in a group where its weight is above 0): `[F, n, 3]` float32,
+        the armature's space (`points` `[n, 3]` in its rest space)."""
+        p = _arr(points, np.float32, "points", 2)
+        names = [str(b) for b in bone_names]
+        w = _arr(weights, np.float32, "weights", 2)
+        if p.shape[1:] != (3,) or w.shape != (len(p), len(names)):
+            raise RigError(f"skin_points: points {p.shape}, weights {w.shape}, {len(names)} bones")
+        fr = _arr(frames, np.float64, "frames", 1)
+        out = np.empty((len(fr), len(p), 3), dtype=np.float32)
+        a, b = _text(arm), json.dumps(names).encode()
+        _check(lib().mkr_rig_skin_points(self._h, a, len(a), p.ctypes.data, len(p), b, len(b), w.ctypes.data,
+                                         fr.ctypes.data, len(fr), out.ctypes.data, out.size))
+        return out
 
     def curve_bounds(self, obj: str, frames, of: str = "mesh") -> np.ndarray:
         """Curve object `obj`'s bounds on `frames`: `[F, 8, 3]` float32, object space, Blender's corner order.

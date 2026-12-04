@@ -20,6 +20,8 @@ STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "fligh
 BUILDING = STAGES[:-3]                     # what --until names; clip, save and bake follow
 PEAK_FILE = "build_memory.json"            # in the project's cache: the last build's peak (one Blender's resident memory)
 MARGIN = 2e9                               # bytes to spare beyond two Blenders at that peak
+BACKEND = "blender"                        # without --native / --blender: "blender", or "auto" (native unless the
+#                                            native side refuses the project: `_native`); the director flips it
 
 HELP = """Build the project's scene from mk.toml in one Blender session and save it to [project] blend.
 
@@ -85,11 +87,17 @@ def add(sub):
     p.add_argument("--skip", action="append", default=[], choices=BUILDING + ["clip", "bake"],
                    help="skip a stage (repeatable); later stages need what sets, props and cast make")
     p.add_argument("--bake", action="store_true", help="only bake the saved scene ([project] blend or --out) again")
+    p.add_argument("--baker", choices=("native", "blender"), default="native",
+                   help="who writes the bake: native (default: a capture of the built scene, then the native assembler "
+                        "and mkr-rig; Blender's walk when it refuses the scene) or blender (Blender's own frame walk, "
+                        "the reference)")
     p.add_argument("--out", help="where to save (default: [project] blend)")
     p.add_argument("--force", action="store_true", help="build even when nothing it reads changed since the last build")
     p.add_argument("--native", action="store_true",
                    help="build in this process on the native scene, no Blender (mkmmd.native.build): the scene file "
-                        "<blend minus .blend>.scene/ instead of the .blend; no build stamp (always builds)")
+                        "<blend minus .blend>.scene/ instead of the .blend; no build stamp (always builds); a stage the "
+                        "native side refuses fails the build")
+    p.add_argument("--blender", action="store_true", help="build in Blender (the reference backend)")
     add_project_arg(p)
     p.set_defaults(func=run)
 
@@ -99,8 +107,13 @@ def run(args):
     out = args.out or (str(proj.blend) if proj.blend else None)
     if not out:
         raise UsageError("set [project] blend in mk.toml or pass --out")
-    if args.native:
-        return _native(args, proj, out)
+    if args.native and args.blender:
+        raise UsageError("--native or --blender, not both")
+    backend = "native" if args.native else "blender" if args.blender else BACKEND
+    if backend != "blender":
+        res = _native(args, proj, out, auto=backend == "auto")
+        if res is not None:
+            return res
     if args.bake:
         if not Path(out).is_file():
             raise UsageError(f"no saved scene at {out}: run mk build first")
@@ -110,7 +123,7 @@ def run(args):
         stages, blend = [s for s in stages if s not in args.skip], None
     t0 = time.time()
     cache = str(proj.mk_dir / "cache")
-    job = {"stages": stages, "out": out, "cache": cache}
+    job = {"stages": stages, "out": out, "cache": cache, "baker": args.baker}
     stamp = key = None
     if not args.bake:                      # --bake bakes again whatever the stamp says
         stamp, key = BS.path(cache, out), _job_key(proj, job)
@@ -168,22 +181,37 @@ def run(args):
     return 0
 
 
-def _native(args, proj, out):
-    """`mk build --native`: the same job, stages and report as Blender's build, built in this process
-    (mkmmd.native.build); exit 1 when a stage failed (the report's `failed` names it and why)."""
+def _native(args, proj, out, auto=False):
+    """The native build (mkmmd.native.build): the same job, stages and report as Blender's build, built in this
+    process; exit 1 when a stage failed (the report's `failed` names it and why). `auto`: None, after ONE line on stderr
+    saying why, when the project is Blender's to build: a stage's `native_refuses` answers from the tables before
+    anything is built, or a stage refuses while building (then Blender builds it from the start); `--bake` rebakes
+    natively only a scene the native build saved last (NB.last_build)."""
     from ..native import build as NB
     t0 = time.time()
     cache = str(proj.mk_dir / "cache")
+    blend = out if os.path.isabs(out) else str(proj.root / out)
     if args.bake:                          # the saved scene file baked again
-        scene = NB.scene_path(out if os.path.isabs(out) else str(proj.root / out))
-        if not Path(scene).is_dir():
-            raise UsageError(f"no saved scene file at {scene}: run mk build --native first")
-        res = NB.bake_again(proj.root, scene, out, cache)
+        last = NB.last_build(blend)
+        if last is None or last[0] != "native":
+            if auto:
+                return None
+            raise UsageError(f"no saved scene file at {NB.scene_path(blend)}: run mk build --native first")
+        res = NB.bake_again(proj.root, last[1], out, cache)
     else:
         stages = STAGES[:STAGES.index(args.until) + 1] + ["clip", "save", "bake"] if args.until else list(STAGES)
         stages = [s for s in stages if s not in args.skip]
-        res = NB.build({"project": proj.to_job(), "config": NB.config(),
-                        "args": {"stages": stages, "out": out, "cache": cache}})
+        job = {"project": proj.to_job(), "config": NB.config(), "args": {"stages": stages, "out": out, "cache": cache}}
+        if auto:
+            why = NB.refusal(job)
+            if why is not None:
+                print(f"mk build: Blender builds this project: native refuses {why[0]}: {why[1]}", file=sys.stderr)
+                return None
+        res = NB.build(job)
+        if auto and res.get("failed", {}).get("refusal"):
+            print(f"mk build: Blender builds this project: native refused {res['failed']['stage']}: "
+                  f"{res['failed']['error']} (after {round(time.time() - t0, 1)} s)", file=sys.stderr)
+            return None
     res["seconds"] = round(time.time() - t0, 1)
     emit(res)
     if "failed" in res:

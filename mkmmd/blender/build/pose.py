@@ -1352,20 +1352,33 @@ def _grip_pole(m, smap, side, goals, pole, f1):
     u = np.mean([W for W, _, _ in hands], axis=0) - S
     u = u / np.linalg.norm(u)
 
-    def score(P):
-        worst = 0.0
-        for W, d, p in hands:
-            E = AR.pole_elbow(S, W, a, b, P)
-            fore, upper = AT.twists(rest, side, S, E, W, d, p, P)
-            limits = AT.upper_limits(AT.elevation(E - S))
-            bend = MV.bend(d, (W - E) / np.linalg.norm(W - E))
-            worst = max(worst, AT.excess(fore, AT.FOREARM, MV.TWIST_MARGIN) + AT.excess(upper, limits, MV.TWIST_MARGIN)
-                        + max(bend - ARM_BEND_WARN, 0.0))
-        return round(worst, 1)
+    Wh, Dh, Ph = (np.array([h[i] for h in hands]) for i in range(3))
+
+    def scores(Ps):
+        """For each pole of `Ps`: the worst over the grip's goals of the twists' excess past the margin and the wrist's bend
+        past ARM_BEND_WARN, rounded to 0.1 degree. The arms' twists for every pole and goal in one
+        mkmmd.core.armtwist.twists_many (the numbers `twists` gives one arm at a time, to the bit)."""
+        T, H = len(Ps), len(hands)
+        E = np.array([[AR.pole_elbow(S, W, a, b, P) for W in Wh] for P in Ps])                    # [T, H, 3]
+        fore, upper = AT.twists_many(rest, side, S, E.reshape(-1, 3), np.tile(Wh, (T, 1)), np.tile(Dh, (T, 1)),
+                                     np.tile(Ph, (T, 1)), np.repeat(np.asarray(Ps, float), H, 0))
+        out = []
+        for t in range(T):
+            worst = 0.0
+            for k in range(H):
+                Ek, W, i = E[t, k], Wh[k], t * H + k
+                limits = AT.upper_limits(AT.elevation(Ek - S))
+                bend = MV.bend(Dh[k], (W - Ek) / np.linalg.norm(W - Ek))
+                worst = max(worst, AT.excess(float(fore[i]), AT.FOREARM, MV.TWIST_MARGIN)
+                            + AT.excess(float(upper[i]), limits, MV.TWIST_MARGIN) + max(bend - ARM_BEND_WARN, 0.0))
+            out.append(round(worst, 1))
+        return out
 
     turns = sorted(range(-int(GRIP_TURN), int(GRIP_TURN) + 1, 5), key=abs)
-    best = min(turns, key=lambda t: (score(S + AT.rotation(u, t) @ (Px - S)), abs(t)))
-    if best == 0 or score(S + AT.rotation(u, best) @ (Px - S)) >= score(Px):
+    *by, here = scores([S + AT.rotation(u, t) @ (Px - S) for t in turns] + [Px])
+    by = dict(zip(turns, by))
+    best = min(turns, key=lambda t: (by[t], abs(t)))
+    if best == 0 or by[best] >= here:
         return 0.0
     Pn = np.linalg.inv(X) @ np.r_[S + AT.rotation(u, best) @ (Px - S), 1.0]
     sc.place(pole, Matrix.Translation(Vector(tuple(Pn[:3]))))

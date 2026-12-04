@@ -142,6 +142,42 @@ def twists(rest, side, S, E, W, d, p, P=None):
     return SIGN["L"] * twist(Re.T @ Rh, a0), SIGN["L"] * twist(Ru, u0)
 
 
+def _dot(a, b):
+    """Row dot products of (..., 3) arrays, summed as numpy sums a 3-vector's (`a @ b` one at a time): the same bits."""
+    return (a[..., 0] * b[..., 0] + a[..., 1] * b[..., 1]) + a[..., 2] * b[..., 2]
+
+
+def _basis_many(x, y):
+    """`basis` over rows: (N, 3, 3), each the bits `basis` gives its row."""
+    x = _unit(x)
+    y = np.asarray(y, float)
+    y = _unit(y - _dot(y, x)[..., None] * x)
+    return np.stack([x, y, np.cross(x, y)], -1)
+
+
+def twists_many(rest, side, S, E, W, d, p, P=None):
+    """`twists` of N arms at once: S (3,) or (N, 3), E, W, d, p and the poles P (N, 3) (or None): ((N,) forearm, (N,) upper
+    arm) degrees, each the number `twists` gives that arm, to the bit (the same operations in the same order, over rows)."""
+    m = np.array([1.0 if side == "L" else -1.0, 1.0, 1.0])
+    E = np.asarray(E, float) * m
+    S, W, d, p = (np.broadcast_to(np.asarray(v, float) * m, E.shape) for v in (S, W, d, p))
+    u0, a0, h0 = _unit(rest["upper"]), _unit(rest["fore"]), rest_hinge(rest)
+    n = np.cross(E - S, W - E)
+    h = _unit(n)
+    if P is not None:                                    # an arm too straight to tell its fold: its pole's side (`hinge`)
+        P = np.asarray(P, float) * m
+        straight = ~(np.linalg.norm(n, axis=-1) > 1e-4 * np.linalg.norm(W - S, axis=-1) ** 2)
+        if straight.any():
+            sw = _unit(W - S)
+            v = (P - S) - _dot(P - S, sw)[..., None] * sw
+            h = np.where(straight[..., None], _unit(np.cross(v, sw)), h)
+    Re = _basis_many(W - E, h) @ basis(a0, h0).T
+    Ru = _basis_many(E - S, h) @ basis(u0, h0).T
+    Rh = _basis_many(d, p) @ basis(rest["dir"], rest["palm"]).T
+    return (SIGN["L"] * np.asarray(twist(np.swapaxes(Re, -1, -2) @ Rh, a0), float),
+            SIGN["L"] * np.asarray(twist(Ru, u0), float))
+
+
 def palm_down(n, up):
     """A rest palm normal `n` (from the index and little fingers' roots about the wrist) facing away from `up`, the
     armature's own up as it stands in the world: MMD rests the palms down in the armature's frame, whatever way the body

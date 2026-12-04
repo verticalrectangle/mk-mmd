@@ -73,7 +73,9 @@ def orbit(g, P, geo, angle_deg):
     g.put(b.inputs["Rotation"], _xyz(g, 0.0, 0.0, g.math("RADIANS", angle_deg)))
     if o.get("track"):                                       # the object's place seen from the text, on the text's plane
         info = g.node("GeometryNodeObjectInfo", transform_space="RELATIVE")
-        info.inputs["Object"].default_value = current().objects[o["track"]]
+        track = current().objects.get(o["track"])           # in a build it is: wordtype made it; a part made alone
+        if track is not None:                                # (the part maker's clean file) reads it from its table
+            info.inputs["Object"].default_value = track
         tx, ty, _ = _sep(g, info.outputs["Location"])
         g.put(b.inputs["Translation"], _xyz(g, tx, ty, 0.0))
     else:

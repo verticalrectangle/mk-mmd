@@ -564,13 +564,13 @@ CURVE_BOUNDS = Path.home() / "mk-scratch" / "native" / "cabi" / "curve_bounds_bo
                     reason="no bench scene file or Blender's curve bounds")
 def test_bench_curve_bounds_against_blender():
     """The bench's 37 curve objects (POLY and NURBS) on frames 1 and 500 against Blender
-    (`cabi/curve_bounds_both.py`): `ob.bound_box` (`of="mesh"`) within 1e-5, those whose points all merge refused
-    by name; `ob.evaluated_get(depsgraph).bound_box` (`of="points"`) exactly."""
+    (`cabi/curve_bounds_both.py`): `ob.bound_box` (`of="mesh"`) within 1e-5 (a curve whose points all merge is
+    one ring of its bevel); `ob.evaluated_get(depsgraph).bound_box` (`of="points"`) exactly."""
     d = json.loads(CURVE_BOUNDS.read_text())
     sc = rig.open(BENCH)
     worst = {"mesh": 0.0, "points": 0.0}
     refused = 0
-    refused_mesh = sum(1 for n in d if n.startswith("strings_") and "_cut_" in n)
+    refused_mesh = 0
     for name, rs in d.items():
         for of, key in (("mesh", "original"), ("points", "evaluated")):
             want = np.array([r[key] for r in rs], dtype=np.float32)
@@ -594,4 +594,82 @@ def test_bench_curve_bounds_against_blender():
         assert len(why) == (refused_mesh if of == "mesh" else 0)
     print(f"curve bounds: {len(d)} curves, mesh within {worst['mesh']:.1e} ({refused} refused: every point merged), "
           f"points within {worst['points']:.1e}")
-    assert len(d) == 37 and refused <= 24
+    assert len(d) == 37 and refused == 0
+
+
+def test_settle_driver_variables_transforms():
+    """TRANSFORMS variables (an armature object's ROT_W and ROT_X) as `settle` gives them, against the shape keys
+    Blender drove with them (`smile = w`; `open = -r * 1.5`, clamped to its slider range) on every frame."""
+    d = DATA / "eval" / "driver_bone_to_shape_key"
+    tr = truth(d / "truth")
+    sc = rig.open(d / "scene")
+    info = sc.settle_info()
+    at = {v[3]: i for i, v in enumerate(info["variables"])}
+    blocks = tr["shape_keys"]["Key"]["blocks"]
+    want = tr["arr"](tr["shape_keys"]["Key"])
+    for fi, f in enumerate(tr["frames"]):
+        _, _, v = sc.settle(f, variables=True)
+        assert abs(v[at['key_blocks["smile"].value']] - want[fi, blocks.index("smile")]) <= 2e-5, f
+        r = v[at['key_blocks["open"].value']]
+        assert abs(np.clip(-1.5 * r, 0, 1) - want[fi, blocks.index("open")]) <= 2e-5, f
+
+
+GOLDEN = Path.home() / "mk-scratch" / "native" / "bed" / "bed_a" / "golden" / "dumps"
+
+
+@pytest.mark.skipif(not (GOLDEN / "19_marionette" / "scene.json").is_file(), reason="no bed_a golden dumps")
+@pytest.mark.parametrize("stage", ["19_marionette", "24_bake"])
+def test_settle_driver_variables_single_prop(stage):
+    """bed_a's saved scenes (frame left on): every driver variable (SINGLE_PROP, `Key.004`'s among them) as `settle`
+    gives it equals the `targets[0].value` Blender wrote there."""
+    d = GOLDEN / stage
+    j = json.loads((d / "scene.json").read_text())
+    sc = rig.open(d)
+    info = sc.settle_info()
+    _, _, v = sc.settle(j["scene"]["frame_current"], variables=True)
+    want = {}
+    for a in j["anim"]:
+        o = a["owner"]
+        for dr in a["drivers"]:
+            fc = j["fcurves"][dr["fcurve"]]
+            for k, var in enumerate(dr["variables"]):
+                want[(o["collection"], o["name"], o.get("embedded"), fc["data_path"], fc["array_index"], k)] = \
+                    var["targets"][0]["value"]
+    assert len(info["variables"]) == len(want) > 30
+    assert any(x[1] == "Key.004" for x in info["variables"])
+    for key, got in zip(map(tuple, info["variables"]), v):
+        assert abs(got - want[key]) <= 1e-5, key
+
+
+def test_a_symbol_the_library_lacks_fails_only_its_call(monkeypatch):
+    """A library older than rig.py: the binding loads, every other call works, and the call needing what it lacks
+    says to rebuild."""
+    monkeypatch.setitem(rig._SIG, "mkr_rig_not_in_any_library", [rig._P])
+    with pytest.raises(rig.RigError, match="older than rig.py: ask the director to rebuild"):
+        rig.lib().mkr_rig_not_in_any_library(None)
+    assert rig.mesh_counts(DATA / "skin" / "mesh_body") == (90, 176)
+
+
+def test_skin_points_by_bones():
+    """Points weighed to bones: each `Σ wᵢ (pose_i · rest_i⁻¹) p / Σ wᵢ` of the sampled bones (armature space)."""
+    d = DATA / "eval" / "cross_armature" / "scene"
+    j = json.loads((d / "scene.json").read_text())
+    sc = rig.open(d)
+    arm = next(o for o in j["objects"] if o["name"] == "RigA")
+    data = next(a for a in j["armatures"] if a["name"] == arm["data"])
+    names = [b["name"] for b in data["bones"]][:2]
+    rest = {b["name"]: np.array(b["matrix_local"], dtype=np.float64).reshape(4, 4) for b in data["bones"]}
+    pts = np.array([[0.1, 0.2, 0.3], [0.0, 0.5, 1.0], [-0.3, 0.1, 0.4], [0.2, 0.2, 0.2]], dtype=np.float32)
+    w = np.array([[1, 0], [0, 1], [0.25, 0.75], [0, 0]], dtype=np.float32)
+    frames = np.array([1.0, 7.5, 16.0])
+    got = sc.skin_points("RigA", pts, names, w, frames)
+    bones = sc.sample(frames, armatures={"RigA": names})["bones"]["RigA"]
+    ph = np.c_[pts.astype(np.float64), np.ones(len(pts))]
+    for fi in range(len(frames)):
+        defs = [bones[fi, k] @ np.linalg.inv(rest[n]) for k, n in enumerate(names)]
+        for v in range(len(pts)):
+            s = w[v].sum()
+            want = pts[v] if s <= 1e-4 else sum(w[v, k] * (defs[k] @ ph[v])[:3] for k in range(2)) / s
+            assert np.abs(got[fi, v] - want).max() <= 2e-6, (fi, v)
+    with pytest.raises(rig.RigError, match="not an armature"):
+        sc.skin_points("Look", pts, names, w, frames)

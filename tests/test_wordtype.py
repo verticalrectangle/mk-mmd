@@ -608,8 +608,9 @@ def test_a_failing_measure_cannot_leak_through_the_layout():
 
 
 def test_the_build_report_has_no_room_for_the_text():
-    """The text stage reports `chars` and `lyric` for a lyric word and never `widest`: check the source says so."""
-    src = (Path(__file__).resolve().parent.parent / "mkmmd/blender/build/text.py").read_text(encoding="utf-8")
+    """The text stage reports `chars` and `lyric` for a lyric word and never `widest` (its text part's maker writes the
+    report): check the source says so."""
+    src = (Path(__file__).resolve().parent.parent / "mkmmd/blender/scn_ext_type.py").read_text(encoding="utf-8")
     assert 'info["lyric"] = list(lyric)' in src and 'info["chars"] = len(strings[0])' in src
     assert 'if lyric is None:' in src and 'shown = f"the word ({lyric[0]}, {lyric[1]})"' in src
 

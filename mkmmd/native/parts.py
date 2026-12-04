@@ -643,7 +643,7 @@ def key(kind, table, code, files=(), palette=None, clock=None, versions=None, me
     (frame range, fps, frame0: builders key their motion on it) and the versions of Blender and mmd_tools. `memo`:
     as `code_of`'s, a file's fingerprint kept by its size and time."""
     from .. import cache as CA
-    skip = set(PLACING[kind])
+    skip = set(PLACING.get(kind, ()))                   # a kind no stage places (motion, lut, material): all of it
     if kind == "prop" and not str(table.get("card", "")).startswith("pmx:") and not any(
             str(f).lower().endswith((".pmx", ".pmd")) for f in files):
         skip.add("scale")

@@ -11,6 +11,13 @@ from .model_rna import (
 )
 
 EULER = {"XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"}
+# a dynamic enum whose items depend on another property of the same struct: the one it follows
+DYNAMIC_FOLLOWS = {"look": "view_transform", "length_unit": "system", "mass_unit": "system", "time_unit": "system",
+                   "temperature_unit": "system"}
+# A unit system set: its units as Blender resets them, whatever they were (recorded: tests/data/
+# native_model_colour_units.json)
+UNITS_OF_SYSTEM = {"METRIC": ("METERS", "KILOGRAMS", "SECONDS", "KELVIN"),
+                   "IMPERIAL": ("FEET", "POUNDS", "SECONDS", "KELVIN"), "NONE": ("ADAPTIVE", "ADAPTIVE", "SECONDS", "")}
 
 
 class Struct:
@@ -67,7 +74,7 @@ class Struct:
 
     def _get(self, name):
         if self.HOOKED and self._sc.before_read is not None:
-            self._sc._reading()
+            self._sc._reading(self._rec)
         if name in self.COMPUTED:
             raise Computed(self._what(name), self.COMPUTED[name])
         if name in self.REFUSED:
@@ -75,7 +82,9 @@ class Struct:
         props = self._schema()
         p = props.get(name) if props is not None else None
         if self._arr is not None and name in self._arr:
-            return wrap(p, self._arr[name], self._order(name))
+            a = self._arr[name]
+            self._sc._watch(a, self._rec, self._sc.KEPT)  # handed out again: watched again
+            return wrap(p, a, self._order(name))
         raw, found = self._raw(name)
         if not found:
             if p is None:
@@ -121,7 +130,7 @@ class Struct:
             object.__setattr__(self, "_arr", {})
         self._arr[name] = a
         self._sc._kept.add(self)
-        self._sc._watch(a, self._rec)
+        self._sc._watch(a, self._rec, self._sc.KEPT)
 
     # writes
     def __setattr__(self, name, v):
@@ -161,8 +170,49 @@ class Struct:
             raise AttributeError(f'bpy_struct: attribute "{name}" from "{self._struct()}" is read-only')
         else:
             k = self._tkey()
-            x = scalar(self._struct(), name, p, v, table().enums(k).get(name) if k else None)
+            items = table().enums(k).get(name) if k else None
+            if t == "ENUM" and p.get("dynamic"):
+                items = self._dynamic(name) or items
+            x = scalar(self._struct(), name, p, v, items)
+            old = self._raw(name)[0] if t == "ENUM" else None
             self._store(name, num_out(x) if t == "FLOAT" else x)
+            if name in DYNAMIC_FOLLOWS.values() and (x != old or name == "system"):
+                self._follow(name, old, x)
+
+    def _dynamic(self, name):
+        """The items an enum Blender computes at run time takes here (rna_defaults.json `dynamic_enums`): a list, or
+        by the value of the property it follows (a look by its view transform, a unit by its system)."""
+        d = table().dynamic.get(f"{self._struct()}.{name}")
+        if isinstance(d, dict):
+            on = DYNAMIC_FOLLOWS.get(name)
+            return d.get(self._raw(on)[0]) if on else None
+        return d
+
+    def _follow(self, name, old, new):
+        """A property others' items follow changed: theirs follow it (a look across a view transform, recorded:
+        rna_defaults.json `rules.colour.look_after_transform`: the look of the same name under the new transform,
+        `Standard` 'Very High Contrast' -> `AgX` 'AgX - Very High Contrast', a look the new transform has by its
+        own name kept, one it lacks 'None': tests/data/native_model_colour_units.json); a unit system set resets
+        its units (UNITS_OF_SYSTEM)."""
+        if name == "system" and new in UNITS_OF_SYSTEM:
+            for dep, unit in zip(("length_unit", "mass_unit", "time_unit", "temperature_unit"), UNITS_OF_SYSTEM[new]):
+                if self._raw(dep)[1]:
+                    self._store(dep, unit)
+            return
+        for dep, on in DYNAMIC_FOLLOWS.items():
+            if on != name or dep not in (self._schema() or {}):
+                continue
+            items = self._dynamic(dep)
+            raw, found = self._raw(dep)
+            if not items or not found or raw in items:
+                continue
+            base = raw.split(" - ", 1)[1] if old and raw.startswith(f"{old} - ") else raw
+            for cand in (f"{new} - {base}", base):
+                if cand in items:
+                    self._store(dep, cand)
+                    break
+            else:
+                self._store(dep, items[0])
 
     def _store(self, name, raw):
         """Stores a checked value as the scene file keeps it, everywhere the record keeps it."""
@@ -535,7 +585,7 @@ class IDProps:
 
     def _custom(self):
         if self._sc.before_read is not None:
-            self._sc._reading()
+            self._sc._reading(self._rec)
         c = self._rec.get("custom")
         if c is None:
             c = self._rec["custom"] = {}

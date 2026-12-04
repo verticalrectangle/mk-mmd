@@ -18,6 +18,7 @@ import gc
 import json
 import os
 import shutil
+import sys
 import time
 
 import numpy as np
@@ -27,6 +28,7 @@ from .model_anim import Action, AnimData, FCurve, Own
 from .model_base import PATH, Coll, Struct, mutating, resolve
 from .model_objects import (
     DATA_KIND, ID, Armature, Camera, Collection, Curve, Key, Light, Material, Mesh, Object, SceneID, ShapeKey, World,
+    active_material,
 )
 from .model_rna import NotInScene, NotModelled, Names, array_out, f32, num_in, num_out, order_key, table, unique_in
 
@@ -137,14 +139,19 @@ class IDs:
 
     # making and removing
     def _add(self, rec, name):
+        L = self._sc._doc.get(self._kind)
+        if L and len(L) > self._off:  # a field the scene file's records of this kind lack is not added
+            have = L[self._off]
+            for k in [k for k in rec if k not in have]:
+                del rec[k]
         rec["name"] = self.names().unique(name, self._default)
         if isinstance(rec.get("props"), dict) and "name" in rec["props"]:
             rec["props"]["name"] = rec["name"]
         self._insert(rec)
         sc = self._sc
-        sc._changed(rec)
-        if sc._owners is not None:
+        if sc._owners is not None:  # filed first: the hook is told which datablock
             _own(rec, (self._kind, rec["name"]), sc._owners)
+        sc._changed(rec)
         return self._h(rec)
 
     def _insert(self, rec):
@@ -157,8 +164,8 @@ class IDs:
     def _take(self, rec):
         sc = self._sc
         if sc.before_read is not None:
-            sc._reading()
-        sc._changed_all()
+            sc._reading(None, who=(self._kind, rec["name"]))
+        sc._changed_all(keep_owners=True)
         sc._removed[(self._kind, rec["name"])] = sc._gen
         L = sc._doc[self._kind]
         for i in range(self._off, len(L)):
@@ -201,11 +208,14 @@ class Scene:
         self._owners = None  # id(record or list) -> (kind, name), or ("fcurves", index) inside an F-curve
         self._fc_ids = None  # id(F-curve record) -> its index
         self._writers = {}  # slot -> (the datablock's record, writer): store_values
+        self._lit = {}  # id(material record) -> (it, its hand-over record): Material.lit
+        self._data_mats = {}  # id(mesh or curve record) -> (it, its materials): not in an older scene file
         self._keys_moved = False  # the key arrays are no longer the files read (absorb_keys): never copied
         self._fc_new = {}  # id(F-curve record) -> (it, the generation it was made at)
         self._prefixes = {}  # (kind, name, path) -> handle: store_values' resolution
         self._rl_names = {}  # id(list of records) -> (it, its length, name -> first index): RecList lookups
         self.before_read = None
+        self._in_hook = False
         self._codes = {k: dict(v) for k, v in doc["enums"].items()}
         self._names = {k: {c: n for n, c in v.items()} for k, v in self._codes.items()}
         self._index()
@@ -396,10 +406,13 @@ class Scene:
         through a handle, an ID property or its UI data, keys, and every new, remove, link, unlink, rename counts
         (a refused write too); in-place writes into values handed out (an object's `location`, a keyframe's `co`)
         are found here by comparing them with what they held when last seen. `store_values` is not a change."""
-        for k, (a, b, rec) in list(self._watched.items()):
+        W = self._watched
+        for k, (a, b, rec, base) in list(W.items()):
             if a.tobytes() != b:
                 self._changed(rec, keys=True)  # found after the fact: no hook
-                self._watched[k] = (a, a.tobytes(), rec)
+                W[k] = (a, a.tobytes(), rec, base)
+            if sys.getrefcount(a) <= base:  # nothing but the model holds it: no write can come unseen
+                del W[k]
         return self._gen
 
     def mark(self):
@@ -465,25 +478,42 @@ class Scene:
         """Logs a change of `objs` (records or lists of them); a change that is not to keys first calls
         `before_read` (the lazy frame change happens before the scene is written to, as in Blender)."""
         if not keys and self.before_read is not None:
-            self._reading()
+            self._reading(objs[0] if objs else None)
         self._gen += 1
         for o in objs:
             self._log[id(o)] = (o, self._gen)
 
-    def _changed_all(self):
+    def _changed_all(self, keep_owners=False):
         self._gen += 1
         self._all_gen = self._gen
-        self._owners = None
+        if not keep_owners:
+            self._owners = None
 
-    def _watch(self, a, rec):
-        self._watched[id(a)] = (a, a.tobytes(), rec)
+    # an array the model watches is held by the watch list and the loop's name; a kept one also by its handle
+    KEPT, ROW = 4, 3
 
-    def _reading(self):
-        """Calls `before_read` (once: it is cleared first) before a handle reads a stored value or the scene is
-        changed otherwise than in its keys."""
-        h = self.before_read
-        self.before_read = None
-        h()
+    def _watch(self, a, rec, base):
+        """Watches `a`, a value handed out that writes through (a kept array: `base` KEPT; a keyframe's row: ROW),
+        until nothing but the model holds it."""
+        if id(a) not in self._watched:
+            self._watched[id(a)] = (a, a.tobytes(), rec, base)
+
+    def _reading(self, rec, who=None):
+        """Calls `before_read(who)` before a handle reads a stored value of `rec` or the scene is changed otherwise
+        than in its keys: `who` the (collection, name) of the datablock holding `rec` (given for a remove or a
+        rename: the datablock by its old name), None when it is not known cheaply (a record made outside the model). The hook stays armed (its owner disarms it);
+        reads it makes itself do not call it again."""
+        if self._in_hook:
+            return
+        if rec is not None:
+            w = self._owner_map().get(id(rec))
+            if w is not None and w[0] != "fcurves":
+                who = w
+        self._in_hook = True
+        try:
+            self.before_read(who)
+        finally:
+            self._in_hook = False
 
     def _fc_map(self):
         if self._fc_ids is None or len(self._fc_ids) != len(self._doc["fcurves"]):
@@ -571,7 +601,9 @@ class Scene:
                 a = h._arr.get(attr) if h._arr is not None else None
                 if a is not None:
                     a.reshape(-1)[index] = v
-                    self._watched[id(a)] = (a, a.tobytes(), h._rec)
+                    x = self._watched.get(id(a))
+                    if x is not None:
+                        self._watched[id(a)] = (a, a.tobytes(), h._rec, x[3])
                     h._store(attr, array_out(p, a))
                 else:
                     lst = list(h._raw(attr)[0])
@@ -740,6 +772,7 @@ class Scene:
         return h
 
     def _forget(self, rec):
+        self._lit.pop(id(rec), None)
         h = self._h.pop(id(rec), None)
         if h is not None:
             self._kept.discard(h)
@@ -859,6 +892,9 @@ class Scene:
         rec["props"]["parent"] = None
         rec["collections"] = []
         rec["in_scene"] = False
+        if "material_slots" in rec and object_data is not None and object_data.KIND in ("meshes", "curves"):
+            rec["material_slots"] = [{"link": "DATA", "material": n} for n in object_data.materials._names()]
+            active_material(rec)
         if kind == "ARMATURE":
             pose = table().record("pose")
             for b in object_data._rec["bones"]:
@@ -947,14 +983,19 @@ class Scene:
         if new == old:
             return
         if self.before_read is not None:
-            self._reading()
-        self._changed_all()
+            self._reading(None, who=(h.KIND, old))
+        self._changed_all(keep_owners=True)
         coll._take(rec)
         rec["name"] = new
         if isinstance(rec.get("props"), dict) and "name" in rec["props"]:
             rec["props"]["name"] = new
         coll._insert(rec)
         self._refs(h.ID_TYPE, h.KIND, old, new)
+        if self._owners is not None:  # its records filed under the new name
+            _own(rec, (h.KIND, new), self._owners)
+            for a in self._doc["anim"]:
+                if a["owner"]["collection"] == h.KIND and a["owner"]["name"] == new:
+                    _own(a, (h.KIND, new), self._owners)
 
     def _remove(self, coll, h):
         rec = h._rec
@@ -1030,6 +1071,11 @@ class Scene:
                 for sl in o.get("material_slots", ()):
                     if sl["material"] == old:
                         sl["material"] = new
+            for d in doc["meshes"] + doc["curves"]:
+                if "materials" in d:
+                    d["materials"] = [new if x == old else x for x in d["materials"]]
+            for _, L in self._data_mats.values():
+                L[:] = [new if x == old else x for x in L]
         if kind == "worlds" and doc["scene"].get("world") == old:
             doc["scene"]["world"] = new
         if kind in DATA_KIND.values():

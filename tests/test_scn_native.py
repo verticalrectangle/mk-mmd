@@ -236,8 +236,8 @@ def test_yarn_without_blender(tmp_path):
     dumps = BED / "golden" / "dumps"
     sc = Scene.read(dumps / "20_wire")
     ctx = B.context(BED / "proj", sc, PARTS)
-    report, _ = B.run_stage("yarn", ctx)
-    assert set(report) == {"red"}
+    report, failed = B.run(ctx, ["yarn"], raise_failure=True)
+    assert failed is None and "red" in report["yarn"]
     sc.save(tmp_path / "out")
     a = Scene.read(tmp_path / "out")
     g = Scene.read(dumps / "21_yarn")
@@ -293,9 +293,9 @@ def test_write_back_is_lazy():
     sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
     sc.goto(6)
     sc.sample(scn.Request().world(e), [1, 11])
-    assert sc.times.get("settles", 0) == 0                       # sampling and keying never pay it
-    assert e.location[0] == pytest.approx(5.0)                   # a stored read does, once
-    assert sc.times["settles"] == 1
+    assert sc.sync.counts["pays"] == 0                           # sampling and keying never pay it
+    assert e.location[0] == pytest.approx(5.0)                   # a stored read does
+    assert sc.sync.counts["pays"] >= 1
 
 
 def test_bezier_keys_written_here_have_blenders_handles():
@@ -327,6 +327,7 @@ def test_part_merged_with_its_return_value(tmp_path):
         for k, v in model.items():
             r.setdefault(k, v)
     frag.doc["shape_keys"] = []                                 # the test fragment's shape keys are not complete
+    frag.doc["materials"] = [dict(sc.m._doc["materials"][0], name=n) for n in frag.doc["materials"]]   # records
     frag.doc["meshes"][0]["shape_keys"] = None
     frag.doc["anim"] = [a for a in frag.doc["anim"] if a["owner"]["collection"] != "shape_keys"]
     for a in frag.doc["anim"]:
@@ -343,7 +344,7 @@ def test_part_merged_with_its_return_value(tmp_path):
     meta = json.loads((folder / "part.json").read_text())
     s = sc.scene
     clock = {"frame_start": s.frame_start, "frame_end": s.frame_end, "fps": s.render.fps,
-             "fps_base": s.render.fps_base, "frame0": None}
+             "fps_base": s.render.fps_base, "frame0": None, "frame": sc.frame_current}
     table = {"name": "root", "card": "library:x"}
     meta.update(code_reach=[], versions={}, key=P.key("prop", table, P.code_of([], None, {}), (), None, clock, {}),
                 returns={"$tuple": [{"$id": ["objects", "root"]}, {"card": 1}]})
@@ -362,7 +363,7 @@ def test_part_merged_with_its_return_value(tmp_path):
     class Maker:                                                # the build's part maker (Blender), faked
         calls = []
 
-        def make(self, kind, name, build, args, kw, table, files, palette, makers, folder):
+        def make(self, kind, name, build, args, kw, table, files, palette, makers, folder, sc):
             self.calls.append((kind, name, folder))
             new = dict(meta, key=P.key(kind, table, P.code_of([], None, {}), (), None, clock, {}))
             (Path(folder) / "part.json").write_text(json.dumps(new))
@@ -412,3 +413,115 @@ def test_then_last_writes_back_only_the_walks_objects():
     got = sc.sample(scn.Request().world(a), [3, 9], then="last")
     assert got.frames.tolist() == [3, 9] and sc.frame_current == 9
     assert a.location[0] == pytest.approx(8.0) and b.location[0] == pytest.approx(1.0)
+
+
+def test_key_insert_as_keyframe_insert():
+    sc = Scene.read(SMALL)
+    e = sc.make("empty", "Ins", None)
+    e.hide_render = True
+    sc.key_insert(e, "hide_render", 5)
+    e.hide_render = False
+    sc.key_insert(e, "hide_render", 9)
+    sc.key_insert(e, "hide_render", 5)                         # a key there takes the value
+    act = e.animation_data.action
+    assert act.name == "InsAction"
+    k = sc.keys(e, "hide_render", 0)
+    np.testing.assert_array_equal(k.frame, [5, 9]) and np.testing.assert_array_equal(k.value, [0, 0])
+    assert int(k.interpolation[0]) == scn.INTERP["BEZIER"]
+    e.location = (1.0, 2.0, 3.0)
+    sc.key_insert(e, "location", 1)
+    assert [sc.keys(e, "location", i).value[0] for i in range(3)] == [1.0, 2.0, 3.0]
+
+
+def test_mesh_data_and_its_geometry():
+    sc = Scene.read(SMALL)
+    me = sc.make("mesh_data", "Pent", vertices=[[0, 0, 0], [1, 0, 0], [1.3, 1, 0], [0.5, 1.6, 0], [-0.3, 1, 0]],
+                 loop_total=[5], loops=[0, 1, 2, 3, 4], attributes={"w": ("POINT", np.arange(5.0))})
+    o = sc.make("mesh", "PentOb", None, None, data=me)
+    g = sc.geometry(o)
+    assert g.triangles.shape == (3, 3) and g.edges.shape == (5, 2)
+    assert g.polygon_area[0] > 0 and g.attributes["w"][0] == "POINT"
+    assert sc.mesh(o).vertices.shape == (5, 3)
+
+
+def test_shape_key_attribute_and_the_handover(tmp_path):
+    from mkmmd.core import shell
+    sc = Scene.read(SMALL)
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    o = sc.make("mesh", "Card", None, None, mesh=shell.Mesh(V, np.array([[0, 1, 2, 3]])), materials=None)
+    kb = sc.shape_key(o, "lift", V + [0, 0, 0.5], slider_max=2.0)
+    assert kb.slider_max == 2.0 and kb.value == 0.0 and [b.name for b in o.data.shape_keys.key_blocks] == ["Basis", "lift"]
+    sc.attribute(o, "mk_u", np.arange(4.0))
+    g = sc.geometry(o)
+    np.testing.assert_array_equal(g.shape_keys["lift"][:, 2], 0.5) and np.testing.assert_array_equal(g.attributes["mk_u"][1], np.arange(4))
+    sc.save(tmp_path / "out")
+    h = json.loads((tmp_path / "out" / "handover" / "handover.json").read_text())
+    assert h["meshes"] == ["Card"]
+    from mkmmd.native.scn_native import _geometry_from_dump
+    back = _geometry_from_dump(tmp_path / "out" / "handover" / "meshes" / "Card")
+    np.testing.assert_array_equal(back.vertices, V.astype(np.float32))
+    assert list(back.shape_keys) == ["Basis", "lift"] and "mk_u" in back.attributes
+    assert back.triangles.shape == (2, 3) and back.edges.shape == (4, 2)
+
+def test_edge_only_mesh_handed_over(tmp_path):
+    """An edge-only made mesh (a centre line): its edges as given, a FLOAT_VECTOR attribute by its shape, and
+    material slots through `me.materials` on its object; the hand-over keeps them."""
+    sc = Scene.read(SMALL)
+    n = 6
+    P = np.stack([np.arange(n, dtype=float), np.zeros(n), np.zeros(n)], 1)
+    E = np.stack([np.arange(n - 1), np.arange(1, n)], 1)
+    F = np.tile([0.0, 0.0, 1.0], (n, 1))
+    mat = sc.make("material", "LineMat", color="#ff0000")
+    me = sc.make("mesh_data", "Line", vertices=P, edges=E, materials=[mat],
+                 attributes={"mk_f": ("POINT", F), "mk_w": ("POINT", np.linspace(0, 1, n))})
+    o = sc.make("mesh", "LineOb", None, None, data=me)
+    assert [s.material.name for s in o.material_slots] == ["LineMat"]
+    g = sc.geometry(o)
+    np.testing.assert_array_equal(g.edges, E) and np.testing.assert_array_equal(g.triangles.shape, (0, 3))
+    sc.save(tmp_path / "out")
+    meta = json.loads((tmp_path / "out" / "handover" / "meshes" / "LineOb" / "mesh.json").read_text())
+    types = {a["name"]: a["data_type"] for a in meta["attributes"]}
+    assert meta["edges"] == n - 1 and meta["faces"] == 0 and meta["materials"] == ["LineMat"]
+    assert types["mk_f"] == "FLOAT_VECTOR" and types["mk_w"] == "FLOAT"
+
+
+def test_made_mesh_material_slots(sc):
+    """`make("mesh", mesh=, materials=)`: one DATA slot per role used, on the object as on its data."""
+    from mkmmd.core import shell
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    m = shell.Mesh(V, np.array([[0, 1, 2, 3]]), np.zeros((0, 3), int), np.array([2]), np.zeros(0, int))
+    mats = {2: sc.make("material", "Two", color="#00ff00")}
+    o = sc.make("mesh", "Slab", None, None, mesh=m, materials=lambda r: mats[r])
+    assert [s.material.name for s in o.material_slots] == ["Two"]
+    assert [x.name for x in o.data.materials] == ["Two"]
+
+
+def test_world_is_the_stored_matrix_and_place_keeps_the_matrix_given(sc):
+    """`world` hands out the stored matrix_world (the evaluator's float32 result after a frame change), and right
+    after `place` the matrix given, rounded to float32 (Blender's `matrix_world =`), not a product recomputed."""
+    e = sc.make("empty", "Placed2", None, sc.objects["Dancer"])
+    M = xf_matrix(0.7, (0.123456789, -1.0, 2.0))
+    sc.place(e, M)
+    np.testing.assert_array_equal(np.array(sc.world(e), np.float64), np.asarray(M, np.float32))
+    sc.goto(sc.frame_current)
+    W = np.array(sc.world(e), np.float64)
+    np.testing.assert_array_equal(W, W.astype(np.float32))
+    np.testing.assert_allclose(W, M, atol=1e-5)
+
+
+def test_key_columns_round_trip_and_the_evaluator_takes_them():
+    sc = Scene.read(DATA / "eval" / "scaled_bone_parent" / "scene")
+    rig_ob = sc.objects["Rig"]
+    fcs = list(rig_ob.animation_data.action.fcurves)
+    req = scn.Request().world("Prop")
+    before = sc.sample(req, [1, 10]).matrix_world("Prop")
+    cols = sc.key_columns(fcs)
+    assert len(cols["key_start"]) == len(fcs) + 1 and cols["key_frame"].dtype == np.float32
+    cols2 = {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in cols.items()}
+    cols2["key_value"] = cols2["key_value"] + np.float32(0.1)
+    opens = sc.sync.times["opens"]
+    sc.put_columns(fcs, cols2)
+    moved = sc.sample(req, [1, 10]).matrix_world("Prop")
+    assert sc.sync.times["opens"] == opens and np.abs(moved - before).max() > 1e-3
+    sc.put_columns(fcs, cols)
+    np.testing.assert_allclose(sc.sample(req, [1, 10]).matrix_world("Prop"), before, atol=1e-6)

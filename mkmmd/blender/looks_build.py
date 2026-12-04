@@ -2,6 +2,7 @@
 patterns and material rules match (mkmmd.core.shotstyle), the shot table and the windows a look is chosen from, and a
 `[[ring]]`'s centre. The shots stage, the bake and the lit export read these on the scene interface (mkmmd.scn); the
 renderer that draws the looks is mkmmd.blender.styles (Blender's own), which takes these names from here."""
+import ast
 import json
 
 from ..core import medium as MD
@@ -104,8 +105,15 @@ def is_type(ob):
 def ring_point(ring, frame):
     """The world point (Vector) a `[[ring]]` with a point centre sweeps out from on `frame`: its expression evaluated
     in mk's namespace on the scene as it stands (mkmmd.core.rings). A failing expression is a RuntimeError naming it."""
-    from .ops_core import _namespace                  # mk's expression namespace (Blender's, until ops_core is ported)
     c = ring["center"]
+    try:                                              # a fixed point ([x, y, z] in the table) reads nothing
+        return xf.Vector(ast.literal_eval(c["expr"]))
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        pass
+    if type(scn.current()).__module__.startswith("mkmmd.native"):
+        raise RuntimeError(f"ring {ring['index']}: center {c['expr']!r} is an expression in mk's namespace (bone(), "
+                           f"obj(), screen() on the evaluated scene), which only Blender evaluates")
+    from .ops_core import _namespace                  # mk's expression namespace (Blender's, until ops_core is ported)
     ns = _namespace(None)
     ns["frame"] = frame
     try:

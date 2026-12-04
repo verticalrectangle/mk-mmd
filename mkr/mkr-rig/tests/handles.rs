@@ -182,6 +182,10 @@ fn handles_as_blender_computes_them() {
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
+    // Handle frames of AUTO, AUTO_CLAMPED and VECTOR sides: (bit-equal, all) for end keys and for the others.
+    let (mut end_bits, mut mid_bits) = ((0usize, 0usize), (0usize, 0usize));
+    let mut y_bits: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut end_misses: Vec<String> = Vec::new();
     for c in cases() {
         let mut k = normalised(&c);
         let fam = family(&c);
@@ -200,6 +204,27 @@ fn handles_as_blender_computes_them() {
             cnt.1 += 1;
             *refusals.entry(msg.split(" (").next().unwrap().to_string()).or_default() += 1;
             continue;
+        }
+        let n = k.f.len();
+        for i in 0..n {
+            for (side, t) in [(0usize, k.lt[i]), (2, k.rt[i])] {
+                if !matches!(t, HandleType::Auto | HandleType::AutoClamped | HandleType::Vector) {
+                    continue;
+                }
+                let bl = if side == 0 { c.after.lx[i] } else { c.after.rx[i] };
+                let same = k.h[i][side].to_bits() == bl.to_bits();
+                let tally = if i == 0 || i + 1 == n { &mut end_bits } else { &mut mid_bits };
+                tally.0 += same as usize;
+                tally.1 += 1;
+                if !same && (i == 0 || i + 1 == n) && n > 1 {
+                    end_misses.push(format!("{} key {i} side {side}: ours {} Blender {bl}", c.name, k.h[i][side]));
+                }
+                let bly = if side == 0 { c.after.ly[i] } else { c.after.ry[i] };
+                let samey = k.h[i][side + 1].to_bits() == bly.to_bits();
+                let ty = y_bits.entry(format!("{} {:?}", c.smoothing, t)).or_default();
+                ty.0 += samey as usize;
+                ty.1 += 1;
+            }
         }
         let (e, at) = handle_error(&k, &k.h, &c.after);
         let w = worst.entry(fam).or_default();
@@ -225,7 +250,15 @@ fn handles_as_blender_computes_them() {
     for f in failures.iter().take(30) {
         println!("FAIL {f}");
     }
+    println!("handle frames bit-equal: end keys {} of {}, other keys {} of {}", end_bits.0, end_bits.1, mid_bits.0, mid_bits.1);
+    for (k, (same, all)) in &y_bits {
+        println!("handle values bit-equal, {k}: {same} of {all}");
+    }
+    for m in end_misses.iter().take(20) {
+        println!("END {m}");
+    }
     assert!(failures.is_empty(), "{} cases beyond 2e-5", failures.len());
+    assert!(end_misses.is_empty(), "{} end-key handle frames not Blender's bits", end_misses.len());
 }
 
 /// The batch form gives the single form's numbers, bit for bit.

@@ -54,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
-use std::thread::ThreadId;
+use std::cell::RefCell;
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -247,8 +247,8 @@ enum Geom<'m> {
     Skin { mesh: &'m Mesh, skin: SceneSkin, tris: Tris },
     /// A Mesh Cache modifier: its playback and the settings the frames animate ([`CACHE_VALUES`]).
     Cache { mesh: &'m Mesh, player: MeshCache<'m>, values: [Src; 6], tris: Tris },
-    /// A bevelled curve: its control points are `Frame::curves[curve]`; its splines.
-    Tube { tube: Tube, depth: Src, curve: usize, splines: Vec<SplineAt> },
+    /// A bevelled curve: its control points are `Frame::curves[curve]`.
+    Tube { tube: Tube, depth: Src, curve: usize },
     /// Not implemented: an `Err` on a frame it is drawn.
     No(String),
 }
@@ -281,6 +281,8 @@ struct CamSpec {
 #[derive(Default)]
 struct Made {
     frame: Option<i64>,
+    /// Its whole mesh was made (a curve's triangles too; else its positions alone: its instance's box).
+    full: bool,
     skin: Option<skin::Evaluated>,
     pos: Vec<[f32; 3]>,
     tri: Vec<[u32; 3]>,
@@ -299,36 +301,49 @@ impl Made {
     }
 }
 
-/// One frame's values, and the things made on it.
-struct Slot {
-    frame: Option<i64>,
-    fr: Frame,
-    made: Vec<Made>,
-}
-
-/// A thread's frames and scratch.
-struct Local<S> {
-    state: S,
-    slots: [Slot; 2],
+/// A thread's geometry: the things made on the frame in hand (`cur`) and on the first live frame (`first`, where
+/// the meshes are chunked), with their scratch.
+struct Geo {
+    cur: Vec<Made>,
+    first: Vec<Made>,
     skin: Vec<Option<skin::Work>>,
     tube: Vec<Option<curvemesh::Work>>,
     normals: Vec<[f32; 3]>,
 }
 
-/// The bake's inputs as the search's scene.
-struct Search<'a, F: Frames> {
-    frames: &'a F,
+/// A thread's scratch for [`Searcher::frame`], kept from frame to frame.
+pub struct Local {
+    work: walk::Work,
+    geo: RefCell<Geo>,
+}
+
+/// The clip stage's search on the bake's inputs, built once (the things every frame may draw, the live cameras) and
+/// fed one evaluated frame at a time by the caller's walk over the frames ([`Searcher::frame`], frames in any order
+/// and on any thread), its work gathered by [`Searcher::finish`].
+pub struct Searcher<'a> {
     scene: &'a Scene,
     things: Vec<Thing<'a>>,
     cams: HashMap<String, CamSpec>,
-    locals: Mutex<HashMap<ThreadId, Box<Local<F::State>>>>,
-    eval_ns: AtomicU64,
-    evals: AtomicU64,
-    /// Per kind made (skin, cache, tube): nanoseconds, and how many.
+    /// Frame -> the cameras live on it (`Clip.__init__`).
+    pub live: BTreeMap<i64, Vec<Live>>,
+    stage: walk::Stage,
+    /// The first live frame and its values: the meshes are chunked from their mesh there (`Chunks::Fixed`).
+    first: i64,
+    first_frame: Frame,
+    outs: Mutex<Vec<(i64, walk::FrameOut)>>,
+    /// Per kind made (skin, cache, tube): nanoseconds, and how many; the frames' searches (making included).
     make_ns: [AtomicU64; 3],
     made: [AtomicU64; 3],
-    /// The first live frame: the meshes are chunked from their mesh there (`Chunks::Fixed`).
-    first: i64,
+    search_ns: AtomicU64,
+    build_s: f64,
+}
+
+/// One frame as the search's scene (`walk::Scene`): the frame in hand and a thread's geometry.
+struct View<'s, 'a> {
+    s: &'s Searcher<'a>,
+    fr: &'s Frame,
+    f: i64,
+    geo: &'s RefCell<Geo>,
 }
 
 fn value(s: &Src, fr: &Frame) -> f64 {
@@ -494,15 +509,7 @@ fn thing<'m, F: Frames>(
                             .iter()
                             .position(|&c| c == o)
                             .ok_or_else(|| anyhow!("curve '{}' is not among the frames' curves", ob.name))?;
-                        let mut start = 0;
-                        let mut splines = Vec::new();
-                        for s in &cu.splines {
-                            let open_poly = s.kind == "POLY" && !s.bool("use_cyclic_u")?;
-                            let radius = s.points.first().map_or(0.0, |p| p.radius);
-                            splines.push(SplineAt { start, count: s.points.len(), radius, open_poly });
-                            start += s.points.len();
-                        }
-                        Geom::Tube { tube, depth, curve, splines }
+                        Geom::Tube { tube, depth, curve }
                     }
                     Err(e) => Geom::No(format!("{e:#}")),
                 }
@@ -545,361 +552,25 @@ fn cam_spec<F: Frames>(scene: &Scene, anim: &Animation, frames: &F, name: &str) 
     })
 }
 
-impl<F: Frames> Search<'_, F> {
-    fn name(&self, i: usize) -> &str {
-        &self.scene.objects[self.things[i].object].name
-    }
-
-    /// The calling thread's frames and scratch, for `f`'s span.
-    fn with<R>(&self, f: impl FnOnce(&mut Local<F::State>) -> Result<R>) -> Result<R> {
-        let id = std::thread::current().id();
-        let got = self.locals.lock().expect("a thread failed").remove(&id);
-        let mut l = got.unwrap_or_else(|| {
-            let slot = || Slot { frame: None, fr: self.frames.new_frame(), made: (0..self.things.len()).map(|_| Made::default()).collect() };
-            Box::new(Local {
-                state: self.frames.state(),
-                slots: [slot(), slot()],
-                skin: (0..self.things.len()).map(|_| None).collect(),
-                tube: (0..self.things.len()).map(|_| None).collect(),
-                normals: Vec::new(),
-            })
-        });
-        let r = f(&mut l);
-        self.locals.lock().expect("a thread failed").insert(id, l);
-        r
-    }
-
-    /// The slot holding frame `f`, evaluated into the first (`current`: the frame `drawn` asks for) or the second.
-    fn slot(&self, l: &mut Local<F::State>, f: i64, current: bool) -> Result<usize> {
-        if l.slots[0].frame == Some(f) {
-            return Ok(0);
-        }
-        if l.slots[1].frame == Some(f) {
-            if current {
-                l.slots.swap(0, 1);
-                return Ok(0);
-            }
-            return Ok(1);
-        }
-        let s = if current { 0 } else { 1 };
+impl<'a> Searcher<'a> {
+    /// The search over the live frames of the scene's shot table (`outputs`: the bake's `(name, size)`): its things
+    /// and cameras, and the first live frame's values from `frames`. `inputs.anim` must be the property store the
+    /// frames' slots come from.
+    pub fn new<F: Frames>(
+        scene: &'a Scene,
+        inputs: &Inputs,
+        meshes: &'a Meshes,
+        frames: &F,
+        outputs: &[(String, Option<[f64; 2]>)],
+    ) -> Result<Searcher<'a>> {
         let t = Instant::now();
-        l.slots[s].frame = None;
-        self.frames.frame(&mut l.state, f as f64, &mut l.slots[s].fr)?;
-        l.slots[s].frame = Some(f);
-        self.eval_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
-        self.evals.fetch_add(1, Relaxed);
+        let live = walk::live(&shots(scene, outputs)?);
+        let mut s = Searcher::build(scene, inputs, meshes, frames, live)?;
+        s.build_s = t.elapsed().as_secs_f64();
         Ok(s)
     }
 
-    /// Thing `i`'s geometry on slot `s`'s frame `f`.
-    fn make(&self, l: &mut Local<F::State>, s: usize, i: usize, f: i64) -> Result<()> {
-        let Local { slots, skin: skin_work, tube: tube_work, normals, .. } = l;
-        let Slot { fr, made, .. } = &mut slots[s];
-        let m = &mut made[i];
-        if m.frame == Some(f) {
-            return Ok(());
-        }
-        let t = Instant::now();
-        m.frame = None;
-        match &self.things[i].geom {
-            Geom::Skin { skin, .. } => {
-                let out = m.skin.get_or_insert_with(|| skin.skin.evaluated());
-                let work = skin_work[i].get_or_insert_with(|| skin.skin.work());
-                skin.deform_frame(fr, work, out)?;
-                m.nv = out.positions.len();
-            }
-            Geom::Cache { mesh, player, values, .. } => {
-                let mut v = player.settings.values;
-                for (name, s) in CACHE_VALUES.iter().zip(values) {
-                    if !matches!(s, Src::Const(_)) {
-                        v.set(name, value(s, fr))?;
-                    }
-                }
-                m.pos.resize(mesh.vertex_count(), [0.0; 3]);
-                player.positions(f as f64, &v, &mut m.pos)?;
-                m.nv = m.pos.len();
-            }
-            Geom::Tube { tube, depth, curve, .. } => {
-                let work = tube_work[i].get_or_insert_with(|| tube.work());
-                m.pos.resize(tube.max_vertices(), [0.0; 3]);
-                m.tri.resize(tube.max_triangles(), [0; 3]);
-                if normals.len() < tube.max_vertices() {
-                    normals.resize(tube.max_vertices(), [0.0; 3]);
-                }
-                let sh = tube.eval(&fr.curves[*curve], value(depth, fr), work, &mut m.pos, normals, &mut m.tri)
-                    .with_context(|| format!("curve '{}' on frame {f}", self.name(i)))?;
-                m.nv = sh.vertices;
-                m.nt = sh.triangles;
-                // A spline whose points all fall together: Blender 4.2 makes one ring of the bevel there without
-                // faces, in the plane of z, at angles 2π(j + 1)/n from x, the tilt left out (curvemesh makes nothing)
-                let points = &fr.curves[*curve];
-                for sp in self.collapsed(i, points)? {
-                    let n = tube.ring();
-                    let c = points[sp.start];
-                    let r = value(depth, fr) * sp.radius;
-                    if m.pos.len() < m.nv + n {
-                        m.pos.resize(m.nv + n, [0.0; 3]);
-                    }
-                    for j in 0..n {
-                        let (sin, cos) = (std::f64::consts::TAU * (j + 1) as f64 / n as f64).sin_cos();
-                        m.pos[m.nv + j] = [(c[0] + r * cos) as f32, (c[1] + r * sin) as f32, c[2] as f32];
-                    }
-                    m.nv += n;
-                }
-            }
-            Geom::Still { .. } | Geom::No(_) => unreachable!("made only for deformed things"),
-        }
-        ensure!(m.nv > 0, "clip: '{}' has no vertices on frame {f} (Blender's box of it is not implemented)", self.name(i));
-        (m.lo, m.hi) = bounds(m.positions());
-        m.frame = Some(f);
-        let kind = match &self.things[i].geom {
-            Geom::Skin { .. } => 0,
-            Geom::Cache { .. } => 1,
-            _ => 2,
-        };
-        self.make_ns[kind].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
-        self.made[kind].fetch_add(1, Relaxed);
-        Ok(())
-    }
-
-    /// What frame `f` draws, with the boxes (`boxes`) or only the counts of the things with a mesh.
-    fn list(&self, f: i64, boxes: bool, mut each: impl FnMut(Drawn)) -> Result<()> {
-        self.with(|l| {
-            let s = self.slot(l, f, true)?;
-            for (i, t) in self.things.iter().enumerate() {
-                let own = t.own && !l.slots[s].fr.hide_render[t.object];
-                if !own && !t.instance {
-                    continue;
-                }
-                let world = l.slots[s].fr.matrix_world[t.object];
-                let (lo, hi, counts) = match &t.geom {
-                    Geom::No(why) => bail!("clip: '{}' is drawn on frame {f}: {why}", self.name(i)),
-                    Geom::Still { mesh, tris, lo, hi } => (*lo, *hi, [mesh.vertex_count(), tris.len()]),
-                    Geom::Skin { mesh, .. } | Geom::Cache { mesh, .. } if !boxes => {
-                        (DVec3::ZERO, DVec3::ZERO, [mesh.vertex_count(), mesh.tri_corners.len()])
-                    }
-                    Geom::Skin { mesh, .. } | Geom::Cache { mesh, .. } => {
-                        self.make(l, s, i, f)?;
-                        let m = &l.slots[s].made[i];
-                        (m.lo, m.hi, [mesh.vertex_count(), mesh.tri_corners.len()])
-                    }
-                    Geom::Tube { tube, curve, .. } => {
-                        if own || boxes {
-                            self.make(l, s, i, f)?;
-                        }
-                        let m = &l.slots[s].made[i];
-                        // itself: its triangles, in its saved bounds (`Tube::bounds`: the control points each grown
-                        // by its radius)
-                        if own {
-                            let (lo, hi) = match boxes {
-                                true => {
-                                    let (lo, hi) = tube.bounds(&l.slots[s].fr.curves[*curve])?;
-                                    (DVec3::from(lo), DVec3::from(hi))
-                                }
-                                false => (DVec3::ZERO, DVec3::ZERO),
-                            };
-                            each(Drawn { name: i, lo, hi, world, mesh: Some([m.nv, m.nt]) });
-                        }
-                        // its mesh as an instance: a solid box
-                        if boxes {
-                            each(Drawn { name: i, lo: m.lo, hi: m.hi, world, mesh: None });
-                        }
-                        continue;
-                    }
-                };
-                each(Drawn { name: i, lo, hi, world, mesh: Some(counts) });
-            }
-            Ok(())
-        })
-    }
-
-    /// Curve thing `i`'s splines whose points all fall together on a frame (`points`): an open poly spline of two
-    /// points or more, every one within `curvemesh::MERGE` of its first in every coordinate (curvemesh's merge).
-    /// Another kind of spline collapsed is an `Err` (Blender's mesh of it not measured).
-    fn collapsed<'s>(&'s self, i: usize, points: &'s [[f64; 4]]) -> Result<impl Iterator<Item = &'s SplineAt> + 's> {
-        let Geom::Tube { splines, .. } = &self.things[i].geom else { unreachable!("a curve thing") };
-        let fallen = |sp: &SplineAt| {
-            let p = &points[sp.start..sp.start + sp.count];
-            sp.count >= 2 && p.iter().all(|q| (0..3).all(|a| (q[a] - p[0][a]).abs() < curvemesh::MERGE))
-        };
-        if let Some(sp) = splines.iter().find(|sp| !sp.open_poly && fallen(sp)) {
-            bail!("clip: curve '{}': a cyclic or NURBS spline whose points all fall together (points {}..{}): Blender's \
-                   mesh of it is not implemented", self.name(i), sp.start, sp.start + sp.count);
-        }
-        Ok(splines.iter().filter(move |sp| fallen(sp)))
-    }
-}
-
-/// A curve's spline: its points in `Frame::curves`' entry, its first point's radius, whether an open poly spline.
-struct SplineAt {
-    start: usize,
-    count: usize,
-    radius: f64,
-    open_poly: bool,
-}
-
-impl<F: Frames> walk::Scene for Search<'_, F> {
-    /// No counts pass: a mesh's triangles never change (chunked from the first live frame), a curve's may (chunked on
-    /// each frame it is read).
-    fn runs(&self) -> bool {
-        false
-    }
-
-    fn chunks(&self, name: usize) -> walk::Chunks {
-        match self.things[name].geom {
-            Geom::Tube { .. } => walk::Chunks::EachFrame,
-            _ => walk::Chunks::Fixed(self.first),
-        }
-    }
-
-    fn drawn(&self, frame: i64, out: &mut Vec<Drawn>) -> Result<()> {
-        out.clear();
-        self.list(frame, true, |d| out.push(d))
-    }
-
-    fn meshes(&self, frame: i64, out: &mut Vec<(usize, [usize; 2])>) -> Result<()> {
-        out.clear();
-        self.list(frame, false, |d| {
-            if let Some(m) = d.mesh {
-                out.push((d.name, m));
-            }
-        })
-    }
-
-    fn vertices(&self, frame: i64, name: usize, out: &mut Vec<DVec3>) -> Result<()> {
-        out.clear();
-        let v = |p: &[f32; 3]| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-        if let Geom::Still { mesh, .. } = &self.things[name].geom {
-            out.extend(mesh.positions.iter().map(v));
-            return Ok(());
-        }
-        self.with(|l| {
-            let s = self.slot(l, frame, false)?;
-            self.make(l, s, name, frame)?;
-            out.extend(l.slots[s].made[name].positions().iter().map(v));
-            Ok(())
-        })
-    }
-
-    fn triangles(&self, frame: i64, name: usize, out: &mut Vec<[u32; 3]>) -> Result<()> {
-        out.clear();
-        let split = match &self.things[name].geom {
-            Geom::Still { tris, .. } | Geom::Skin { tris: Tris::Fixed(tris), .. } | Geom::Cache { tris: Tris::Fixed(tris), .. } => {
-                out.extend_from_slice(tris);
-                return Ok(());
-            }
-            Geom::Skin { mesh, tris: Tris::Split(n), .. } | Geom::Cache { mesh, tris: Tris::Split(n), .. } => Some((mesh, n)),
-            Geom::Tube { .. } => None,
-            Geom::No(why) => bail!("clip: '{}': {why}", self.name(name)),
-        };
-        self.with(|l| {
-            let s = self.slot(l, frame, false)?;
-            self.make(l, s, name, frame)?;
-            let m = &l.slots[s].made[name];
-            match split {
-                Some((mesh, n)) => {
-                    let mut corners = vec![[0u32; 3]; n.triangle_count()];
-                    n.triangles(m.positions(), &mut corners)?;
-                    let cv = &mesh.corner_verts;
-                    out.extend(corners.iter().map(|t| [cv[t[0] as usize], cv[t[1] as usize], cv[t[2] as usize]]));
-                }
-                None => out.extend_from_slice(&m.tri[..m.nt]),
-            }
-            Ok(())
-        })
-    }
-
-    fn camera(&self, frame: i64, name: &str) -> Result<walk::Camera> {
-        let c = self.cams.get(name).ok_or_else(|| anyhow!("clip: camera '{name}' is not a live camera"))?;
-        self.with(|l| {
-            let s = self.slot(l, frame, false)?;
-            let fr = &l.slots[s].fr;
-            let row = &fr.cameras[c.row];
-            let v = |s: &Src| value(s, fr);
-            Ok(walk::Camera {
-                world: fr.matrix_world[c.object],
-                kind: c.kind,
-                lens: row[0],
-                sensor_width: row[3],
-                sensor_height: v(&c.sensor_height),
-                fit: c.fit,
-                shift: [row[1], row[2]],
-                clip_end: row[5],
-                panorama: c.panorama,
-                fisheye_lens: v(&c.fisheye_lens),
-                fisheye_fov: v(&c.fisheye_fov),
-                polynomial: [v(&c.polynomial[0]), v(&c.polynomial[1]), v(&c.polynomial[2]), v(&c.polynomial[3]), v(&c.polynomial[4])],
-            })
-        })
-    }
-}
-
-/// Where the time went (seconds; `*_cpu_s` summed over the threads).
-#[derive(Debug, Clone, Default)]
-pub struct Times {
-    /// Making the search's scene: the things (skins, caches, tubes), the cameras.
-    pub build_s: f64,
-    /// The walk (`walk::run`: the counts' pass, then the frames searched), wall.
-    pub walk_s: f64,
-    /// Evaluating frames (how many: each live frame twice, the counts' pass and the search's, and a frame a thing
-    /// is chunked on when another is in hand), and making deformed geometry (per kind: skinned and shape-keyed
-    /// meshes, mesh caches, curves; how many).
-    pub eval_cpu_s: f64,
-    pub evals: u64,
-    pub make_cpu_s: [f64; 3],
-    pub made: [u64; 3],
-    pub threads: usize,
-}
-
-/// The stage's work on the bake's inputs.
-pub struct Clip {
-    pub run: Run,
-    pub live: BTreeMap<i64, Vec<Live>>,
-    /// `Drawn::name` -> its object's name.
-    pub names: Vec<String>,
-    /// Camera object -> its data's name.
-    pub data: HashMap<String, String>,
-    pub times: Times,
-}
-
-/// The stage on the bake's frames: every live camera searched on every frame it is live on (`frames` evaluated on
-/// them), its keys and records. `outputs`: the bake's `(name, size)`; `inputs.anim` must be the property store the
-/// frames' slots come from.
-pub fn search<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, outputs: &[(String, Option<[f64; 2]>)]) -> Result<Clip> {
-    let shots = shots(scene, outputs)?;
-    let live = walk::live(&shots);
-    let t = Instant::now();
-    let mut sc = Search::new(scene, inputs, meshes, frames, live.values().flatten().map(|l| l.camera.as_str()))?;
-    sc.first = live.keys().next().copied().unwrap_or(0);
-    let build_s = t.elapsed().as_secs_f64();
-    let t = Instant::now();
-    let run = walk::run(&sc, &live)?;
-    let times = Times {
-        build_s,
-        walk_s: t.elapsed().as_secs_f64(),
-        eval_cpu_s: sc.eval_ns.load(Relaxed) as f64 * 1e-9,
-        evals: sc.evals.load(Relaxed),
-        make_cpu_s: sc.make_ns.each_ref().map(|x| x.load(Relaxed) as f64 * 1e-9),
-        made: sc.made.each_ref().map(|x| x.load(Relaxed)),
-        threads: rayon::current_num_threads(),
-    };
-    let names = sc.things.iter().map(|t| scene.objects[t.object].name.clone()).collect();
-    let data = sc.cams.iter().map(|(c, s)| (c.clone(), scene.objects[s.object].data.clone().unwrap_or_default())).collect();
-    Ok(Clip { run, live, names, data, times })
-}
-
-/// What the search draws on `frame` (`Depth.frame`), in its order: each entry's object, box in its own frame and
-/// (vertex, triangle) counts (None: a solid box, a curve's mesh as an instance). For a proof against Blender's.
-pub fn drawn_on<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, frame: i64) -> Result<Vec<(String, DVec3, DVec3, Option<[usize; 2]>)>> {
-    let sc = Search::new(scene, inputs, meshes, frames, std::iter::empty())?;
-    let mut out = Vec::new();
-    walk::Scene::drawn(&sc, frame, &mut out)?;
-    Ok(out.iter().map(|d| (sc.name(d.name).to_string(), d.lo, d.hi, d.mesh)).collect())
-}
-
-impl<'a, F: Frames> Search<'a, F> {
-    /// The things every frame may draw and the cameras `cameras` (each name once or more).
-    fn new<'c>(scene: &'a Scene, inputs: &Inputs, meshes: &'a Meshes, frames: &'a F, cameras: impl Iterator<Item = &'c str>) -> Result<Self> {
+    fn build<F: Frames>(scene: &'a Scene, inputs: &Inputs, meshes: &'a Meshes, frames: &F, live: BTreeMap<i64, Vec<Live>>) -> Result<Self> {
         let anim = inputs.anim.ok_or_else(|| anyhow!("clip: the search needs the property store (anim)"))?;
         let mut things = Vec::new();
         for o in listed(scene)? {
@@ -918,24 +589,353 @@ impl<'a, F: Frames> Search<'a, F> {
             }
         }
         let mut cams = HashMap::new();
-        for c in cameras {
-            if !cams.contains_key(c) {
-                cams.insert(c.to_string(), cam_spec(scene, anim, frames, c)?);
+        for c in live.values().flatten() {
+            if !cams.contains_key(&c.camera) {
+                cams.insert(c.camera.clone(), cam_spec(scene, anim, frames, &c.camera)?);
             }
         }
-        Ok(Search {
-            frames,
+        let first = live.iter().find(|(_, c)| !c.is_empty()).map(|(&f, _)| f);
+        let mut first_frame = frames.new_frame();
+        if let Some(f) = first {
+            frames.frame(&mut frames.state(), f as f64, &mut first_frame)?;
+        }
+        Ok(Searcher {
             scene,
             things,
             cams,
-            locals: Mutex::new(HashMap::new()),
-            eval_ns: AtomicU64::new(0),
-            evals: AtomicU64::new(0),
+            live,
+            stage: walk::Stage::fixed(),
+            first: first.unwrap_or(0),
+            first_frame,
+            outs: Mutex::new(Vec::new()),
             make_ns: Default::default(),
             made: Default::default(),
-            first: 0,
+            search_ns: AtomicU64::new(0),
+            build_s: 0.0,
         })
     }
+
+    fn name(&self, i: usize) -> &str {
+        &self.scene.objects[self.things[i].object].name
+    }
+
+    /// The cameras live on (Blender) frame `f`, if any.
+    pub fn live_on(&self, f: f64) -> Option<&[Live]> {
+        if f.fract() != 0.0 {
+            return None;
+        }
+        self.live.get(&(f as i64)).filter(|c| !c.is_empty()).map(Vec::as_slice)
+    }
+
+    /// The live frames, ascending.
+    pub fn frames(&self) -> impl Iterator<Item = i64> + '_ {
+        self.live.iter().filter(|(_, c)| !c.is_empty()).map(|(&f, _)| f)
+    }
+
+    /// A thread's scratch.
+    pub fn local(&self) -> Local {
+        let n = self.things.len();
+        let made = || (0..n).map(|_| Made::default()).collect();
+        Local {
+            work: walk::Work::default(),
+            geo: RefCell::new(Geo {
+                cur: made(),
+                first: made(),
+                skin: (0..n).map(|_| None).collect(),
+                tube: (0..n).map(|_| None).collect(),
+                normals: Vec::new(),
+            }),
+        }
+    }
+
+    /// The search on the frame `fr` holds (`Frame::frame`) when cameras are live there (`Clip.frame`); nothing on
+    /// another frame. Each live frame once.
+    pub fn frame(&self, local: &mut Local, fr: &Frame) -> Result<()> {
+        let Some(cams) = self.live_on(fr.frame) else { return Ok(()) };
+        let t = Instant::now();
+        let f = fr.frame as i64;
+        let view = View { s: self, fr, f, geo: &local.geo };
+        let out = self.stage.frame(&view, f, cams, &mut local.work)?;
+        self.outs.lock().expect("a thread failed").push((f, out));
+        self.search_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        Ok(())
+    }
+
+    /// The stage's work, once every live frame went through [`Searcher::frame`] (`Clip.key`, `Reach`).
+    pub fn finish(self) -> Result<Clip> {
+        let outs = self.outs.into_inner().expect("a thread failed");
+        let run = walk::finish(&self.live, outs)?;
+        let times = Times {
+            build_s: self.build_s,
+            search_cpu_s: self.search_ns.load(Relaxed) as f64 * 1e-9,
+            make_cpu_s: self.make_ns.each_ref().map(|x| x.load(Relaxed) as f64 * 1e-9),
+            made: self.made.each_ref().map(|x| x.load(Relaxed)),
+            threads: rayon::current_num_threads(),
+            ..Times::default()
+        };
+        let names = self.things.iter().map(|t| self.scene.objects[t.object].name.clone()).collect();
+        let data = self.cams.iter().map(|(c, s)| (c.clone(), self.scene.objects[s.object].data.clone().unwrap_or_default())).collect();
+        Ok(Clip { run, live: self.live, names, data, times })
+    }
+
+    /// Thing `i`'s geometry on frame `f` (its values `fr`; into the first live frame's slot or the one in hand): a
+    /// curve's whole mesh when `full`, else its positions alone.
+    fn make(&self, g: &mut Geo, first: bool, fr: &Frame, i: usize, f: i64, full: bool) -> Result<()> {
+        let Geo { cur, first: at_first, skin: skin_work, tube: tube_work, normals } = g;
+        let m = if first { &mut at_first[i] } else { &mut cur[i] };
+        if m.frame == Some(f) && (m.full || !full) {
+            return Ok(());
+        }
+        let t = Instant::now();
+        m.frame = None;
+        let kind = match &self.things[i].geom {
+            Geom::Skin { skin, .. } => {
+                let out = m.skin.get_or_insert_with(|| skin.skin.evaluated_local());
+                let work = skin_work[i].get_or_insert_with(|| skin.skin.work());
+                skin.deform_frame(fr, work, out)?;
+                m.nv = out.positions.len();
+                m.full = true;
+                0
+            }
+            Geom::Cache { mesh, player, values, .. } => {
+                let mut v = player.settings.values;
+                for (name, s) in CACHE_VALUES.iter().zip(values) {
+                    if !matches!(s, Src::Const(_)) {
+                        v.set(name, value(s, fr))?;
+                    }
+                }
+                m.pos.resize(mesh.vertex_count(), [0.0; 3]);
+                player.positions(f as f64, &v, &mut m.pos)?;
+                m.nv = m.pos.len();
+                m.full = true;
+                1
+            }
+            Geom::Tube { tube, depth, curve } => {
+                let work = tube_work[i].get_or_insert_with(|| tube.work());
+                m.pos.resize(tube.max_vertices(), [0.0; 3]);
+                let (points, d) = (&fr.curves[*curve], value(depth, fr));
+                let what = || format!("curve '{}' on frame {f}", self.name(i));
+                if full {
+                    m.tri.resize(tube.max_triangles(), [0; 3]);
+                    if normals.len() < tube.max_vertices() {
+                        normals.resize(tube.max_vertices(), [0.0; 3]);
+                    }
+                    let sh = tube.eval(points, d, work, &mut m.pos, normals, &mut m.tri).with_context(what)?;
+                    (m.nv, m.nt) = (sh.vertices, sh.triangles);
+                } else {
+                    m.nv = tube.positions(points, d, work, &mut m.pos).with_context(what)?;
+                    m.nt = 0;
+                }
+                m.full = full;
+                2
+            }
+            Geom::Still { .. } | Geom::No(_) => unreachable!("made only for deformed things"),
+        };
+        ensure!(m.nv > 0, "clip: '{}' has no vertices on frame {f} (Blender's box of it is not implemented)", self.name(i));
+        (m.lo, m.hi) = bounds(m.positions());
+        m.frame = Some(f);
+        self.make_ns[kind].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        self.made[kind].fetch_add(1, Relaxed);
+        Ok(())
+    }
+}
+
+impl View<'_, '_> {
+    /// The values of frame `frame` and whether it is the first live frame's slot: the frame in hand, or the first
+    /// live frame (a mesh's chunks).
+    fn at(&self, frame: i64) -> Result<(&Frame, bool)> {
+        if frame == self.f {
+            Ok((self.fr, false))
+        } else if frame == self.s.first {
+            Ok((&self.s.first_frame, true))
+        } else {
+            bail!("clip: frame {frame} asked for on frame {}", self.f)
+        }
+    }
+}
+
+impl walk::Scene for View<'_, '_> {
+    /// No counts pass: a mesh's triangles never change (chunked from the first live frame), a curve's may (chunked on
+    /// each frame it is read).
+    fn runs(&self) -> bool {
+        false
+    }
+
+    fn chunks(&self, name: usize) -> walk::Chunks {
+        match self.s.things[name].geom {
+            Geom::Tube { .. } => walk::Chunks::EachFrame,
+            _ => walk::Chunks::Fixed(self.s.first),
+        }
+    }
+
+    fn drawn(&self, frame: i64, out: &mut Vec<Drawn>) -> Result<()> {
+        out.clear();
+        ensure!(frame == self.f, "clip: frame {frame} drawn on frame {}", self.f);
+        let (s, fr) = (self.s, self.fr);
+        let mut g = self.geo.borrow_mut();
+        for (i, t) in s.things.iter().enumerate() {
+            let own = t.own && !fr.hide_render[t.object];
+            if !own && !t.instance {
+                continue;
+            }
+            let world = fr.matrix_world[t.object];
+            let (lo, hi, counts) = match &t.geom {
+                Geom::No(why) => bail!("clip: '{}' is drawn on frame {frame}: {why}", s.name(i)),
+                Geom::Still { mesh, tris, lo, hi } => (*lo, *hi, [mesh.vertex_count(), tris.len()]),
+                Geom::Skin { mesh, .. } | Geom::Cache { mesh, .. } => {
+                    s.make(&mut g, false, fr, i, frame, true)?;
+                    let m = &g.cur[i];
+                    (m.lo, m.hi, [mesh.vertex_count(), mesh.tri_corners.len()])
+                }
+                Geom::Tube { tube, curve, .. } => {
+                    // drawn as itself: its triangles; as its instance: a box of its mesh's vertices
+                    s.make(&mut g, false, fr, i, frame, own)?;
+                    let m = &g.cur[i];
+                    if own {
+                        // in its saved bounds (`Tube::bounds`: the control points each grown by its radius)
+                        let (lo, hi) = tube.bounds(&fr.curves[*curve])?;
+                        out.push(Drawn { name: i, lo: DVec3::from(lo), hi: DVec3::from(hi), world, mesh: Some([m.nv, m.nt]) });
+                    }
+                    out.push(Drawn { name: i, lo: m.lo, hi: m.hi, world, mesh: None });
+                    continue;
+                }
+            };
+            out.push(Drawn { name: i, lo, hi, world, mesh: Some(counts) });
+        }
+        Ok(())
+    }
+
+    fn vertices(&self, frame: i64, name: usize, out: &mut Vec<DVec3>) -> Result<()> {
+        out.clear();
+        let v = |p: &[f32; 3]| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+        if let Geom::Still { mesh, .. } = &self.s.things[name].geom {
+            out.extend(mesh.positions.iter().map(v));
+            return Ok(());
+        }
+        let (fr, first) = self.at(frame)?;
+        let mut g = self.geo.borrow_mut();
+        self.s.make(&mut g, first, fr, name, frame, true)?;
+        let m = if first { &g.first[name] } else { &g.cur[name] };
+        out.extend(m.positions().iter().map(v));
+        Ok(())
+    }
+
+    fn triangles(&self, frame: i64, name: usize, out: &mut Vec<[u32; 3]>) -> Result<()> {
+        out.clear();
+        let split = match &self.s.things[name].geom {
+            Geom::Still { tris, .. } | Geom::Skin { tris: Tris::Fixed(tris), .. } | Geom::Cache { tris: Tris::Fixed(tris), .. } => {
+                out.extend_from_slice(tris);
+                return Ok(());
+            }
+            Geom::Skin { mesh, tris: Tris::Split(n), .. } | Geom::Cache { mesh, tris: Tris::Split(n), .. } => Some((mesh, n)),
+            Geom::Tube { .. } => None,
+            Geom::No(why) => bail!("clip: '{}': {why}", self.s.name(name)),
+        };
+        let (fr, first) = self.at(frame)?;
+        let mut g = self.geo.borrow_mut();
+        self.s.make(&mut g, first, fr, name, frame, true)?;
+        let m = if first { &g.first[name] } else { &g.cur[name] };
+        match split {
+            Some((mesh, n)) => {
+                let mut corners = vec![[0u32; 3]; n.triangle_count()];
+                n.triangles(m.positions(), &mut corners)?;
+                let cv = &mesh.corner_verts;
+                out.extend(corners.iter().map(|t| [cv[t[0] as usize], cv[t[1] as usize], cv[t[2] as usize]]));
+            }
+            None => out.extend_from_slice(&m.tri[..m.nt]),
+        }
+        Ok(())
+    }
+
+    fn camera(&self, frame: i64, name: &str) -> Result<walk::Camera> {
+        ensure!(frame == self.f, "clip: camera '{name}' on frame {frame} asked for on frame {}", self.f);
+        let c = self.s.cams.get(name).ok_or_else(|| anyhow!("clip: camera '{name}' is not a live camera"))?;
+        let fr = self.fr;
+        let row = &fr.cameras[c.row];
+        let v = |s: &Src| value(s, fr);
+        Ok(walk::Camera {
+            world: fr.matrix_world[c.object],
+            kind: c.kind,
+            lens: row[0],
+            sensor_width: row[3],
+            sensor_height: v(&c.sensor_height),
+            fit: c.fit,
+            shift: [row[1], row[2]],
+            clip_end: row[5],
+            panorama: c.panorama,
+            fisheye_lens: v(&c.fisheye_lens),
+            fisheye_fov: v(&c.fisheye_fov),
+            polynomial: [v(&c.polynomial[0]), v(&c.polynomial[1]), v(&c.polynomial[2]), v(&c.polynomial[3]), v(&c.polynomial[4])],
+        })
+    }
+}
+
+/// Where the time went (seconds; `*_cpu_s` summed over the threads).
+#[derive(Debug, Clone, Default)]
+pub struct Times {
+    /// Making the search's scene: the things (skins, caches, tubes), the cameras, the first live frame's values.
+    pub build_s: f64,
+    /// [`search`]'s walk over the live frames (wall), its frames' evaluations (how many); 0 when the caller walks.
+    pub walk_s: f64,
+    pub eval_cpu_s: f64,
+    pub evals: u64,
+    /// The frames' searches, making their deformed geometry included; of which making it (per kind: skinned and
+    /// shape-keyed meshes, mesh caches, curves; how many).
+    pub search_cpu_s: f64,
+    pub make_cpu_s: [f64; 3],
+    pub made: [u64; 3],
+    pub threads: usize,
+}
+
+/// The stage's work on the bake's inputs.
+pub struct Clip {
+    pub run: Run,
+    pub live: BTreeMap<i64, Vec<Live>>,
+    /// `Drawn::name` -> its object's name.
+    pub names: Vec<String>,
+    /// Camera object -> its data's name.
+    pub data: HashMap<String, String>,
+    pub times: Times,
+}
+
+/// The stage on its own walk over the live frames: every live camera searched on every frame it is live on
+/// (`frames` evaluated there, frames in parallel), its keys and records. `outputs`: the bake's `(name, size)`;
+/// `inputs.anim` must be the property store the frames' slots come from. (The bake's walk feeds a [`Searcher`] the
+/// frames it evaluates anyway instead.)
+pub fn search<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, outputs: &[(String, Option<[f64; 2]>)]) -> Result<Clip> {
+    let s = Searcher::new(scene, inputs, meshes, frames, outputs)?;
+    let t = Instant::now();
+    let live: Vec<i64> = s.frames().collect();
+    let (eval_ns, evals) = (AtomicU64::new(0), AtomicU64::new(0));
+    live.par_iter().try_for_each_init(
+        || (frames.new_frame(), frames.state(), s.local()),
+        |(fr, st, l), &f| -> Result<()> {
+            let t = Instant::now();
+            frames.frame(st, f as f64, fr)?;
+            eval_ns.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+            evals.fetch_add(1, Relaxed);
+            s.frame(l, fr)
+        },
+    )?;
+    let walk_s = t.elapsed().as_secs_f64();
+    let mut c = s.finish()?;
+    c.times.walk_s = walk_s;
+    c.times.eval_cpu_s = eval_ns.into_inner() as f64 * 1e-9;
+    c.times.evals = evals.into_inner();
+    Ok(c)
+}
+
+/// What the search draws on `frame` (`Depth.frame`), in its order: each entry's object, box in its own frame and
+/// (vertex, triangle) counts (None: a solid box, a curve's mesh as an instance). For a proof against Blender's.
+pub fn drawn_on<F: Frames>(scene: &Scene, inputs: &Inputs, meshes: &Meshes, frames: &F, frame: i64) -> Result<Vec<(String, DVec3, DVec3, Option<[usize; 2]>)>> {
+    let s = Searcher::build(scene, inputs, meshes, frames, BTreeMap::new())?;
+    let mut fr = frames.new_frame();
+    frames.frame(&mut frames.state(), frame as f64, &mut fr)?;
+    let l = s.local();
+    let view = View { s: &s, fr: &fr, f: frame, geo: &l.geo };
+    let mut out = Vec::new();
+    walk::Scene::drawn(&view, frame, &mut out)?;
+    Ok(out.iter().map(|d| (s.name(d.name).to_string(), d.lo, d.hi, d.mesh)).collect())
 }
 
 /// Python's `round(x, places)` (the decimal nearest the float's exact value).

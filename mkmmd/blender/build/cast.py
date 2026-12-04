@@ -182,6 +182,24 @@ def paint(name, meshes, spec, palette):
 MAKER = "mkmmd.blender.scn_ext_parts:make_member"
 
 
+def member(ctx, spec, root=None, arm=None, meshes=None):
+    """What the cast stage leaves for every later stage (`ctx.cast[name]`): the cast member `spec` ([[cast]]) as a
+    Member: its root, armature and meshes (given, else found in `ctx.sc` by the names the maker gives them: the root
+    `CN.root_name`, the armature `CN.armature_name`, the meshes `<root>_mesh0`, `<root>_mesh1` ... in order), its
+    model file and its rig.json (`resolve`: the table and the asset registry). A build after its cast stage (the
+    native one-stage form) makes the members with it from the scene alone."""
+    pmx, rig = resolve(ctx, spec)
+    m = Member(spec["name"], spec)
+    if root is None:
+        obs, title = ctx.sc.objects, CN.root_name(spec)
+        root, arm = obs[title], obs[CN.armature_name(spec)]
+        meshes = []
+        while f"{title}_mesh{len(meshes)}" in obs:
+            meshes.append(obs[f"{title}_mesh{len(meshes)}"])
+    m.root, m.arm, m.meshes, m.rig, m.pmx = root, arm, list(meshes), rig, pmx
+    return m
+
+
 def run(ctx):
     sc = ctx.sc
     coll = sc.make("collection", "Cast")
@@ -193,13 +211,12 @@ def run(ctx):
             CN.shows(spec)
         except ValueError as e:
             raise BuildError(f"cast {name!r}: {e}") from None
-        pmx, rig = resolve(ctx, spec)
+        pmx, _ = resolve(ctx, spec)
         root, arm, meshes, made = sc.part("model", name, MAKER, sc, ctx, spec, pmx, physics, coll, table=spec,
                                           files=ctx.files(spec, pmx), palette=ctx.palette,
                                           makers=[MAKER, f"{__name__}:run"])
-        m = Member(name, spec)
-        m.root, m.arm, m.meshes, m.rig, m.pmx = root, arm, meshes, rig, pmx
-        ctx.cast[name] = m
+        m = ctx.cast[name] = member(ctx, spec, root, arm, meshes)
+        rig = m.rig
         if rig and rig.get("source", {}).get("sha1") and rig["source"].get("path") and \
                 os.path.abspath(rig["source"]["path"]) != os.path.abspath(pmx):
             ctx.log(f"cast {name}: rig.json was made from {rig['source']['path']}, the model is {pmx}")

@@ -198,7 +198,7 @@ class Object(ID):
 
     @property
     def constraints(self):
-        return Constraints(self._sc, self._rec["constraints"], "object")
+        return Constraints(self._sc, self._rec["constraints"], "object", self._rec, None)
 
     @property
     def modifiers(self):
@@ -235,6 +235,7 @@ class MaterialSlot(Struct):
     def material(self, v):
         ref = self._sc._idref_of(v, "Material", "MaterialSlot.material")
         self._rec["material"] = None if ref is None else ref["name"]
+        active_material(self._ob._rec)
 
     @property
     def link(self):
@@ -245,6 +246,7 @@ class MaterialSlot(Struct):
         if v not in ("OBJECT", "DATA"):
             raise TypeError(f'bpy_struct: item.attr = val: enum "{v}" not found in (\'OBJECT\', \'DATA\')')
         self._rec["link"] = v
+        active_material(self._ob._rec)
 
 
 class Pose(Struct):
@@ -312,7 +314,7 @@ class PoseBone(Struct, IDProps):
 
     @property
     def constraints(self):
-        return Constraints(self._sc, self._rec["constraints"], "bone")
+        return Constraints(self._sc, self._rec["constraints"], "bone", self._ob._rec, self._rec["name"])
 
 
 class Armature(ID):
@@ -396,15 +398,60 @@ class Bone(Struct, IDProps):
 
 # --- constraints and modifiers -----------------------------------------------------------------------------------
 
-class Constraint(Struct):
-    """A constraint: `type`, `name` (unique in its stack), `target` and every property of its type by name."""
+# Constraint types whose validity follows their target as recorded in Blender (notes/model.md): the others with a
+# target need what was not recorded (a curve, an action, a mesh, the Armature constraint's targets): their stored
+# `is_valid` is kept as it is.
+TARGET_RULE = {"COPY_LOCATION", "COPY_ROTATION", "COPY_SCALE", "COPY_TRANSFORMS", "LIMIT_DISTANCE", "TRANSFORM",
+               "DAMPED_TRACK", "IK", "LOCKED_TRACK", "STRETCH_TO", "TRACK_TO", "CHILD_OF", "FLOOR"}
+SELF_BONE_OK = {"IK"}  # a bone's own name as the subtarget on its own armature
 
-    __slots__ = ("_where",)
+
+class Constraint(Struct):
+    """A constraint: `type`, `name` (unique in its stack), `target` and every property of its type by name. Its
+    `is_valid` follows its targets as Blender's does (recorded): a target type is invalid without a target, with
+    its owner object itself as target (an object's constraint), with an armature target whose subtarget names no
+    bone of it, or whose subtarget is empty or the owner bone itself on the owner's own armature (IK takes the owner
+    bone); an IK's pole target, when set, by the same rule. A new constraint is the stack's active one."""
+
+    __slots__ = ("_where", "_ob", "_bone")
     TOP = frozenset({"mute", "influence", "subtarget"})
 
-    def __init__(self, sc, rec, where):
+    def __init__(self, sc, rec, where, ob=None, bone=None):
         super().__init__(sc, rec)
         object.__setattr__(self, "_where", where)
+        object.__setattr__(self, "_ob", ob)
+        object.__setattr__(self, "_bone", bone)
+
+    def _store(self, name, raw):
+        super()._store(name, raw)
+        if name in ("subtarget", "pole_target", "pole_subtarget"):
+            self._validate()
+
+    def _validate(self):
+        r = self._rec
+        g = r["props"]
+        if r["type"] not in TARGET_RULE or "is_valid" not in g or self._ob is None:
+            return
+        ok = self._target_ok(r["target"], r.get("subtarget", ""), self._rec["type"])
+        if ok and r["type"] == "IK" and g.get("pole_target"):
+            ok = self._target_ok(g["pole_target"]["name"], g.get("pole_subtarget", ""), "IK_POLE")
+        g["is_valid"] = ok
+
+    def _target_ok(self, name, sub, kind):
+        if name is None:
+            return False
+        own = self._ob
+        if self._where == "object" and name == own["name"]:
+            return False
+        t = self._sc.objects._by.get(name)
+        if t is None or t["type"] != "ARMATURE":
+            return True
+        bones = self._sc._bone_index(self._sc.armatures[t["data"]])[0]
+        if sub:
+            if sub not in bones:
+                return False
+            return not (t is own and self._bone == sub and kind not in SELF_BONE_OK)
+        return t is not own
 
     def _struct(self):
         return table().struct(self._tkey())
@@ -447,6 +494,7 @@ class Constraint(Struct):
         ref = self._sc._idref_of(v, "Object", f"{self._struct()}.target")
         self._rec["target"] = None if ref is None else ref["name"]
         self._rec["props"]["target"] = ref
+        self._validate()
 
 
 class Constraints(RecList):
@@ -454,8 +502,8 @@ class Constraints(RecList):
 
     __slots__ = ()
 
-    def __init__(self, sc, recs, where):
-        super().__init__(sc, recs, Constraint, where)
+    def __init__(self, sc, recs, where, ob=None, bone=None):
+        super().__init__(sc, recs, Constraint, where, ob, bone)
 
     def new(self, type):
         where = self._args[0]
@@ -466,6 +514,9 @@ class Constraints(RecList):
                             f"in {tuple(items)}")
         rec = table().record(kind)
         rec["name"] = rec["props"]["name"] = unique_in([r["name"] for r in self._recs], rec["name"], rec["name"])
+        for r in self._recs:  # the new one is the stack's active constraint
+            if "active" in r["props"]:
+                r["props"]["active"] = False
         self._recs.append(rec)
         self._sc._stacks[id(rec)] = self._recs
         return self._h(rec)
@@ -547,12 +598,132 @@ class Mesh(ID):
     COMPUTED = {k: GEOMETRY for k in ("vertices", "edges", "polygons", "loops", "loop_triangles", "attributes",
                                       "uv_layers", "vertex_normals", "corner_normals", "polygon_normals",
                                       "color_attributes", "calc_loop_triangles", "from_pydata", "update",
-                                      "materials", "texspace_location", "texspace_size")}
+                                      "texspace_location", "texspace_size")}
 
     @property
     def shape_keys(self):
         n = self._rec.get("shape_keys")
         return None if n is None else self._sc.shape_keys[n]
+
+    @property
+    def materials(self):
+        return DataMaterials(self._sc, self)
+
+
+def active_material(o):
+    """An object's `active_material` (its props) as Blender shows it: the material of its active slot
+    (`active_material_index`), None without one."""
+    p = o.get("props")
+    if p is None or "active_material" not in p:
+        return
+    slots = o.get("material_slots") or []
+    i = p.get("active_material_index", 0)
+    n = slots[i]["material"] if 0 <= i < len(slots) else None
+    p["active_material"] = None if n is None else {"id_type": "MATERIAL", "name": n}
+
+
+class DataMaterials:
+    """A mesh's or curve's materials (`data.materials`): `append(mat or None)`, `[i]` get and set, `len`, iteration,
+    `clear`, `pop`. Kept in the data's record as `materials` (names or null) once written; before, read off its
+    objects' DATA-linked slots. Every object using the data has a slot per material: `append` gives each a slot
+    linked to DATA, and a DATA slot shows the data's material."""
+
+    __slots__ = ("_sc", "_d")
+
+    def __init__(self, sc, data):
+        self._sc = sc
+        self._d = data
+
+    def _users(self):
+        kinds = {k for k, v in DATA_KIND.items() if v == self._d.KIND}
+        return [o for o in self._sc._doc["objects"] if o["data"] == self._d.name and o["type"] in kinds]
+
+    def _names(self):
+        r = self._d._rec
+        if "materials" in r:
+            return r["materials"]
+        kept = self._sc._data_mats.get(id(r))
+        if kept is not None:
+            return kept[1]
+        for o in self._users():
+            slots = o.get("material_slots")
+            if slots:
+                return [s["material"] if s["link"] == "DATA" else None for s in slots]
+        return []
+
+    def _mat(self, n):
+        return None if n is None else self._sc.materials[n]
+
+    def __len__(self):
+        return len(self._names())
+
+    def __iter__(self):
+        return (self._mat(n) for n in list(self._names()))
+
+    def __getitem__(self, i):
+        return self._mat(self._names()[i])
+
+    def _own(self):
+        """The list to write: the record's `materials` when the scene file's records of this kind keep it, else
+        the model's own (the scene file does not show it; the objects' slots do)."""
+        r = self._d._rec
+        self._sc._changed(r)
+        if "materials" in r:
+            return r["materials"]
+        kept = self._sc._data_mats.get(id(r))
+        if kept is None:
+            L = list(self._names())
+            if any("materials" in x for x in self._sc._doc.get(self._d.KIND, ())):
+                r["materials"] = L
+            else:
+                self._sc._data_mats[id(r)] = (r, L)
+            return L
+        return kept[1]
+
+    def _ref(self, m):
+        ref = self._sc._idref_of(m, "Material", "IDMaterials")
+        return None if ref is None else ref["name"]
+
+    def __setitem__(self, i, m):
+        L = self._own()
+        n = self._ref(m)
+        L[i] = n
+        i = i % len(L)
+        for o in self._users():
+            slots = o.get("material_slots")
+            if slots is not None and i < len(slots) and slots[i]["link"] == "DATA":
+                slots[i]["material"] = n
+            active_material(o)
+
+    def append(self, m):
+        n = self._ref(m)
+        L = self._own()
+        L.append(n)
+        for o in self._users():
+            slots = o.get("material_slots")
+            if slots is not None:
+                while len(slots) < len(L):
+                    slots.append({"link": "DATA", "material": None})
+                slots[len(L) - 1] = {"link": "DATA", "material": n}
+            active_material(o)
+
+    def pop(self, index=-1):
+        L = self._own()
+        n = L.pop(index)
+        for o in self._users():
+            slots = o.get("material_slots")
+            if slots is not None and slots:
+                slots.pop(index)
+            active_material(o)
+        return self._mat(n)
+
+    def clear(self):
+        L = self._own()
+        del L[:]
+        for o in self._users():
+            if o.get("material_slots") is not None:
+                del o["material_slots"][:]
+            active_material(o)
 
 
 class Key(ID):
@@ -703,21 +874,31 @@ class Curve(ID):
     ID_TYPE = "CURVE"
     KIND = "curves"
     COMPUTED = {"evaluated_get": SAMPLE}
-    REFUSED = {"materials": "materials are not in the scene file"}
-
     def _struct(self):
         return self._rec["type"]
+
+    @property
+    def materials(self):
+        return DataMaterials(self._sc, self)
 
     def _tkey(self):
         return "curve"
 
     def _set(self, name, v):
         """`fill_mode` takes the items of the curve's dimensions; a change of `dimensions` maps the fill mode as
-        Blender does (rna_defaults.json `rules.curve_dimensions`: 2D NONE -> 3D FULL, BOTH -> HALF and back)."""
+        Blender does (rna_defaults.json `rules.curve_dimensions`: 2D NONE -> 3D FULL, BOTH -> HALF and back); a write
+        of `resolution_u` / `resolution_v` sets every spline's (tests/data/native_model_curves.json)."""
         rule = table().rules["curve_dimensions"]
         g = self._rec["props"]
         if name == "fill_mode":
             g["fill_mode"] = scalar(self._struct(), name, self._schema()[name], v, rule["fill_items"][g["dimensions"]])
+            return
+        if name in ("resolution_u", "resolution_v"):  # every spline takes the curve's (recorded)
+            super()._set(name, v)
+            for sp in self._rec["splines"]:
+                if name in sp["props"]:
+                    sp["props"][name] = g[name]
+                self._sc._drop_kept(sp)
             return
         if name == "dimensions":
             old = g["dimensions"]
@@ -746,6 +927,10 @@ class Splines(RecList):
         if not table().has(kind):
             raise TypeError(f'enum "{type}" not found in (\'POLY\', \'BEZIER\', \'NURBS\')')
         rec = table().record(kind)
+        cu = self._args[0]._rec["props"]
+        for k in ("resolution_u", "resolution_v"):  # a new spline takes its curve's resolutions (recorded)
+            if k in rec["props"] and k in cu:
+                rec["props"][k] = cu[k]
         self._recs.append(rec)
         return self._h(rec)
 
@@ -1077,7 +1262,7 @@ class SceneID(ID):
             if rec is None:
                 raise NotInScene(f"Scene.{name}")
             if self.HOOKED and self._sc.before_read is not None:
-                self._sc._reading()
+                self._sc._reading(self._rec)
             return self._sc._handle(rec, Nested, st)
         return super().__getattr__(name)
 
@@ -1180,6 +1365,25 @@ class Material(ID):
     KIND = "materials"
     PROPS = None
     REFUSED = {"node_tree": "a material's graph is the part's capture, not handles"}
+
+    @property
+    def lit(self):
+        """The hand-over record of this material (the parts' lit.json material record: settings, tree, anim,
+        keyed, receives_shadow), kept by the model beside the scene file (not in scene.json; the native backend
+        writes it at save); None until set. Follows the material through renames."""
+        x = self._sc._lit.get(id(self._rec))
+        return None if x is None else x[1]
+
+    def __setattr__(self, name, v):
+        if name == "lit":  # the hand-over, not the scene file: no change of the scene, no hook
+            if v is not None and not isinstance(v, dict):
+                raise TypeError(f"Material.lit: a dict or None, not {type(v).__name__}")
+            if v is None:
+                self._sc._lit.pop(id(self._rec), None)
+            else:
+                self._sc._lit[id(self._rec)] = (self._rec, v)
+            return
+        super().__setattr__(name, v)
 
 
 mutating(Constraints, "new", "remove", "clear", "move")

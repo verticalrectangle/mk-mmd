@@ -403,6 +403,24 @@ def _colour(ctx, c, where):
     except (KeyError, ValueError, AttributeError) as e:
         raise BuildError(f"{where}: colour {c!r}: {e} (palette slots: {', '.join(sorted(ctx.palette))})") from None
 
+RN_MOD = "mkmmd.blender.build.ribbon_nodes"   # the ribbon's materials and node group: parts made by its functions
+
+
+def _material(sc, maker, name, *args):
+    """A ribbon's material (ribbon_nodes.<maker>(name, *args): Blender's node material, a part: a function of its
+    arguments (the palette's colour already in them) and the code)."""
+    return sc.part("material", name, f"{RN_MOD}:{maker}", name, *args, table={"maker": maker, "args": list(args)},
+                   makers=[f"{RN_MOD}:{maker}"])
+
+
+def _tree(sc, name, style, half, aspect, spacing, mats):
+    """A ribbon's geometry node group (ribbon_nodes.tree: a part, a function of its numbers, its materials' names and
+    the code)."""
+    return sc.part("node_group", name, f"{RN_MOD}:tree", name, style, half, aspect, spacing, mats,
+                   table={"style": style, "half": half, "aspect": aspect, "spacing": spacing,
+                          "materials": [m.name for m in mats]},
+                   makers=[f"{RN_MOD}:tree"])
+
 
 def _drive(sc, md, nt, root):
     """The modifier's Grow, Tail, Thick follow the root's grow, tail, thick (one-variable average drivers)."""
@@ -413,7 +431,14 @@ def _drive(sc, md, nt, root):
 def _surface(sc, name, P, F, line, mats, coll, root, nt, shadow):
     """The centre-line mesh object `name` (a vertex per point, edges between, the point attributes mk_f, mk_w, mk_s)
     under the ribbon's node group."""
-    ob = sc.ext("g6").centre_line_object(sc, name, P, F, line["wscale"], line["s"], mats, coll, root)
+    old = sc.meshes.get(name)
+    if old is not None and old.users == 0:
+        sc.remove(old)
+    n = len(P)
+    me = sc.make("mesh_data", name, vertices=P, edges=np.stack([np.arange(n - 1), np.arange(1, n)], 1),
+                 attributes={"mk_f": ("POINT", F), "mk_w": ("POINT", line["wscale"]), "mk_s": ("POINT", line["s"])},
+                 materials=mats)
+    ob = sc.make("mesh", name, coll, root, data=me)
     ob.visible_shadow = shadow
     md = ob.modifiers.new("Ribbon", "NODES")
     md.node_group = nt
@@ -449,20 +474,17 @@ def _objects(ctx, coll, r, line, w, th, ride, ref, rad1, where):
     root["mk_ribbon"] = np.concatenate([P, rad1[:, None]], 1).astype(float).ravel().tolist()
     st = r["style"]
     if st == "toothpaste":
-        mats = [sc.part("material", f"{name}_stripe{i}", RN.paste, f"{name}_stripe{i}", _colour(ctx, c, where))
-                for i, c in enumerate(r["stripes"])]
+        mats = [_material(sc, "paste", f"{name}_stripe{i}", _colour(ctx, c, where)) for i, c in enumerate(r["stripes"])]
     elif st == "crayon":
-        mats = [sc.part("material", f"{name}_crayon", RN.crayon, f"{name}_crayon", _colour(ctx, r["color"], where), w)]
+        mats = [_material(sc, "crayon", f"{name}_crayon", _colour(ctx, r["color"], where), w)]
     else:
-        mats = [sc.part("material", f"{name}_neon", RN.neon, f"{name}_neon", _colour(ctx, r["color"], where),
-                        r["glow"])]
+        mats = [_material(sc, "neon", f"{name}_neon", _colour(ctx, r["color"], where), r["glow"])]
     spacing = min(0.01, w / 4.0)                                    # the surface's rings (denser at the domes)
-    nt = RN.tree(f"mk_ribbon_{name}", st, 0.5 * w, th / w, spacing, mats)
+    nt = _tree(sc, f"mk_ribbon_{name}", st, 0.5 * w, th / w, spacing, mats)
     obs = [_surface(sc, f"{name}_ribbon", P, F, line, mats, coll, root, nt, r["shadow"])]
     if r["halo"] is not None:
-        glow = sc.part("material", f"{name}_glow", RN.halo, f"{name}_glow", _colour(ctx, r["color"], where),
-                       r["glow"] * r["halo"]["strength"])
-        gt = RN.tree(f"mk_ribbon_{name}_glow", "halo", r["halo"]["size"] * 0.5 * w, 1.0, spacing * 2.0, [glow])
+        glow = _material(sc, "halo", f"{name}_glow", _colour(ctx, r["color"], where), r["glow"] * r["halo"]["strength"])
+        gt = _tree(sc, f"mk_ribbon_{name}_glow", "halo", r["halo"]["size"] * 0.5 * w, 1.0, spacing * 2.0, [glow])
         obs.append(_surface(sc, f"{name}_glow", P, F, line, [glow], coll, root, gt, False))
     return root, obs
 

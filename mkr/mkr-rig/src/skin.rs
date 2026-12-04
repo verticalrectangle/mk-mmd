@@ -249,7 +249,8 @@ pub struct Work {
 pub struct Evaluated {
     /// Object space, as Blender's evaluated mesh holds them (32-bit).
     pub positions: Vec<[f32; 3]>,
-    /// `matrix_world · positions`.
+    /// `matrix_world · positions`; left empty (and not computed) by an [`Evaluated`] made with
+    /// [`Skin::evaluated_local`].
     pub world: Vec<DVec3>,
     /// The object's `bound_box` (object space), Blender's corner order.
     pub bound_box: [[f32; 3]; 8],
@@ -425,9 +426,14 @@ impl Skin {
         Evaluated { positions: vec![[0.0; 3]; n], world: vec![DVec3::ZERO; n], bound_box: [[0.0; 3]; 8] }
     }
 
+    /// An [`Evaluated`] without world positions: [`Skin::deform`] fills only `positions` and `bound_box`.
+    pub fn evaluated_local(&self) -> Evaluated {
+        Evaluated { positions: vec![[0.0; 3]; self.base.len()], world: Vec::new(), bound_box: [[0.0; 3]; 8] }
+    }
+
     /// The mesh on a frame: `key_values` its shape key blocks' values (block order), `world` the object's
     /// `matrix_world`, `armature(i)` the world matrix and pose bones' matrices (armature space, the bones' order)
-    /// of `Spec::armatures[i]`.
+    /// of `Spec::armatures[i]`. `out.world` is filled when it is not empty ([`Skin::evaluated_local`]).
     pub fn deform<'a>(
         &self,
         key_values: &[f64],
@@ -444,7 +450,12 @@ impl Skin {
             key_values.len(),
             self.key_count
         );
-        ensure!(work.co.len() == nv && out.positions.len() == nv && out.world.len() == nv, "'{}': work of another mesh", self.object);
+        let want_world = !out.world.is_empty();
+        ensure!(
+            work.co.len() == nv && out.positions.len() == nv && (out.world.len() == nv || !want_world),
+            "'{}': work of another mesh",
+            self.object
+        );
         let co = &mut work.co;
         co.copy_from_slice(&self.base);
         for b in &self.blocks {
@@ -473,13 +484,17 @@ impl Skin {
             }
         }
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-        for ((p, w), c) in out.positions.iter_mut().zip(out.world.iter_mut()).zip(&work.co) {
+        for (p, c) in out.positions.iter_mut().zip(&work.co) {
             *p = [c.x as f32, c.y as f32, c.z as f32];
             for k in 0..3 {
                 lo[k] = lo[k].min(p[k]);
                 hi[k] = hi[k].max(p[k]);
             }
-            *w = world.transform_point3(v3(*p));
+        }
+        if want_world {
+            for (w, p) in out.world.iter_mut().zip(&out.positions) {
+                *w = world.transform_point3(v3(*p));
+            }
         }
         out.bound_box = [
             [lo[0], lo[1], lo[2]],

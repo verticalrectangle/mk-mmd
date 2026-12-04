@@ -164,28 +164,24 @@ def run(ctx):
         windows = STP.normalize(entries, list(ctx.cast), ctx.fps, ctx.frame0, ctx.end)
     except STP.StepError as e:
         raise BuildError(str(e)) from None
-    out = {}
-    for name, m in ctx.cast.items():
+    todo, per = [], {}                                            # every member's curves, then its straps' clocks,
+    for name, m in ctx.cast.items():                              # held in one call (in that order)
         mine = [w for w in windows if name in w["cast"]]
         if not mine:
             continue
-        held, skipped = 0, 0
-        for curve, over in _curves(ctx.sc, m, mine):
-            k = ctx.sc.keys(*curve)
-            if not len(k):
-                continue
-            if k.modifiers:
-                skipped += 1
-                continue
-            hold_all(*curve, over, k)
-            held += 1
-        straps = _strap_clocks(ctx, name)
-        for curve in straps:
-            hold_all(*curve, mine)
+        a = len(todo)
+        todo += [(*curve, over) for curve, over in _curves(ctx.sc, m, mine)]
+        b = len(todo)
+        todo += [(*curve, mine) for curve in _strap_clocks(ctx, name)]
+        per[name] = (mine, a, b, len(todo))
+    got = ctx.sc.ext("stepped").hold(ctx.sc, todo)
+    out = {}
+    for name, (mine, a, b, c) in per.items():
+        held, skipped = got[a:b].count("held"), got[a:b].count("modifiers")
         out[name] = {"windows": [[w["from"], w["to"] - 1] for w in mine], "poses": sum(len(w["steps"]) for w in mine),
                      "curves": held}
-        if straps:
-            out[name]["straps"] = len(straps)
+        if c > b:
+            out[name]["straps"] = c - b
         if skipped:
             out[name]["curves_with_modifiers"] = skipped
         ctx.log("stepped", name, out[name]["windows"], out[name]["poses"], "poses over", held, "curves")

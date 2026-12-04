@@ -46,6 +46,7 @@ def hold(sc, curves, each=False):
                     extrapolation=[cols["extrapolation"][i] for i in todo],
                     discrete=[bool(cols["discrete"][i]) for i in todo], integer=[bool(cols["integer"][i]) for i in todo],
                     smoothing=[cols["auto_smoothing"][i] for i in todo])
+    held["ext_start"] = held["key_start"][:-1].astype(np.int64)  # `held` gives every key its handle row
     sc.put_columns([fcs[i] for i in todo], held)
     for i in todo:
         out[i] = "held"

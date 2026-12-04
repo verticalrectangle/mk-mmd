@@ -99,6 +99,12 @@ fn cases() {
             let mut tri = vec![[0u32; 3]; tube.max_triangles()];
             let shape = tube.eval(&c.points, c.bevel_depth, &mut work, &mut pos, &mut nor, &mut tri).unwrap();
             let id = format!("{family}/{}", c.name);
+            // the positions alone (a box of the mesh) are eval's
+            let mut alone = vec![[0.0f32; 3]; tube.max_vertices()];
+            let nv = tube.positions(&c.points, c.bevel_depth, &mut work, &mut alone).unwrap();
+            if nv != shape.vertices || alone[..nv] != pos[..nv] {
+                failures.push(format!("{family}/{}: positions() is not eval's", c.name));
+            }
             if shape.vertices != c.vertices.len() || shape.triangles != c.triangles.len() {
                 failures.push(format!("{id}: {} vertices {} triangles, Blender {} and {}", shape.vertices,
                     shape.triangles, c.vertices.len(), c.triangles.len()));

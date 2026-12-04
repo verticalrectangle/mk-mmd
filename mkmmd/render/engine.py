@@ -13,6 +13,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from ..site import server as SV
+from ..scene_glb import scene_glb
 from . import compose as CO
 
 BROWSERS = ("chromium", "chromium-browser", "google-chrome-stable", "google-chrome")
@@ -51,7 +52,8 @@ def run(bake_dir, plan, paths, workers=None):
     state = {"done": threading.Event(), "result": None, "error": None, "finished": 0, "sent": 0, "last": time.time()}
     lock = threading.Lock()
     looks = plan["looks"]
-    page_job = {"files": {k: str(bake_dir / f) for k, f in (("json", "bake.json"), ("bin", "bake.bin"), ("glb", "scene.glb"))},
+    page_job = {"files": {"json": str(bake_dir / "bake.json"), "bin": str(bake_dir / "bake.bin"),
+                          "glb": str(scene_glb(bake_dir))},
                 "looks": [{k: lk[k] for k in ("draw", "ids", "light", "tex")} for lk in looks],
                 "items": [{k: it[k] for k in ("output", "frame", "k", "camera", "look", "size")} for it in items]}
 

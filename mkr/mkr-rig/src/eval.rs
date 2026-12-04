@@ -823,44 +823,64 @@ impl<'a> Evaluator<'a> {
         }
         st.targets.clear();
         for t in &d.targets {
-            let x = match *t {
-                DriverTarget::Object { o, mode } => {
-                    let c = self.object_channels(&self.objects[o], &out.slots);
-                    shapes::Target::Object(shapes::ObjectTarget {
-                        world: out.matrix_world[o],
-                        parent: match st.obj_space[o] {
-                            ObjectSpaces::Parented(p) => Some(p),
-                            ObjectSpaces::Free(_) => None,
-                        },
-                        basis: object::matrix_basis(&c),
-                        location: c.location,
-                        rotation_mode: mode,
-                        euler: c.rotation_euler,
-                    })
-                }
-                DriverTarget::Bone { a, b, mode, inherits_fully } => {
-                    let arm = &self.arms[a];
-                    let bn = &arm.bones[b];
-                    let c = Self::bone_channels(bn, &out.slots);
-                    shapes::Target::Bone(shapes::BoneTarget {
-                        armature_world: out.matrix_world[arm.object],
-                        pose: out.bones[a][b],
-                        rest: bn.rest.matrix_local,
-                        parent: bn.parent.map(|p| (out.bones[a][p], arm.bones[p].rest.matrix_local)),
-                        basis: bone::matrix_basis(&c, false),
-                        location: c.location,
-                        rotation_mode: mode,
-                        euler: match c.rotation {
-                            bone::Rotation::Euler(e, _) => e,
-                            _ => DVec3::ZERO,
-                        },
-                        inherits_fully,
-                    })
-                }
-            };
+            let x = self.driver_target(&st.obj_space, *t, out);
             st.targets.push(x);
         }
         self.anim.eval_transform_driver(i, &mut st.anim, frame, &st.targets, &mut out.slots)
+    }
+
+    /// A transform driver's target as it stands in `out` (`obj_space`: the frame's objects' `LOCAL` spaces).
+    fn driver_target(&self, obj_space: &[ObjectSpaces], t: DriverTarget, out: &Frame) -> shapes::Target {
+        match t {
+            DriverTarget::Object { o, mode } => {
+                let c = self.object_channels(&self.objects[o], &out.slots);
+                shapes::Target::Object(shapes::ObjectTarget {
+                    world: out.matrix_world[o],
+                    parent: match obj_space[o] {
+                        ObjectSpaces::Parented(p) => Some(p),
+                        ObjectSpaces::Free(_) => None,
+                    },
+                    basis: object::matrix_basis(&c),
+                    location: c.location,
+                    rotation_mode: mode,
+                    euler: c.rotation_euler,
+                })
+            }
+            DriverTarget::Bone { a, b, mode, inherits_fully } => {
+                let arm = &self.arms[a];
+                let bn = &arm.bones[b];
+                let c = Self::bone_channels(bn, &out.slots);
+                shapes::Target::Bone(shapes::BoneTarget {
+                    armature_world: out.matrix_world[arm.object],
+                    pose: out.bones[a][b],
+                    rest: bn.rest.matrix_local,
+                    parent: bn.parent.map(|p| (out.bones[a][p], arm.bones[p].rest.matrix_local)),
+                    basis: bone::matrix_basis(&c, false),
+                    location: c.location,
+                    rotation_mode: mode,
+                    euler: match c.rotation {
+                        bone::Rotation::Euler(e, _) => e,
+                        _ => DVec3::ZERO,
+                    },
+                    inherits_fully,
+                })
+            }
+        }
+    }
+
+    /// `anim.driver_variables()[i]`'s value on the frame `out` holds when its source is a transform
+    /// (`anim::VarSource::Transform`): its targets as the driver step reads them, from the frame's final matrices and
+    /// `st` (the thread's state after [`Evaluator::eval_with`] of that frame). A whole evaluator's frame only. `Err`
+    /// for another source, or a driver whose targets the evaluator does not give.
+    pub fn transform_variable(&self, st: &State, out: &Frame, i: usize) -> Result<f64> {
+        let v = self.anim.driver_variables().get(i).ok_or_else(|| anyhow!("no driver variable {i}"))?;
+        let anim::VarSource::Transform { driver, var } = v.source else { bail!("driver variable {i} does not read a transform") };
+        let d = &self.drivers[driver];
+        if !d.run {
+            bail!("{}: its targets are not the evaluator's", self.anim.transform_drivers()[driver].what);
+        }
+        let targets: Vec<shapes::Target> = d.targets.iter().map(|t| self.driver_target(&st.obj_space, *t, out)).collect();
+        self.anim.transform_variable_value(driver, var, &targets)
     }
 
     /// A constraint's target matrix in its target space, in 32 bits (an object's spaces formed in 64 bits, rounded).

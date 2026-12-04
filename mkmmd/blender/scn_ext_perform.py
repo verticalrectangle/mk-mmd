@@ -1,15 +1,17 @@
-"""The perform group's Blender-only tooling and modelling (`ctx.sc.ext("perform")`, docs/native_build.md "Layer 3"):
-code of build/strings.py and build/motion.py moved here as it was. Functions take `sc` first.
+"""The perform group's extension (`ctx.sc.ext("perform")`, docs/native_build.md "Layer 3"): code of build/strings.py and
+build/motion.py moved here as it was. Functions take `sc` first. Each function's kind (specs/wave4c.md):
 
-- `ring_material`, `shape_key`, `point_floats`: a string's coverage material, its shape keys and its `mk_u` vertex
-  attribute (build/strings.py). Blender only: modelling (a native twin writes the same datablocks from the text).
-- `motion_action`: a VMD motion made into actions for a model (build/motion.py's `[[motion]]`), the builder of the
-  part `sc.part("motion", key, "mkmmd.blender.scn_ext_perform:motion_action", ...)`. Blender only: it runs mmd_tools'
-  VMD import, becomes a part."""
+- `ring_material(sc, mat, prefix, rim, rim_gain)`: CHANGES A PART'S MATERIAL IN PLACE (kind iii, the strings'
+  hand-over): the string material's node graph gets the coverage mix (nodes named `<prefix>_*`, BLENDED, transparent
+  shadows). Its native twin (`mkmmd/native/scn_ext_perform.py`) makes the same change on the material's lit record
+  (`bake_lit._material_doc`'s), from a recorded case of this function. Returns whether it changed the material.
+- `motion_action(member, path, key, legs, bones)`: MODELS (a part): a VMD motion made into actions for a model
+  (build/motion.py's `[[motion]]`), the builder of `sc.part("motion", key,
+  "mkmmd.blender.scn_ext_perform:motion_action", ...)`. Blender only: mmd_tools' VMD import; natively the part is
+  read from the cache (made by the part maker when it misses). The twin has no such function."""
 import math
 
 import bpy
-import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 from ..core import footplant as FP
@@ -104,26 +106,6 @@ def ring_material(sc, mat, prefix, rim, rim_gain):
     if hasattr(mat, "use_transparent_shadow"):
         mat.use_transparent_shadow = True
     return True
-
-
-def shape_key(sc, ob, name, deltas_local, slider):
-    """The shape key `name` of the mesh object `ob` (made from the basis when missing) at basis + `deltas_local` [V, 3]
-    (object space), its slider 0 .. `slider`, its value 0. Blender only: modelling."""
-    if ob.data.shape_keys is None:
-        ob.shape_key_add(name="Basis", from_mix=False)
-    kb = ob.data.shape_keys.key_blocks.get(name) or ob.shape_key_add(name=name, from_mix=False)
-    basis = np.empty(3 * len(ob.data.vertices))
-    ob.data.shape_keys.key_blocks[0].data.foreach_get("co", basis)
-    kb.data.foreach_set("co", (basis.reshape(-1, 3) + deltas_local).ravel())
-    kb.slider_min, kb.slider_max = 0.0, slider
-    kb.value = 0.0
-    return kb
-
-
-def point_floats(sc, ob, name, values):
-    """The FLOAT point attribute `name` of the mesh object `ob`'s mesh (made when missing) set to `values` [V]."""
-    at = ob.data.attributes.get(name) or ob.data.attributes.new(name, "FLOAT", "POINT")
-    at.data.foreach_set("value", np.asarray(values, np.float32))
 
 
 def motion_action(member, path, key, legs, bones):

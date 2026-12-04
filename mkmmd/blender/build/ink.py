@@ -37,15 +37,12 @@ from ...core import ink as I
 from ...core import pentrack as PT
 from ...core import typeset as T
 from .. import keys as K
-from ..library.sets import nightkit as NK
 from . import BuildError
+from . import text as TX
 
 KNOWN = {"strokes", "track", "on", "width", "lift", "color", "dry", "glossy", "from", "to"}
 CLOCK = "clip_t"                # the ink object's custom property the shader reads: clip seconds, keyed linearly
 DRY_S = 0.55                    # seconds fresh ink stays glossy
-DEEPER = 0.82                   # fresh ink is this share of the dry colour
-ROUGH_WET, ROUGH_DRY = 0.08, 0.62
-COAT_ROUGH = 0.05
 TOUCH = 0.001                   # a track's nib is on the paper within this of the surface (m)
 PAGE_TOL = 1.0                  # mm a strokes file's page may differ from the surface before it is refused
 
@@ -123,26 +120,6 @@ def _mesh(name, rb):
                           loops=rb.faces.astype(np.int32).ravel(), attributes={"tw": ("POINT", rb.tw)})
 
 
-def _material(name, rgb, dry, glossy):
-    """Principled ink, alpha 1 once the clock has passed the fragment's `tw`. Glossy: fresh ink (wet 1 falling to 0
-    over `dry` seconds) is deeper, shines (coat, low roughness) and dries matte."""
-    m = current().make("node_material", name)
-    nb = NK.NB(m.node_tree)
-    m.surface_render_method = "DITHERED"
-    tw = nb.attr("tw", "Fac")
-    clock = nb.attr(CLOCK, "Fac", "OBJECT")
-    shown = nb.math("GREATER_THAN", clock, tw)
-    if glossy:
-        wet = nb.remap(nb.math("SUBTRACT", clock, tw), 0.0, dry, 1.0, 0.0)
-        col = nb.mixc(wet, (*rgb, 1.0), (*(c * DEEPER for c in rgb), 1.0))
-        sh = nb.principled(col, rough=nb.remap(wet, 0.0, 1.0, ROUGH_DRY, ROUGH_WET), coat=wet, coat_rough=COAT_ROUGH,
-                           alpha=shown)
-    else:
-        sh = nb.principled((*rgb, 1.0), rough=ROUGH_DRY, alpha=shown)
-    nb.output(sh)
-    return m
-
-
 def build(ctx, coll, spec):
     """One ink object for a `[[text]]` entry with `ink = {...}`; returns its report (`strokes` = pen-down strokes)."""
     name = spec.get("name")
@@ -171,7 +148,7 @@ def build(ctx, coll, spec):
     if width <= 0 or lift < 0 or dry < 0:
         raise BuildError(f"ink {name!r}: width must be positive, lift and dry not negative")
     try:
-        rgb = NK.rgb(ctx.palette, ink.get("color", "pine"))
+        rgb = TX.rgb(ctx.palette, ink.get("color", "pine"))
     except KeyError as e:
         raise BuildError(f"ink {name!r}: {e.args[0]}")
 
@@ -190,7 +167,10 @@ def build(ctx, coll, spec):
     except I.InkError as e:
         raise BuildError(f"ink {name!r}: {e}")
 
-    mat = _material(f"{name}_ink", rgb, dry, wet_look)
+    mname = f"{name}_ink"                  # a part: mkmmd.blender.scn_ext_type.ink_material (Blender's node material)
+    mat = ctx.sc.part("material", mname, f"{TX.EXT}:ink_material", ctx.sc, ctx, mname, rgb, dry, wet_look,
+                      table={"name": mname, "rgb": list(rgb), "dry": dry, "glossy": wet_look},
+                      makers=[f"{TX.EXT}:ink_material"])
     me = _mesh(name, rb)
     me.materials.append(mat)
     ob = ctx.sc.make("mesh", name, coll, parent, data=me)

@@ -46,7 +46,7 @@ from ...core import lanes as LN
 from ...core import shotstyle as SS
 from ...core import transition as TR
 from .. import keys as K
-from ..styles import object_records
+from ..looks_build import object_records
 from . import BuildError
 
 
@@ -217,7 +217,9 @@ def _glitched(ctx):
     """{glitch index: objects hidden}: every object a [[glitch]] names hidden from the frame its window ends on."""
     specs = ctx.data.get("glitch") or []
     specs = [specs] if isinstance(specs, dict) else specs
-    recs = object_records(ctx.sc.scene) if specs else []
+    if not specs:
+        return {}
+    recs = object_records(ctx.sc.scene)
     out = {}
     for i, g in enumerate(specs):
         pats = [g["objects"]] if isinstance(g["objects"], str) else list(g["objects"])

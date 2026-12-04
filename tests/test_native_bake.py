@@ -2,12 +2,10 @@
 
 The fixture is made here: the scene file of mkr-rig's scene tests (a mesh with keyed and driven shape keys, a camera,
 an armature, curves) with a shot table and the curves hidden, one part holding the mesh's capture (made-up arrays, a
-material with a packed image) and a borrowed bake for what is not native (the view LUTs, scene.glb, the bend fit).
+material with a packed image) and a borrowed bake for what is not native (the view LUTs, the bend fit).
 Needs the library and `mkr-rig` built with `bakerows` beside it (`MK_RIG_LIB`)."""
 import json
-import os
 import shutil
-import struct
 from pathlib import Path
 
 import numpy as np
@@ -39,17 +37,6 @@ class Blob:
         at = len(self.b)
         self.b += np.ascontiguousarray(a, dt).tobytes()
         return at
-
-
-def _glb(path, nodes):
-    doc = {"asset": {"version": "2.0"}, "nodes": [], "meshes": [], "accessors": []}
-    for name, lo, hi in nodes:
-        doc["accessors"].append({"min": lo, "max": hi})
-        doc["meshes"].append({"primitives": [{"attributes": {"POSITION": len(doc["accessors"]) - 1}}]})
-        doc["nodes"].append({"name": name, "mesh": len(doc["meshes"]) - 1})
-    js = json.dumps(doc).encode()
-    js += b" " * (-len(js) % 4)
-    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 20 + len(js)) + struct.pack("<II", len(js), 0x4E4F534A) + js)
 
 
 POS = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], np.float32)      # Face's 4 vertices (Blender axes)
@@ -127,13 +114,11 @@ def built(tmp_path_factory):
             "collections": [], "materials": ["Mat"], "node_groups": [], "images": ["zeta.png"], "arrays": arrays}
     (part / "scene").mkdir()
     (part / "scene/scene.json").write_text(json.dumps(frag))
-    # ------------------------------------------------------------------ the borrowed bake: LUTs, glb, Face's bend fit
+    # ------------------------------------------------------------------ the borrowed bake: LUTs, Face's bend fit
     borrow = tmp / "borrow"
     borrow.mkdir()
     for f in ("view_lut.bin", "looks_lut.bin"):
         (borrow / f).write_bytes(b"\0" * 64)
-    gpos = POS @ NB.AXES3.T
-    _glb(borrow / "scene.glb", [("Face", gpos.min(0).tolist(), gpos.max(0).tolist())])
     bb = Blob()
     bend = {"fans": 1, "center": bb.put([0], "<u4"), "ref": bb.put([1], "<u4"), "other": bb.put([3], "<u4"),
             **{k: {"count": 1, "offsets": bb.put([0, 2], "<u4"), "items": bb.put([7, 8], "<u4"), "size": 2}
@@ -141,15 +126,46 @@ def built(tmp_path_factory):
     battrs = {"fan": {"offset": bb.put(np.zeros(4), "<u4"), "comp": 1, "type": "u32"},
               "bend": {"offset": bb.put(np.full((4, 2), 0.25), "<f4"), "comp": 2, "type": "f32"}}
     (borrow / "lit.bin").write_bytes(bytes(bb.b))
-    bdoc = {"nodes": [], "by_frame": [], "workbench": {"studio": "Default"}, "looks": {"lut": {"file": "looks_lut.bin"}},
-            "lit": {"view": {"transform": "Standard"}, "film": {}, "render": {}, "eevee": {}, "world": None,
+    lut = {"n": 2, "lo": -1.0, "hi": 1.0, "zero": [0.0, 0.0, 0.0], "floor": [0.0, 0.0, 0.0]}
+    bdoc = {"nodes": [], "by_frame": [], "workbench": {"studio": "Default"},
+            "looks": {"lut": dict(lut, file="looks_lut.bin")},
+            "lit": {"view": {"transform": "Standard", "lut": {"file": "view_lut.bin", "n": 2, "lo": -1.0, "hi": 1.0},
+                             "zero": lut["zero"], "floor": lut["floor"]},
+                    "film": {}, "render": {}, "eevee": {}, "world": None,
                     "materials": {}, "groups": {}, "images": {},
                     "meshes": [{"name": "Face", "kind": "static", "materials": ["Mat"], "vertices": 4,
                                 "attributes": battrs, "bend": bend}]}}
     (borrow / "bake.json").write_text(json.dumps(bdoc))
     out = tmp / "out.bake"
-    rep = NB.assemble(scene, [part], out, project=tmp / "proj", borrow=borrow)
-    return {"out": out, "rep": rep, "doc": json.loads((out / "bake.json").read_text()), "scene": scene}
+    rep = NB.assemble(scene, [part], out, project=tmp / "proj", borrow=borrow, bend=False)
+    return {"out": out, "rep": rep, "doc": json.loads((out / "bake.json").read_text()), "scene": scene,
+            "part": part, "borrow": borrow, "tmp": tmp}
+
+
+def _dump(folder, pos, cv, faces, edges, corner_edge, cn, shapes=None, materials=("Mat",)):
+    """A mesh dump (format 2) of the arrays given."""
+    tri = [[f + i for i in (0, 1, 2)] for f in faces[:-1]]
+    arrays = {"position": np.asarray(pos, "<f4"), "edge_verts": np.asarray(edges, "<u4"),
+              "corner_vert": np.asarray(cv, "<u4"), "corner_edge": np.asarray(corner_edge, "<u4"),
+              "face_offsets": np.asarray(faces, "<u4"), "tri_corners": np.asarray(tri, "<u4"),
+              "tri_face": np.arange(len(tri), dtype="<u4"), "corner_normal": np.asarray(cn, "<f4")}
+    if shapes is not None:
+        arrays["shape_key_position"] = np.asarray(shapes, "<f4")
+    folder.mkdir(parents=True)
+    spec, raw = {}, bytearray()
+    for k, a in arrays.items():
+        raw += b"\0" * (-len(raw) % 16)
+        spec[k] = {"offset": len(raw), "dtype": a.dtype.str, "shape": list(a.shape)}
+        raw += a.tobytes()
+    (folder / "mesh.bin").write_bytes(bytes(raw))
+    (folder / "mesh.json").write_text(json.dumps({
+        "format": 2, "object": folder.name, "mesh": folder.name, "vertices": len(pos), "edges": len(edges),
+        "faces": len(faces) - 1, "corners": len(cv), "triangles": len(tri), "normals_domain": "CORNER",
+        "materials": list(materials), "uv_maps": [], "attributes": [], "vertex_groups": [], "arrays": spec}))
+
+
+QUAD = dict(cv=[0, 1, 2, 0, 2, 3], faces=[0, 3, 6], edges=[[0, 1], [1, 2], [2, 0], [2, 3], [3, 0]],
+            corner_edge=[0, 1, 2, 2, 3, 4])
 
 
 def _arr(out, spec, n, comp, dt):
@@ -197,7 +213,7 @@ def test_records_materials_and_images(built):
     im = doc["lit"]["images"]["zeta.png"]
     assert im["file"] == "images/000_zeta.png" and (out / im["file"]).read_bytes() == b"\x89PNG fixture"
     assert doc["lit"]["materials"]["Mat"]["tree"]["nodes"][2]["image"] == "zeta.png"
-    assert built["rep"]["borrowed"]["bend fit (v)"] == ["Face"]
+    assert built["rep"]["borrowed"]["(v) bend fit"] == ["Face"]
 
 
 def test_rows_written_by_mkr_rig(built):
@@ -207,10 +223,52 @@ def test_rows_written_by_mkr_rig(built):
     face = next(m for m in doc["lit"]["meshes"] if m["name"] == "Face")
     rows = np.fromfile(out / "bake.bin", "<f4", N * len(face["morphs"]["names"]), offset=4 * face["morphs"]["values"])
     assert np.isfinite(rows).all() and np.any(rows != 0)
-    assert os.path.getsize(out / "scene.glb") > 0 and (out / "view_lut.bin").is_file()
+    assert not (out / "scene.glb").exists() and (out / "view_lut.bin").is_file()
 
 
-def test_no_borrowed_bake_names_what_is_still_borrowed(built, tmp_path):
+def test_without_a_borrowed_bake_what_it_still_needs_is_named(built, tmp_path):
     from mkmmd.native import bake as NB
-    with pytest.raises(NB.AssembleError, match=r"\(vi\).*\(vii\).*\(v\).*\(iii\)"):
-        NB.assemble(built["scene"], [], tmp_path / "x.bake", project=built["out"].parent / "proj", borrow=None)
+    with pytest.raises(NB.AssembleError, match=r"not native yet"):
+        NB.assemble(built["scene"], [built["part"]], tmp_path / "x.bake", project=built["tmp"] / "proj",
+                    borrow=None, bend=False, rows=False)
+
+
+def test_a_stage_mesh_splits_its_vertices_where_its_corners_differ(tmp_path):
+    """bake_lit._geom natively: corners of one vertex with other normals are other vertices, numbered by the mesh's
+    vertex then the first corner; Generated from the vertices' float32 bounds (an empty axis scaled by 1)."""
+    from mkmmd.native import bake as NB
+    cn = [[0, 0, 1]] * 3 + [[0, 0.6, 0.8]] * 3                   # two triangles of a quad, folded along 0-2
+    _dump(tmp_path / "Quad", POS, cn=cn, **QUAD)
+    g = NB._geom(NB._Dump(tmp_path / "Quad"), set(), 1)
+    assert g["src"].tolist() == [0, 0, 1, 2, 2, 3]
+    assert g["tris"].tolist() == [[0, 2, 3], [1, 4, 5]]
+    assert np.array_equal(g["attrs"]["normal"], (np.array(cn)[g["first"]] @ NB.AXES3.T).astype(np.float32))
+    gen = (POS[g["src"]] - [0.5, 0.5, 0.0]) / [0.5, 0.5, 1.0] * 0.5 + 0.5
+    assert np.array_equal(g["attrs"]["generated"], gen.astype(np.float32))
+
+
+def test_a_handed_over_mesh_is_drawn_from_its_dump(built, tmp_path):
+    """A mesh in the scene's hand-over (<scene>/handover/) is the stage's: its record is made from its dump (positions,
+    triangles, the rows of the keys the clip moves), not taken from its part nor from the borrowed bake."""
+    from mkmmd.native import bake as NB
+    scene = tmp_path / "scene"
+    shutil.copytree(built["scene"], scene)
+    moved = POS + [0.0, 0.0, 0.5]
+    shapes = [moved, moved + DELTAS[0], moved + DELTAS[1]]          # FaceKeys: Basis, Smile, Frown
+    _dump(scene / "handover/meshes/Face", moved, cn=[[0, 0, 1]] * 6, shapes=shapes, **QUAD)
+    (scene / "handover/materials.json").write_text("{}")
+    (scene / "handover/handover.json").write_text(json.dumps({"meshes": ["Face"], "materials": []}))
+    out = tmp_path / "out.bake"
+    rep = NB.assemble(scene, [built["part"]], out, project=built["tmp"] / "proj", borrow=built["borrow"],
+                      bend=False, rows=False)
+    assert rep["native"]["stage meshes (iii)"] == ["Face"]
+    static = out.with_name(out.name + ".static")
+    doc = json.loads((static / "bake.json").read_text())
+    face = next(m for m in doc["lit"]["meshes"] if m["name"] == "Face")
+    assert face["vertices"] == 4 and face["materials"] == ["Mat"] and face["morphs"]["names"] == ["Frown"]
+    pos = np.fromfile(static / "lit.bin", "<f4", 12, offset=face["attributes"]["position"]["offset"]).reshape(4, 3)
+    assert np.array_equal(pos, (moved @ NB.AXES3.T).astype(np.float32))
+    deltas = np.fromfile(static / "lit.bin", "<f4", 12, offset=face["morphs"]["deltas"]).reshape(4, 3)
+    assert np.array_equal(deltas, (DELTAS[1].astype(float) @ NB.AXES3.T).astype(np.float32))
+    tris = np.fromfile(static / "lit.bin", "<u4", 6, offset=face["triangles"]["offset"]).reshape(2, 3)
+    assert tris.tolist() == [[0, 1, 2], [0, 2, 3]]

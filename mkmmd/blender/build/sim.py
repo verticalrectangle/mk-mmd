@@ -58,7 +58,7 @@ from ...solvers import geom
 from ...solvers import strands as ST
 from ...solvers import strands_gpu as GPU
 from .. import keys as K
-from ..scene_shapes import resolve_collider
+from ..scene_shapes import inv, mm, resolve_collider
 from . import BuildError
 
 DEFAULT_FAMILIES = sorted(FAM.HAIR_FAMILIES | {"ears", "tail"})
@@ -237,7 +237,7 @@ class _Pass:
         anchors = sorted(set(ch.anchor))
         reach = np.zeros(len(anchors))
         for k, a in enumerate(anchors):
-            ap = geom.unscaled(A0 @ _mat(arm.data.bones[a].matrix_local))[:3, 3]
+            ap = geom.unscaled(mm(A0, _mat(arm.data.bones[a].matrix_local)))[:3, 3]
             mine = [i for i in range(len(ch)) if ch.anchor[i] == a]
             reach[k] = max(np.linalg.norm(head[root[i]] - ap) + ch.arc[i] for i in mine)
         at = pos[:, [where[("bone", arm.name, a)] for a in anchors]]                  # (F, anchors, 3)
@@ -246,7 +246,7 @@ class _Pass:
             if it["kind"] != "floor":
                 c, rad = _bounds(it)
                 j = where[tuple(it["source"])]
-                ctr = pos[:, j] + rot[:, j] @ c                                     # (F, 3)
+                ctr = pos[:, j] + mm(rot[:, j], c)                                  # (F, 3)
                 if (np.linalg.norm(ctr[:, None] - at, axis=2) - reach[None] - rad).min() > cut:
                     continue
             keep.append(it)
@@ -263,11 +263,11 @@ class _Pass:
         rest_R, rest_p = np.tile(np.eye(3), (len(sources), 1, 1)), np.zeros((len(sources), 3))
         for j, (kind, owner, bone) in enumerate(sources):
             if kind == "bone":
-                M = geom.unscaled(A0 @ _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local))
+                M = geom.unscaled(mm(A0, _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local)))
                 rest_R[j], rest_p[j] = M[:3, :3], M[:3, 3]
         cols = [where[tuple(s)] for s in sources]
         arrays = {"head": geom.apply(A0, ch.head), "end": geom.apply(A0, ch.end),
-                  "bone_rest_R": np.array([geom.unscaled(A0 @ _mat(B[b].matrix_local))[:3, :3] for b in ch.bones]),
+                  "bone_rest_R": np.array([geom.unscaled(mm(A0, _mat(B[b].matrix_local)))[:3, :3] for b in ch.bones]),
                   "src_pos": pos[:, cols], "src_quat": _quats(rot[:, cols]), "rest_R": rest_R, "rest_p": rest_p}
         wind = dict(spec.get("wind") or {})
         carrier = wind.pop("carrier", None)
@@ -619,40 +619,32 @@ def simulate_straps(ctx):
     out, jobs = {}, []
     sc = ctx.sc
     F = len(ctx.frames)
-    try:
-        for pname, prop in ctx.props.items():
-            st = (getattr(prop, "worn", None) or {}).get("strap")
-            if not st or not st["sim"]:
-                continue
-            m = ctx.cast[prop.worn["cast"]]
-            path, normals = st["path"], st["normals"]
-            real = np.isfinite(st["under"]).all(1)
-            probe = sc.ext("cloth").strap_probe(sc, m.arm, np.vstack([path, path + 0.02 * normals,
-                                                                      np.where(real[:, None], st["under"], path)]),
-                                                st["bones"], np.tile(st["weights"], (3, 1)))
-            jobs.append({"pname": pname, "prop": prop, "m": m, "st": st, "obj": sc.objects[st["object"]],
-                         "n": len(path), "real": real, "probe": probe, "skinned": np.zeros((F, 3 * len(path), 3))})
-        if not jobs:
-            return out
-        req = Request()                                          # every strap in one walk
-        for j in jobs:
-            req.world(j["obj"]).world(j["probe"]).mesh(j["probe"])
-        got = sc.sample(req, ctx.frames, then="last")
-        for j in jobs:                                           # where her skin takes each point, in the world
-            V, M = got.mesh(j["probe"]), got.matrix_world(j["probe"]).astype(np.float64)
-            for i in range(F):                                   # a frame's (n, 3) @ (3, 3) as before: the same bits
-                j["skinned"][i] = V[i].astype(np.float64) @ M[i, :3, :3].T + M[i, :3, 3]
-            j["W"] = got.matrix_world(j["obj"]).astype(np.float64)
-    finally:
-        for j in jobs:
-            sc.remove(j["probe"])
+    for pname, prop in ctx.props.items():
+        st = (getattr(prop, "worn", None) or {}).get("strap")
+        if not st or not st["sim"]:
+            continue
+        m = ctx.cast[prop.worn["cast"]]
+        path, normals = st["path"], st["normals"]
+        real = np.isfinite(st["under"]).all(1)
+        jobs.append({"pname": pname, "prop": prop, "m": m, "st": st, "obj": sc.objects[st["object"]],
+                     "n": len(path), "real": real,
+                     "skin": (m.arm, np.vstack([path, path + 0.02 * normals, np.where(real[:, None], st["under"], path)]),
+                              st["bones"], np.tile(st["weights"], (3, 1)))})
+    if not jobs:
+        return out
+    req = Request()                                              # every strap in one walk
+    for j in jobs:
+        req.world(j["obj"])
+    got, skinned = sc.ext("cloth").skin_walk(sc, req, ctx.frames, [j["skin"] for j in jobs])
+    for j, s in zip(jobs, skinned):                              # where her skin takes each point, in the world
+        j["skinned"], j["W"] = s, got.matrix_world(j["obj"]).astype(np.float64)
     unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)   # noqa: E731
     gpu = gpu_solver()
     module, calls = "mkmmd.solvers.strap_gpu" if gpu else "mkmmd.solvers.strap", []
     for j in jobs:
         st, n, W, skinned = j["st"], j["n"], j["W"], j["skinned"]
         T = j["prop"].worn["T"]                                  # the band as built: in the prop's frame (T is orthonormal)
-        own, own_n = (st["path"] - T[:3, 3]) @ T[:3, :3], st["normals"] @ T[:3, :3]
+        own, own_n = mm(st["path"] - T[:3, 3], T[:3, :3]), mm(st["normals"], T[:3, :3])
         under = skinned[:, 2 * n:].copy()
         under[:, ~j["real"]] = np.nan
         calls.append((module,
@@ -669,7 +661,7 @@ def simulate_straps(ctx):
                     f"card failed (the solve's log says which)")
         st, obj, W = j["st"], j["obj"], j["W"]
         nv = len(sc.geometry(obj).vertices)
-        Wi = np.linalg.inv(W)                                    # the band on every frame, in the strap object's frame
+        Wi = inv(W)                                              # the band on every frame, in the strap object's frame
         x = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["x"], float)) + Wi[:, None, :3, 3]
         nr = np.einsum("fij,fnj->fni", Wi[:, :3, :3], np.asarray(res["n"], float))
         side = os.path.splitext(ctx.path(ctx.out))[0] + ".wear" if ctx.out else os.path.join(ctx.cache, "strap")

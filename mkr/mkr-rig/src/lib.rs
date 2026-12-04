@@ -51,6 +51,8 @@ pub mod bakerows;
 pub mod scenediff;
 #[cfg(feature = "skin")]
 pub mod skin;
+#[cfg(feature = "bend")]
+pub mod bend;
 #[cfg(feature = "cabi")]
 pub mod cabi;
 #[cfg(feature = "clip")]

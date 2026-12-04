@@ -42,7 +42,7 @@ use crate::handles::{self, CurveRange, Ends, HandleType, Smoothing};
 use crate::held;
 use crate::math::{DVec3, rows_mat4};
 use crate::meshcache::{Mesh, Normals};
-use crate::skin::SceneSkin;
+use crate::skin::{ArmatureSpec, BoneSpec, ModifierSpec, SceneSkin, Spec as SkinSpec};
 use crate::skin::bvh::Bvh;
 use crate::scene::{self, Generic, Keys, Scene, Shared};
 
@@ -357,8 +357,10 @@ pub unsafe extern "C" fn mkr_rig_scene_oldest_version(scene: *const SceneHandle)
     made.first().map_or(0, |m| m.0)
 }
 
-/// What [`mkr_rig_settle`] writes (JSON, owned by the scene's current version: valid until its next version):
-/// `{"version", "slots": [[collection, name, embedded, path, index]...], "objects": [names, `Scene::objects` order]}`.
+/// What [`mkr_rig_settle`] and [`mkr_rig_settle_variables`] write (JSON, owned by the scene's current version: valid
+/// until its next version): `{"version", "slots": [[collection, name, embedded, path, index]...], "objects": [names,
+/// `Scene::objects` order], "variables": [[collection, name, embedded, driver path, driver index, variable index]...]}`
+/// (every variable of every driver Blender runs: `anim::Animation::driver_variables`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mkr_rig_settle_info(scene: *const SceneHandle, out: *mut *const c_char) -> i32 {
     guard(|| {
@@ -379,7 +381,19 @@ pub unsafe extern "C" fn mkr_rig_settle_info(scene: *const SceneHandle, out: *mu
                     })
                     .collect();
                 let objects: Vec<&str> = sc.objects.iter().map(|o| o.name.as_str()).collect();
-                let t = CString::new(json!({"version": core.version, "slots": slots, "objects": objects}).to_string())?;
+                let variables: Vec<serde_json::Value> = ev
+                    .anim()
+                    .driver_variables()
+                    .iter()
+                    .map(|v| {
+                        let ad = &sc.anim[v.anim];
+                        let fc = &sc.fcurves[ad.drivers[v.driver].fcurve];
+                        json!([ad.owner.collection, ad.owner.name, ad.owner.embedded, fc.data_path, fc.array_index, v.var])
+                    })
+                    .collect();
+                let t = CString::new(
+                    json!({"version": core.version, "slots": slots, "objects": objects, "variables": variables}).to_string(),
+                )?;
                 let _ = core.settle.set(t);
                 core.settle.get().unwrap()
             }
@@ -394,15 +408,35 @@ pub unsafe extern "C" fn mkr_rig_settle_info(scene: *const SceneHandle, out: *mu
 /// (`[N, 16]` f64, row-major) on `frame`: the whole evaluator, one frame.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mkr_rig_settle(scene: *const SceneHandle, frame: f64, slots: *mut f64, n_slots: usize, matrices: *mut f64, n_matrices: usize) -> i32 {
+    unsafe { mkr_rig_settle_variables(scene, frame, slots, n_slots, matrices, n_matrices, std::ptr::null_mut(), 0) }
+}
+
+/// [`mkr_rig_settle`], and every driver variable's value on the frame (`[V]` f64, [`mkr_rig_settle_info`]'s
+/// `variables` order; null and 0 for none): what Blender writes into `targets[0].value` when the frame changes (32-bit;
+/// NaN for a transform variable whose driver the evaluator does not run).
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_settle_variables(
+    scene: *const SceneHandle,
+    frame: f64,
+    slots: *mut f64,
+    n_slots: usize,
+    matrices: *mut f64,
+    n_matrices: usize,
+    variables: *mut f64,
+    n_variables: usize,
+) -> i32 {
     guard(|| {
         ensure!(!scene.is_null(), "settle: a null scene");
         let core = unsafe { &*scene }.0.current();
         let ev = core.whole()?;
-        let mut fr = ev.new_frame();
-        ev.eval(frame, &mut fr)?;
+        let (mut st, mut fr) = (ev.state(), ev.new_frame());
+        ev.eval_with(&mut st, frame, &mut fr)?;
         ensure!(n_slots == fr.slots.len(), "settle: slots hold {n_slots}, the store has {}", fr.slots.len());
         ensure!(n_matrices == 16 * fr.matrix_world.len(), "settle: matrices hold {n_matrices}, {} objects need {}", fr.matrix_world.len(), 16 * fr.matrix_world.len());
-        for (p, n) in [(slots, n_slots), (matrices, n_matrices)] {
+        let vars = ev.anim().driver_variables();
+        ensure!(variables.is_null() || n_variables == vars.len(), "settle: variables hold {n_variables}, the drivers have {}", vars.len());
+        for (p, n) in [(slots, n_slots), (matrices, n_matrices), (variables, if variables.is_null() { 0 } else { n_variables })] {
             ensure!(n == 0 || (!p.is_null() && p.is_aligned()), "settle: a null or misaligned output");
         }
         if n_slots > 0 {
@@ -412,6 +446,15 @@ pub unsafe extern "C" fn mkr_rig_settle(scene: *const SceneHandle, frame: f64, s
             let m = unsafe { std::slice::from_raw_parts_mut(matrices, n_matrices) };
             for (r, w) in m.chunks_exact_mut(16).zip(&fr.matrix_world) {
                 r.copy_from_slice(&rows_mat4(w));
+            }
+        }
+        if !variables.is_null() && n_variables > 0 {
+            let out = unsafe { std::slice::from_raw_parts_mut(variables, n_variables) };
+            for (i, (o, v)) in out.iter_mut().zip(vars).enumerate() {
+                *o = match ev.anim().variable_value(v, &fr.slots) {
+                    Some(x) => x,
+                    None => ev.transform_variable(&st, &fr, i).unwrap_or(f64::NAN),
+                };
             }
         }
         Ok(())
@@ -964,7 +1007,7 @@ impl CurveBox {
             Some((work, p, nm, t)) => {
                 let depth = self.depth_slot.map_or(self.depth, |s| fr.slots[s]);
                 let shape = self.tube.eval(points, depth, work, p, nm, t).with_context(at)?;
-                ensure!(shape.vertices > 0, "{}: its mesh is empty (every point merged): Blender's bounds there are not implemented", at());
+                ensure!(shape.vertices > 0, "{}: its mesh is empty", at());
                 let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
                 for v in &p[..shape.vertices] {
                     for k in 0..3 {
@@ -986,8 +1029,7 @@ impl CurveBox {
 /// Curve object `object`'s bounds on `n_frames` frames (`[F, 8, 3]` f32, object space, Blender's corner order), in
 /// parallel, the scene's whole evaluator giving its control points (after keys and hooks) and bevel depth:
 /// - `kind` 0 (`ob.bound_box`, so `ob.dimensions`, of the scene's object): the bounds of the mesh its bevel makes
-///   (`curvemesh::Tube::eval`); a curve whose mesh is empty (every point merged) is an `Err`: Blender's bounds there
-///   are not implemented;
+///   (`curvemesh::Tube::eval`; a curve whose points all merge is one ring of its bevel);
 /// - `kind` 1 (`ob.evaluated_get(depsgraph).bound_box`, and an auto texture space's extent): `Tube::bounds`, the
 ///   control points each widened by its radius.
 #[unsafe(no_mangle)]
@@ -1104,6 +1146,120 @@ pub unsafe extern "C" fn mkr_rig_curves_bounds(
             unsafe { *refused = r.borrow().as_ptr() };
         });
         Ok(())
+    })
+}
+
+/// Loose points skinned by armature object `arm` on `n_frames` frames, as Blender evaluates a helper mesh of them
+/// parented to `arm` (identity parent inverse) with one Armature modifier on `arm` and a vertex group per bone of
+/// `bone_names` (JSON array; `weights` `[n, B]` f32, a vertex in a group where its weight is above 0, groups in
+/// that order): `skin::Skin::deform`'s positions (`[F, n, 3]` f32, the armature's space). `points` `[n, 3]` f32 in
+/// the armature's rest space. A scoped evaluator of the armature gives its bones.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_skin_points(
+    scene: *const SceneHandle,
+    arm: *const u8,
+    arm_len: usize,
+    points: *const f32,
+    n_points: usize,
+    bone_names: *const u8,
+    bone_names_len: usize,
+    weights: *const f32,
+    frames: *const f64,
+    n_frames: usize,
+    positions: *mut f32,
+    positions_len: usize,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "skin_points: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let sc: &Scene = &core.scene;
+        let arm = unsafe { text(arm, arm_len, "skin_points: the armature")? };
+        let names: Vec<String> = serde_json::from_str(unsafe { text(bone_names, bone_names_len, "skin_points: bone names")? }).context("skin_points: bone names")?;
+        let pts = unsafe { slice(points as *const [f32; 3], n_points, "skin_points: points")? };
+        let nb = names.len();
+        let w = unsafe { slice(weights, n_points * nb, "skin_points: weights")? };
+        let frames = unsafe { slice(frames, n_frames, "skin_points: frames")? };
+        let out = out_ptr(positions, positions_len, n_frames * n_points * 3, "positions")?;
+        ensure!(n_points > 0, "skin_points: no points");
+        let aob = sc.object(arm)?;
+        ensure!(aob.kind == "ARMATURE", "skin_points: '{arm}' is a {}, not an armature", aob.kind);
+        let data = sc.armature(aob.data.as_deref().ok_or_else(|| anyhow!("skin_points: '{arm}' has no data"))?)?;
+        let armature = ArmatureSpec {
+            object: arm.to_string(),
+            rest_position: data.pose_position == "REST",
+            bones: data
+                .bones
+                .iter()
+                .map(|b| BoneSpec { name: b.name.clone(), use_deform: b.use_deform, bbone_segments: b.bbone_segments, matrix_local: crate::math::mat4_rows(&b.matrix_local) })
+                .collect(),
+        };
+        let modifier = ModifierSpec {
+            name: "Armature".into(),
+            kind: "ARMATURE".into(),
+            show_viewport: true,
+            object: Some(arm.to_string()),
+            use_vertex_groups: true,
+            use_bone_envelopes: false,
+            use_deform_preserve_volume: false,
+            use_multi_modifier: false,
+            vertex_group: String::new(),
+            invert_vertex_group: false,
+        };
+        let spec = SkinSpec { object: format!("points of '{arm}'"), keys: None, show_only_shape_key: false, active_shape_key_index: 0, modifiers: vec![modifier], armatures: vec![armature] };
+        let (mut offsets, mut groups, mut wts) = (vec![0u32], Vec::new(), Vec::new());
+        for v in 0..n_points {
+            for (g, &x) in w[v * nb..(v + 1) * nb].iter().enumerate() {
+                if x > 0.0 {
+                    groups.push(g as u32);
+                    wts.push(x);
+                }
+            }
+            offsets.push(groups.len() as u32);
+        }
+        let mesh = Mesh {
+            object: spec.object.clone(),
+            name: spec.object.clone(),
+            positions: pts.to_vec(),
+            edges: Vec::new(),
+            corner_verts: Vec::new(),
+            corner_edges: Vec::new(),
+            face_offsets: vec![0],
+            sharp_edges: Vec::new(),
+            sharp_faces: Vec::new(),
+            normals_domain: crate::meshcache::NormalsDomain::Point,
+            custom_normals: None,
+            rest_corner_normals: Vec::new(),
+            vertex_groups: names,
+            deform_offsets: offsets,
+            deform_groups: groups,
+            deform_weights: wts,
+            shape_keys: None,
+            shape_key_positions: Vec::new(),
+            tri_corners: Vec::new(),
+            tri_faces: Vec::new(),
+        };
+        let skin = crate::skin::Skin::new(&mesh, &spec).with_context(|| format!("skin_points: '{arm}'"))?;
+        let ev = Evaluator::scoped(sc, false, &Scope { armatures: vec![arm.to_string()], ..Scope::default() })?;
+        let o = object_index(sc, arm)?;
+        let slot = ev.layout().armatures.iter().position(|&x| x == o).ok_or_else(|| anyhow!("skin_points: '{arm}' is not an armature of the scene"))?;
+        let threads = rayon::current_num_threads().max(1);
+        let run = n_frames.div_ceil(threads * 4).max(1);
+        frames.par_chunks(run).enumerate().try_for_each(|(c, chunk)| -> Result<()> {
+            let (mut st, mut fr) = (ev.state(), ev.new_frame());
+            let (mut work, mut ev_out) = (skin.work(), skin.evaluated_local());
+            for (j, &f) in chunk.iter().enumerate() {
+                let fi = c * run + j;
+                ev.eval_with(&mut st, f, &mut fr)?;
+                let world = fr.matrix_world[o];
+                skin.deform(&[], &world, |_| (world, &fr.bones[slot][..]), &mut work, &mut ev_out)?;
+                if let Some(p) = out {
+                    // SAFETY: frame `fi`'s rows, written by this frame only; length checked above.
+                    unsafe { std::ptr::copy_nonoverlapping(ev_out.positions.as_ptr() as *const f32, (p.0 as *mut f32).add(fi * n_points * 3), n_points * 3) };
+                }
+            }
+            Ok(())
+        })
     })
 }
 

@@ -12,7 +12,11 @@
 //!   Positions, radii and tilts all take the rational weights `N_i w_i / Σ N_j w_j`. The curve's own `resolution_u`
 //!   and `render_resolution_u` play no part (the bake's depsgraph is the viewport's).
 //! - **Merged points.** An evaluated point within 8.34e-7 of the one kept before it in every coordinate is dropped
-//!   (its ring with it): the mesh of such a frame has fewer vertices.
+//!   (its ring with it; the point kept is the later one, with its radius): the mesh of such a frame has fewer
+//!   vertices. A spline of 2 points or more all merged into one (poly, NURBS, cyclic or not) is ONE ring of the
+//!   bevel there without faces or caps, in its spline's place: vertex `j` at `c + depth · radius · (cos a, sin a, 0)`,
+//!   `a = 2π (j + 1) / (4 + 2r)`, the tilt and twist left out; its normals are the vertices' positions made unit
+//!   (Blender's normal of a vertex in no face). A spline of one point makes nothing.
 //! - **Tangents.** Inside, the bisector `normalize(normalize(p_i − p_{i−1}) + normalize(p_{i+1} − p_i))`; at the
 //!   ends of an open spline the last segment's direction, but for NURBS that of the control polygon's first and last
 //!   legs (`P_1 − P_0`, `P_{n−1} − P_{n−2}`).
@@ -112,6 +116,8 @@ pub struct Work {
     kept: Vec<usize>,
     normal: Vec<DVec3>,
     cap: Sweep,
+    /// Where the rings of collapsed splines (no faces) start.
+    loose: Vec<usize>,
 }
 
 /// How much of the output buffers a frame filled.
@@ -300,6 +306,7 @@ impl Tube {
             u: vec![DVec3::ZERO; n],
             v: vec![DVec3::ZERO; n],
             kept: vec![0; self.splines.len()],
+            loose: Vec::with_capacity(self.splines.len()),
             normal: vec![DVec3::ZERO; self.max_vertices],
             cap: Sweep {
                 x: Vec::with_capacity(self.ring),
@@ -317,10 +324,22 @@ impl Tube {
     /// space, Blender's axes) and the first `Shape::triangles` triangles (vertex indices).
     pub fn eval(&self, points: &[[f64; 4]], bevel_depth: f64, work: &mut Work, positions: &mut [[f32; 3]],
         normals: &mut [[f32; 3]], triangles: &mut [[u32; 3]]) -> Result<Shape> {
+        ensure!(normals.len() >= self.max_vertices && triangles.len() >= self.max_triangles,
+            "output buffers shorter than max_vertices / max_triangles");
+        self.build(points, bevel_depth, work, positions, Some((normals, triangles)))
+    }
+
+    /// The vertex positions alone of [`Tube::eval`]'s mesh (no normals, no triangles: a box of the mesh); how many.
+    pub fn positions(&self, points: &[[f64; 4]], bevel_depth: f64, work: &mut Work, positions: &mut [[f32; 3]])
+        -> Result<usize> {
+        Ok(self.build(points, bevel_depth, work, positions, None)?.vertices)
+    }
+
+    fn build(&self, points: &[[f64; 4]], bevel_depth: f64, work: &mut Work, positions: &mut [[f32; 3]],
+        mut faces: Option<(&mut [[f32; 3]], &mut [[u32; 3]])>) -> Result<Shape> {
         ensure!(points.len() == self.points, "{} control points given, the curve has {}", points.len(), self.points);
         ensure!(work.centre.len() == self.evaluated && work.normal.len() == self.max_vertices, "a Work of another curve");
-        ensure!(positions.len() >= self.max_vertices && normals.len() >= self.max_vertices
-            && triangles.len() >= self.max_triangles, "output buffers shorter than max_vertices / max_triangles");
+        ensure!(positions.len() >= self.max_vertices, "output buffers shorter than max_vertices / max_triangles");
         if !(bevel_depth > 0.0) {
             bail!("bevel_depth {bevel_depth}: a wire without faces is not implemented");
         }
@@ -340,10 +359,24 @@ impl Tube {
         // The caps' triangles come first: count them to place the rings' after.
         let cap_triangles = cap_vertices / n * (n - 2);
         let mut qtri = cap_triangles;
-        let acc = &mut work.normal[..];
-        acc.fill(DVec3::ZERO);
+        if faces.is_some() {
+            work.normal.fill(DVec3::ZERO);
+        }
+        work.loose.clear();
         for (si, s) in self.splines.iter().enumerate() {
             let m = work.kept[si];
+            if m == 1 && s.evaluated >= 2 {
+                // Every point fell together: one ring there without faces, in the plane of z, the tilt left out.
+                let c = work.centre[s.at];
+                let r = bevel_depth * work.radius[s.at];
+                for (j, &(ca, sa)) in self.angles.iter().enumerate() {
+                    let p = c + r * DVec3::new(ca, sa, 0.0);
+                    positions[vbase + j] = [p.x as f32, p.y as f32, p.z as f32];
+                }
+                work.loose.push(vbase);
+                vbase += n;
+                continue;
+            }
             if m < 2 {
                 continue;
             }
@@ -358,21 +391,23 @@ impl Tube {
                     positions[vbase + k * n + j] = [p.x as f32, p.y as f32, p.z as f32];
                 }
             }
-            let quads = if s.cyclic { m } else { m - 1 };
-            for k in 0..quads {
-                let (r0, r1) = (vbase + k * n, vbase + (k + 1) % m * n);
-                for j in 0..n {
-                    let jp = (j + n - 1) % n;
-                    let quad = [r0 + j, r1 + j, r1 + jp, r0 + jp];
-                    let q = quad.map(|i| vec3(positions[i]));
-                    let [a, b, c, d] = quad.map(|i| i as u32);
-                    // Blender splits a quad on its other diagonal when the first gives two triangles facing apart.
-                    let d13 = q[2] - q[0];
-                    let flip = (q[1] - q[0]).cross(d13).dot((q[3] - q[0]).cross(d13)) > 0.0;
-                    (triangles[qtri], triangles[qtri + 1]) =
-                        if flip { ([a, b, d], [b, c, d]) } else { ([a, b, c], [a, c, d]) };
-                    qtri += 2;
-                    face_normal(&quad, positions, acc);
+            if let Some((_, triangles)) = faces.as_mut() {
+                let quads = if s.cyclic { m } else { m - 1 };
+                for k in 0..quads {
+                    let (r0, r1) = (vbase + k * n, vbase + (k + 1) % m * n);
+                    for j in 0..n {
+                        let jp = (j + n - 1) % n;
+                        let quad = [r0 + j, r1 + j, r1 + jp, r0 + jp];
+                        let q = quad.map(|i| vec3(positions[i]));
+                        let [a, b, c, d] = quad.map(|i| i as u32);
+                        // Blender splits a quad on its other diagonal when the first gives two triangles facing apart.
+                        let d13 = q[2] - q[0];
+                        let flip = (q[1] - q[0]).cross(d13).dot((q[3] - q[0]).cross(d13)) > 0.0;
+                        (triangles[qtri], triangles[qtri + 1]) =
+                            if flip { ([a, b, d], [b, c, d]) } else { ([a, b, c], [a, c, d]) };
+                        qtri += 2;
+                        face_normal(&quad, positions, &mut work.normal);
+                    }
                 }
             }
             vbase += m * n;
@@ -383,31 +418,45 @@ impl Tube {
         let mut tube_base = vbase;
         for (si, s) in self.splines.iter().enumerate().rev() {
             let m = work.kept[si];
-            if m < 2 {
+            tube_base -= match m {
+                0 => 0,
+                1 if s.evaluated >= 2 => n,
+                1 => 0,
+                _ => m * n,
+            };
+            if m < 2 || !self.caps || s.cyclic {
                 continue;
             }
-            tube_base -= m * n;
-            if !self.caps || s.cyclic {
-                continue;
-            }
-            // The end cap is swept across its own tangent, the start cap across its spline's second point's.
-            for (end, ring, axis) in [(true, m - 1, work.tangent[s.at + m - 1]), (false, 0, work.tangent[s.at + 1])] {
+            // The end cap is swept across its own tangent, the start cap across its spline's second point's turned
+            // back (it faces the other way).
+            for (ring, axis) in [(m - 1, work.tangent[s.at + m - 1]), (0, -work.tangent[s.at + 1])] {
                 positions.copy_within(tube_base + ring * n..tube_base + (ring + 1) * n, cbase);
-                let first = tri;
-                let tied;
-                (tri, tied) = fill_cap(&positions[cbase..cbase + n], cbase, end, axis, &mut work.cap, triangles, tri);
-                ties += tied as usize;
-                for t in &triangles[first..tri] {
-                    face_normal(&t.map(|i| i as usize), positions, acc);
+                if let Some((_, triangles)) = faces.as_mut() {
+                    let first = tri;
+                    let tied;
+                    (tri, tied) = fill_cap(&positions[cbase..cbase + n], cbase, axis, &mut work.cap, triangles, tri);
+                    ties += tied as usize;
+                    for t in &triangles[first..tri] {
+                        face_normal(&t.map(|i| i as usize), positions, &mut work.normal);
+                    }
                 }
                 cbase += n;
             }
         }
+        let Some((normals, _)) = faces else {
+            return Ok(Shape { vertices: vbase, triangles: 0, cap_triangles: 0, ties: 0 });
+        };
         debug_assert_eq!(tri, cap_triangles);
         let shape = Shape { vertices: vbase, triangles: qtri, cap_triangles, ties };
-        for (o, a) in normals[..shape.vertices].iter_mut().zip(acc.iter()) {
+        for (o, a) in normals[..shape.vertices].iter_mut().zip(work.normal.iter()) {
             let n = a.normalize_or_zero();
             *o = [n.x as f32, n.y as f32, n.z as f32];
+        }
+        // A vertex in no face: Blender's normal of it is its position made unit (float32).
+        for &b in &work.loose {
+            for (o, p) in normals[b..b + n].iter_mut().zip(&positions[b..b + n]) {
+                *o = Vec3::from_array(*p).normalize_or_zero().to_array();
+            }
         }
         Ok(shape)
     }
@@ -622,16 +671,17 @@ impl Sweep {
 }
 
 /// A cap's triangles (`ring` its vertices, numbered from `base`), Blender's sweep across `normal` (see the module's
-/// doc), into `out` from `t`: returns the next triangle.
-fn fill_cap(ring: &[[f32; 3]], base: usize, end: bool, normal: DVec3, w: &mut Sweep, out: &mut [[u32; 3]],
-    mut t: usize) -> (usize, bool) {
+/// doc), into `out` from `t`: returns the next triangle. The ring is projected in float32.
+fn fill_cap(ring: &[[f32; 3]], base: usize, normal: DVec3, w: &mut Sweep, out: &mut [[u32; 3]], mut t: usize)
+    -> (usize, bool) {
     let n = ring.len();
     let (ax, ay) = plane_axes(normal.normalize_or_zero());
+    let (ax, ay) = (ax.as_vec3(), ay.as_vec3());
     w.x.clear();
     w.y.clear();
-    for &p in ring {
-        w.x.push(ax.dot(vec3(p)));
-        w.y.push(ay.dot(vec3(p)));
+    for &[px, py, pz] in ring {
+        w.x.push(((px * ax.x + py * ax.y) + pz * ax.z) as f64);
+        w.y.push(((px * ay.x + py * ay.y) + pz * ay.z) as f64);
     }
     w.order.clear();
     w.order.extend(0..n);
@@ -661,7 +711,7 @@ fn fill_cap(ring: &[[f32; 3]], base: usize, end: bool, normal: DVec3, w: &mut Sw
             let len = w.len[s];
             w.lines[s][..len].sort_by(|&a, &b| slope(b).total_cmp(&slope(a)));
             let (a, b) = (w.lines[s][0], w.lines[s][1]);
-            out[t] = (if end { [b, a, s] } else { [a, b, s] }).map(|i| (base + i) as u32);
+            out[t] = [b, a, s].map(|i| (base + i) as u32);
             t += 1;
             w.lines[s].copy_within(2..len, 0);
             w.len[s] -= 2;

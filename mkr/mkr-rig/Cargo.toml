@@ -14,7 +14,7 @@ crate-type = ["rlib", "cdylib"]
 # One feature a module, so a module builds and tests alone while the others are being written:
 #   cargo test -p mkr-rig --no-default-features --features fcurve
 [features]
-default = ["fcurve", "bone", "object", "conspace", "con_copy", "con_track", "ik", "shapes", "curve", "scene", "truth", "frame", "nla", "anim", "values", "eval", "bakerows", "scenediff", "cabi"]
+default = ["fcurve", "bone", "object", "conspace", "con_copy", "con_track", "ik", "shapes", "curve", "scene", "truth", "frame", "nla", "anim", "values", "eval", "bakerows", "scenediff", "cabi", "bend"]
 fcurve = []
 bone = []
 object = []
@@ -39,7 +39,9 @@ meshcache = ["scene", "dep:memmap2"]
 bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "skin", "clip", "dep:memmap2"]
 # Layer 3: two scene files compared; a mesh's evaluated vertices; the C interface Python calls.
 scenediff = ["scene"]
-skin = ["meshcache", "frame"]
+skin = ["meshcache", "frame", "bone"]
+# The bend fit (normals that bend with a deforming mesh) and `mkr-rig bend`.
+bend = ["skin"]
 cabi = ["eval", "scene", "fcurve", "skin", "curvemesh", "handles", "held"]
 # The clip stage's depth search; the stepped stage's holds of curves.
 clip = []

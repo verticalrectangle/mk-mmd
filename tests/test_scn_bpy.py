@@ -288,6 +288,10 @@ BLENDER_VERBS = textwrap.dedent('''
     out["shape_key"] = [list(pl.data.shape_keys.key_blocks.keys()), kb.slider_max, kb.value,
                         bool(np.array_equal(gg.shape_keys["up"], (base + [0.0, 0.0, 0.1]).astype(np.float32)))]
     out["attribute"] = [gg.attributes["tw"][0], gg.attributes["tw"][1].tolist()]
+    em = sc.make("mesh_data", "edges", vertices=[[0, 0, 0], [1, 0, 0], [2, 0, 0]], edges=[[0, 1], [1, 2]],
+                 attributes={"f": ("POINT", [[1, 0, 0], [0, 1, 0], [0, 0, 1]]), "w": ("POINT", [0.5, 0.25, 1.0])})
+    out["edge_mesh"] = [len(em.vertices), [tuple(e.vertices) for e in em.edges], em.attributes["f"].data_type,
+                        [tuple(d.vector) for d in em.attributes["f"].data][2], em.attributes["w"].data[1].value]
     with open(sys.argv[-1], "w") as fh:
         json.dump(out, fh, default=str)
 ''')
@@ -319,3 +323,4 @@ def test_the_verbs_do_what_the_blender_calls_they_replace_do(tmp_path):
     assert got["view"]
     assert got["shape_key"] == [["Basis", "up"], 2.0, 0.0, True]
     assert got["attribute"] == ["POINT", [1.0, 2.0, 3.0, 4.0]]
+    assert got["edge_mesh"] == [3, [[0, 1], [1, 2]], "FLOAT_VECTOR", [0.0, 0.0, 1.0], 0.25]

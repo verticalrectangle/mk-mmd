@@ -803,6 +803,16 @@
      ]
     }
    ]
+  },
+  "unit_settings": {
+   "system": "METRIC",
+   "system_rotation": "DEGREES",
+   "scale_length": 1.0,
+   "use_separate": false,
+   "length_unit": "METERS",
+   "mass_unit": "KILOGRAMS",
+   "time_unit": "SECONDS",
+   "temperature_unit": "KELVIN"
   }
  },
  "collections": [

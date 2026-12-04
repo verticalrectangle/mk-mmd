@@ -107,6 +107,14 @@ class Schemas:
             if p.type == "ENUM":
                 d["items"] = [e.identifier for e in p.enum_items]
                 d["flag"] = bool(p.is_enum_flag)
+                live = None if p.is_readonly or p.is_enum_flag else live_items(s, p)
+                if live is not None and set(live) - set(d["items"]):  # items made at run time, or by context
+                    static = d["items"]
+                    if set(static) <= set(live) or len(static) == 1:  # the type's list a placeholder
+                        d["items"] = live
+                    else:  # this instance's context (a 2D curve's fill modes): every item either takes
+                        d["items"] = static + [x for x in live if x not in static]
+                    d["dynamic"] = True
             if p.type in ("POINTER", "COLLECTION"):
                 d["fixed_type"] = p.fixed_type.identifier
                 d["id"] = is_id(p.fixed_type)
@@ -329,9 +337,35 @@ def make(out, cases_path):
     # ID's own properties (what the bake leaves out of a datablock's record)
     S.out["ID"] = {"base": None, "props": {p.identifier: {"type": p.type, "readonly": bool(p.is_readonly)}
                                            for p in bpy.types.ID.bl_rna.properties if p.identifier != "rna_type"}}
-
+    # colour management's run-time items: every display's transforms, every transform's looks (rules["colour"])
+    colour = colour_rules(scene)
+    vsp = S.out["ColorManagedViewSettings"]["props"]
+    vsp["view_transform"]["items"] = sorted({x for v in colour["view_transforms"].values() for x in v})
+    vsp["look"]["items"] = sorted({x for v in colour["looks"].values() for x in v})
+    vsp["view_transform"]["dynamic"] = vsp["look"]["dynamic"] = True
+    # every enum whose items Blender makes at run time, by `Struct.prop`: its items; the view transforms of the
+    # scene's display device, and the looks per view transform
+    dynamic = {f"{s}.{k}": p["items"] for s, d in S.out.items() for k, p in d["props"].items() if p.get("dynamic")}
+    dynamic["ColorManagedViewSettings.view_transform"] = colour["view_transforms"][scene.display_settings.display_device]
+    dynamic["ColorManagedViewSettings.look"] = colour["looks"]
+    dynamic["ColorManagedViewSettings.look"] = colour["looks"]
+    # the units each unit system offers
+    us = scene.unit_settings
+    old_system = us.system
+    up = us.bl_rna.properties
+    units = [k for k in ("length_unit", "mass_unit", "time_unit", "temperature_unit") if k in up]
+    by_system = {}
+    for system in [e.identifier for e in up["system"].enum_items]:
+        us.system = system
+        by_system[system] = {k: live_items(us, up[k]) or [e.identifier for e in up[k].enum_items] for k in units}
+    us.system = old_system
+    usp = S.out["UnitSettings"]["props"]
+    for k in units:
+        dynamic[f"UnitSettings.{k}"] = {system: v[k] for system, v in by_system.items()}
+        usp[k]["items"] = sorted({x for v in by_system.values() for x in v[k]})
+        usp[k]["dynamic"] = True
     doc = {"blender": bpy.app.version_string, "addons": addons, "refused": refused, "templates": T, "schemas": S.out,
-           "rules": {"curve_dimensions": curve_rules()}}
+           "dynamic_enums": dynamic, "rules": {"curve_dimensions": curve_rules(), "colour": colour}}
     with open(out, "w") as f:
         json.dump(doc, f, indent=None, separators=(",", ":"), sort_keys=True, ensure_ascii=False, allow_nan=False)
     print(f"RNA DEFAULTS {out}: {len(T)} templates, {len(S.out)} structs, refused {sorted(refused)}")
@@ -339,26 +373,63 @@ def make(out, cases_path):
         cases(cases_path)
 
 
+def live_items(s, p):
+    """The items enum `p` of this instance takes, read off Blender's refusal of an item it does not take (None when
+    its setter refuses otherwise)."""
+    try:
+        setattr(s, p.identifier, "\x01")
+    except TypeError as e:
+        m = str(e)
+        i = m.find(" not found in (")
+        if i < 0:
+            return None
+        items = ast.literal_eval(m[i + len(" not found in "):].strip())
+        return [items] if isinstance(items, str) else list(items)
+    except Exception:  # noqa: BLE001: a setter that refuses otherwise: the static items stand
+        return None
+    return None
+
+
 def enums(s):
-    """The items an enum of this instance takes, where they are fewer than its type lists (a constraint's spaces
-    on an object): read off Blender's refusal of an item it does not take."""
+    """The items an enum of this instance takes, where they differ from its type's (a constraint's spaces on an
+    object)."""
     out = {}
     for p in s.bl_rna.properties:
         if p.type != "ENUM" or p.is_readonly or p.is_enum_flag:
             continue
-        try:
-            setattr(s, p.identifier, "\x01")
-        except TypeError as e:
-            m = str(e)
-            i = m.find(" not found in (")
-            if i < 0:
-                continue
-            items = ast.literal_eval(m[i + len(" not found in "):].strip())
-            items = [items] if isinstance(items, str) else list(items)
-            if items != [x.identifier for x in p.enum_items]:
-                out[p.identifier] = items
-        except Exception:  # noqa: BLE001: a setter that refuses otherwise: the static items stand
-            continue
+        items = live_items(s, p)
+        if items is not None and items != [x.identifier for x in p.enum_items]:
+            out[p.identifier] = items
+    return out
+
+
+def colour_rules(scene):
+    """Colour management's run-time items: the view transforms each display device offers and the looks each view
+    transform offers (the schema's items of `view_transform` and `look` are their unions), and what a look becomes
+    when the transform changes (`look_after_transform`)."""
+    ds, vs = scene.display_settings, scene.view_settings
+    old = (ds.display_device, vs.view_transform, vs.look)
+    out = {"view_transforms": {}, "looks": {}}
+    P = vs.bl_rna.properties
+    for dev in live_items(ds, ds.bl_rna.properties["display_device"]) or [old[0]]:
+        ds.display_device = dev
+        out["view_transforms"][dev] = live_items(vs, P["view_transform"])
+        for vt in out["view_transforms"][dev]:
+            if vt not in out["looks"]:
+                vs.view_transform = vt
+                out["looks"][vt] = live_items(vs, P["look"])
+    # on the scene's display: a look, then another view transform: what the look becomes
+    ds.display_device = old[0]
+    vts = out["view_transforms"][old[0]]
+    a = next((vt for vt in vts if any(lk != "None" for lk in out["looks"][vt])), None)
+    if a is not None:
+        vs.view_transform = a
+        lk = next(x for x in out["looks"][a] if x != "None")
+        vs.look = lk
+        b = next((vt for vt in vts if vt != a and lk not in out["looks"][vt]), next(vt for vt in vts if vt != a))
+        vs.view_transform = b
+        out["look_after_transform"] = {"transform": a, "look": lk, "then_transform": b, "look_after": vs.look}
+    ds.display_device, vs.view_transform, vs.look = old
     return out
 
 

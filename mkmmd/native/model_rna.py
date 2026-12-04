@@ -75,6 +75,7 @@ class Table:
         self.schemas = doc["schemas"]
         self.templates = doc["templates"]
         self.rules = doc["rules"]
+        self.dynamic = doc.get("dynamic_enums", {})
 
     def props(self, struct):
         s = self.schemas.get(struct)

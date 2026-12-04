@@ -54,10 +54,11 @@ def _trees(nt, out):
     return out
 
 
-def used(objects):
+def used(objects, extra=()):
     """{kind: [datablocks]} the objects use: themselves, their data, shape keys, materials, the node groups their
     trees reach, the actions of all of those (an action, NLA strips' actions), and [(owner, animated datablock)] as
-    scene_dump's `anim` takes them."""
+    scene_dump's `anim` takes them. `extra`: datablocks of a part beside its objects (a motion's actions, a material
+    part's materials), with what they use likewise."""
     out = {k: [] for k in KINDS}
     seen = set()
 
@@ -74,6 +75,8 @@ def used(objects):
             add("shape_keys", getattr(o.data, "shape_keys", None))
         for s in o.material_slots:
             add("materials", s.material)
+    for idb in extra:
+        add(NP.ID_KINDS.get(idb.id_type, idb.id_type.lower() + "s"), idb)
     for m in out["materials"]:
         if m.use_nodes and m.node_tree is not None:
             for g in _trees(m.node_tree, []):
@@ -113,11 +116,12 @@ def used(objects):
     return out, animated, users
 
 
-def fragment(objects, out, own_collections=()):
-    """Write the scene-file fragment of `objects` (bpy objects) to the folder `out` (scene_dump's format; module
-    docstring); `own_collections`: names of the collections made with the part. Returns the document."""
+def fragment(objects, out, own_collections=(), extra=()):
+    """Write the scene-file fragment of `objects` (bpy objects) and `extra` (other datablocks of the part: `used`) to
+    the folder `out` (scene_dump's format; module docstring); `own_collections`: names of the collections made with
+    the part. Returns the document."""
     os.makedirs(out, exist_ok=True)
-    use, animated, users = used(objects)
+    use, animated, users = used(objects, extra)
     scene = bpy.context.scene
     in_scene = {o.name for o in scene.objects}
     keys = SD.Keys(out)
@@ -193,7 +197,7 @@ def meshes(objects, out):
     return res
 
 
-def lit(objects, out):
+def lit(objects, out, materials=(), node_groups=()):
     """The bake's static capture of the part (specs/bake.md (a)), written by bake_lit's own functions into
     `out`/lit.bin, `out`/images/ and returned as lit.json's document:
 
@@ -206,12 +210,14 @@ def lit(objects, out):
       each corner's baked vertex, each triangle's corners) and a bending mesh's fans (`bend_static`: the fan of each
       corner, how many, smooth edges, each corner's next and previous corner, its edge): what the per-build bend fit
       (`Lit._fit`, on the clip's frames) lays its tables out by;
-    - `_material_doc` of every material in its slots, the node groups they reach (`_interface`, `graph`, `_keyed`) and
-      `_image` of every image they name (packed and generated ones written into `out`/images/)."""
+    - `_material_doc` of every material in its slots (and of `materials`, a part's own beside its objects), the node
+      groups they reach and `node_groups` (a part's own: a geometry-nodes tree) with what those reach (`_interface`,
+      `graph`, `_keyed`) and `_image` of every image they name (packed and generated ones written into
+      `out`/images/)."""
     from .build import bake_lit as BL
     blob = BL._Blob(os.path.join(out, "lit.bin"))
     used_ = {"groups": set(), "images": set(), "objects": set()}
-    recs, mats = [], []
+    recs, mats = [], [m.name for m in materials]
     for o in objects:
         if o.type != "MESH":
             continue
@@ -282,7 +288,7 @@ def lit(objects, out):
         objs[o.name] = {"type": o.type, "materials": slots, "shadow": bool(o.display.show_shadows),
                         "bound_box": [list(c) for c in ev.bound_box]}
     docs = {m: BL._material_doc(bpy.data.materials[m], used_) for m in mats}
-    groups, todo = {}, sorted(used_["groups"])
+    groups, todo = {}, sorted(used_["groups"] | {g.name for g in node_groups})
     while todo:
         name = todo.pop()
         if name in groups:
@@ -328,6 +334,8 @@ def encode(value):
         return [encode(v) for v in value]
     if isinstance(value, dict):
         return {str(k): encode(v) for k, v in value.items()}
+    if isinstance(value, (np.ndarray, np.generic)):
+        return value.tolist()
     return SD.plain(value)
 
 
@@ -391,7 +399,8 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
         value = build(*args, **(kw or {}))
         bpy.context.view_layer.update()
     root = next((x for x in _ids(value) if isinstance(x, bpy.types.Object)), None)
-    if root is None:                                   # files, or a value alone (a measure): no scene in it
+    ids = [] if root is not None else list(dict.fromkeys(_ids(value)))
+    if root is None and (file_kind or not ids):         # files, or a value alone (a measure): no scene in it
         os.makedirs(out, exist_ok=True)
         write_meta(out, {"format": FORMAT, "kind": kind, "name": name, "key": k[0], "code_reach": k[1],
                          "clock": clock(), "versions": versions(), "returns": encode(value),
@@ -399,6 +408,10 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
         return value
     if file_kind:
         raise ValueError(f"part {kind} {name!r}: a {kind} part makes files, not objects")
+    if root is None:                                    # datablocks without objects (a motion's actions, materials)
+        dump(out, kind, name, [], None, key=k, before=before, materials="unique", returns=value, extra=extra,
+             ids=ids)
+        return value
     objects = [root] + sorted((o for o in bpy.data.objects if o.name not in before["objects"] and o != root),
                               key=lambda o: o.name)
     own = sorted(c.name for c in bpy.data.collections if c.name not in before["collections"])
@@ -406,39 +419,122 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
     card = seq[2] if kind == "set" and len(seq) > 2 else seq[1] if kind == "prop" and len(seq) > 1 else None
     report = seq[3] if kind in ("model", "cast") and len(seq) > 3 else None
     pmx = any(str(f).lower().endswith((".pmx", ".pmd")) for f in files)
-    dump(out, kind, name, objects, root, card=card, report=report, key=k, before=before, own_collections=own,
-         materials="unique" if kind in ("model", "cast") or pmx else "by_name", returns=value, extra=extra)
+    meta = dump(out, kind, name, objects, root, card=card, report=report, key=k, before=before, own_collections=own,
+                materials="unique" if kind in ("model", "cast") or pmx else "by_name", returns=value, extra=extra,
+                ids=orphans(objects, before))
+    states = _states(out, value)
+    if states:
+        meta["states"] = states
+        write_meta(out, meta)
     return value
 
 
+def orphans(objects, before):
+    """The datablocks the maker made that none of `objects` uses (a builder's material no slot takes, a PMX prop's
+    armature data whose object it removed): Blender's scene keeps them until a save, so the part holds them too, in
+    the order Blender made them."""
+    use, _, _ = used(objects)
+    held = {(k, x.name) for k, xs in use.items() for x in xs}
+    out = []
+    for k in NP.LISTED[1:] + ("materials", "node_groups"):
+        out += [x for x in getattr(bpy.data, k) if x.name not in before.get(k, ()) and (k, x.name) not in held]
+    return sorted(out, key=lambda x: x.session_uid)
+
+
+def _state_specs(value):
+    """The `{"mk_states": [...]}` entries a maker's value holds (anywhere in it)."""
+    if isinstance(value, dict):
+        if "mk_states" in value:
+            yield from value["mk_states"]
+        for v in value.values():
+            yield from _state_specs(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _state_specs(v)
+
+
+def _states(out, value):
+    """Each state of an object whose geometry a node's value chooses, captured as its own mesh (a value text's
+    strings, a reveal's prefixes). An entry of the maker's `{"mk_states": [...]}`:
+
+        {"object": name, "node": [node group, node, "outputs" | "inputs", index or name], "values": {state: value}}
+
+    per state: the socket set to its value (that node's own keys muted meanwhile), the object evaluated, its evaluated
+    mesh written as a static mesh is (`meshes`' mesh file and `lit`'s capture) into `states/<entry>/<state's
+    index>/`; then the socket, the keys and the file as they were. The part's scene is not changed (the fragment is
+    written before). Returns part.json's `states`: [{"object", "node", "states": {state: folder}}]."""
+    specs = list(_state_specs(value))
+    res = []
+    for i, spec in enumerate(specs):
+        o = bpy.data.objects[spec["object"]]
+        tree_name, node_name, side, idx = spec["node"]
+        tree = bpy.data.node_groups[tree_name]
+        sock = getattr(tree.nodes[node_name], side)[idx]
+        prefix = f'nodes["{node_name}"].{side}[{idx if isinstance(idx, int) else repr(idx)}]'
+        ad = tree.animation_data
+        muted = [fc for fc in (ad.action.fcurves if ad is not None and ad.action is not None else ())
+                 if fc.data_path.startswith(prefix) and not fc.mute]
+        keep = sock.default_value
+        for fc in muted:
+            fc.mute = True
+        rec = {"object": spec["object"], "node": list(spec["node"]), "states": {}}
+        try:
+            for j, (state, v) in enumerate(spec["values"].items()):
+                sock.default_value = v
+                bpy.context.view_layer.update()
+                dg = bpy.context.evaluated_depsgraph_get()
+                me = bpy.data.meshes.new_from_object(o.evaluated_get(dg), preserve_all_data_layers=True,
+                                                     depsgraph=dg)
+                tmp = bpy.data.objects.new(f"{o.name}.state", me)
+                tmp.matrix_world = o.matrix_world
+                bpy.context.scene.collection.objects.link(tmp)
+                bpy.context.view_layer.update()
+                rel = f"states/{i:03d}/{j:03d}"
+                try:
+                    MD.dump(tmp, os.path.join(out, rel))
+                    lit([tmp], os.path.join(out, rel))
+                finally:
+                    bpy.data.objects.remove(tmp)
+                    bpy.data.meshes.remove(me)
+                rec["states"][str(state)] = rel
+        finally:
+            sock.default_value = keep
+            for fc in muted:
+                fc.mute = False
+            bpy.context.view_layer.update()
+        res.append(rec)
+    return res
+
 
 def dump(out, kind, name, objects, root, card=None, report=None, key=None, before=None, own_collections=(),
-         materials="by_name", extra=None, capture=True, returns=None):
+         materials="by_name", extra=None, capture=True, returns=None, ids=()):
     """Write the part `name` of `kind` ("set", "prop", "model"; "cast" the same as "model"): `objects` (bpy objects,
     its root among them), `root` (the object the stage places), `card` (a set's or prop's card), `report` (the stage's
     record), `key` (`key`'s answer: the key and the code it reached), `before` (`snapshot()` taken when the part
     began: the build's names it got only because of what came before it are made its own, `NP.isolate`),
     `own_collections` (made with it), `materials` ("by_name" or "unique": how a merge names its materials), `returns`
-    (what the part's maker returned, kept as `encode` writes it: `NP.decode` gives it back). Returns part.json's
-    document."""
+    (what the part's maker returned, kept as `encode` writes it: `NP.decode` gives it back), `ids` (datablocks of a
+    part without objects: its actions, materials; `root` None). Returns part.json's document."""
     t0 = time.perf_counter()
     os.makedirs(out, exist_ok=True)
     objects = list(objects)
-    if root not in objects:
+    if root is not None and root not in objects:
         objects.insert(0, root)
     meta = {"format": FORMAT, "kind": kind, "name": name, "key": key[0] if key else None,
-            "code_reach": key[1] if key else None, "clock": clock(), "versions": versions(), "root": root.name,
-            "root_world": [x for row in root.matrix_world for x in row], "objects": [o.name for o in objects],
-            "card": card, "report": report, "materials": materials,
+            "code_reach": key[1] if key else None, "clock": clock(), "versions": versions(),
+            "root": None if root is None else root.name,
+            "root_world": None if root is None else [x for row in root.matrix_world for x in row],
+            "objects": [o.name for o in objects], "card": card, "report": report, "materials": materials,
             "returns": None if returns is None else encode(returns), **(extra or {})}
     if kind == "prop":
         meta["measure"] = measure(root)
     t1 = time.perf_counter()
-    doc = fragment(objects, os.path.join(out, "scene"), own_collections)
+    doc = fragment(objects, os.path.join(out, "scene"), own_collections, ids)
     t2 = time.perf_counter()
     meta["meshes"] = meshes(objects, out)
     t3 = time.perf_counter()
-    lit_doc = lit(objects, out) if capture else None
+    lit_doc = lit(objects, out, [x for x in ids if isinstance(x, bpy.types.Material)],
+                  [x for x in ids if isinstance(x, bpy.types.NodeTree)]) if capture else None
     t4 = time.perf_counter()
     held = {k: [e["name"] for e in doc.get(k, [])] if k in NP.LISTED else
             [c["name"] for c in doc["collections"] if c["own"]] if k == "collections" else
@@ -531,11 +627,12 @@ def versions():
 
 
 def clock():
-    """The scene's clock the library's builders key their motion on (`mk_frame0`, the frame range, fps)."""
+    """The scene's clock the library's builders key their motion on (`mk_frame0`, the frame range, fps), and the frame
+    the part was made on (`sc.part` is called on the build's current frame: what is evaluated, bounds, depends on it)."""
     sc = bpy.context.scene
     f0 = sc.get("mk_frame0")
     return {"frame_start": sc.frame_start, "frame_end": sc.frame_end, "fps": sc.render.fps,
-            "fps_base": sc.render.fps_base, "frame0": None if f0 is None else float(f0)}
+            "fps_base": sc.render.fps_base, "frame0": None if f0 is None else float(f0), "frame": sc.frame_current}
 
 
 def key(kind, table, makers, files=(), palette=None):

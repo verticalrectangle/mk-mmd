@@ -25,19 +25,14 @@ from ...scn.xf import Matrix
 
 from ...core import blocktype as BT
 from ...core import lanes as LN
-from ...core import palette as PAL
 from ...core import screentype as SR
 from ...core import typeset as T
 from .. import keys as K
-from ..library.sets import nightkit as NK
 from . import BuildError
+from . import text as TX
 
 is_blocks = BT.is_blocks
 
-LIGHT = (-0.3, 0.75, 0.55)            # the self-shading's light, in camera space: over the viewer's left shoulder
-SHADE = (0.55, 1.12)                  # what a face lit from behind and one facing the light show of their colour
-GLOSS = (0.22, 28.0)                  # the paint's highlight: strength, sharpness
-ROUGH = {"wood": 0.6, "paint": 0.3, "ink": 0.3, "picture": 0.4}
 GLOW = {True: 1.0, False: 0.3}        # default emission of the self-shaded paint, screen type / in the scene
 LIT = {True: 0.0, False: 1.0}         # default share of the scene's light (screen type is drawn with the lights off)
 MAX_OBJECT = 63                       # bytes Blender keeps of a name (UTF-8: a kana or kanji takes 3)
@@ -45,47 +40,22 @@ MAX_OBJECT = 63                       # bytes Blender keeps of a name (UTF-8: a 
 
 # ------------------------------------------------------------------------------------------------------ glyphs
 class _Glyphs:
-    """Each character's filled outline in a font at em size 1 (String to Curves -> Realize -> Fill Curve), read off a
-    throwaway geometry-nodes object: (V2, CCW triangles) or None when the font draws nothing for it."""
+    """Each character's filled outline in a font at em size 1: (V2, CCW triangles) or None when the font draws nothing
+    for it; a data part each (mkmmd.blender.scn_ext_type.glyph: Blender's String to Curves and Fill Curve)."""
 
-    def __init__(self, coll, font, tag):
-        self.nt = current().make("node_group", f"mk_block_glyph_{tag}", tree_type="GeometryNodeTree")
-        nt = self.nt
-        nt.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
-        self.sid = nt.interface.new_socket("String", in_out="INPUT", socket_type="NodeSocketString").identifier
-        gin = nt.nodes.new("NodeGroupInput")
-        stc = nt.nodes.new("GeometryNodeStringToCurves")
-        stc.align_x, stc.align_y = "LEFT", "TOP_BASELINE"
-        if font is not None:
-            stc.font = font
-        stc.inputs["Size"].default_value = 1.0
-        nt.links.new(gin.outputs["String"], stc.inputs["String"])
-        real = nt.nodes.new("GeometryNodeRealizeInstances")
-        nt.links.new(stc.outputs["Curve Instances"], real.inputs["Geometry"])
-        fill = nt.nodes.new("GeometryNodeFillCurve")
-        fill.mode = "TRIANGLES"
-        nt.links.new(real.outputs[0], fill.inputs["Curve"])
-        out = nt.nodes.new("NodeGroupOutput")
-        nt.links.new(fill.outputs[0], out.inputs[0])
-        self.ob = current().make("mesh", f"mk_block_glyph_{tag}", coll, data=None)
-        self.mod = self.ob.modifiers.new("Glyph", "NODES")
-        self.mod.node_group = nt
+    def __init__(self, ctx, coll, font):
+        self.ctx, self.coll, self.font = ctx, coll, font
+        self.files = TX._font_files(ctx, font)
         self._cache = {}
         self._cap = None
 
     def get(self, c):
         if c in self._cache:
             return self._cache[c]
-        self.mod[self.sid] = c
-        got = current().mesh(self.ob, tag=True)
-        res = None
-        if len(got.triangles):
-            V2 = got.vertices[:, :2].astype(float)
-            T3 = got.triangles.copy()
-            a, b = V2[T3[:, 1]] - V2[T3[:, 0]], V2[T3[:, 2]] - V2[T3[:, 0]]
-            cw = a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0] < 0
-            T3[cw] = T3[cw][:, ::-1]                       # every triangle counter-clockwise, facing out of the face
-            res = (V2, T3)
+        table = {"font": self.font, "c": c}
+        g = self.ctx.sc.part("glyph", TX.key_name(table), f"{TX.EXT}:glyph", self.ctx.sc, self.ctx, self.coll, self.font,
+                             c, table=table, files=self.files, makers=[f"{TX.EXT}:glyph"])
+        res = None if g is None else (np.asarray(g[0], float), np.asarray(g[1], np.int32))
         self._cache[c] = res
         return res
 
@@ -104,93 +74,19 @@ class _Glyphs:
                 raise T.TextError("the font has neither E nor H to take a cap height from")
         return self._cap
 
-    def close(self):
-        sc = current()
-        sc.remove(self.ob)
-        sc.remove(self.nt)
-
-
 # ------------------------------------------------------------------------------------------------------ materials
-def _material(cache, palette, colour, role, glow, lit):
-    """The shared material of one colour: the colour shaded from the camera's side (a fixed light in camera space, a
-    gloss highlight) as emission times `glow`, plus `lit` of a Principled surface lit by the scene."""
-    hexcol = NK.hexof(palette, colour)
+def _material(ctx, cache, colour, role, glow, lit):
+    """The shared material of one colour and role (a part: mkmmd.blender.scn_ext_type.block_material, the colour shaded
+    from the camera's side as emission times `glow`, plus `lit` of a Principled surface lit by the scene)."""
+    hexcol = TX.hexof(ctx.palette, colour)
     key = (hexcol, role, round(glow, 4), round(lit, 4))
     mats = cache.setdefault("block_mats", {})
     if key in mats:
         return mats[key]
-    m = current().make("node_material", f"mk_block_{role}_{hexcol.lstrip('#')}", replace=False)
-    nt = m.node_tree
-    rgb = PAL.linear(hexcol)
-    geo = nt.nodes.new("ShaderNodeNewGeometry")
-    vt = nt.nodes.new("ShaderNodeVectorTransform")
-    vt.vector_type, vt.convert_from, vt.convert_to = "NORMAL", "WORLD", "CAMERA"
-    nt.links.new(geo.outputs["Normal"], vt.inputs[0])
-    light = np.asarray(LIGHT, float) / np.linalg.norm(LIGHT)
-    half = light + np.array([0.0, 0.0, 1.0])
-    half /= np.linalg.norm(half)
-    dot = nt.nodes.new("ShaderNodeVectorMath")
-    dot.operation = "DOT_PRODUCT"
-    nt.links.new(vt.outputs[0], dot.inputs[0])
-    dot.inputs[1].default_value = tuple(light)
-    ramp = nt.nodes.new("ShaderNodeMapRange")
-    ramp.inputs["From Min"].default_value, ramp.inputs["From Max"].default_value = -1.0, 1.0
-    ramp.inputs["To Min"].default_value, ramp.inputs["To Max"].default_value = SHADE
-    nt.links.new(dot.outputs["Value"], ramp.inputs["Value"])
-    hdot = nt.nodes.new("ShaderNodeVectorMath")
-    hdot.operation = "DOT_PRODUCT"
-    nt.links.new(vt.outputs[0], hdot.inputs[0])
-    hdot.inputs[1].default_value = tuple(half)
-    clamp = nt.nodes.new("ShaderNodeMath")
-    clamp.operation = "MAXIMUM"
-    nt.links.new(hdot.outputs["Value"], clamp.inputs[0])
-    clamp.inputs[1].default_value = 0.0
-    power = nt.nodes.new("ShaderNodeMath")
-    power.operation = "POWER"
-    nt.links.new(clamp.outputs[0], power.inputs[0])
-    power.inputs[1].default_value = GLOSS[1]
-    gloss = nt.nodes.new("ShaderNodeMath")
-    gloss.operation = "MULTIPLY"
-    nt.links.new(power.outputs[0], gloss.inputs[0])
-    gloss.inputs[1].default_value = GLOSS[0] if role != "wood" else 0.5 * GLOSS[0]
-    shaded = nt.nodes.new("ShaderNodeVectorMath")
-    shaded.operation = "SCALE"
-    shaded.inputs[0].default_value = rgb
-    nt.links.new(ramp.outputs["Result"], shaded.inputs["Scale"])
-    shine = nt.nodes.new("ShaderNodeCombineXYZ")
-    for i in range(3):
-        nt.links.new(gloss.outputs[0], shine.inputs[i])
-    colour = nt.nodes.new("ShaderNodeVectorMath")
-    colour.operation = "ADD"
-    nt.links.new(shaded.outputs["Vector"], colour.inputs[0])
-    nt.links.new(shine.outputs[0], colour.inputs[1])
-    em = nt.nodes.new("ShaderNodeEmission")
-    nt.links.new(colour.outputs["Vector"], em.inputs["Color"])
-    em.inputs["Strength"].default_value = float(glow)
-    out = nt.nodes.new("ShaderNodeOutputMaterial")
-    shader = em.outputs[0]
-    if lit > 0:
-        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-        bsdf.inputs["Base Color"].default_value = (*rgb, 1.0)
-        bsdf.inputs["Roughness"].default_value = ROUGH[role]
-        lit_out = bsdf.outputs[0]
-        if lit < 1:
-            dark = nt.nodes.new("ShaderNodeEmission")
-            dark.inputs["Strength"].default_value = 0.0
-            mix = nt.nodes.new("ShaderNodeMixShader")
-            mix.inputs["Fac"].default_value = float(lit)
-            nt.links.new(dark.outputs[0], mix.inputs[1])
-            nt.links.new(bsdf.outputs[0], mix.inputs[2])
-            lit_out = mix.outputs[0]
-        add = nt.nodes.new("ShaderNodeAddShader")
-        nt.links.new(shader, add.inputs[0])
-        nt.links.new(lit_out, add.inputs[1])
-        shader = add.outputs[0]
-    nt.links.new(shader, out.inputs["Surface"])
-    m.diffuse_color = (*rgb, 1.0)
-    mats[key] = m
-    return m
-
+    table = {"hex": hexcol, "role": role, "glow": glow, "lit": lit}
+    mats[key] = ctx.sc.part("material", f"mk_block_{TX.key_name(table)}", f"{TX.EXT}:block_material", ctx.sc, ctx,
+                            hexcol, role, glow, lit, table=table, makers=[f"{TX.EXT}:block_material"])
+    return mats[key]
 
 # ------------------------------------------------------------------------------------------------------ meshes
 def _mesh(name, m, n_slots):
@@ -245,18 +141,17 @@ def _hits(ctx, name, opts):
         raise BuildError(f"text {name!r}: blocks.hits: {e}") from None
 
 
-def _glyphs(coll, cache, font, font_label):
-    """The glyph reader of a font, closed with the text stage's measurers at the end of the stage."""
-    key = ("blocks", font_label)
-    if key not in cache["measure"]:
-        cache["measure"][key] = _Glyphs(coll, font, f"{len(cache['measure'])}")
-    return cache["measure"][key]
+def _glyphs(ctx, coll, cache, font):
+    """The glyph reader of a font (a registry slug, a file or None), one a build."""
+    readers = cache.setdefault("block_glyphs", {})
+    if font not in readers:
+        readers[font] = _Glyphs(ctx, coll, font)
+    return readers[font]
 
 
 def build(ctx, coll, spec, suffix, cache):
     """Build a [[text]] set in blocks (one output's version of it, `suffix` its `@<output>`); returns the stage report:
     the plan's summary in Blender frames, where it stands, the font, the edge and the words' frames, never their text."""
-    from . import text as TX
     name = spec.get("name", "?")
     try:
         screen = SR.screen_spec(spec) is not None
@@ -276,8 +171,9 @@ def build(ctx, coll, spec, suffix, cache):
         from . import wordtype as LYB
         tl = LYB._timeline(ctx, spec)
     hits = _hits(ctx, name, opts)
-    font, font_label = TX._font(ctx, spec.get("font"), cache)
-    glyphs = _glyphs(coll, cache, font, font_label)
+    font = spec.get("font")
+    font_label = str(font) if font else "builtin"
+    glyphs = _glyphs(ctx, coll, cache, font)
     try:
         cap = glyphs.cap()
         plan = BT.plan(spec, fps=ctx.fps, frame0=ctx.frame0, tl=tl, panel=panel, top=top, bottom=bottom, hits=hits,
@@ -329,7 +225,7 @@ def build(ctx, coll, spec, suffix, cache):
                 role = "wood" if i == BT.SLOT_WOOD else "ink" if i == BT.SLOT_INK else "paint" if i < BT.SLOT_INK \
                     else "picture"
                 ob.material_slots[i].link = "OBJECT"
-                ob.material_slots[i].material = _material(cache, ctx.palette, col, role, glow, lit)
+                ob.material_slots[i].material = _material(ctx, cache, col, role, glow, lit)
         except KeyError as e:
             raise BuildError(f"text {name!r}: blocks: {e.args[0]}") from None
         _key_block(ctx, ob, b)

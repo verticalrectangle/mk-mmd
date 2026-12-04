@@ -9,11 +9,15 @@ what the stages did one value at a time and must keep Blender's bytes:
 - `matvec(M, v)`: `Matrix @ Vector` for (..., 4, 4) matrices and (..., 3) points (w = 1, no divide);
 - `matmul(A, B)`: `Matrix @ Matrix` for (..., 4, 4) matrices;
 - `normalized3(M)`: `Matrix.normalized()` of (..., 3, 3) matrices, column by column;
+- `inverted(M)`: `Matrix.inverted()` of (..., 4, 4) or (..., 3, 3) matrices (the adjugate divided by the determinant,
+  `mkmmd.scn._xf32`); a singular matrix (determinant 0 in 32 bits, where mathutils raises) comes back as NaN;
 
 float32 in, float32 out, bit for bit what mathutils computes (each product rounded to 32 bits, the products summed in
 64 in index order with the translation last, the sum rounded to 32; a column's squared length summed in 32 bits as
 (a0 a0 + a1 a1) + a2 a2 and the column scaled by 1 / sqrt of it, a column of squared length at or below 1e-35 zero)."""
 import numpy as np
+
+from mkmmd.scn import _xf32
 
 try:
     import mathutils as _mathutils
@@ -34,7 +38,12 @@ else:
     NATIVE = True
 
 __all__ = ["Vector", "Matrix", "Quaternion", "Euler", "BVHTree", "KDTree", "bvhtree", "kdtree", "NATIVE",
-           "matvec", "matmul", "normalized3"]
+           "matvec", "matmul", "normalized3", "inverted"]
+
+
+def inverted(M):
+    """(..., 4, 4) or (..., 3, 3) float32 -> float32 inverses, bit for bit mathutils' `Matrix.inverted()`."""
+    return _xf32.inverted(M)[0]
 
 _F32 = np.float32
 

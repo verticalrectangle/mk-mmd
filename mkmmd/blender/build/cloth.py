@@ -61,6 +61,18 @@ def made(ctx, name):
         out[e["name"]] = e
     return out
 
+def native_refuses(ctx):
+    """Why the native build cannot run this stage for the project, from its tables alone (None when it can): a cast
+    member's `[cloth.<cast>]` table not switched off asks for Blender's cloth simulation and for its garment bound to
+    the cloth by Surface Deform (mkmmd/native/scn_ext_cloth.py), which only Blender does."""
+    names = {spec["name"] for spec in ctx.data.get("cast", [])}
+    on = sorted(n for n in ctx.section("cloth") if n in names and (ctx.section("cloth", n) or {}).get("enabled", True))
+    if not on:
+        return None
+    return (f"[cloth.{on[0]}]{' and others' if len(on) > 1 else ''}: Blender's cloth simulation and its garment "
+            f"bound to it by Surface Deform (only Blender does them)")
+
+
 
 def simulated(ctx, name, m):
     """The names of the cloth copies this stage simulates for cast member `name`: none without its table (an empty one

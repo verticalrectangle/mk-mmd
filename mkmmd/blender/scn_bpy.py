@@ -486,6 +486,23 @@ class Scene(scn.Scene):
             m.use_nodes = True
             m.node_tree.nodes.clear()
             return m
+        if kind == "mesh_data" and kw.get("edges") is not None:    # an edge mesh: vertices, edges, attributes
+            V = np.asarray(kw["vertices"], np.float32)
+            E = np.asarray(kw["edges"], np.int32)
+            me = bpy.data.meshes.new(name)
+            me.vertices.add(len(V))
+            me.vertices.foreach_set("co", V.ravel())
+            me.edges.add(len(E))
+            me.edges.foreach_set("vertices", E.ravel())
+            for an, (domain, arr) in kw.get("attributes", {}).items():
+                arr = np.asarray(arr, np.float32)
+                vec = arr.ndim == 2
+                me.attributes.new(an, "FLOAT_VECTOR" if vec else "FLOAT", domain).data.foreach_set(
+                    "vector" if vec else "value", arr.ravel())
+            for m in kw.get("materials", ()):
+                me.materials.append(m)
+            me.update()
+            return me
         if kind == "mesh_data":
             V = np.asarray(kw["vertices"], np.float32)
             lt = np.asarray(kw["loop_total"], np.int32)
@@ -506,7 +523,10 @@ class Scene(scn.Scene):
             if kw.get("normals") is not None:
                 me.normals_split_custom_set([tuple(n) for n in np.asarray(kw["normals"]).tolist()])
             for an, (domain, arr) in kw.get("attributes", {}).items():
-                me.attributes.new(an, "FLOAT", domain).data.foreach_set("value", np.asarray(arr, np.float32).ravel())
+                arr = np.asarray(arr, np.float32)
+                vec = arr.ndim == 2
+                me.attributes.new(an, "FLOAT_VECTOR" if vec else "FLOAT", domain).data.foreach_set(
+                    "vector" if vec else "value", arr.ravel())
             return me
         if kind == "mesh" and "mesh" not in kw:          # an object of a mesh datablock: `data`, or a new empty one
             data = kw.get("data")
@@ -587,6 +607,16 @@ class Scene(scn.Scene):
         return np.array([tuple(c) for c in src.bound_box], np.float32)
 
     def part(self, kind, name, build, *args, **kw):
+        from . import part_dump as PD
+        if kind in PD.FILE_KINDS:                       # a file part: built into its folder, its record returned
+            import os
+            from ..native import parts as NP
+            key = {k: kw.pop(k) for k in ("table", "files", "palette", "makers") if k in kw}
+            cache = getattr(self.ctx, "cache", None) if self.ctx is not None else None
+            if cache is None and not os.environ.get("MK_PARTS"):
+                raise ValueError(f"part {kind!r}: a file part needs the build's cache (a Scene made with ctx) or MK_PARTS")
+            out = os.path.join(NP.folder(cache), f"{kind}_{name}")
+            return PD.make(out, kind, name, build, args, kw, **key)
         for k in ("table", "files", "palette", "makers"):     # the part's key (the native backend's), not build's
             kw.pop(k, None)
         if isinstance(build, str):                      # "package.module:function": a Blender-side builder

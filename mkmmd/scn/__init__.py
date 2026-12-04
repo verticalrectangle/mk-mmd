@@ -513,8 +513,10 @@ class Scene:
           "mesh"     data=None            an object of the mesh datablock `data` (None: a new empty mesh of the name)
           "mesh_data" vertices, loop_total, loops, material_index=None, smooth=False, normals=None, attributes={}
                      a mesh datablock (Blender's unique name, nothing removed): polygons from loop_total (loop_start
-                     their running sum), edges computed, shaded smooth, custom normals [L, 3], FLOAT attributes
-                     {name: (domain, array)}
+                     their running sum), edges computed, shaded smooth, custom normals [L, 3], attributes
+                     {name: (domain, array)} in order (an [N] array FLOAT, [N, 3] FLOAT_VECTOR). With `edges` [E, 2]
+                     instead of polygons (loop_total, loops left out): an edge mesh made as vertices, edges, the
+                     attributes, `materials` appended, then updated (no edges computed)
           "node_group" tree_type="GeometryNodeTree"   a node group (one of that name removed first)
           "node_material" blended=False, replace=True   a node material with no nodes (replace: one of that name
                      removed first; blended: BLENDED render method, backface culling); else Blender's unique name
@@ -542,7 +544,9 @@ class Scene:
         names without importing it) the
         first time its table or the library's code changes and taken from the part cache after; returns what `build`
         returns. Keyword-only `table`, `files`, `palette`, `makers` are the part's key (what it is a function of) and
-        are not passed to `build` (in Blender's backend: `build`'s own result, built as today; the native backend loads the part's
+        are not passed to `build`. A file kind (`part_dump.FILE_KINDS`, e.g. "lut") is built as `build(folder,
+        *args, **kw)` into the part's folder (`<parts folder>/<kind>_<name>`) and returns `build`'s record (in Blender's
+        backend: `build`'s own result, built as today; the native backend loads the part's
         objects and gives back the same structure by the handles' names)."""
         raise NotImplementedError
 

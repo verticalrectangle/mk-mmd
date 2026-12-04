@@ -136,6 +136,36 @@ def test_a_missing_array_is_reported(tmp_path):
     assert any(e["status"] == "marks" and e["key"] == "per_frame:morphs/body" for e in rep["arrays"])
 
 
+def _write_glb(path):
+    """A scene.glb of one mesh (one triangle's positions)."""
+    import struct
+    pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], "<f4").tobytes()
+    doc = {"asset": {"version": "2.0"}, "buffers": [{"byteLength": len(pos)}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(pos)}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                          "min": [0, 0, 0], "max": [1, 1, 0]}],
+           "meshes": [{"name": "body", "primitives": [{"attributes": {"POSITION": 0}}]}],
+           "nodes": [{"name": "body", "mesh": 0}]}
+    js = json.dumps(doc).encode()
+    js += b" " * (-len(js) % 4)
+    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(pos))
+                     + struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(pos), 0x004E4942) + pos)
+
+
+def test_a_bake_without_scene_glb_is_not_missing_its_entries(tmp_path):
+    """The native build writes no scene.glb (what reads it writes it): only two bakes that both have one compare it."""
+    rows = _rows()
+    a = write_bake(tmp_path / "a.bake", rows)
+    b = write_bake(tmp_path / "b.bake", rows)
+    _write_glb(a / "scene.glb")
+    assert any(k.startswith("glb/") for k in D.Bake(str(a)).arrays)
+    rep = D.diff(str(a), str(b))
+    assert rep["ok"] and not [e for e in rep["arrays"] if e["status"].startswith("missing")]
+    (b / "scene.glb").write_bytes((a / "scene.glb").read_bytes()[:-4] + np.array([7.0], "<f4").tobytes())
+    moved = D.diff(str(a), str(b))                    # both have one: compared, a moved vertex found
+    assert not moved["ok"] and any(e["key"].startswith("glb/") and e["status"] == "over" for e in moved["arrays"])
+
+
 def test_a_curve_hidden_on_another_frame_is_found(tmp_path):
     rows = _rows()
     a = write_bake(tmp_path / "a.bake", rows)

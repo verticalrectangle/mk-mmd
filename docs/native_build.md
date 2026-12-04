@@ -127,6 +127,18 @@ arrays it names under `arrays`, each `{file, dtype, shape}`. `mkr-rig`'s `scene`
   (frame, camera), the rigid body world (`enabled`, its collection and cache range); `collections` with their
   children, objects and hide flags; view layers' layer collections and `hidden`: the scene's objects hidden by the
   outliner's eye (`hide_get(view_layer=)`), which the view layer's depsgraph leaves out.
+- The scene's settings (in `scene`, generically): `render` (every RenderSettings value, `image_settings`, `ffmpeg`
+  and the rest nested), `view_settings` (its `curve_mapping` nested), `display_settings`,
+  `sequencer_colorspace_settings`, `eevee`, `display` (`shading` nested), `unit_settings`, and `studio_light`: the
+  preferences' studio light the shading names (`solid_lights`, `light_ambient`; null when Blender has none of that
+  name). `worlds`: each world's `name`, `use_nodes`, `color`, `props` (generic), its node graph `tree` in the bake's
+  GRAPH format (`bake_lit.graph`, taken with the build's own module: null without nodes) and what the graph uses
+  (`groups` {name: {interface, tree}}, `images` and `objects` by name). `materials`: each material's name, `use_nodes`
+  and custom properties (settings and graphs are the parts' captures); each object's `material_slots` [{link,
+  material}]. `mkmmd/native/settings.py: records(doc)` makes from them the bake's `lit.view` (but its LUT and spans),
+  `lit.film`, `lit.render`, `lit.eevee`, `lit.world` (but `anim`) and `workbench`, equal to Blender's bake on bed_a,
+  the bench and a scene with a world graph, reading each value's RNA type off `mkmmd/native/rna_defaults.json`
+  (`rna_dump.py`).
 - Generic (a constraint, a modifier, an F-curve modifier, a camera, curve settings, an object's `props`): every
   property in `bl_rna.properties` with a simple value: booleans, integers, floats, strings, enums (a flag enum a
   list), arrays flattened (a matrix row-major), a datablock `{"id_type", "name"}` or `null`, a nested settings struct
@@ -137,7 +149,8 @@ arrays it names under `arrays`, each `{file, dtype, shape}`. `mkr-rig`'s `scene`
   `id`, `nested`...), whose `Err` names the thing and the missing key.
 
 Not dumped: geometry (mesh vertices, shape key blocks' vertex data, a mesh cache's frames: the file is named), the
-file's other scenes, materials' and node trees' static values (only their animation and drivers; a driver's target
+file's other scenes, materials' settings and node trees (the parts'), node groups' static values but a world's
+(only their animation and drivers; a driver's target
 value is dumped), physics and particles, bone collections and custom shapes, B-Bone shape settings past
 `bbone_segments`, a bevel profile's points, keyframe types and selection. Names are assumed unique per datablock kind
 (the dump fails on linked duplicates).

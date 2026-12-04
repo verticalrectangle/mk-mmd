@@ -22,8 +22,9 @@ after every stage goes to DIR/<NN>_<stage>/ (`sc.save`) and a line to DIR/stages
   started on the first miss, closed at the end); a stage proof has none (`sc.part` refuses, naming the part).
 - `mkr-rig`: the binary beside the library `mkmmd.native.rig` loads (`MK_RIG_LIB`, else the repository's
   `mkr/target/release/`): one build of both.
-- What the bake's assembler still borrows from a Blender bake (`mkmmd.native.bake.BORROWED`) comes from
-  MK_NATIVE_BORROW=<a Blender bake of the same scene>; without it the bake stage fails naming what is borrowed.
+- What the bake's assembler still borrows from a Blender bake comes from MK_NATIVE_BORROW=<a Blender bake of the same
+  scene>; without it a bake that needs something borrowed fails naming it (`mkmmd.native.bake.assemble`). The
+  assembler's view LUT parts come from the part maker, its bend fit's store is `<ctx.cache>/bend_native`.
 - Not native: the build stamp (`mk build --native` always builds), the cameras and looks made again on the saved
   scene (`mk build` on a .blend), the reads record.
 
@@ -112,6 +113,52 @@ def bake_path(out):
     return os.path.splitext(out)[0] + ".bake"
 
 
+NATIVE_CHECKS = {"clip": [], "save": [], "bake": ["mkmmd.native.bake"]}    # where `refusal` asks the stages done here
+
+
+def last_build(out):
+    """Which backend made the scene a build saving to `out` (a .blend path) left: ("native", the scene file) when the
+    native save's record (`<scene file>/build.json`) is there and newer than the .blend (or there is no .blend),
+    ("blender", the .blend) when the .blend is there, else None. THE rule for what reads a built scene (mk check,
+    mk q, mk build --bake)."""
+    scene, record = scene_path(out), os.path.join(scene_path(out), BUILD_RECORD)
+    if os.path.isfile(record) and (not os.path.isfile(out) or os.path.getmtime(record) >= os.path.getmtime(out)):
+        return "native", scene
+    if os.path.isfile(out):
+        return "blender", out
+    return None
+
+
+def is_refusal(e):
+    """Whether a stage's exception is the native side refusing something (a verb or a value it does not model, Blender
+    reached, a kind not implemented natively): Blender's backend would build it. Anything else (a table's error, a
+    solver's failure) fails on both backends."""
+    from .model_rna import ModelError
+    return isinstance(e, (ModelError, BlenderTouched, NotImplementedError))
+
+
+def refusal(job):
+    """What the native side refuses of `job` before building, from the tables alone: (stage, why) of the first of its
+    stages whose module's `native_refuses(ctx) -> str | None` answers, else None. `ctx` is the build's context on the
+    empty start scene: a check reads the project's tables, not the scene."""
+    import importlib
+    blender_stubs()
+    from ..blender.build import STAGES
+    from .scn_native import Scene
+    ctx = new_ctx(job, Scene.read(START))
+    stages = list(job["args"].get("stages") or STAGES)
+    for st in STAGES:
+        if st not in stages:
+            continue
+        mods = NATIVE_CHECKS.get(st, [f"mkmmd.blender.build.{st}"])     # clip, save, bake are done here, natively
+        for name in mods:
+            check = getattr(importlib.import_module(name), "native_refuses", None)
+            why = check(ctx) if check is not None else None
+            if why:
+                return st, why
+    return None
+
+
 # ------------------------------------------------------------------------------------------------ the stages
 def _module_stage(ctx, st):
     import importlib
@@ -124,6 +171,9 @@ def _clip(ctx, st):
         raise NotImplementedError("clip without bake: natively the clip search runs in the bake (mkr-rig bake --clip)")
     ctx.clip = "bake"
     return {"in": "bake"}
+
+BUILD_RECORD = "build.json"     # beside scene.json in the saved scene file: {native, saved, blend, parts, mesh_dirs}
+
 
 
 def _save(ctx, st):
@@ -140,36 +190,69 @@ def _save(ctx, st):
     sc.m._doc["file"] = out                    # the scene as saved to `out` (Blender's dump names the .blend)
     sc.goto(ctx.frame0)
     sc.save(path)
+    record = {"native": True, "saved": time.strftime("%Y-%m-%d %H:%M:%S"), "blend": out,
+              "parts": [[f, m] for f, m in (getattr(ctx, "merged", None) or sc.merged)],
+              "mesh_dirs": {k: str(v) for k, v in sc.mesh_dirs.items()}}
+    with open(os.path.join(path, BUILD_RECORD), "w", encoding="utf-8") as fh:
+        json.dump(record, fh, ensure_ascii=False)
     return {"out": path}
 
 
-def _bake(ctx, st):
-    """The bake folder (`bake_path`) by the native assembler from the saved scene file and the parts merged; the
-    clip search's keys on the cameras; the scene file saved again."""
+def bake_folder(scene, out_dir, *, project, cache, merged, clip=False, maker=None, remap=(), meshes=None,
+                handed=None, bend=True, borrow=None, log=None):
+    """THE native bake of a saved scene file (the native build's bake stage, `--native --bake`, a Blender build baked
+    natively: build/bake_native.py): `mkmmd.native.bake.assemble` on the scene file `scene` into `out_dir`, `merged`
+    the parts in the build's order [(folder, {kind: {part name: scene name}})], `clip`: the clip search too (`mkr-rig
+    bake --clip`); `borrow`: a Blender bake of the same scene for what is not native yet (default MK_NATIVE_BORROW);
+    `handed`, `meshes`: assemble's (default: the scene file's hand-over); `bend`: the native bend fit, its store
+    `<cache>/bend_native`; `mkr-rig` beside the library. Importable without Blender. The report; with the clip,
+    `clip_keys` (clip.json's `keys`: the keys `Clip.key` puts on the cameras, {owner, path, index, frames, values,
+    interp}), `clip_report` and `clip_reach` (the path of clip.reach.npz, `Reach.save`'s record)."""
     from . import bake as NB
+    if borrow is None:
+        borrow = os.environ.get("MK_NATIVE_BORROW") or None
+    rep = NB.assemble(scene, [f for f, _ in merged], out_dir, project=project, borrow=borrow,
+                      maps=[m for _, m in merged], clip=clip, rig_bin=rig_bin(), log=log, maker=maker, bend=bend,
+                      bend_store=os.path.join(cache, "bend_native"), handed=handed, meshes=meshes, remap=remap)
+    if rep.get("clip"):
+        with open(rep["clip"], encoding="utf-8") as fh:
+            got = json.load(fh)
+        rep["clip_keys"], rep["clip_report"] = got["keys"], got.get("report")
+        rep["clip_reach"] = os.path.join(os.path.dirname(rep["clip"]), "clip.reach.npz")
+    return rep
+
+
+def _bake(ctx, st):
+    """The bake folder (`bake_path`) by `bake_folder` from the saved scene file and the parts merged; the clip
+    search's keys on the cameras; the scene file saved again."""
     out = ctx.path(ctx.out)
     scene = scene_path(out)
     if not os.path.isdir(scene):
         raise RuntimeError(f"bake: no scene file at {scene} (the save stage writes it)")
-    merged = list(getattr(ctx, "merged", None) or ctx.sc.merged)
-    borrow = os.environ.get("MK_NATIVE_BORROW") or None
-    rep = NB.assemble(scene, [f for f, _ in merged], bake_path(out), project=ctx.root, borrow=borrow,
-                      maps=[m for _, m in merged], clip=ctx.clip == "bake", rig_bin=rig_bin(), log=ctx.log)
-    if rep.get("clip"):
-        with open(rep["clip"], encoding="utf-8") as fh:
-            clip = json.load(fh)
+    rep = bake_folder(scene, bake_path(out), project=ctx.root, cache=ctx.cache,
+                      merged=list(getattr(ctx, "merged", None) or ctx.sc.merged), clip=ctx.clip == "bake",
+                      maker=getattr(ctx, "part_maker", None), remap=getattr(ctx, "remap", ()),
+                      meshes=getattr(ctx, "handed_meshes", None), log=ctx.log)
+    if rep.get("clip_keys"):
         sc = ctx.sc
-        for k in clip["keys"]:
+        for k in rep["clip_keys"]:
             coll, name = k["owner"]
             sc.key(getattr(sc, coll)[name], k["path"], k["index"], k["frames"], k["values"], interp=k["interp"])
-        rep["clip_report"] = clip.get("report")
         sc.save(scene)
-    rep.pop("handed", None)
     return {"out": bake_path(out), **{k: rep[k] for k in ("times", "borrowed", "counts", "sizes", "clip_report",
                                                            "missing_objects") if k in rep}}
 
 
-DO = {"clip": _clip, "save": _save, "bake": _bake}
+def _breathe(ctx, st):
+    """The breathe stage; a probe that could not start before the first stage (`build`) fails it here, so the
+    stages before it run."""
+    err = getattr(ctx, "breathe_start_error", None)
+    if err is not None:
+        raise err                              # the probe's own refusal (is_refusal: Blender would build it)
+    return _module_stage(ctx, st)
+
+
+DO = {"clip": _clip, "save": _save, "bake": _bake, "breathe": _breathe}
 
 
 def _dump(ctx, st, rep, root):
@@ -181,35 +264,51 @@ def _dump(ctx, st, rep, root):
     else:
         os.makedirs(root, exist_ok=True)
     line = {"stage": st, "seconds": rep.get("seconds"), "dump": round(time.perf_counter() - t0, 2),
-            "report": sorted(k for k in rep if k != "seconds"), "project": ctx.root, "mkmmd": PKG, "native": True}
+            "report": sorted(k for k in rep if k != "seconds"), "project": ctx.root, "mkmmd": PKG, "native": True,
+            "cpu": ctx.cpu.get(st)}
     with open(os.path.join(root, "stages.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
+def _cpu():
+    """CPU seconds so far of this process (every thread) and its finished children (solvers, mkr-rig)."""
+    import resource
+    c = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return time.process_time() + c.ru_utime + c.ru_stime
+
+
 def run(ctx, stages, dumps=None, raise_failure=False):
     """The `stages` asked for, in STAGES' order, on `ctx`: ({stage: its report with `seconds`}, None or the failure
-    {stage, error, traceback}). `dumps`: MK_STAGE_DUMPS's folder (after each stage that finished). `raise_failure`:
-    a stage's exception propagates (the stage proofs' traceback) instead."""
+    {stage, error, traceback}); each stage's CPU seconds into `ctx.cpu` (the wall clock is noise on a loaded
+    machine). `dumps`: MK_STAGE_DUMPS's folder (after each stage that finished). `raise_failure`: a stage's exception
+    propagates (the stage proofs' traceback) instead. What the stages print (the build log's `BUILD` lines) goes to
+    stderr: stdout is the report's."""
+    import contextlib
     from ..blender.build import STAGES
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
         raise ValueError(f"no stage {unknown[0]!r} (the stages: {' '.join(STAGES)})")
     report = {}
-    for st in STAGES:
-        if st not in stages:
-            continue
-        t0 = time.perf_counter()
-        try:
-            rep = DO.get(st, _module_stage)(ctx, st) or {}
-        except Exception as e:  # noqa: BLE001  (any stage's failure: the build reports it, naming the stage)
-            if raise_failure:
-                raise
-            return report, {"stage": st, "error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()}
-        rep["seconds"] = round(time.perf_counter() - t0, 2)
-        report[st] = rep
-        if dumps:
-            _dump(ctx, st, rep, dumps)
-        ctx.log(st, "done")
+    if not hasattr(ctx, "cpu"):
+        ctx.cpu = {}
+    with contextlib.redirect_stdout(sys.stderr):
+        for st in STAGES:
+            if st not in stages:
+                continue
+            t0, c0 = time.perf_counter(), _cpu()
+            try:
+                rep = DO.get(st, _module_stage)(ctx, st) or {}
+            except Exception as e:  # noqa: BLE001  (any stage's failure: the build reports it, naming the stage)
+                if raise_failure:
+                    raise
+                return report, {"stage": st, "error": f"{type(e).__name__}: {e}", "refusal": is_refusal(e),
+                                "traceback": traceback.format_exc()}
+            rep["seconds"] = round(time.perf_counter() - t0, 2)
+            ctx.cpu[st] = round(_cpu() - c0, 2)
+            report[st] = rep
+            if dumps:
+                _dump(ctx, st, rep, dumps)
+            ctx.log(st, "done")
     return report, None
 
 
@@ -232,15 +331,13 @@ def build(job):
     stages = list(job["args"].get("stages") or ctx.stages)
     ctx.part_maker = partmaker.Maker(ctx)
     try:
-        failed = None
         if "breathe" in stages and not ctx.probe:      # the other palette's build beside this one (breathe.py)
             from ..blender.build import breathe
             try:
                 breathe.start(ctx)
-            except Exception as e:  # noqa: BLE001  (the breathe stage's failure, as on Blender's side)
-                failed = {"stage": "breathe", "error": f"{type(e).__name__}: {e} (starting its probe)",
-                          "traceback": traceback.format_exc()}
-        report, failed = ({}, failed) if failed else run(ctx, stages, os.environ.get("MK_STAGE_DUMPS"))
+            except Exception as e:  # noqa: BLE001  (the breathe stage's failure, when it comes: _breathe)
+                ctx.breathe_start_error = e
+        report, failed = run(ctx, stages, os.environ.get("MK_STAGE_DUMPS"))
     finally:
         ctx.part_maker.close()
     return _result(ctx, report, failed, parts=ctx.part_maker.stats)
@@ -259,7 +356,7 @@ def _result(ctx, report, failed, **more):
     """Blender's build report ({stages, log, frames, frame0}), `native`, `more`, and `failed` {stage, error} (its
     traceback to stderr)."""
     res = {"stages": report, "log": ctx.log_lines, "frames": [ctx.start, ctx.end], "frame0": ctx.frame0,
-           "native": True, **more}
+           "native": True, "cpu": getattr(ctx, "cpu", {}), **more}
     if failed is not None:
         print(failed.pop("traceback"), file=sys.stderr, flush=True)
         res["failed"] = failed
@@ -336,6 +433,59 @@ def context(project_dir, sc, parts=None, args=None, config_=None):
     return ctx
 
 
+# What a context holds from the project and the run, not from the stages: not kept by `state_out`.
+NOT_STATE = {"project", "data", "root", "fps", "frame0", "duration", "end", "start", "settle", "cache", "out",
+             "stages", "python", "assets", "palette", "probe", "probe_ready", "member", "log_lines", "t0", "sc",
+             "start_file", "part_maker", "merged", "remap", "handed_meshes", "cpu", "breathe_start_error"}
+
+
+def state_out(ctx, path):
+    """What the stages left on `ctx` (every attribute but NOT_STATE: the members, props, sets, flights...) pickled into
+    `path`, the scene's datablocks by collection and name: (the attributes kept, {attribute: why not})."""
+    import io
+    import pickle
+    from .model_objects import ID
+
+    class P(pickle.Pickler):
+        def persistent_id(self, x):
+            if isinstance(x, ID) and getattr(x, "KIND", None):
+                return (x.KIND, x.name)
+            if type(x).__module__.startswith("mkmmd.native.") and not isinstance(x, type):
+                raise pickle.PicklingError(f"a {type(x).__name__} handle of the native scene")
+            return None
+    kept, left = {}, {}
+    for k, v in vars(ctx).items():
+        if k in NOT_STATE:
+            continue
+        buf = io.BytesIO()
+        try:
+            P(buf).dump(v)
+        except Exception as e:  # noqa: BLE001  (an attribute that does not pickle: named, not kept)
+            left[k] = f"{type(e).__name__}: {e}"
+            continue
+        kept[k] = buf.getvalue()
+    with open(path, "wb") as fh:
+        pickle.dump(kept, fh)
+    return sorted(kept), left
+
+
+def state_in(ctx, path):
+    """The attributes `state_out` kept, set on `ctx` with their datablocks from `ctx.sc` by name."""
+    import io
+    import pickle
+    sc = ctx.sc
+
+    class U(pickle.Unpickler):
+        def persistent_load(self, pid):
+            kind, name = pid
+            return sc._datablock(kind, name)
+    with open(path, "rb") as fh:
+        kept = pickle.load(fh)
+    for k, b in kept.items():
+        setattr(ctx, k, U(io.BytesIO(b)).load())
+    return sorted(kept)
+
+
 def _stages(values):
     return [s for v in values for s in v.split(",") if s]
 
@@ -353,6 +503,14 @@ def main(argv=None):
     ap.add_argument("--dumps", help="the scene file after every stage into DIR/<NN>_<stage>/ (MK_STAGE_DUMPS)")
     ap.add_argument("--out", dest="blend",
                     help="the build's .blend path for save and bake (default: OUT.blend: OUT.scene, OUT.bake)")
+    ap.add_argument("--remap", action="append", default=[], metavar="OLD=NEW",
+                    help="the bake: a path prefix of the scene file read as NEW (a scene built in another folder)")
+    ap.add_argument("--meshes", help="the bake: mesh dumps by object name of the meshes the stages before made "
+                                     "(until they hand them over natively)")
+    ap.add_argument("--state-in", help="the context's state a run before kept (--state-out), set before the stages")
+    ap.add_argument("--state-out", help="the context's state after the stages (state_out) into this file")
+    ap.add_argument("--make-parts", action="store_true",
+                    help="a part that misses or is stale is made (the part maker: one Blender), as in mk build --native")
     a = ap.parse_args(argv)
     from .scn_native import Scene
     stages = _stages(a.stage)
@@ -363,8 +521,21 @@ def main(argv=None):
     t1 = time.perf_counter()
     blend = os.path.abspath(a.blend or os.path.normpath(a.out) + ".blend")
     ctx = context(a.project, sc, a.parts, args={"out": blend})
+    ctx.remap = [tuple(r.split("=", 1)) for r in a.remap]
+    if a.meshes:
+        ctx.handed_meshes = {n: os.path.join(a.meshes, n) for n in os.listdir(a.meshes)}
+    if a.state_in:
+        state_in(ctx, a.state_in)
     t2 = time.perf_counter()
-    report, _ = run(ctx, stages, a.dumps or os.environ.get("MK_STAGE_DUMPS"), raise_failure=True)
+    if a.make_parts:
+        from . import partmaker
+        ctx.part_maker = partmaker.Maker(ctx)
+    try:
+        report, _ = run(ctx, stages, a.dumps or os.environ.get("MK_STAGE_DUMPS"), raise_failure=True)
+    finally:
+        if a.make_parts:
+            ctx.part_maker.close()
+    state = state_out(ctx, a.state_out) if a.state_out else None
     t3 = time.perf_counter()
     sc.save(a.out)
     t4 = time.perf_counter()
@@ -373,8 +544,10 @@ def main(argv=None):
     out = {"stage": stages[0] if one else stages, "report": report[stages[0]] if one else report,
            "seconds": {"read": t1 - t0, "context": t2 - t1, "stage": secs[stages[0]] if one else secs,
                        "stages": t3 - t2, "save": t4 - t3},
-           "sample": sc.times, "sync": sc.sync.times,
+           "cpu": ctx.cpu, "sample": sc.times, "sync": sc.sync.times,
            "unsettled": {" ".join(k): v for k, v in sc.sync.unsettled.items()}}
+    if state is not None:
+        out["state"] = {"kept": state[0], "not_kept": state[1]}
     print(json.dumps(out, indent=1, default=str))
 
 

@@ -1,0 +1,310 @@
+{
+ "vertices": 95,
+ "fans": 149,
+ "prior_kept": 109,
+ "arrays": {
+  "rest": {
+   "offset": 0,
+   "dtype": "<f8",
+   "shape": [
+    95,
+    3
+   ]
+  },
+  "rest_cn": {
+   "offset": 2288,
+   "dtype": "<f8",
+   "shape": [
+    323,
+    3
+   ]
+  },
+  "cv": {
+   "offset": 10048,
+   "dtype": "<u4",
+   "shape": [
+    323
+   ]
+  },
+  "ce": {
+   "offset": 11344,
+   "dtype": "<u4",
+   "shape": [
+    323
+   ]
+  },
+  "start": {
+   "offset": 12640,
+   "dtype": "<u4",
+   "shape": [
+    89
+   ]
+  },
+  "tot": {
+   "offset": 13008,
+   "dtype": "<u4",
+   "shape": [
+    89
+   ]
+  },
+  "sharp": {
+   "offset": 13376,
+   "dtype": "|u1",
+   "shape": [
+    184
+   ]
+  },
+  "smooth": {
+   "offset": 13568,
+   "dtype": "|u1",
+   "shape": [
+    89
+   ]
+  },
+  "shape_positions": {
+   "offset": 13664,
+   "dtype": "<f8",
+   "shape": [
+    4,
+    95,
+    3
+   ]
+  },
+  "shape_normals": {
+   "offset": 22784,
+   "dtype": "<f8",
+   "shape": [
+    4,
+    323,
+    3
+   ]
+  },
+  "fan": {
+   "offset": 53792,
+   "dtype": "<u4",
+   "shape": [
+    323
+   ]
+  },
+  "smooth_edge": {
+   "offset": 55088,
+   "dtype": "|u1",
+   "shape": [
+    184
+   ]
+  },
+  "next": {
+   "offset": 55280,
+   "dtype": "<u4",
+   "shape": [
+    323
+   ]
+  },
+  "prev": {
+   "offset": 56576,
+   "dtype": "<u4",
+   "shape": [
+    323
+   ]
+  },
+  "fit_vertex": {
+   "offset": 57872,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "fit_ref": {
+   "offset": 58480,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "fit_other": {
+   "offset": 59088,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "fit_edge_fan": {
+   "offset": 59696,
+   "dtype": "<u4",
+   "shape": [
+    445
+   ]
+  },
+  "fit_edge_far": {
+   "offset": 61488,
+   "dtype": "<u4",
+   "shape": [
+    445
+   ]
+  },
+  "fit_alpha": {
+   "offset": 63280,
+   "dtype": "<f8",
+   "shape": [
+    323
+   ]
+  },
+  "fit_beta": {
+   "offset": 65872,
+   "dtype": "<f8",
+   "shape": [
+    323
+   ]
+  },
+  "prior_ref": {
+   "offset": 68464,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "prior_other": {
+   "offset": 69072,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "prior_fit_vertex": {
+   "offset": 69680,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "prior_fit_ref": {
+   "offset": 70288,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "prior_fit_other": {
+   "offset": 70896,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "prior_fit_edge_fan": {
+   "offset": 71504,
+   "dtype": "<u4",
+   "shape": [
+    445
+   ]
+  },
+  "prior_fit_edge_far": {
+   "offset": 73296,
+   "dtype": "<u4",
+   "shape": [
+    445
+   ]
+  },
+  "prior_fit_alpha": {
+   "offset": 75088,
+   "dtype": "<f8",
+   "shape": [
+    323
+   ]
+  },
+  "prior_fit_beta": {
+   "offset": 77680,
+   "dtype": "<f8",
+   "shape": [
+    323
+   ]
+  },
+  "tables_center": {
+   "offset": 80272,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "tables_ref": {
+   "offset": 80880,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "tables_other": {
+   "offset": 81488,
+   "dtype": "<u4",
+   "shape": [
+    149
+   ]
+  },
+  "tables_corners_offsets": {
+   "offset": 82096,
+   "dtype": "<u4",
+   "shape": [
+    150
+   ]
+  },
+  "tables_corners_items": {
+   "offset": 82704,
+   "dtype": "<u4",
+   "shape": [
+    969
+   ]
+  },
+  "tables_edges_offsets": {
+   "offset": 86592,
+   "dtype": "<u4",
+   "shape": [
+    150
+   ]
+  },
+  "tables_edges_items": {
+   "offset": 87200,
+   "dtype": "<u4",
+   "shape": [
+    445
+   ]
+  },
+  "tables_faces_offsets": {
+   "offset": 88992,
+   "dtype": "<u4",
+   "shape": [
+    90
+   ]
+  },
+  "tables_faces_items": {
+   "offset": 89360,
+   "dtype": "<u4",
+   "shape": [
+    145
+   ]
+  },
+  "tris": {
+   "offset": 89952,
+   "dtype": "<u4",
+   "shape": [
+    145,
+    3
+   ]
+  },
+  "normals_positions": {
+   "offset": 91696,
+   "dtype": "<f8",
+   "shape": [
+    323,
+    3
+   ]
+  },
+  "normals": {
+   "offset": 99456,
+   "dtype": "<f8",
+   "shape": [
+    323,
+    3
+   ]
+  }
+ }
+}

@@ -244,11 +244,73 @@ def family_zup(rng):
     return out
 
 
+def family_collapsed(rng):
+    """Splines whose points all fall together (within the merge distance of each other): Blender makes one ring
+    there without faces; a spline of one point makes nothing. Exact repeats, points spread under the merge distance
+    (which point the ring is at), radii apart (which point's radius), tilt, caps, NURBS, cyclic, Z-up, and a collapsed
+    spline beside a whole one (where its ring goes in the vertex order)."""
+    out = []
+    at = [0.3, -0.2, 1.5]
+
+    def same(n, radius=1.0, tilt=0.0, w=1.0):
+        return [at + [w, radius, tilt] for _ in range(n)]
+
+    out.append(make("poly3", {"bevel_depth": 0.01, "bevel_resolution": 1}, [("POLY", {}, same(3))]))
+    out.append(make("poly1", {"bevel_depth": 0.01, "bevel_resolution": 1}, [("POLY", {}, same(1))]))
+    out.append(make("poly4_r2", {"bevel_depth": 0.05, "bevel_resolution": 2}, [("POLY", {}, same(4, radius=2.0))]))
+    out.append(make("tilt", {"bevel_depth": 0.02, "bevel_resolution": 1}, [("POLY", {}, same(3, tilt=0.7))]))
+    out.append(make("caps", {"bevel_depth": 0.02, "bevel_resolution": 3, "use_fill_caps": True},
+                    [("POLY", {}, same(3))]))
+    out.append(make("nurbs4", {"bevel_depth": 0.02, "bevel_resolution": 1},
+                    [("NURBS", {"order_u": 3, "resolution_u": 4}, same(4, w=1.0))]))
+    out.append(make("cyclic", {"bevel_depth": 0.03, "bevel_resolution": 0}, [("POLY", {"use_cyclic_u": True}, same(3))]))
+    out.append(make("zup", {"bevel_depth": 0.03, "bevel_resolution": 2, "twist_mode": "Z_UP"}, [("POLY", {}, same(2))]))
+    radii = [p[:4] + [r, p[5]] for p, r in zip(same(3), (0.5, 1.5, 3.0))]
+    out.append(make("radii", {"bevel_depth": 0.04, "bevel_resolution": 1}, [("POLY", {}, radii)]))
+    for name, offs in (("spread_up", [0, 3e-7, 6e-7, 8e-7]), ("spread_down", [0, -3e-7, -6e-7, -8e-7])):
+        pts = [[at[0] + d, at[1] - d, at[2] + d, 1.0, 1.0 + i, 0.0] for i, d in enumerate(offs)]
+        out.append(make(name, {"bevel_depth": 0.05, "bevel_resolution": 1}, [("POLY", {}, pts)]))
+    whole = points(rng, walk(rng, 4))
+    out.append(make("then_whole", {"bevel_depth": 0.02, "bevel_resolution": 1},
+                    [("POLY", {}, same(3)), ("POLY", {}, whole)]))
+    out.append(make("whole_then", {"bevel_depth": 0.02, "bevel_resolution": 1},
+                    [("POLY", {}, whole), ("POLY", {}, same(3))]))
+    out.append(make("between", {"bevel_depth": 0.02, "bevel_resolution": 2},
+                    [("POLY", {}, whole), ("POLY", {}, same(2, radius=1.3)), ("NURBS", {"order_u": 3}, points(rng, walk(rng, 4)))]))
+    out.append(make("far", {"bevel_depth": 0.002, "bevel_resolution": 2},
+                    [("POLY", {}, [[120.25, -431.5, 17.75, 1.0, 1.0, 0.0]] * 3)]))
+    return out
+
+
+def family_ties(rng):
+    """Caps at height ties: straight two-point tubes along the axes and diagonals (a symmetric ring), bevel
+    resolutions 0 to 4, at the origin and far out (float32 rounding), tilted and not: Blender's triangulation of a cap
+    whose sweep meets vertices at one height."""
+    out = []
+    dirs = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1), (1, 1, 0), (1, 0, 1), (0, 1, -1),
+            (1, 1, 1)]
+    for i, d in enumerate(dirs):
+        for res in range(5):
+            for far in (False, True):
+                o = [120.25, -431.5, 17.75] if far else [0.0, 0.0, 0.0]
+                tilt = [0.0, math.pi / 4, 0.3][(i + res) % 3]
+                pts = [o + [1.0, 1.0, tilt], [o[a] + 0.37 * d[a] for a in range(3)] + [1.0, 1.0, tilt]]
+                depth = 0.002 if far else 0.05
+                out.append(make(f"tie{i}_r{res}{'_far' if far else ''}",
+                                {"bevel_depth": depth, "bevel_resolution": res, "use_fill_caps": True},
+                                [("POLY", {}, pts)]))
+    return out
+
+
 FAMILIES = {"poly": family_poly, "nurbs": lambda rng: family_nurbs(rng, range(8)),
             "nurbs_more": lambda rng: family_nurbs(rng, range(8, 16)), "cyclic": family_cyclic,
-            "splines": family_splines, "degenerate": family_degenerate, "zup": family_zup}
+            "splines": family_splines, "degenerate": family_degenerate, "zup": family_zup,
+            "collapsed": family_collapsed, "ties": family_ties}
+ONLY = sys.argv[sys.argv.index("--") + 2:]       # `-- OUTDIR [FAMILY ...]`: those alone (each seeded by its place)
 
 for seed, (name, fn) in enumerate(FAMILIES.items()):
+    if ONLY and name not in ONLY:
+        continue
     cases = fn(random.Random(1000 + seed))
     with open(os.path.join(OUT, f"{name}.json"), "w") as fh:
         json.dump({"blender": bpy.app.version_string, "cases": cases}, fh, separators=(",", ":"))

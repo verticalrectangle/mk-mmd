@@ -39,6 +39,7 @@ from ..scn import current
 from ..scn.xf import Matrix
 from . import keys as K
 from .build import BuildError
+from .build.ink import CLOCK
 from .build import text as TX
 from .build import textring as RG
 from .library.sets import highway as HIGHWAY
@@ -950,14 +951,11 @@ class _Glyphs:
 
 
 # ------------------------------------------------------------------------------------------------------ materials
-def _material(cache, palette, colour, role, glow, lit):
-    """The shared material of one colour: the colour shaded from the camera's side (a fixed light in camera space, a
-    gloss highlight) as emission times `glow`, plus `lit` of a Principled surface lit by the scene."""
-    hexcol = NK.hexof(palette, colour)
-    key = (hexcol, role, round(glow, 4), round(lit, 4))
-    mats = cache.setdefault("block_mats", {})
-    if key in mats:
-        return mats[key]
+def block_material(sc, ctx, hexcol, role, glow, lit):
+    """PART "material": the material of one block colour (`hexcol`, its `role`): the colour shaded from the camera's
+    side (a fixed light in camera space, a gloss highlight) as emission times `glow`, plus `lit` of a Principled
+    surface lit by the scene. Blender's unique name `mk_block_<role>_<hex>` (two of one colour with another glow or lit
+    are `.001` ...)."""
     m = current().make("node_material", f"mk_block_{role}_{hexcol.lstrip('#')}", replace=False)
     nt = m.node_tree
     rgb = PAL.linear(hexcol)
@@ -1027,13 +1025,13 @@ def _material(cache, palette, colour, role, glow, lit):
         shader = add.outputs[0]
     nt.links.new(shader, out.inputs["Surface"])
     m.diffuse_color = (*rgb, 1.0)
-    mats[key] = m
     return m
 
 
-
-
-def _material(name, rgb, dry, glossy):
+def ink_material(sc, ctx, name, rgb, dry, glossy):
+    """PART "material": handwriting ink's material `name`. Principled ink, alpha 1 once the clock has passed the
+    fragment's `tw`. Glossy: fresh ink (wet 1 falling to 0 over `dry` seconds) is deeper, shines (coat, low roughness)
+    and dries matte."""
     """Principled ink, alpha 1 once the clock has passed the fragment's `tw`. Glossy: fresh ink (wet 1 falling to 0
     over `dry` seconds) is deeper, shines (coat, low roughness) and dries matte."""
     m = current().make("node_material", name)
@@ -1051,4 +1049,288 @@ def _material(name, rgb, dry, glossy):
         sh = nb.principled((*rgb, 1.0), rough=ROUGH_DRY, alpha=shown)
     nb.output(sh)
     return m
+
+
+# ------------------------------------------------------------------------------------------------------ the makers
+def _type_cache(ctx):
+    """(the per-build cache, whether it is this maker's own): Blender's build shares `ctx.type_cache` between makers."""
+    c = getattr(ctx, "type_cache", None)
+    if c is not None:
+        return c, False
+    return new_cache(), True
+
+
+def new_cache():
+    return {"fonts": {}, "measure": {}, "kmats": {}, "cover": {}}
+
+
+def close_cache(cache):
+    """Remove the throwaway measuring objects of `cache`."""
+    for m in cache["measure"].values():
+        m.close()
+    cache["measure"].clear()
+
+
+def _font(ctx, ref, cache):
+    """(VectorFont or None for the built-in font, label) for a registry slug or a file (build/text.py `font_path`);
+    fonts are packed. The code points the file draws itself go to `cache["cover"][label]` (None: not known, as for the
+    built-in font)."""
+    if not ref:
+        return None, "builtin"
+    ref = str(ref)
+    if ref in cache["fonts"]:
+        return cache["fonts"][ref], ref
+    path = TX.font_path(ctx, ref)
+    vf = ctx.sc.make("font", None, path=path)
+    try:                                        # what it draws itself: Blender quietly draws the rest in a fallback face
+        cover = GL.codepoints(path)
+    except GL.FontError as e:
+        ctx.log(f"WARNING font {ref}: {e}; the characters it lacks are not checked")
+        cover = None
+    cache.setdefault("cover", {})[ref] = cover
+    cache["fonts"][ref] = vf
+    return vf, ref
+
+
+def measure(sc, ctx, coll, font, tracking, words, leading, s):
+    """DATA PART "measure": {w, y0, y1, cap} of the ink of string `s` at em size 1 in `font` (a registry slug, a file or
+    None), centred, with `tracking`, word spacing `words` and line spacing `leading` cap heights; None when the font
+    draws nothing for it."""
+    cache, own = _type_cache(ctx)
+    try:
+        vf, label = _font(ctx, font, cache)
+        meas = _measurer(coll, cache, vf, label, "center", tracking, words)
+        cap = meas.cap_ratio()
+        b = meas.ink(s, leading * cap)
+        return None if b is None else {"w": b[2] - b[0], "y0": b[1], "y1": b[3], "cap": cap}
+    finally:
+        if own:
+            close_cache(cache)
+
+
+def glyph(sc, ctx, coll, font, c):
+    """DATA PART "glyph": character `c`'s filled outline at em size 1 in `font` (String to Curves -> Realize -> Fill
+    Curve): (V2 [n, 2] float, CCW triangles [t, 3] int32), or None when the font draws nothing for it."""
+    cache, own = _type_cache(ctx)
+    try:
+        vf, label = _font(ctx, font, cache)
+        key = ("blocks", label)
+        if key not in cache["measure"]:
+            cache["measure"][key] = _Glyphs(coll, vf, f"{len(cache['measure'])}")
+        g = cache["measure"][key].get(c)
+        return None if g is None else (g[0].tolist(), g[1].tolist())     # plain data: a part's `returns`
+    finally:
+        if own:
+            close_cache(cache)
+
+
+def make_text(sc, ctx, coll, spec, place):
+    """PART "text": the text object of `spec` (one text: a word of lyrics, a call, a sign), unparented. `place`: (F the
+    frame 4x4 in its parent's frame or the world, panel (w, h) or None, owner (kind, name), label, parented). Returns
+    (object, report, {"mk_states": [...]}): the states its geometry takes between keys (`_states`), which the part
+    maker captures as meshes of their own (mkmmd/blender/part_dump.py); Blender's build drops them."""
+    cache, own = _type_cache(ctx)
+    try:
+        return _text(ctx, coll, spec, place, cache)
+    finally:
+        if own:
+            close_cache(cache)
+
+
+def _text(ctx, coll, spec, place, cache):
+    name = spec["name"]
+    negative = SR.negative_spec(spec)
+    kin = FX.kinetic_spec(spec)
+    backing = FX.backing_spec(spec)
+    if backing and SR.screen_spec(spec) is not None:
+        if "glow" not in (spec["backing"] if isinstance(spec["backing"], dict) else {}):
+            backing["glow"] = 1.0                   # the screen layer has no lights: the paper is its own emission
+    outline = FX.outline_spec(spec)
+    if (backing or outline) and kin is None:      # a strip or ring behind a plain text: the kinetic tree builds it too
+        kin = FX.kinetic_spec({**spec, "kinetic": {}})
+    lyric = spec.get("lyric")
+    F, panel, owner, label, parented = place
+    panel = tuple(panel) if panel is not None else None
+    owner = tuple(owner)
+    strings, number = TX._content(ctx, spec)
+    reveal = spec.get("reveal")
+    if reveal is not None and not (isinstance(reveal, dict) and "from" in reveal and "to" in reveal):
+        raise BuildError(f"text {name!r}: reveal needs {{from = t, to = t}} (clip seconds)")
+    glow = float(spec.get("glow", 1.0))
+    if ("blink" in spec or "flicker" in spec or "fade" in spec) and glow <= 0:
+        raise BuildError(f"text {name!r}: blink, flicker and fade modulate the glow; set glow > 0")
+    font, font_label = _font(ctx, spec.get("font"), cache)
+    align, valign = T.parse_align(spec.get("align"), spec.get("valign"))
+    tracking, words = float(spec.get("tracking", 1.0)), float(spec.get("word_spacing", 1.0))
+    meas = _measurer(coll, cache, font, font_label, align, tracking, words)
+    cap_ratio = meas.cap_ratio()
+    ls = float(spec.get("leading", 1.5)) * cap_ratio
+    lacks = GL.missing(meas.cover, "".join(strings))  # drawn in Blender's fallback face: another weight, another style
+    if lacks:
+        what = (f"{len(lacks)} character(s) of the word ({lyric[0]}, {lyric[1]})" if lyric is not None
+                else ", ".join(f"{c} (U+{ord(c):04X})" for c in lacks))
+        ctx.log(f"WARNING text {name}: the font {font_label} has no glyph for {what}; Blender draws it in a fallback face")
+
+    # layout: the ink of everything the text can show (and of its ghost segments) decides size and place
+    ghost, ghost_text = _ghost(spec, strings)
+    boxes = [b for b in (meas.ink(s, ls) for s in strings + ([ghost_text] if ghost_text else [])) if b]
+    if not boxes:
+        shown = f"the word ({lyric[0]}, {lyric[1]})" if lyric is not None else repr(strings[0])
+        raise BuildError(f"text {name!r}: the font draws nothing for {shown}")
+    ref0 = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+    ref = ref0
+    if kin and kin.get("headroom"):          # the letters spread: the fit leaves room for the widest the word gets
+        h = 1.0 + kin["headroom"]
+        ref = (ref0[0] * h, ref0[1], ref0[2] * h, ref0[3])
+    lay = T.plan_layout(ref, cap_ratio, panel=panel, size=spec.get("size"), fit=spec.get("fit"), align=align,
+                        valign=valign, offset=spec.get("offset", (0.0, 0.0)))
+    warn = None
+    if not lay.fits:
+        warn = f"ink {lay.ink[0]:.3f} x {lay.ink[1]:.3f} m is larger than the {panel[0]:.3f} x {panel[1]:.3f} m panel"
+        ctx.log(f"WARNING text {name}: {warn}")
+
+    # look
+    try:
+        rgb = NK.rgb(ctx.palette, spec.get("color", "text"))
+        grgb = None
+        if ghost is not None:
+            lit = NK.hexof(ctx.palette, spec.get("color", "text"))
+            grgb = NK.rgb(ctx.palette, ghost["color"] if "color" in ghost
+                          else T.ghost_colour(lit, ctx.palette["muted"]))
+        to_rgb = NK.rgb(ctx.palette, kin["tint"]["color"]) if kin and "tint" in kin else None
+        if backing:
+            backing["rgb"] = NK.rgb(ctx.palette, backing["color"])
+            backing["pattern_rgb"] = NK.rgb(ctx.palette, backing["pattern_color"])
+        if outline:
+            outline["rgb"] = NK.rgb(ctx.palette, outline["color"])
+    except KeyError as e:
+        raise BuildError(f"text {name!r}: {e.args[0]}")
+    haze = _haze(ctx, spec, owner)
+    fade, fade_interp = _fade(spec)
+    gains = ("Gain", "Fade") if fade else ("Gain",)
+    lit = float(spec.get("lit", 1.0))
+    if not 0.0 <= lit <= 1.0:
+        raise BuildError(f"text {name!r}: lit is a share of the scene's light, 0..1")
+    if kin is not None:
+        mats = {"lit": _kinetic_material(cache, rgb, glow, to_rgb, haze, lit)}
+    else:
+        mats = {"lit": _material(f"{name}_text", rgb, glow, haze, gains, lit)}
+    if ghost is not None:
+        g_glow = glow * T.display_share(ghost.get("strength", GHOST_STRENGTH))
+        mats["ghost"] = _additive(f"{name}_ghost", grgb, g_glow, ("Fade",) if fade else ())
+    halo = _halo_spec(spec)
+    if halo is not None:
+        mats["halo"] = _additive(f"{name}_halo", rgb, glow * halo["strength"] / HALO_COPIES, gains)
+
+    # object: a modifier on an empty mesh (the stage parents it to its owner)
+    P = {"font": font, "align_x": ALIGN_X[align], "tracking": tracking, "words": words, "em": lay.em, "ls": ls,
+         "tx": lay.tx, "ty": lay.ty, "depth": float(spec.get("depth", 0.0)), "reveal": bool(reveal),
+         "ghost_text": ghost_text, "halo_r": (halo["size"] * lay.cap) if halo else 0.0}
+    if kin is not None:
+        cx, cy = lay.tx + 0.5 * (ref0[0] + ref0[2]) * lay.em, lay.ty
+        cy += {"center": 0.5 * (ref0[1] + ref0[3]), "bottom": ref0[1], "top": ref0[3]}[kin.get("pivot", "center")] * lay.em
+        P.update(kin=kin, pivot=(cx, cy), panel=panel)
+        if outline:
+            outline["material"] = _kinetic_material(cache, outline["rgb"], 1.0, None, haze, 0.0, outline["alpha"])
+            P["outline"] = outline
+        if backing:
+            ink_w = (ref0[2] - ref0[0]) * (1.0 + 0.8 * (kin.get("headroom") or 0.0))
+            w, h = FX.tape_size(backing, ink_w, ref0[3] - ref0[1], lay.em)
+            backing.update(size=(w, h), centre=(0.5 * (ref0[0] + ref0[2]) * lay.em, 0.5 * (ref0[1] + ref0[3]) * lay.em))
+            backing["material"] = _tape_material(f"{name}_tape", backing, backing["rgb"], backing["pattern_rgb"], w, h)
+            P["backing"] = backing
+        nt = _tree_kinetic(f"mk_text_{name}", P, strings[0], mats["lit"])
+    else:
+        nt = _tree(f"mk_text_{name}", P, strings[0] if number is None else number, mats)
+    ob = ctx.sc.make("mesh", name, coll, None, data=None)
+    ob.modifiers.new("Text", "NODES").node_group = nt
+    M = Matrix([list(map(float, r)) for r in F])
+    if not parented:
+        ctx.sc.place(ob, M)
+    else:
+        ob.matrix_basis = M
+    ob.visible_shadow = P["depth"] > 0
+    if SR.screen_spec(spec) is not None:           # type of the picture: drawn by the screen layer, never by a scene render
+        ob["mk_screen"] = 1
+        ob.hide_render = ob.hide_viewport = True
+        show = (kin or {}).get("show")             # the frames it is on screen: the layer skips the pass without it
+        if show:
+            ob["mk_show"] = [int(round(ctx.frame(show[0]))),
+                             int(round(ctx.frame(show[1]))) if len(show) > 1 else 1_000_000]
+    if lyric is not None:                  # which sung word this is, as numbers (the text itself lives in the nodes)
+        ob["mk_lyric"] = [int(lyric[0]), int(lyric[1])]
+    if spec.get("_aspect") is not None and spec.get("_multi"):     # rendered in that output only (scene.bind_aspect)
+        ob["mk_aspect"] = str(spec["_aspect"])
+    if spec.get("knockout"):                       # reversed over silhouette shots whatever their `knockout` table says
+        ob["mk_knockout"] = 1
+    if negative:                                   # coverage into the negative layer, which inverts the picture (mk post)
+        ob["mk_negative"] = 1
+    if spec.get("_shot") is not None:
+        ob["mk_shot"] = str(spec["_shot"])
+
+    # time: keys on node inputs (a number, the typewriter ramp, the emission gain, kinetic channels), nothing else moves
+    n_keys = 0
+    if number is not None:
+        _key(nt, 'nodes["Value"].outputs[0].default_value', number["keys"], ctx, number["interp"])
+    if reveal:
+        _key(nt, 'nodes["Reveal"].outputs[0].default_value',
+             T.reveal_keys(float(reveal["from"]), float(reveal["to"]), ctx.fps), ctx, "LINEAR")
+    if kin is not None:
+        n_keys = _key_kinetic(ctx, nt, kin, P)
+    gain = None
+    for kind, fn in (("blink", T.blink_keys), ("flicker", T.flicker_keys)):
+        if kind in spec:
+            keys = fn(spec[kind], ctx.time(ctx.start), ctx.time(ctx.end))
+            gain = keys if gain is None else T.product_keys(gain, keys)
+    if gain:
+        _key(mats["lit"].node_tree, 'nodes["Gain"].outputs[0].default_value', gain, ctx, "CONSTANT")
+        if "halo" in mats:
+            _key(mats["halo"].node_tree, 'nodes["Gain"].outputs[0].default_value', gain, ctx, "CONSTANT")
+    for m in mats.values():
+        if fade:
+            _key(m.node_tree, 'nodes["Fade"].outputs[0].default_value', fade, ctx, fade_interp)
+
+    info = {"on": label, "font": font_label, "cap_mm": round(lay.cap * 1000, 2), "em_mm": round(lay.em * 1000, 2),
+            "ink_m": [round(v, 4) for v in lay.ink], "panel_m": list(panel) if panel else None, "fits": lay.fits,
+            "strings_measured": len(strings)}
+    if lyric is None:                    # a word of lyrics never leaves its text in a report
+        widest = max(strings, key=len).replace("\n", " / ")
+        info["widest"] = widest if len(widest) <= 40 else widest[:37] + "..."
+    else:
+        info["lyric"] = list(lyric)
+        info["chars"] = len(strings[0])
+    if kin:
+        info["kinetic_keys"] = n_keys
+        if "show" in kin:
+            info["frames"] = [int(round(ctx.frame(kin["show"][0]))),
+                              int(round(ctx.frame(kin["show"][1]))) if len(kin["show"]) > 1 else None]
+    if warn:
+        info["warning"] = warn
+    if lacks:
+        info["missing_glyphs"] = len(lacks)
+    if number is not None:
+        info["value_keys"] = len(number["keys"])
+    return ob, info, {"mk_states": _states(ob.name, nt, strings[0], number, bool(reveal))}
+
+
+def _states(obname, nt, string, number, reveal):
+    """The inputs that change a text's geometry between keys, each with one value inside each of its states: a `value`
+    text's Value node by the string the formatted number shows (every one the sweep from the lowest key to the highest
+    reaches), the typewriter's Reveal ramp by the characters shown (-1: none; (c - 1) / (L - 1): c of L)."""
+    out = []
+    if number is not None:
+        nf, vals = number["nf"], [v for _, v in number["keys"]]
+        lo, hi = float(min(vals)), float(max(vals))
+        step = 10.0 ** -nf.decimals
+        k0, k1 = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+        sweep = np.arange(k0, k1 + 1) * step if 0 <= k1 - k0 <= 4000 else np.linspace(lo, hi, 4001)
+        values = {}
+        for v in np.concatenate([[lo], sweep, [hi]]):
+            values.setdefault(nf.format(float(v)), float(v))
+        out.append({"object": obname, "node": [nt.name, "Value", "outputs", 0], "values": values})
+    if reveal:
+        L = len(string)
+        out.append({"object": obname, "node": [nt.name, "Reveal", "outputs", 0],
+                    "values": {str(c): (-1.0 if c == 0 else (c - 1) / max(L - 1, 1)) for c in range(L + 1)}})
+    return out
 

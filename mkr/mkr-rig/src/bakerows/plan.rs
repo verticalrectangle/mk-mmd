@@ -807,7 +807,16 @@ impl Plan {
                 let io = a.str_at("io", owner_name)?;
                 let size = a.u64_at("size", owner_name)? as usize;
                 let what = format!("{kind} '{owner_name}' node '{node}' {io} '{socket}'");
-                let path = socket_path(scene, &o, node, socket, io).with_context(|| what.clone())?;
+                // the socket's place among its node's inputs (or outputs) in the bake's graph: the F-curve's index
+                let index = d
+                    .get("tree")
+                    .and_then(|t| t.get("nodes"))
+                    .and_then(J::as_arr)
+                    .and_then(|ns| ns.iter().find(|n| n.get("name").and_then(J::as_str) == Some(node)))
+                    .and_then(|n| n.get(if io == "output" { "outputs" } else { "inputs" }))
+                    .and_then(J::as_arr)
+                    .and_then(|ss| ss.iter().position(|s| s.get("identifier").and_then(J::as_str) == Some(socket)));
+                let path = socket_path(scene, &o, node, socket, index, io).with_context(|| what.clone())?;
                 let values = (0..size).map(|i| res.src(&o, &path, i, None, &what)).collect::<Result<_>>()?;
                 plan.sockets.push(Socket {
                     kind: kind.into(),
@@ -901,8 +910,9 @@ fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[St
 }
 
 /// The data path of an animated socket (`nodes["NODE"].inputs[KEY].default_value`) among those `o`'s animation
-/// writes: the one naming `socket`, else the only one of the node's inputs (or outputs) animated.
-fn socket_path(scene: &Scene, o: &Owner, node: &str, socket: &str, io: &str) -> Result<String> {
+/// writes: the one naming `socket`, else the one at its `index` among the node's sockets, else the only one of the
+/// node's inputs (or outputs) animated.
+fn socket_path(scene: &Scene, o: &Owner, node: &str, socket: &str, index: Option<usize>, io: &str) -> Result<String> {
     let ad = scene.anim_of(&o.collection, &o.name, o.embedded.as_deref()).ok_or_else(|| anyhow!("nothing animates it"))?;
     let prefix = format!("nodes[{}].{}s[", quoted(node), io);
     let mut curves: Vec<usize> = ad.drivers.iter().map(|d| d.fcurve).collect();
@@ -919,10 +929,11 @@ fn socket_path(scene: &Scene, o: &Owner, node: &str, socket: &str, io: &str) -> 
     keys.sort_unstable();
     keys.dedup();
     let named = quoted(socket);
-    let key = match keys.iter().find(|k| **k == named) {
+    let at = index.map(|i| i.to_string());
+    let key = match keys.iter().find(|k| **k == named).or_else(|| keys.iter().find(|k| Some(**k) == at.as_deref())) {
         Some(k) => *k,
         None if keys.len() == 1 => keys[0],
-        None => bail!("{} animated sockets of the node, none named '{socket}': which is it is not in the scene file", keys.len()),
+        None => bail!("{} animated sockets of the node, none named '{socket}' nor at its index {index:?}", keys.len()),
     };
     Ok(format!("{prefix}{key}].default_value"))
 }

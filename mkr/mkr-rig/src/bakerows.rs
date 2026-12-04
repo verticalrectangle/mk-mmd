@@ -46,7 +46,7 @@ pub use plan::{
     Inputs, Plan, Point, PointAt, Shows, ShowsList, Socket, Src, Tint,
 };
 pub use source::{Frames, TruthFrames};
-pub use write::{write, Family, Report};
+pub use write::{write, write_with, Family, Report};
 
 use crate::math::DMat4;
 
