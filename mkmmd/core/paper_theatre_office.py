@@ -318,11 +318,11 @@ def bend_angles(pose, s, L, r):
     if pose == 0:
         return np.zeros(s.shape)
     if pose == 1:
-        return np.radians(18.0 + 125.0 * u ** 1.2)
+        return np.radians(18.0 + 80.0 * u ** 1.3)
     if pose == 2:
-        return np.radians(95.0 + 150.0 * u)
-    if pose == 3:                                          # a loop over the top, its free end falling behind
-        return np.radians(165.0 + 165.0 * np.clip(u / 0.75, 0.0, 1.0) ** 1.4)
+        return np.radians(100.0 + 95.0 * u ** 1.2)
+    if pose == 3:                     # standing up over the top, its free end curling back (clear of the wall behind)
+        return np.radians(172.0 + 40.0 * u ** 2.0)
     return np.radians(180.0 + 180.0 * over)
 
 

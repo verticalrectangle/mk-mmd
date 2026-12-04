@@ -120,7 +120,9 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
    line climbs to each `line` key and off the top, and a `party` lowered in; its props are `library:paper_pointer` and
    `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat` and
-   `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, hop, wear hats).
+   `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, stand folded
+   at `zigzag`, hop `jump` high, wear hats; the figure in the middle holds the first two at `hold_R` / `hold_L`: size the
+   dolls so their hands are where hers hang, and fit `count` and `zigzag` to the curtains and the safe area).
 5. **Model what is missing** with the loop under [Modelling props](#modelling-props), and measure it with `form`.
 6. **Measure real people (optional, for performances).** `mk ref search "woman singing in car"`, `mk ref add ID...`, `mk ref track`, `mk ref measure`
    give blink, gaze, nod, sway and mouth numbers shaped like `[perform.<cast>]`, each with a confidence; `mk ref sheet` shows what was

@@ -30,7 +30,7 @@ from . import shell as S
 
 # --- the pointer (its frame: the hand's place at the origin, +Z the butt)
 POINTER = {"length": 0.72, "butt": 0.12, "r_butt": 0.0075, "r_tip": 0.0035, "star": 0.045}
-POINTER_ROLES = {"wood": "gold:surface:0.35", "cap": "subtle", "tape": "love", "tip": "gold", "tip_ink": "text"}
+POINTER_ROLES = {"wood": "gold:surface:0.35", "cap": "subtle", "tape": "love", "topper": "gold", "topper_ink": "text"}
 POINTER_SLOTS = {"tip": "star", "length": POINTER["length"]}
 # --- the rubber stamp (its frame: the face's middle at the origin, +Z up)
 STAMP = {"block": (0.034, 0.024), "rubber": 0.006, "neck": (0.008, 0.032), "knob": 0.017}   # a round mount
@@ -41,13 +41,13 @@ HAT_ROLES = {"cone": "iris", "stripe": "gold", "pompom": "surface", "elastic": "
 HAT_SLOTS = {"size": 1.0, "elastic": HAT["elastic"], "on": None, "step": 0.0, "step_from": 0.0}
 # --- the doll chain
 CHAIN = {"picture": None, "count": 4, "height": 0.75, "middle": 0.7, "open": None, "hop": (), "hats": None,
-         "step": 0.0, "step_from": 0.0, "seed": 1, "zigzag": 0.0}
+         "step": 0.0, "step_from": 0.0, "seed": 1, "zigzag": 0.0, "jump": 0.035}
 CHAIN_ROLES = {"card_edge": "surface", "cone": "iris", "stripe": "gold", "pompom": "surface"}
 SWING = 0.2                      # s a doll takes to swing out (it sets off this long before it is out)
 SETTLE = (14.0, 2.4, 0.6)        # its overshoot (deg), how fast it rocks (Hz), s it takes to settle
 FOLD_GAP = 0.004                 # the folded dolls' card: each hinge this much further back (y) than the last
 HOP = (0.035, 0.3, 0.05)         # how high the chain jumps (m), s off the floor, how much the landing squashes
-HAT_SHARE = 0.2                  # a doll's hat: this share of its height tall
+HAT_SHARE = 0.15                 # a doll's hat: this share of its height tall (0.2 read as a witch's hat)
 CARD = 0.002                     # a doll's card
 
 POINTER_MATS = tuple(POINTER_ROLES)
@@ -123,13 +123,13 @@ def pointer_meshes(o):
     if o["tip"] == "star":
         R = POINTER["star"]
         P = PT.star_outline(R, PT._rng(1, "pointer star"))
-        star = _face_lens(_panel(P, 0.003, m["tip"]), (0.0, 0.0015, zt - 0.6 * R))
+        star = _face_lens(_panel(P, 0.003, m["topper"]), (0.0, 0.0015, zt - 0.6 * R))
         tip = [star]
         point = (0.0, 0.0, zt - 0.6 * R)
     else:
         s = 0.09
         P = hand_outline(s)
-        hand = _panel(P, 0.003, m["tip"])                  # drawn pointing down, its fingertip at its origin
+        hand = _panel(P, 0.003, m["topper"])               # drawn pointing down, its fingertip at its origin
         hand = hand.apply(S.rot_matrix(rx=90.0), (0.0, 0.0015, zt - 0.95 * s))
         tip = [hand if hand.volume() > 0 else hand.flip()]
         point = (0.0, 0.0, zt - 0.95 * s)
@@ -284,7 +284,8 @@ def chain_options(slots):
         if isinstance(c, bool) or not isinstance(c, int) or not 1 <= c <= 12:
             raise OfficeError(f"paper_doll_chain: count = {c!r}: a whole number 1 .. 12")
         o["count"] = c
-    for k, lo, hi in (("height", 0.1, 3.0), ("middle", 0.0, 3.0), ("step", 0.0, 240.0), ("zigzag", 0.0, 60.0)):
+    for k, lo, hi in (("height", 0.1, 3.0), ("middle", 0.0, 3.0), ("step", 0.0, 240.0), ("zigzag", 0.0, 60.0),
+                      ("jump", 0.0, 0.5)):
         if k in slots:
             o[k] = _num(slots[k], f"paper_doll_chain: {k}", lo, hi)
     if "step_from" in slots:
@@ -382,15 +383,16 @@ def unfold_times(o):
 
 
 def hinge_angles(o, t):
-    """Each doll's turn about the hand it hangs on at t, one side (+x; the other side mirrors it), radians (count, n):
-    folded ±pi (in turn: an accordion) until it swings out over SWING s to the open zigzag, ON its time out, then a
-    rock that settles."""
+    """Each doll's turn about the hand it hangs on at t, one side (+x; the other side mirrors it), radians (count, n),
+    each relative to the doll it hangs on: folded ±pi (in turn: an accordion) until it swings out over SWING s (in
+    front of the middle, toward the lens) to the open zigzag, ON its time out, then a rock that settles. Open, the dolls
+    stand at -zigzag, +zigzag, -zigzag, ... to the chain's line (the first toward the lens): a folded strip standing."""
     t = np.asarray(t, float)
     out = []
     zig = math.radians(o["zigzag"])
     for k, when in enumerate(unfold_times(o), start=1):
         fold = -math.pi if k % 2 == 1 else math.pi
-        rest = zig * (1 if k % 2 == 1 else -1)
+        rest = -zig if k == 1 else (2.0 * zig if k % 2 == 0 else -2.0 * zig)
         if when is None:
             out.append(np.full(t.shape, fold))
             continue
@@ -408,7 +410,7 @@ def hinge_angles(o, t):
 
 def hop(o, t):
     """(height off the floor, squash: scale along z) of the whole chain at t: for each `hop` time a crouch a step
-    before it leaves the floor, off it a step before the time (so it is in the air ON it), up HOP[0] and down in
+    before it leaves the floor, off it a step before the time (so it is in the air ON it), up `jump` m and down in
     HOP[1] s, the landing squashing it HOP[2] and settling."""
     t = np.asarray(t, float)
     z = np.zeros(t.shape)
@@ -419,7 +421,7 @@ def hop(o, t):
         a = on - d
         u = (t - a) / HOP[1]
         air = (u >= 0.0) & (u < 1.0)
-        z = np.where(air, HOP[0] * 4.0 * u * (1.0 - u), z)
+        z = np.where(air, o["jump"] * 4.0 * u * (1.0 - u), z)
         pre = (t >= a - d) & (t < a)
         sq = np.where(pre, 1.0 - 0.6 * HOP[2], sq)
         land = a + HOP[1]
@@ -428,8 +430,9 @@ def hop(o, t):
 
 
 def doll_shown(o, t):
-    """Is each doll (count, n) seen at t: from when it sets off to swing out (SWING s before it is out) on; folded
-    before, it lies in the stack behind the one it hangs on and is not drawn (no doubled prints)."""
+    """Is each doll (count, n) seen at t: from half way through its swing out (SWING / 2 s before it is out: turned
+    toward the lens, edge on) on; before that it lies folded across the one it hangs on (over the figure in the
+    middle, for the first) and is not drawn (no doubled prints, nothing laid over her)."""
     t = np.asarray(t, float)
     out = []
     for when in unfold_times(o):
@@ -438,7 +441,7 @@ def doll_shown(o, t):
         elif when == -math.inf:
             out.append(np.ones(t.shape, bool))
         else:
-            out.append(t >= _land(o, when) - SWING)
+            out.append(t >= _land(o, when) - 0.5 * SWING)
     return np.array(out)
 
 
@@ -452,19 +455,27 @@ def hats_on(o, t):
 
 def chain_card(name, o, roles, hands, z_hand, ends, objects):
     """The chain's card: use.anchor `hand_R`, `hand_L` (the end dolls' free hands, riding their empties, where they are
-    when the chain is open), use.look `middle`, and `chain` (the numbers, the times, the objects)."""
+    when the chain is open) and `hold_R`, `hold_L` (the first dolls' inner hands, where the figure in the middle holds
+    them, riding the chain's body), use.look `middle`, and `chain` (the numbers, the times, the objects)."""
     w = [doll_frame(hands, mirrored(p))[1] for p in range(1, o["count"] + 1)]
-    reach = 0.5 * o["middle"] + float(sum(w))
+    zig = math.radians(o["zigzag"])
+    reach = 0.5 * o["middle"] + float(sum(w)) * math.cos(zig)
+    y_end = sum(-v * math.sin(zig) if p % 2 == 1 else 0.0 for p, v in enumerate(w, start=1)) + FOLD_GAP * o["count"]
     r4 = lambda v: [round(float(c), 4) for c in v]                                    # noqa: E731
-    anchor = [{"name": "hand_R", "point": r4((reach, FOLD_GAP * o["count"], z_hand)), "dir": [1.0, 0.0, 0.0],
+    body = objects.get("body")
+    anchor = [{"name": "hand_R", "point": r4((reach, y_end, z_hand)), "dir": [1.0, 0.0, 0.0],
                "normal": [0.0, -1.0, 0.0], "object": ends[0]},
-              {"name": "hand_L", "point": r4((-reach, FOLD_GAP * o["count"], z_hand)), "dir": [-1.0, 0.0, 0.0],
-               "normal": [0.0, -1.0, 0.0], "object": ends[1]}]
+              {"name": "hand_L", "point": r4((-reach, y_end, z_hand)), "dir": [-1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": ends[1]},
+              {"name": "hold_R", "point": r4((0.5 * o["middle"], 0.0, z_hand)), "dir": [-1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": body},
+              {"name": "hold_L", "point": r4((-0.5 * o["middle"], 0.0, z_hand)), "dir": [1.0, 0.0, 0.0],
+               "normal": [0.0, -1.0, 0.0], "object": body}]
     times = unfold_times(o)
     return {"size": [round(2 * reach, 4), 0.05, round(o["height"] * (1 + HAT_SHARE), 4)], "origin": "floor_center",
             "front": "-Y", "blocks": False, "colliders": [], "slots": dict(roles),
             "use": {"anchor": anchor, "look": [{"name": "middle", "point": [0.0, 0.0, round(z_hand, 4)]}]},
             "chain": {"count": o["count"], "height": o["height"], "middle": o["middle"], "reach": round(reach, 4),
-                      "widths": [round(float(v), 4) for v in w],
+                      "zigzag": o["zigzag"], "widths": [round(float(v), 4) for v in w],
                       "out": [None if v is None else (None if v == -math.inf else round(v, 4)) for v in times],
                       "hop": list(o["hop"]), "hats": o["hats"], "objects": objects}}

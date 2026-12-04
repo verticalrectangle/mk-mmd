@@ -83,3 +83,9 @@ def test_doll_chain_mirrored_in_turn_and_its_anchors():
     assert anchors["hand_R"]["point"][0] == pytest.approx(reach, abs=1e-4)
     assert anchors["hand_L"]["point"][0] == pytest.approx(-reach, abs=1e-4)
     assert anchors["hand_R"]["object"] == "dolls_hand_R"
+    z = PO.chain_options({"count": 3, "middle": 0.54, "zigzag": 36.0})       # open all along: a folded strip standing
+    absolute = np.cumsum(PO.hinge_angles(z, np.array([0.0]))[:, 0])
+    assert np.degrees(absolute) == pytest.approx([-36.0, 36.0, -36.0])      # the first toward the lens, then in turn
+    zc = {a["name"]: a for a in PO.chain_card("dolls", z, {}, hands, 0.5, ["e_R", "e_L"], {"body": "b"})["use"]["anchor"]}
+    assert zc["hand_R"]["point"][0] == pytest.approx(0.27 + 3 * (xr - xl) * math.cos(math.radians(36.0)), abs=1e-4)
+    assert zc["hold_L"]["point"] == pytest.approx([-0.27, 0.0, 0.5]) and zc["hold_L"]["object"] == "b"
