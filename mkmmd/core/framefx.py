@@ -93,6 +93,7 @@ from . import mandala as MD
 from . import mitosis as MT
 from . import paintapp as PA
 from . import picturefx as PF
+from . import pixels as PX
 from . import prints as PR
 from . import remap as RM
 from . import rewind as RW
@@ -111,6 +112,7 @@ KINDS = ("lens", "echo", "slitscan", "push", "scope", "zoom", "shock", "slab", "
          "mosh") + FIGURES + PF.KINDS + FL.KINDS + MD.KINDS + RM.KINDS + AC.KINDS + LB.KINDS + ER.KINDS + PA.KINDS + \
     LZ.KINDS + VS.KINDS + PR.KINDS + CK.KINDS + SH.KINDS + HZ.KINDS + MT.KINDS + IN.KINDS + ST.KINDS + RW.KINDS + \
     ZP.KINDS + SY.KINDS + FU.KINDS + SR.KINDS
+KINDS += PX.KINDS                                      # the canvas's pixel look: mkr-post only
 CLIPS = ("footage",) + VS.KINDS + CK.KINDS + IN.KINDS + ("sheet",)   # the kinds that show a video `clip` (mkmmd.footage
 #                                                                       reads it; a sheet's when it is a table)
 PICTURE = "picture"                                     # a collage's fill: the figure as the frame shows it
@@ -231,6 +233,8 @@ KEYS.update({k: _COMMON | own for k, own in SY.KEYS.items()})
 DEFAULTS.update(SY.DEFAULTS)
 KEYS.update({k: _COMMON | own for k, own in {**FU.KEYS, **SR.KEYS}.items()})
 DEFAULTS.update({**FU.DEFAULTS, **SR.DEFAULTS})
+KEYS.update({k: _COMMON | own for k, own in PX.KEYS.items()})
+DEFAULTS.update(PX.DEFAULTS)
 SLAB_DIRS = ("right", "left", "up", "down")            # the way a slab travels: in from the other side, out this way
 AXES = ("x", "y", "xy")                                 # a mirror's fold: about a vertical line, a horizontal one, both
 FITS = ("cover", "contain")                             # how footage meets the frame: filled and cropped, or whole
@@ -493,6 +497,8 @@ def normalize(spec, palette, what="fx"):
         FU.normalize(spec, out, palette, what)
     elif kind in SR.KINDS:
         SR.normalize(spec, out, palette, what)
+    elif kind in PX.KINDS:
+        PX.normalize(spec, out, palette, what)
     out["aspect"] = _aspects(spec, palette, label, what)
     return out
 

@@ -66,11 +66,16 @@ pub mod thread;
 pub mod clip;
 pub mod farneback;
 pub mod sky;
+pub mod paintapp;
+pub mod pixels;
+pub mod screens;
 
 /// The ops mkr-post draws (`mkr-post info`).
 pub const OPS: &[&str] = &["warp", "echo", "slitscan", "lens", "shock", "push", "slab", "split", "melt", "footage", "flood",
                            "spiral", "kaleido", "liquid", "tunnel", "mandala", "trails", "scope", "grid", "stack",
                            "pixelsort", "doodle", "mosh", "film", "tint", "halftone", "invert", "inks", "camcorder",
+                           "paintapp",
+                           "pixels", "screens",
                            "shapes", "key", "rect", "star", "mist", "sheet", "fuse", "thread", "sky"];
 
 /// One frame effect's picture work.
@@ -115,6 +120,9 @@ pub enum Op {
     Fuse(fuse::Fuse),
     Thread(thread::Thread),
     Sky(sky::Sky),
+    Paintapp(paintapp::Paintapp),
+    Pixels(pixels::Pixels),
+    Screens(screens::Screens),
 }
 
 impl Op {
@@ -158,6 +166,9 @@ impl Op {
             Op::Fuse(o) => o,
             Op::Thread(o) => o,
             Op::Sky(o) => o,
+            Op::Paintapp(o) => o,
+            Op::Pixels(o) => o,
+            Op::Screens(o) => o,
         }
     }
 }

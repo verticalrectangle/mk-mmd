@@ -6204,6 +6204,134 @@ cursor = { kind = "pencil" }
 eraser = { at = 11.14, dur = 0.4, mode = "wipe", width = 0.4 }
 ```
 
+##### The pixel style: `grid`
+
+With `grid = N` the paint app is pixel art on a grid, a canvas pixel (a cell) `N` px at 1080 on the short side
+(`max(1, floor(N * short / 1080 + 0.5))` px, its origin the frame's top left corner: the rule the `pixels` look shares),
+and all of it is drawn by mkr-post (`mk post --gpu` only: `mkmmd/gpufx/paintgrid.py` plans every shape of a frame in
+px from the palette's slots, `mkr/mkr-post/src/fx/paintapp.rs` and `shaders/fx_paintapp.wgsl` draw it). Every shape is
+decided once per cell, at the cell's middle: a cell is a shape's fill (flat, or one of two colours in a pattern on the
+grid), its outline (one cell of `text`), or nothing; opacity is an ordered dither of whole cells, a shadow a checker
+of `text` a cell down and right; nothing falls between the grid's lines, nothing is soft. Without `grid` the entry is
+drawn as above (on the CPU, its stamps alone on mkr-post).
+
+A frame's op: the picture drawn back into the canvas (`picture`), the bucket's fills, then five layers of shapes in
+order: the paint (stamps and a doubling's copies, the pencil's lines, the firecracker set down, the sweep, the wacky
+brushes' trails), a held transition under the chrome, the chrome, a held transition over it (`chrome = true`), the
+glove. The chrome: a bar along the top (no type: three coloured window buttons), a column of nine chunky tool buttons
+on the left edge (`toolbar = "left"`, the default) or a row of them along the bottom (`"bottom"`) - pencil, wacky
+brush, bucket, stamp, eraser, firecracker, moving van, mixer and an undo face - each a `text`-outlined button with its
+shade a dither inside it, the tool in hand pressed in; a tray under the canvas (its sticker chart); a strip of
+`swatches` (the picked one raised in a gold dither ring); the canvas's `text` border and its inner shade, a checker
+along its top and left edges. With the tools on the left of a 9:16 frame the canvas runs from under the bar down to
+78 % of the height (the safe area's floor: what a tool does stays on the canvas), the tray and the strip under it. The
+glove (a white cartoon glove: index finger pointing, thumb up, three fingers curled, a cuff, three lines on its back,
+outlined in `text`, `cursor.size` sets its length: 0.15 short sides at 0.1) glides and clicks as the cursor above, in
+whole cells, and carries the tool in hand in its fist (a fat pencil, a rubber stamp, a firecracker, a block eraser, the
+wacky brush, the bucket), its hot spot the tool's tip. Before an action whose tool is not in hand it clicks the tool's
+button TOOL_PICK (0.45) s before, when there is time; after setting a firecracker down its hand is empty; a
+cursor key's `tool` (one of the nine) puts that tool in its hand from the key on.
+
+| Key | Meaning |
+|---|---|
+| `grid` | the cell, px at 1080 on the short side (1 to 32): the pixel style; the keys below need it |
+| `chrome` | `{in, out, enter, leave, move}` or `false`: the chrome arrives ON `in` (`enter` `pop`, each element popping a little after the one before, `slide`, from its edge, or `cut`, over `move` s, 0.3, before it) and leaves from `out` (`leave`); a firecracker or a van with `chrome = true` takes it away with the picture ON its `at`; absent (`ui = false` too): the canvas is the whole frame |
+| `chart` | `{slots, times, shape, color}`: a sticker chart in the tray: `slots` (12) empty outlines of `shape` (`star`) in `muted`, one filled in `color` (`gold`) ON each of `times` with a stamp's pop and a ring of sparkling cells |
+| `stamps` | as above, and: `shape` (`star`, `hanamaru` (a red-pen spiral of three turns in a ring of five petals), `heart`, `check`, `footprint` (left and right soles in turn), `arrow`; one or a list, dealt in turn) drawn instead of `sprites` (registry sprites are sampled at the cells' middles, outlined in `text`); `color` one or a list read stamp by stamp (`gold`); `double = {times}`: the last stamp before its first time doubles ON each of them (1, 2, 4, 8 ...), the new copies flying out of their parents over 0.15 s to land ON the time; the last count tiles the canvas edge to edge (cols x rows, powers of two, the cells as near square as can be) and the earlier copies stand where the tiling will have them, spread evenly, larger while there is room |
+| `bucket` | as above, and `pattern` (`flat`, `checks`, `stripes`, `dots`, `bricks`, `stars`), its second colour `ground` (`base`) and size `cells` (2): the region is found on the grid (the cells within `tolerance` of the seed cell's colour) and the fill spreads over it from the seed in city-block steps, cell by cell |
+| `eraser` | as above, and the modes `boom`: a firecracker the glove sets down at `center` `fuse` s (0.32) before `at`, its fuse burning down spitting cells; ON `at` the picture held on the frame before (the paint, and with `chrome = true` the chrome) is blown out from `center` toward the lens in blocks of `blocks` cells (14), tumbling and growing as they come, with confetti, gone by `dur`, the incoming shot under it from `at`'s frame; `sweep`: a block eraser in the glove sweeps the canvas to its colour in rows (0.075 short sides high), back and forth from the top, the picture and the paint under it gone where it has passed, done by `to` (or `at + dur`); a sweep holds nothing and stays swept |
+| `van` | `{at, dur, dir, chrome}` or a list (an eraser of its own): the moving van across the cut at `at`: the picture held on the frame before is pulled onto a toy lorry's back (half its size) over the first 0.3 of `dur` (0.6) and driven off `dir` (`left`, `right`), the incoming shot behind; `chrome = true`: the chrome rides with it |
+| `pencil` | `[{shape or points, at, size, t, dur, color, width, wobble, seed, angle}]`: a line drawn from `t` over `dur` (0.8) with the glove's pencil riding its end: `shape` `star` (five points in one stroke), `spiral`, `heart`, `circle`, `check`, `hanamaru`, `size` short sides across (0.3) round `at`, or `points` (frame fractions); `width` cells (1.5), `color` (`text`); it wobbles as a child's mouse line does, `wobble` short sides (0.04), fixed by `seed` (it does not boil); a firecracker or a van takes it away |
+| `brush` | `[{at, kind, from, to, life, color}]`: a wacky brush's trail along `at` (`{point = "<expression>"}`, projected through the shot in the cut on each frame, `point/x<i>w<j>/`, or `[x, y]`) from `from` to `to` (the span): `stars` (spinning, shrinking), `bubbles` (rising rings) or `drip` (paint running down), each left `life` s (0.6), `color` a list used in turn (the accents) |
+| `picture` | `[[t, scale], ...]`: the picture under the app drawn back into the canvas: 1 the full frame (under the chrome's edges), smaller a picture on the canvas (its frame's aspect, sampled at the cells' middles, `text`-outlined, a checker shadow, the canvas colour round it), its middle moving to the canvas's as it shrinks; each key held until 0.25 s before the next, eased into it, arriving ON its time |
+
+Flash-safe as above: fills, firecrackers, sweeps and vans count; stamps, doublings and the chart do not. A firecracker
+or a van holds the frame before its `at` as the op left it there (after the paint, or after the chrome): the span must
+start a frame before at least, and mk post starts a worker's chunk of frames before it (FrameFx.safe). A 1080 x 1920
+frame with the chrome, the glove and a dozen stamps takes about 33 ms from planning to the picture back (one
+frame after another through one mkr-post, its upload and read back included).
+
+```toml
+[[fx]]                        # the canvas: a stamp ON the hit, a gold flood in stars ON the bar, the chart, the firecracker
+kind = "paintapp"
+from = 0.0
+to = 2.3
+grid = 4
+stamps = { shape = "star", times = [0.03], at = [0.5, 0.3] }
+bucket = { times = [0.595], at = [0.2, 0.2], color = "gold", pattern = "stars" }
+chart = { slots = 12, times = [0.595, 2.838] }
+eraser = { mode = "boom", at = 1.72, dur = 0.5, fuse = 0.32, center = [0.68, 0.6], chrome = true }
+```
+
+#### Pixels and screens: the canvas's pixel look
+
+`pixels` redraws the picture as chunky pixel art of about 1990, and `screens` stamps a wall of toy televisions onto it, both
+on one grid: a canvas pixel is `grid` px at 1080 on the frame's short side (`max(1, floor(grid * short / 1080 + 0.5))` px
+of the frame), the grid's origin the frame's top-left corner, so the toy paint app's chrome drawn with the same `grid`
+lies on the same cells. `mkmmd/core/pixels.py` checks and times them, `mkmmd/gpufx/pixels.py` and `screens.py` plan each
+frame, and mkr-post draws every pixel (`fx/pixels.rs`, `fx/screens.rs`, `shaders/fx_pixels.wgsl`, `fx_screens.wgsl`). There
+is no CPU path: they need `mk post --gpu`.
+
+Every cell is one flat colour: the colour most of its samples share (a cell's samples are its pixels, 8 x 8 of them at
+most, two of one colour within 0.06), never their mean, so flat colours stay flat and an edge is a clean stair. The
+figure (`sheet`: the `name` of a sheet whose live sticker it takes, carried by that sheet's own map; or `objects`: the
+cut's own figure layer) owns a cell when more than half its samples are inside its layer; its colour is read from the
+samples wholly inside it (or, at an edge with none, the nearest such pixel), and the picture's own drawn lines (samples
+within 0.07 of `ink`, `text` by default; a quarter of a cell) are kept whole, a canvas pixel wide, where sampling alone
+would break them into dashes. Round the figure a canvas pixel of `outline` (`text`; `false`: none), behind it its drop
+`shadow` as a checker (`{color = "text", offset = [2, 2]}` canvas pixels; `false`: none). `shade = "dither"` sets each
+cell of a shade in a checker with its lit tone where that tone is within six cells (the same hue, lighter by a step);
+`lines = true` draws a canvas pixel of outline between her parts. The ground is kept on the grid (`ground = "keep"`), the
+cells next to the figure (where its antialiased edge and drawn outline lie) taking the ground beside them; or
+(`ground = "dither"`) brought to the palette as the look's footage is: each cell's luma, stretched by `levels`, through a
+`ramp` of palette colours (`cool` and `warm` are the tables' RAMPS; `warmth`, the default, picks between them by each cell's
+red less its blue times `warmth` plus `lean`; or a ramp of its own) with a 4 x 4 Bayer pattern between neighbouring stops,
+held at `fps` pictures a second (12; mkr-post keeps the step's ground from frame to frame). `mask = "figure"` leaves the
+ground as it was, `"ground"` the figure. `strength` below 1 is never a mix: a third of the way in it is a grid of 16 canvas
+px, then 8, then `grid`.
+
+ON each of `pop`'s times the figure lands as a rubber stamp: pressed flat and wide (`squash`, [1.4, 0.55] about its foot)
+from `press` s (0.05) before the time, springing back to its height over `spring` s (0.12) with a little overshoot; the
+place it leaves is filled with the ground beside it. `sparkles` (12) are thrown off it in a ring for 0.45 s, plus signs
+and single canvas pixels in `colors` (`gold`, `surface`) each in a canvas pixel of outline, blinking out.
+
+`screens` lays `counts` (1, 2, 4, 8, 16) toy televisions inside the entry's `rect` (the whole frame without one), the count
+the entry of the last of `times` passed: one set fills the rect, and each doubling doubles its columns or its rows in turn
+(the rect's long side first), so sixteen tile it 4 x 4 edge to edge. A set is drawn in its tile on the grid: a rounded box
+in its colour (`bodies`, dealt in turn), a screen, two knobs (`knob`), an aerial, a canvas pixel of `line` round it and a
+checker `shadow` (one canvas pixel); a set that has just come in lands as a stamp does. Each screen shows a clip of `clips`
+(slugs or files, dealt in order, mirrored on the second round), its frame at `fps` pictures a second from `in` (`loop`),
+decoded by mkr-post itself as a sky's are, fitted to cover the screen and dithered as `pixels`' ground is. With `mask =
+"ground"` and a figure (`sheet` or `objects`) she stays in front.
+
+Lay her from her plate with a sheet that draws no rim or shadow of its own (`edge = { width = 0 }`), the pixel look after
+it, and the paint app's chrome after that. The vector look without `cutout` gives the cleanest input: two flat tones a
+part and lines the sampling keeps. Leave the grade's `grain` and `vignette` off over such a span (`[[post.span]]`): they
+would break every flat cell. On this machine (RX 7700 XT) mkr-post draws a 1080 x 1920 frame of `pixels` (a figure, grid 4)
+in 4.5 ms of GPU (7.5 ms at grid 6, or with the shade dithered) and a sixteen-set wall in 0.7 ms; `mk post --gpu` of 360
+such frames (a sheet, the wall, the pixel look) took 5 s.
+
+```toml
+[[fx]]                        # she lands as a stamp ON the hit, on a canvas of chunky pixels
+kind = "pixels"
+from = 0.0
+to = 1.7166
+sheet = "stamp"
+grid = 4
+pop = [0.03]
+rect = [0.02, 0.012, 0.98, 0.8]
+
+[[fx]]                        # a wall of toy televisions doubling ON the words, her in front
+kind = "screens"
+from = 11.81
+to = 13.75
+clips = ["rocket", "summit", "reef", "stadium"]
+times = [11.81, 12.05, 12.3166, 12.65, 12.9166]
+sheet = "tv"
+mask = "ground"
+rect = [0.02, 0.012, 0.98, 0.8]
+```
+
 #### Era looks: digicam, chrome, gradmap, invert, test card, cards
 
 The picture hopping through the eras of pop, and the motifs of a TV station. `mkmmd/core/eralook.py` checks, times and lays
@@ -8856,6 +8984,7 @@ the CPU:
 | `sheet` (its live sticker: the figure cut from its plate `shot` or from the picture, laid by the map the workers work out with `SheetFx`'s own methods (`at`, `height`, `pivot`, `keys`, a slap's lift and squash, the desk's `drift`), its rim grown round it or round its core opened by `thin` (live_rim's bounds on the exact distances, whole px squared), its shadow lifted as the slap lifts it, mixed in by the strength) | paper, hollows, doodles, tapes and scribbles; a table (`clip`); a peel from its `t` on; the frames a slap's dust flies on; a sheet a zap or a trail follows |
 | `fuse`, `thread` (their masks drawn by mkr-post as OpenCV 5's antialiased lines draw them, byte for byte: the workers work out each `cv2.line` and `cv2.polylines` call, `mkmmd.fuse.segment`, `mkmmd.thread.outline`; mkr-post works each segment out into OpenCV's own primitives in its integers and doubles, numbers a segment: the quad and round caps of a thick line, each walk's clipped ends and steps, each fill's edges by scanline band, `fx/lines.rs`; every pixel is the GPU's, run through the primitives that reach it in OpenCV's order; then the fuse's glow, embers, sparks, flares, burn and screen, the thread's area shrink, blur and lay, as the CPU path's numpy) | a fuse's `mask` whose figure layer is not an 8-bit PNG of the output's size |
 | `sky` (a clip layer through its `view` and a true-colour grade, its frames decoded by mkr-post itself as the true read decodes them: the clip's own planes, clip index i the frame on screen at (i + 0.5) / fps by the frames' own timestamps (its packets', probed once: the same frame wherever a reader started; ffmpeg's own cut after a seek is a frame early now and then, so a run keeps the timestamps, seeks four frames early and cuts by timestamp), from ffmpeg runs read on in order and started again only on a jump back or 120 frames ahead, each decoding three frames past the furthest asked on a thread of its own (twelve kept behind it) and started before it is needed (mkr-post reads 240 jobs ahead of the GPU to name the frames they will ask; three runs a clip, a want never letting go of one; a clip's runs let go of once nothing has asked for it in 3000 asks), on the card (`-hwaccel vaapi` on the config's `vaapi_device`) for an H.264 clip, whose planes it gives byte for byte as the software decoder does; the planes made RGB, carried, warped (OpenCV 5's bilinear and bicubic warps) and graded on the GPU (`fx/clip.rs`, `fx/sky.rs`); the melts; a smear, its held picture kept by mkr-post from frame to frame and worked out again from the smear's start when the frame before went another way, along a made-up motion as the CPU carries it or along the new clip's own: OpenCV's Farneback flow worked out on the GPU in float32, `fx/farneback.rs`, so a block now and then moves a pixel otherwise than the CPU's; a key that names a sky draws it, the entry itself nothing) | a grade by warmth (it reads OpenCV's decode, swscale's YUV to RGB, not the true read), the clear sky's `paper`, a segment of `layers`, a clip's `trails`, a table's segment, a smear out of a table |
+| `pixels`, `screens` (mkr-post only, [Pixels and screens](#pixels-and-screens-the-canvass-pixel-look): the grid, the pop's squash and sparkles, the wall's tiles and each set's clip frame worked out by the workers; the cells sampled, outlined, dithered and drawn by mkr-post, the clips decoded by it as a sky's are, a dithered ground held by it from frame to frame) | everything: there is no CPU path (`mk post` without `--gpu` cannot draw them) |
 
 An entry limited to a `rect` goes to mkr-post whatever its kind: its ops are bracketed by two generic `rect` ops
 (`mkr/mkr-post/src/fx/rect.rs`, `shaders/fx_rect.wgsl`; `mkmmd.postgpu.ops`): `begin` keeps the picture as it reaches the entry,

@@ -14,6 +14,7 @@ from ..core import transition as TR
 from . import (camcorder, doodle, echo, film, flood, footage, fuse, grid, halftone, invert, kaleido, key, label, lens,
                liquid, mandala, melt, mist, mosh, paintapp, pixelsort, push, scope, shapes, sheet, shock, sky, slab,
                slitscan, spiral, split, stack, star, thread, tint, trails, tunnel, zoom)
+from . import pixels, screens
 
 KINDS = {"zoom": zoom, "footage": footage, "echo": echo, "slitscan": slitscan, "lens": lens, "shock": shock,
          "push": push, "slab": slab, "split": split, "melt": melt, "flood": flood, "spiral": spiral, "kaleido": kaleido,
@@ -21,6 +22,7 @@ KINDS = {"zoom": zoom, "footage": footage, "echo": echo, "slitscan": slitscan, "
          "stack": stack, "pixelsort": pixelsort, "doodle": doodle, "mosh": mosh, "film": film, "tint": tint,
          "halftone": halftone, "invert": invert, "label": label, "camcorder": camcorder, "shapes": shapes, "key": key,
          "paintapp": paintapp, "star": star, "mist": mist, "sheet": sheet, "fuse": fuse, "thread": thread, "sky": sky}
+KINDS.update({"pixels": pixels, "screens": screens})
 
 
 class Paths:

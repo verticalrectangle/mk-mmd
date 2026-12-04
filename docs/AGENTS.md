@@ -444,7 +444,16 @@ fingertip bone's `.tail` and the prop.
   at the bottom of a 9:16 frame) and a cursor that picks its tools: `stamps` pop googly-eyed sprites on the hits, `bucket` floods a
   colour region round a point (pin it with `{point}` on the set when the camera moves), `undo` takes the last one back, and an `eraser`
   rubs out (`wipe`) or blows into confetti the outgoing picture across a cut. It is flash-safe by itself (at most three fills or
-  erasers a second); keep `ui = false` for the paint alone. The era looks ([Era looks](design.md#era-looks-digicam-chrome-gradmap-invert-test-card-cards))
+  erasers a second); keep `ui = false` for the paint alone. With `grid = 4` the app itself is pixel art on that grid, drawn by
+  `mk post --gpu` alone ([The pixel style](design.md#the-pixel-style-grid)): a column of nine toy tools on the left, a tray
+  with a sticker `chart` filling ON its times, a white glove carrying the tool in hand, drawn stamps (`shape`) that `double`
+  ON their times until they tile the canvas, patterned fills, a `pencil` that wobbles, wacky `brush` trails on a `{point}`,
+  the firecracker (`eraser` `mode = "boom"`: set down `fuse` s before, blowing the held picture toward the lens ON `at`),
+  the `sweep`, the moving `van` and the `picture` drawn back into the canvas. Its canvas in chunky pixels is `pixels`
+  ([Pixels and screens](design.md#pixels-and-screens-the-canvass-pixel-look)): the picture on a grid of `grid` px at 1080, every
+  cell one flat colour, her (a sheet's live sticker, `sheet = "<name>"`) outlined in `text` with a checker shadow and landing as a
+  stamp ON `pop`'s times, footage behind her in the palette's dither (`ground = "dither"`); `screens` doubles a wall of toy
+  televisions ON `times`, a clip on each screen (both `mk post --gpu` only). The era looks ([Era looks](design.md#era-looks-digicam-chrome-gradmap-invert-test-card-cards))
   hop the picture through pop's eras, one key each: `film` with `era = "1967"` (a Technicolor print), `camcorder` with `era = "1985"`
   (VHS), `digicam` (2005: noise, oversharpening, JPEG blocks, purple fringes, an orange date stamp) and `chrome` (now: iridescent chrome on
   her with `mask = "figure"`, sparkles, bubbles); `gradmap` regrades through a list of maps, the next on every cut (give an odd number when

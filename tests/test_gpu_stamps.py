@@ -204,3 +204,20 @@ def test_stamps_without_a_scratch_folder_stay_with_the_cpu(tmp_path):
     ffx = runner(app(), tmp_path)
     ffx.paths = None
     assert GFX.KINDS["paintapp"].ops(ffx, ffx.fxs[0], F0 + 40) is None
+
+
+def test_a_pixel_firecracker_starts_from_the_frame_before_it_held_whole(gpu, tmp_path):
+    """The pixel style (`grid`, drawn on mkr-post alone): ON a firecracker's `at` the picture held on the frame before
+    (the paint, the chrome and the firecracker on it) is all there is, whatever the incoming frame; then it blows away."""
+    spec = {"kind": "paintapp", "from": 0.0, "to": 3.0, "grid": 4, "cursor": False,
+            "stamps": {"shape": "star", "times": [0.2], "at": [0.4, 0.4]},
+            "eraser": {"mode": "boom", "at": 1.5, "dur": 0.5, "fuse": 0.3, "chrome": True}}
+    ffx = runner(spec, tmp_path)
+    fx = ffx.fxs[0]
+    g = fx["eraser"][0]["frame"]
+    ops = PG.ops(ffx, fx, g - 1)
+    assert ops[0]["cell"] == 1 and ops[0]["held"]["hold"]              # 4 px at 1080 is 1 px at 180 on the short side
+    before = gpu.draw(picture(g - 1), PG.hand(ffx, ops))
+    assert gpu.draw(picture(g), PG.hand(ffx, PG.ops(ffx, fx, g))) == before
+    later = np.frombuffer(gpu.draw(picture(g + 6), PG.hand(ffx, PG.ops(ffx, fx, g + 6))), np.uint8)
+    assert (later != np.frombuffer(before, np.uint8)).mean() > 0.2
