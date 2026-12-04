@@ -89,3 +89,20 @@ def test_doll_chain_mirrored_in_turn_and_its_anchors():
     zc = {a["name"]: a for a in PO.chain_card("dolls", z, {}, hands, 0.5, ["e_R", "e_L"], {"body": "b"})["use"]["anchor"]}
     assert zc["hand_R"]["point"][0] == pytest.approx(0.27 + 3 * (xr - xl) * math.cos(math.radians(36.0)), abs=1e-4)
     assert zc["hold_L"]["point"] == pytest.approx([-0.27, 0.0, 0.5]) and zc["hold_L"]["object"] == "b"
+
+
+def test_flip_chart_cheated_on_its_cut_frame_with_its_boxes():
+    """`easel` moves the flip chart ON the frame of its key (not the set's step before it, which would show the jump in
+    the shot before the cut); before the first key it stands at EASEL; the boxes' use points ride empties under it."""
+    o = _opts(flip=[15.6833], tick=[20.2166], easel=[[18.539, 0.3, 0.62, 50.0]])
+    oo = o["office"]
+    assert POF.easel_place(oo, 18.5) == pytest.approx(POF.EASEL[:3] + (0.0,))
+    assert POF.easel_place(oo, 18.539) == pytest.approx((0.3, 0.62, 50.0, 0.0))
+    frames = POF.easel_frames(oo, F0, FPS)
+    assert frames[0][1:4] == pytest.approx(POF.EASEL[:3]) and frames[1][0] == F0 + 1112
+    lay, office = PT.scene(o)
+    look, _info = POF.card_extra("t", o, lay, office)
+    box1 = next(u for u in look if u["name"] == "box1")
+    assert box1["object"] == "t_easel_box1" and "t_easel_box1" in POF.objects("t", lay, office)
+    with pytest.raises(PT.TheatreError):
+        _opts(easel=[[19.0, 0.3, 0.6, 0.0], [18.0, 0.3, 0.6, 0.0]])

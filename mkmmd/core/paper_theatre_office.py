@@ -18,7 +18,9 @@ sees it). The hills, the grass, the sun and the hanging pieces are gone:
     held on the set's steps (lifted, rising, over the top, hanging behind). The sheet under the first is the list:
     three ink boxes one above another, a doodle beside each (a briefcase, a dancing shoe, a party hat: no letters,
     no digits); `tick` (clip seconds, one a box): a red-pen check mark is in its box ON its time, drawn in two strokes
-    (the short one a step before);
+    (the short one a step before); `easel` ([[t, x, y, yaw], ...]): the flip chart moved (cheated between shots) to
+    (x, y), turned yaw degrees, ON the frame of each t, held until the next (before the first: EASEL's place); its
+    sheets, checks and use points go with it;
   * the desk at stage right, its front to the lens (DESK; its top at DESK_Z: a figure 1.5 m tall works at it standing),
     and on it a pile of papers, an out-tray, a stamp pad, a pencil cup with yellow pencils, an apple, a composition
     book (its marbled cover cut paper blots in two tones), a toy telephone; `stamp` (clip seconds): ON each the top
@@ -64,7 +66,7 @@ BOXES = (-0.14, (0.2, 0.39, 0.58), 0.1)   # the list's boxes: x, their middles d
 DOODLE_X = 0.1                  # the doodles' middle x
 DESK = (0.8, 0.3, 0.56, 0.23)   # its middle x, y, half width, half depth
 DESK_Z = 0.72                   # its top: a figure 1.5 m tall stamps standing (her wrist about 0.12 over it)
-PILE = (0.7, 0.25, 0.2, 0.26, 8)   # x, y, a paper's width and length, the papers under the ones that are stamped
+PILE = (0.7, 0.32, 0.2, 0.26, 8)   # x, y, a paper's width and length, the papers under the ones that are stamped
 PAPER_T = 0.003                 # a paper of the pile (thick enough to read as a sheet)
 TRAY = (0.42, 0.27, 0.13, 0.16, 0.035)   # x, y, inner half width and depth, its wall's height
 PAD = (0.95, 0.13, 0.065, 0.045, 0.014)  # the stamp pad: x, y, half width and depth, its height
@@ -72,7 +74,7 @@ CUP = (1.03, 0.46, 0.042, 0.11)          # the pencil cup: x, y, radius, height
 APPLE = (1.24, 0.18, 0.042)              # x, y, radius
 BOOK = (1.08, 0.21, 0.075, 0.1, 18.0)    # x, y, half width, half length, turned (deg)
 PHONE = (1.22, 0.42)                     # the toy telephone: x, y
-CAKE_AT = (0.88, 0.45)                   # where the cake lands on the desk
+CAKE_AT = (0.895, 0.45)                  # where the cake lands on the desk
 CHART = (0.36, 0.74, 1.26, 1.8)          # x0, x1, z0, z1 of the squared paper on the wall
 CHART_SQ = 0.05                          # its squares
 LINE_W = 0.012                           # the red line's width
@@ -91,7 +93,7 @@ BATTENS = (-0.55, 0.05, 0.45)            # the party's battens' y (the cake hang
 PARTY_FLAGS = (1.15, -0.66, 2.62)        # half span, y, the cord's height at its ends (over her head)
 BOB = (0.018, 1.7)                       # the balloons' bob: m up and down, s a bob
 
-OFFICE = {"flip": (), "tick": (), "stamp": (), "line": None, "party": None, "picture": None}
+OFFICE = {"flip": (), "tick": (), "stamp": (), "line": None, "party": None, "picture": None, "easel": None}
 PARTY = {"at": None, "fall": FALL}
 
 Office = namedtuple("Office", "sheets ticks papers line party picture pane")
@@ -158,7 +160,40 @@ def check(v):
                       "fall": PT._number(p["fall"], "office.party.fall", 0.1, 2.0)}
     if o["picture"] is not None and not isinstance(o["picture"], str):
         raise _err(f"office.picture = {o['picture']!r}: a picture file's path")
+    e = o["easel"]
+    if e is not None:
+        if not isinstance(e, (list, tuple)) or not e or \
+                not all(isinstance(k, (list, tuple)) and len(k) in (4, 5) for k in e):
+            raise _err(f"office.easel = {e!r}: a list of [clip second, x, y, yaw] or [clip second, x, y, yaw, z] "
+                       f"places")
+        e = tuple((PT._number(k[0], "office.easel"), PT._number(k[1], "office.easel x", -1.6, 1.6),
+                   PT._number(k[2], "office.easel y", -0.6, 0.9), PT._number(k[3], "office.easel yaw", -180.0, 180.0),
+                   PT._number(k[4] if len(k) == 5 else 0.0, "office.easel z", -0.6, 0.3))
+                  for k in e)
+        if any(b[0] <= a[0] for a, b in zip(e, e[1:])):
+            raise _err(f"office.easel = {o['easel']!r}: the times must rise")
+        o["easel"] = e
     return o
+
+
+def easel_place(o, t):
+    """(x, y, yaw degrees, z) of the flip chart at clip second t (`o` the office's options): the last `easel` key at
+    or before t, else EASEL's place (z 0: on the floor; below it, its feet sunk out of sight behind a desk)."""
+    place = EASEL[:3] + (0.0,)
+    for k in o.get("easel") or ():
+        if k[0] <= t:
+            place = k[1:]
+    return tuple(float(v) for v in place)
+
+
+def easel_frames(o, frame0, fps):
+    """[(frame, x, y, yaw degrees, z), ...]: the flip chart's place keyed from each `easel` key's own frame (frame0 +
+    floor(t x fps): it jumps on the cut it is cheated for, not on the set's step before it), the first (frame None)
+    EASEL's."""
+    out = [(None,) + tuple(EASEL[:3]) + (0.0,)]
+    for t, x, y, a, z in o.get("easel") or ():
+        out.append((frame0 + math.floor(t * fps + 1e-6), x, y, a, z))
+    return out
 
 
 # ===================================================================================================================
@@ -1064,6 +1099,20 @@ def objects(name, lay, office):
         out.append(f"{name}_line")
     if office.picture is not None:
         out.append(f"{name}_picture")
+    out += [f"{name}_easel_{k}" for k in easel_marks()]
+    return out
+
+
+def easel_marks():
+    """{name: point in the easel's frame}: the pad's middle (`flip`) and the list's boxes (`box1` .. `box3`), the use
+    points that go with the flip chart (each an empty `<name>_easel_<name>` under the easel)."""
+    lean = math.radians(EASEL[3])
+    up = np.array([0.0, math.sin(lean), math.cos(lean)])
+    nrm = np.array([0.0, -math.cos(lean), math.sin(lean)])
+    top = BOARD[2] + HINGE_UP
+    out = {"flip": up * (top - 0.5 * SHEET[1]) + 0.01 * nrm}
+    for j, sm in enumerate(BOXES[1]):
+        out[f"box{j + 1}"] = np.array([BOXES[0], 0.0, 0.0]) + up * (top - sm) + 0.012 * nrm
     return out
 
 
@@ -1075,30 +1124,22 @@ def easel_point(p):
 
 def card_extra(name, opts, lay, office):
     """What the office adds to the card: use.look `window` (the opening's middle), `picture`, `chart`, `chart_top` (the
-    sheet's top middle), `flip` (the pad's middle), `box1` .. `box3` (the list's boxes), `desk` (its top's middle),
-    `pile` (the top of the pile where a stamp comes down), `pad` (the stamp pad's top), `tray`, `cake`; and the `theatre`
-    entry `office` (its times and where its pieces stand)."""
+    sheet's top middle), `flip` (the pad's middle), `box1` .. `box3` (the list's boxes; these two ride the flip chart's
+    empties, wherever `easel` moves it), `desk` (its top's middle), `pile` (the top of the pile where a stamp comes
+    down), `pad` (the stamp pad's top), `tray`, `cake`; and the `theatre` entry `office` (its times and where its pieces
+    stand)."""
     x0, x1, z0, z1 = WINDOW
     cx, cz = PICTURE[:2]
     c0, c1, cz0, cz1 = CHART
-    lean = math.radians(EASEL[3])
-    up = np.array([0.0, math.sin(lean), math.cos(lean)])
-    nrm = np.array([0.0, -math.cos(lean), math.sin(lean)])
-    top = BOARD[2] + HINGE_UP
-    mid = easel_point(up * (top - 0.5 * SHEET[1]) + 0.01 * nrm)
-    boxes = []
-    for j, sm in enumerate(BOXES[1]):
-        boxes.append({"name": f"box{j + 1}", "point": [round(v, 4) for v in
-                                                         easel_point(np.array([BOXES[0], 0.0, 0.0]) +
-                                                                     up * (top - sm) + 0.012 * nrm)]})
+    marks = [{"name": k, "point": [round(v, 4) for v in easel_point(p)], "object": f"{name}_easel_{k}"}
+             for k, p in easel_marks().items()]
     px, py, _pw, _pl, n0 = PILE
     pile_z = DESK_Z + (n0 + len(office.papers)) * PAPER_T
     r4 = lambda v: [round(float(c), 4) for c in v]                                    # noqa: E731
     look = [{"name": "window", "point": r4((0.5 * (x0 + x1), WALL_Y, 0.5 * (z0 + z1)))},
             {"name": "picture", "point": r4((cx, WALL_Y, cz))},
             {"name": "chart", "point": r4((0.5 * (c0 + c1), WALL_Y, 0.5 * (cz0 + cz1)))},
-            {"name": "chart_top", "point": r4((0.5 * (c0 + c1), WALL_Y, cz1))},
-            {"name": "flip", "point": r4(mid)}] + boxes + [
+            {"name": "chart_top", "point": r4((0.5 * (c0 + c1), WALL_Y, cz1))}] + marks + [
             {"name": "desk", "point": r4((DESK[0], DESK[1], DESK_Z))},
             {"name": "pile", "point": r4((px, py, pile_z))},
             {"name": "pad", "point": r4((PAD[0], PAD[1], DESK_Z + PAD[4]))},
@@ -1111,5 +1152,6 @@ def card_extra(name, opts, lay, office):
                        "party": o["party"], "picture": o["picture"], "wall_y": WALL_Y, "window": list(WINDOW),
                        "chart": list(CHART), "desk": {"at": [DESK[0], DESK[1]], "top": DESK_Z, "pile_top":
                                                       round(pile_z, 4)},
-                       "easel": list(EASEL), "pane": f"{name}_pane"}}
+                       "easel": list(EASEL), "easel_keys": None if o["easel"] is None else [list(k) for k in o["easel"]],
+                       "pane": f"{name}_pane"}}
     return look, info

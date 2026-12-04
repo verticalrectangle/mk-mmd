@@ -1379,7 +1379,7 @@ theatre's are. The card adds `use.look` `tab`, `window`, `barn`, `silo`, `pump`,
 and the farm's own defaults for `night` (text), `star` (gold:surface:0.45), `moon` (gold:surface:0.15), `ink`
 (love:text:0.35: the sun's eyes stay when the night is keyed) and `tab` (gold:love:0.7).
 
-**`paper_theatre`'s office** (`office = true` or `{flip, tick, stamp, line, party, picture}`; off by default: a theatre
+**`paper_theatre`'s office** (`office = true` or `{flip, tick, stamp, line, party, picture, easel}`; off by default: a theatre
 without it is built as above; it is refused beside `cafe`, `farm`, `arrive` or the pond's keys, its room there from the
 start; the layout and the motion are `mkmmd/core/paper_theatre_office.py`, tested). The theatre dressed as a little
 office-classroom of construction paper and card (the set's frame as the theatre's: she stands at the origin facing -Y,
@@ -1400,7 +1400,7 @@ behind the board a step after; a flipbook `f<k>` of each sheet, `<name>_sheet1` 
 first (`sheet2`) is the list: three ink boxes one above another and a doodle beside each, a briefcase, a dancing shoe,
 a party hat (pen lines in `ink`; no letters, no digits); `tick` (one clip second a box, from the top; only with a
 `flip`): a check mark in red pen (`red`) is whole in its box ON its time, its short stroke a step before (`tick<k>a`,
-`tick<k>b`, riding the list's flips). The desk at stage right, its front to the lens (its middle (0.80, 0.30), 1.12 x
+`tick<k>b`, riding the list's flips). `easel` (`[[t, x, y, yaw], ...]` or `[t, x, y, yaw, z]`): the flip chart cheated to another place between shots, (x, y) turned yaw degrees toward +x (EASEL's own is (-0.75, 0.35, 15)), z m off the floor (0; below it, its feet sunk out of sight behind the desk: a pad that reads over the desk without covering the wall chart), ON the frame of each t (floor(t x fps), not the set's step before it, so it jumps on the cut and not in the shot before) and held until the next; its sheets and checks go with it, and so do the use points `flip` and `box1` .. `box3` (they ride the empties `<name>_easel_flip`, `<name>_easel_box<k>` under it). The desk at stage right, its front to the lens (its middle (0.80, 0.30), 1.12 x
 0.46 m, its top at 0.72: a figure 1.5 m tall works at it standing; a card front with a drawer pencilled on and two
 brass knobs, `desk` and `desk_top`), and on it a pile of papers (`paper`, its top 0.732 + 0.003 a stamped paper), an
 out-tray (`tray`), a stamp pad (`inkpad`, `inkpad_ink`), a pencil cup (`pencil_cup`) of yellow pencils (`pencil`,
@@ -1418,7 +1418,7 @@ on threads (`balloon` .. `balloon5`, a `sheen`, a curl of string), four paper st
 z 2.62 across y -0.66, over her head) have come down from battens 1 m over the opening (setting off `fall` s before,
 hidden until then: out of sight in the flies), each with a small bounce, the balloons bobbing on after (1.8 cm, 1.7 s)
 and swinging as the theatre's pieces do; and a cake of three card tiers with one candle (`cake`, `cake2`, `cake3`,
-`candle`, `flame`) is lowered on its thread onto the desk at (0.88, 0.45), there ON `at`. The balloons and the
+`candle`, `flame`) is lowered on its thread onto the desk at (0.895, 0.45), there ON `at`. The balloons and the
 streamers stand outside where her strings are (|x| 0.88 .. 1.08). Objects added: `_wall`, `_pane`, `_bunting`,
 `_picture_frame`, `_picture` (with a picture), `_chart`, `_desk`, `_easel` (turned with it), `_sheet<k>`,
 `_tick<k>a` / `b`, `_paper<k>` with `_mark<k>` under it, `_line`; with `party` `_flies`, `_streamer1` .. `4`,

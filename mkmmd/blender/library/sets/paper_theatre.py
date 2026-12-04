@@ -440,6 +440,23 @@ def _office(name, coll, root, office, opts, seed, mat_of, obs, flips, colours):
         mesh = S.Mesh(mesh.V, mesh.Q, mesh.T, mesh.Qm + own, mesh.Tm + own, UV=mesh.UV)
         mats = [art, art, mat_of(PT.MATS.index("frame"))]
         obs["picture"] = SH.exempt(SH.mesh_object(f"{name}_picture", mesh, coll, root, lambda i: mats[i - own]), FLAT)
+    for k, p in PO.easel_marks().items():                 # use points that go with the flip chart
+        obs[f"easel_{k}"] = _empty(f"{name}_easel_{k}", coll, obs["easel"], tuple(float(v) for v in p))
+    sc = bpy.context.scene
+    places = PO.easel_frames(opts["office"], float(sc.get("mk_frame0", sc.frame_start)),
+                             sc.render.fps / sc.render.fps_base)
+    if len(places) > 1:                                   # cheated between shots: it jumps ON each key's own frame
+        at = {float(sc.frame_start): places[0][1:]}
+        for p in places[1:]:
+            at[max(float(p[0]), float(sc.frame_start))] = p[1:]
+        frames = sorted(at)
+        places = [(f,) + tuple(at[f]) for f in frames]
+        for o in [obs["easel"]] + [obs[s.name] for s in office.sheets + office.ticks]:
+            o.rotation_mode = "XYZ"
+            for i, j in ((0, 1), (1, 2), (2, 4)):
+                K.set_fcurve(o, "location", i, frames, [p[j] for p in places], interp="CONSTANT")
+            K.set_fcurve(o, "rotation_euler", 2, frames, [float(np.radians(p[3])) for p in places],
+                         interp="CONSTANT")
     return shapes
 
 
