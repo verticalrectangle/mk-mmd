@@ -731,6 +731,42 @@ def slack_snaps(ts, P, part):
 # ---- the cross
 
 
+BAR_LEAD = 0.1              # s: the hand bar's end rises this far ahead of a raised hand (the hand follows the bar)
+BAR_CAP = 0.8               # m: the most a hand bar's end rises over where the cross holds it (the control hangs 0.9 to
+#                             2.4 m over her crown, out of the picture: 0.8 more stays in the flies)
+BAR_TOL = 0.005             # m: a thread slack by less than this is not seen; the bar is left where the cross holds it
+
+
+def bar_raise(ts, P, A, B, L, lead=BAR_LEAD, cap=BAR_CAP):
+    """How far each end of the hand bar rises so that a wrist thread never goes slack because her keyed wrist rose
+    (a puppeteer raises a hand by raising its end of the bar). `A` (n, 2, 3) world points of the wrist threads' eyes
+    on the bar as the cross holds them (wrist_L, wrist_R), `B` (n, 2, 3) her wrists, `L` (2,) the threads' lengths.
+    Returns (n, 2) m, >= 0 and at most `cap`: the rise that makes |A + rise z - B| = L wherever the wrist came closer
+    than that, taken `lead` s early (the larger of now and then, so the thread is never slack) and held on her steps
+    (the frames where her wrists change: the bar steps with her). A thread let go (`slack`) or cut gets none: it is
+    slack on purpose. Where no wrist rises above its hold the result is all 0: nothing changes."""
+    ts = np.asarray(ts, float)
+    A, B, L = np.asarray(A, float), np.asarray(B, float), np.asarray(L, float)
+    n = len(ts)
+    h2 = np.sum((A[:, :, :2] - B[:, :, :2]) ** 2, axis=2)
+    need = B[:, :, 2] + np.sqrt(np.maximum(L[None, :] ** 2 - h2, 0.0)) - A[:, :, 2]
+    need = np.where((h2 < L[None, :] ** 2) & (need > BAR_TOL), need, 0.0)
+    for j, s in enumerate(SIDES):
+        part = f"wrist_{s}"
+        need[:, j] *= (held(ts, P, part) * (1.0 - slack_curve(ts, P, part))) > 0.5
+    if n > 1:                                                    # ahead of the hand: the larger of now and `lead` on
+        dt = float(np.median(np.diff(ts)))
+        k = max(int(round(lead / max(dt, 1e-6))), 0)
+        ahead = need.copy()
+        for d in range(1, k + 1):
+            ahead[:-d] = np.maximum(ahead[:-d], need[d:])
+        need = ahead
+        moved = np.any(np.abs(np.diff(B.reshape(n, -1), axis=0)) > 1e-7, axis=1)   # her steps: where her wrists change
+        start = np.maximum.accumulate(np.where(np.concatenate(([True], moved)), np.arange(n), 0))
+        need = need[start]                                       # each step as its first frame sees it
+    return np.minimum(need, cap)
+
+
 def cross_plan(ts, P, half_leg=0.12):
     """The cross over the clip, relative to its home over her head (her frame): `pos` (n, 3) m, `rock`, `tilt`, `turn`
     (n,) rad, `lift` (n,) m (its height over home that pulls her: raise, hops and the snap, not the fall in), `sway`

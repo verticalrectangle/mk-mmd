@@ -543,6 +543,21 @@ def _hand_bar(ctx, m, mp, ts, frames, gname):
     return {"side": side, "deg": round(float(np.degrees(np.abs(ang).max())), 1)}
 
 
+def _raise_bar(card, frames, rise):
+    """Keys the hand bar up by the mean of its ends' rises and rolls it by their difference (mkmmd.core.marionette
+    .bar_raise), on top of what it is keyed to already."""
+    bar = bpy.data.objects[card["bars"]["hand"]]
+    x = abs(float(card["anchors"]["wrist_L"]["point"][0]))
+    loc = _keyed(bar, "location", 3, frames, tuple(bar.location))
+    bar.rotation_mode = "QUATERNION"
+    rot = _keyed(bar, "rotation_quaternion", 4, frames, tuple(bar.rotation_quaternion))
+    ang = np.arcsin(np.clip((rise[:, 1] - rise[:, 0]) / (2.0 * x), -0.9, 0.9))
+    K.key_vec(bar, "rotation_quaternion", frames,
+              [tuple(Quaternion(r) @ Quaternion((0, 1, 0), float(a))) for r, a in zip(rot, ang)], interp="LINEAR")
+    K.key_vec(bar, "location", frames, [tuple(v + (0.0, 0.0, float(z))) for v, z in zip(loc, rise.mean(axis=1))],
+              interp="LINEAR")
+
+
 def hands(ctx, name, m, mp, ts, frames):
     """After the strum: the guitar turned with the hand bar, the hands whose threads are cut or let go (`slack`) swung
     on their arms, the hand bar following the picking hand; in the world (`world_hands`) her hands where the plan has
@@ -870,6 +885,11 @@ def run(ctx):
         floor = float(F.translation.z)
         i_on = int(np.clip(np.searchsorted(ts, P["from"]), 0, n - 1))
         lengths = np.linalg.norm(A[i_on] - B[i_on], axis=1)
+        jw = [MR.PARTS.index("wrist_L"), MR.PARTS.index("wrist_R")]
+        rise = MR.bar_raise(ts, P, A[:, jw], B[:, jw], lengths[jw])
+        if rise.max() > 1e-4:                                     # a raised hand lifts its end of the hand bar
+            A[:, jw, 2] += rise
+            _raise_bar(card, frames, rise)
         Ri = np.array(prop.root.matrix_world.inverted())
         npts = int(card["thread"]["points"])
         rep = {}

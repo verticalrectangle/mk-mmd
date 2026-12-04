@@ -2647,6 +2647,8 @@ does not bring it there), so the last frame is the frame before the first. She t
 the control's last drop meets the water a few hundredths of a second before it (`raise` `[-0.17, 0.08], [-0.03,
 -0.06]`: frame -1 a centimetre over the water, frame 0 on it, the pad giving 9 mm after).
 
+A standing puppet's hand keyed above where its wrist thread holds it never slackens that thread: the hand bar's end over it rises (and the bar rolls, both ends: it lifts) by what is missing, a step ahead of the hand and held on her steps, at most 0.8 m (`mkmmd.core.marionette.bar_raise`; a thread let go or cut keeps its slack).
+
 The build's `marionette` stage (after `stepped`) draws each thread from where its anchor on a bar and its end on her
 are on that frame: its own length is its span at `from`, so it is straight while it pulls and sags in a parabola as deep
 as its length asks when she comes closer (near the vertical it bows to its side). Only the threads the prop has are
