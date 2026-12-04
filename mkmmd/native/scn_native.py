@@ -1689,14 +1689,21 @@ def _geometry_from_dump(d):
         grp, wt = arr("deform_group").astype(np.int32), arr("deform_weight").astype(np.float32)
     else:
         start, grp, wt = np.zeros(len(V) + 1, np.int64), np.zeros(0, np.int32), np.zeros(0, np.float32)
-    weights = {}
-    if names:
-        owner = np.repeat(np.arange(len(V)), np.diff(start))
-        for gi, n in enumerate(names):
-            w = np.zeros(len(V), np.float32)
-            sel = grp == gi
-            w[owner[sel]] = wt[sel]
-            weights[n] = w
+
+    def weights():                                          # read on first access (a backend's lazy fields)
+        out = {}
+        if names:
+            owner = np.repeat(np.arange(len(V)), np.diff(start))
+            for gi, n in enumerate(names):
+                w = np.zeros(len(V), np.float32)
+                sel = grp == gi
+                w[owner[sel]] = wt[sel]
+                out[n] = w
+        return {"weights": out}
+
+    def area_centre():
+        area, centre = _polygon_area_centre(V, ls, lt, loops)
+        return {"polygon_area": area, "polygon_center": centre}
     shapes = {}
     if meta.get("shape_keys") and "shape_key_position" in meta["arrays"]:
         Pk = arr("shape_key_position")
@@ -1707,9 +1714,9 @@ def _geometry_from_dump(d):
               if a["data_type"].startswith("FLOAT") and n not in uv and not n.startswith(".")}
     mi = arr("attr:material_index").astype(np.int32) if "attr:material_index" in meta["arrays"] else \
         np.zeros(len(ls), np.int32)
-    area, centre = _polygon_area_centre(V, ls, lt, loops)
-    return scn.Geometry(vertices=V, loop_start=ls, loop_total=lt, loops=loops,
+    lazy = {"weights": weights, "polygon_area": area_centre, "polygon_center": area_centre}
+    return scn.Geometry(lazy=lazy, vertices=V, loop_start=ls, loop_total=lt, loops=loops,
                         triangles=loops[tri].astype(np.int32), triangle_polygon=arr("tri_face").astype(np.int32),
-                        edges=arr("edge_verts").astype(np.int32), material_index=mi, polygon_area=area,
-                        polygon_center=centre, weights=weights, group_names=names, deform=(start, grp, wt),
-                        shape_keys=shapes, uv=uv, attributes=floats, materials=meta.get("materials") or [])
+                        edges=arr("edge_verts").astype(np.int32), material_index=mi, group_names=names,
+                        deform=(start, grp, wt), shape_keys=shapes, uv=uv, attributes=floats,
+                        materials=meta.get("materials") or [])

@@ -76,14 +76,43 @@ LIBM_IS_BLENDERS = _libm_check()
 
 
 
+_MANY = {}      # "sinf" / "cosf" -> the native library's array form, or None (no library: element by element)
+
+
+def _many(name):
+    """`mkr_rig_<name>_many(x, out, n)` of the native library (`mkr-rig`'s `cabi_libm`: the C library's own sinf /
+    cosf, the same function as `_LIBM`'s, over an array in one call), or None where it is not loaded (Blender)."""
+    if name not in _MANY:
+        try:
+            from mkmmd.native import rig
+            _MANY[name] = rig.lib().bind(f"mkr_rig_{name}_many", [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t],
+                                         restype=None)
+            if getattr(_MANY[name], "__name__", "") == "missing":
+                _MANY[name] = None
+        except Exception:  # noqa: BLE001  (no library, or one of another interface: element by element)
+            _MANY[name] = None
+    return _MANY[name]
+
+
+def _libm_many(name, c_fn, a):
+    a = np.asarray(a, F32)
+    f = _many(name) if a.size >= 8 else None
+    if f is None:
+        return _map1(c_fn, a)
+    x = np.ascontiguousarray(a)
+    out = np.empty_like(x)
+    f(x.ctypes.data, out.ctypes.data, x.size)
+    return out
+
+
 def sinf(a):
     """The C library's sinf, element by element."""
-    return _map1(_SINF, a)
+    return _libm_many("sinf", _SINF, a)
 
 
 def cosf(a):
     """The C library's cosf, element by element."""
-    return _map1(_COSF, a)
+    return _libm_many("cosf", _COSF, a)
 
 
 def _fast(np_fn, c_fn, n):

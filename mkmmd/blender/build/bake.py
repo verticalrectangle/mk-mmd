@@ -936,7 +936,7 @@ def relook(ctx, out_dir):
     loop reads (the silhouettes' tint holders: their values on every frame) or the shot table, the cut, the rings or
     the freezes are not what the bake holds. bake.json is written beside and put in its place."""
     t0 = time.time()
-    sc = bpy.context.scene
+    sc = ctx.sc.scene
     path = os.path.join(out_dir, "bake.json")
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)

@@ -502,23 +502,22 @@ def write_keys_many(sc, items):
     co[:, 0] = F
     co[:, 1] = V
     H = np.empty((N, 4))  # left frame, value, right frame, value: recalc_handles_many's layout, kept as is
-    H[:, 0:2] = t["handle_left"]
-    H[:, 2:4] = t["handle_right"]
+    init = (*t["handle_left"], *t["handle_right"])   # a new key's stored handles (every row is a key of a live curve)
     if shifts:
+        H[:, 0:2] = t["handle_left"]
+        H[:, 2:4] = t["handle_right"]
         H[:, 0] += sh
         H[:, 2] += sh
-    bap = np.empty((N, 3))
-    bap[:] = (t["back"], t["amplitude"], t["period"])
+    bap = rig.fill_rows(np.empty((N, 3)), (t["back"], t["amplitude"], t["period"]))
     ease = np.full(N, C["easing"][t["easing"]], np.uint8)
     sc._changed(*recs, keys=True)
     live = [i for i, n in enumerate(lens) if n]
-    if live:
+    if live:  # every handle comes back rounded to 32 bits (Blender's floats)
         ks = np.zeros(len(live) + 1, np.uint64)
         ks[1:] = np.cumsum([lens[i] for i in live])
         rig.recalc_handles_many(ks, F, V, hlt, hrt, H, smoothing=[recs[i]["auto_smoothing"] for i in live],
                                 extrapolation=[recs[i]["extrapolation"] for i in live],
-                                cyclic=[_cyclic(recs[i]) for i in live])
-        H[:] = H.astype(np.float32)
+                                cyclic=[_cyclic(recs[i]) for i in live], init=None if shifts else init)
     hl, hr = H[:, 0:2], H[:, 2:4]
     for c, r in enumerate(recs):
         s, e = starts[c], starts[c + 1]

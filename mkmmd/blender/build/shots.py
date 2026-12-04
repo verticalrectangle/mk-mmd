@@ -372,9 +372,12 @@ def _remove_camera(sc, ob):
     cd = ob.data
     acts = [x.animation_data.action for x in (ob, cd) if x.animation_data and x.animation_data.action]
     sc.remove(ob)
-    sc.remove(cd)
-    for act in acts:
-        if act.users == 0:
+    try:
+        sc.remove(cd)
+    except ReferenceError:                       # the native scene removes an object's data no other object uses
+        pass
+    for act in acts:                             # the camera's own (the native scene counts no action's users)
+        if getattr(act, "users", 0) == 0:
             sc.remove(act)
 
 

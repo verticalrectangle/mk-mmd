@@ -900,3 +900,72 @@ def test_settle_info_after_an_added_object_is_the_whole_text():
         del pin
         assert sc.settle_info() == whole(sc)
         assert sc.settle_info()["objects"][-1] == f"Added{k}"
+
+
+def test_sim_twins_bit_for_bit():
+    """The sim stage's native extension makes the bits of its numpy twin (`sim.world_frames`, `sim.far_items`):
+    zero and scaled columns, every pick order, items near the cut."""
+    from mkmmd.blender.build import sim as SIM
+    rng = np.random.default_rng(7)
+    F, nb, S = 40, 30, 50
+    for trial in range(6):
+        mats = (rng.standard_normal((F, nb, 4, 4)) * rng.uniform(0.01, 100)).astype(np.float32)
+        mats[:, :3, 0, :3] = 0.0                                  # a column of zeros: divided by 1e-12
+        world = (rng.standard_normal((F, 4, 4)) * rng.uniform(0.1, 10)).astype(np.float32)
+        pick, cols = rng.permutation(nb)[:20], rng.permutation(S)[:20]
+        for w in (world, None):
+            a = np.zeros((F, S, 3)), np.zeros((F, S, 3, 3))
+            b = np.zeros((F, S, 3)), np.zeros((F, S, 3, 3))
+            SIM.world_frames(mats, w, pick, cols, *a)
+            rig.world_frames(mats, w, pick, cols, *b)
+            for x, y in zip(a, b):
+                assert np.array_equal(x.view(np.uint64), y.view(np.uint64))
+    pos, rot = rng.standard_normal((F, S, 3)) * 2, np.zeros((F, S, 3, 3))
+    rig.world_frames(rng.standard_normal((F, S, 4, 4)).astype(np.float32), None, range(S), range(S), pos, rot)
+    n = 300
+    cols, pts, rad = rng.integers(0, S, n), rng.standard_normal((n, 3)) * 0.3, rng.uniform(0.01, 0.2, n)
+    mid, span = rng.standard_normal((F, 3)), rng.uniform(0.5, 1.5, F)
+    at, reach = rng.standard_normal((F, 4, 3)), rng.uniform(0.1, 0.5, 4)
+    mixed = 0
+    for cut in np.linspace(-3.0, 1.0, 21):
+        want = SIM.far_items(pos, rot, cols, pts, rad, mid, span, at, reach, cut, cut + 1e-6)
+        mixed += 0 < want.sum() < n
+        assert np.array_equal(rig.sim_far(pos, rot, cols, pts, rad, mid, span, at, reach, cut, cut + 1e-6), want)
+    assert mixed >= 3
+
+
+def test_recalc_handles_init_and_fill_rows():
+    """`recalc_handles_many(init=)` from uninitialised handles is the call on handles filled with `init`; `fill_rows`
+    sets every row."""
+    rng = np.random.default_rng(3)
+    lens = rng.integers(1, 40, 200)
+    ks = np.concatenate([[0], np.cumsum(lens)]).astype(np.uint64)
+    fr = np.concatenate([np.cumsum(rng.uniform(0.5, 3, n)) for n in lens]).astype(np.float32).astype(np.float64)
+    va = rng.standard_normal(len(fr)).astype(np.float32).astype(np.float64)
+    init = (-1.0, 0.0, 1.0, 0.0)
+    a = rig.fill_rows(np.empty((len(fr), 4)), init)
+    assert (a == np.array(init)).all()
+    rig.recalc_handles_many(ks, fr, va, "AUTO_CLAMPED", "AUTO_CLAMPED", a)
+    b = rig.recalc_handles_many(ks, fr, va, "AUTO_CLAMPED", "AUTO_CLAMPED", np.full((len(fr), 4), np.nan), init=init)
+    assert np.array_equal(a, b)
+
+
+@pytest.mark.skipif(not (BENCH / "scene.json").is_file(), reason="no bench scene file")
+def test_bench_settle_scan_is_settle_part():
+    """`settle_scan`: each slot's last frame with the value 0 is the one `settle_part` frame by frame finds (the
+    keyed hide_viewport slots, which a walk's end reads)."""
+    sc = rig.open(BENCH)
+    info = sc.settle_info()
+    want = [j for j, (k, _n, e, p, _) in enumerate(info["slots"]) if k == "objects" and e is None
+            and p == "hide_viewport"][:40]
+    assert want
+    frames = np.arange(0.0, 3101.0, 7.0)
+    got = sc.settle_scan(frames, want)
+    vals, W = np.zeros(len(info["slots"])), np.zeros((len(info["objects"]), 4, 4))
+    seen = np.full(len(want), -1)
+    for at in range(len(frames) - 1, -1, -1):
+        sc.settle_part(frames[at], [], want, vals, W)
+        for i, j in enumerate(want):
+            if seen[i] < 0 and not vals[j]:
+                seen[i] = at
+    assert np.array_equal(got, seen) and (got >= 0).any()

@@ -9,6 +9,7 @@
 A mesh made here (`scn_native.Made`) is written from its arrays; a part's mesh a stage wrote key blocks or attributes
 to is its part's dump with those added."""
 
+import hashlib
 import json
 import os
 
@@ -61,9 +62,9 @@ def write(sc, path, prev=None):
         return None
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "materials.json"), "w", encoding="utf-8") as f:
-        json.dump(lit, f, ensure_ascii=False)
+        f.write(json.dumps(lit, ensure_ascii=False))     # one string: json.dump's chunked encoder is Python's
     with open(os.path.join(out, "handover.json"), "w", encoding="utf-8") as f:
-        json.dump({"meshes": meshes, "materials": mats}, f, ensure_ascii=False)
+        f.write(json.dumps({"meshes": meshes, "materials": mats}, ensure_ascii=False))
     return {"meshes": meshes, "materials": mats}
 
 
@@ -138,7 +139,7 @@ def _mesh(sc, ob, folder):
             off += a.nbytes
     meta["arrays"] = spec
     with open(os.path.join(folder, "mesh.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False)
+        f.write(json.dumps(meta, ensure_ascii=False))
 
 
 def _corner_normals(sc, ob, V, ls, lt, loops, made):
@@ -147,10 +148,16 @@ def _corner_normals(sc, ob, V, ls, lt, loops, made):
     `normals_split_custom_set_from_vertices`) through Blender's storage of custom normals (`_clnor`); a part's mesh
     its stage did not move: its part dump's own (Blender's, bit for bit)."""
     if made is not None and made.normals is not None:
-        return _clnor(V, ls, lt, loops, np.asarray(made.normals, np.float32)), True
+        normals = np.asarray(made.normals, np.float32)
+        return _kept(("made", V, ls, lt, loops, normals), lambda: _clnor(V, ls, lt, loops, normals)), True
     part = _part_normals(sc.mesh_dirs.get(ob.name), V, ls, lt, loops)
     if part is not None:
         return part
+    return _kept(("area", V, ls, lt, loops), lambda: _area_clnor(V, ls, lt, loops)), True
+
+
+def _area_clnor(V, ls, lt, loops):
+    """`_clnor` of the area-weighted vertex normals (the shell's `normals_split_custom_set_from_vertices`)."""
     Vd = np.asarray(V, np.float64)
     P = Vd[loops]
     nxt = np.arange(len(loops)) + 1
@@ -159,7 +166,27 @@ def _corner_normals(sc, ob, V, ls, lt, loops, made):
     vn = np.zeros_like(Vd)
     np.add.at(vn, loops, np.repeat(n, lt, axis=0) * 0.5)
     vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-30)
-    return _clnor(V, ls, lt, loops, vn.astype(np.float32), per_corner=False), True
+    return _clnor(V, ls, lt, loops, vn.astype(np.float32), per_corner=False)
+
+
+_KEPT = {}      # a digest of the inputs -> corner normals computed from them (a scene saved again: none moved)
+
+
+def _kept(inputs, make):
+    """`make()`, or what it gave before on inputs of the same bits (`inputs`: a tag and arrays)."""
+    h = hashlib.blake2b(inputs[0].encode(), digest_size=20)
+    for a in inputs[1:]:
+        a = np.ascontiguousarray(a)
+        h.update(f"{a.dtype.str}{a.shape}".encode())
+        h.update(a.data)
+    key = h.digest()
+    got = _KEPT.get(key)
+    if got is None:
+        if len(_KEPT) > 512:
+            _KEPT.clear()
+        got = _KEPT[key] = make()
+        got.flags.writeable = False
+    return got
 
 
 def _part_normals(folder, V, ls, lt, loops):

@@ -323,7 +323,8 @@ def fit_cables(ctx):
     out = {}
     sc = ctx.sc
     keep = sc.frame_current
-    for pname, prop in ctx.props.items():
+    on = False                                                  # every cable read on the settled frame, taken once:
+    for pname, prop in ctx.props.items():                       # a cable's own writes move nothing another one reads
         worn = getattr(prop, "worn", None)
         if not worn or not worn["cable"]:
             continue
@@ -335,7 +336,9 @@ def fit_cables(ctx):
         if a is None or obj is None or not a.get("object") or a["object"] not in sc.objects:
             raise BuildError(f"prop {pname!r}: wear cable needs an anchor with an `object` and the cable object "
                              f"({cs.get('object')!r}); the card's anchors: {sorted(anchors)}")
-        sc.goto(ctx.start + ctx.settle)
+        if not on:
+            sc.goto(ctx.start + ctx.settle)
+            on = True
         jack = sc.objects[a["object"]]
         top = np.array(sc.world(jack).translation)
         d = np.array((sc.world(prop.root).to_3x3() @ Vector(a.get("dir", (0.0, 0.0, -1.0)))).normalized())

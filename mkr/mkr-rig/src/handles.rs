@@ -311,6 +311,19 @@ pub fn recalc_handles_many(
     curves: &[CurveRange],
     handles: &mut [[f64; 4]],
 ) -> Result<()> {
+    recalc_handles_many_init(frames, values, left, right, curves, None, handles)
+}
+
+/// [`recalc_handles_many`], each curve's stored handles first set to `init` (when given) on the thread computing it.
+pub fn recalc_handles_many_init(
+    frames: &[f64],
+    values: &[f64],
+    left: &[HandleType],
+    right: &[HandleType],
+    curves: &[CurveRange],
+    init: Option<[f64; 4]>,
+    handles: &mut [[f64; 4]],
+) -> Result<()> {
     let n = frames.len();
     if values.len() != n || left.len() != n || right.len() != n || handles.len() != n {
         bail!("handles: batch arrays of different lengths");
@@ -336,6 +349,9 @@ pub fn recalc_handles_many(
         .filter_map(|(c, h)| {
             let r = curves[c];
             let k = r.start..r.start + r.count;
+            if let Some(t) = init {
+                h.fill(t);
+            }
             recalc_handles(&frames[k.clone()], &values[k.clone()], &left[k.clone()], &right[k], r.smoothing, r.ends, h)
                 .err()
                 .map(|e| (c, e))

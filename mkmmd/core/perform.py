@@ -26,11 +26,17 @@ def lowpass(arr, tau_frames):
         return arr.copy()
     a = 1.0 - math.exp(-1.0 / tau_frames)
     out = arr.copy()
-    for _ in range(2):
-        y = out[0].copy()
-        for i in range(len(out)):
-            y = y + a * (out[i] - y)
-            out[i] = y
+    if not out.size:
+        return out
+    cols = out.reshape(len(out), -1)            # each column on its own (the same float64 operations, in order)
+    for j in range(cols.shape[1]):
+        x = cols[:, j].tolist()
+        for _ in range(2):
+            y = x[0]
+            for i, v in enumerate(x):
+                y = y + a * (v - y)
+                x[i] = y
+        cols[:, j] = x
     return out
 
 

@@ -684,6 +684,49 @@ fn f32_bytes(v: &[f32]) -> &[u8] {
     bytemuck::cast_slice(v)
 }
 
+/// Items whose rows pass 2 gathers at once (on every thread) before writing them in order: bounds what is held.
+const COLS_AT_ONCE: usize = 256;
+
+/// A column item's rows as pass 2 writes them.
+enum Col {
+    /// A `shown` row that is 1 on every frame: left out.
+    Ones,
+    /// Float32 rows, one a frame or (`still`) the first only.
+    Rows { f32s: Vec<f32>, still: bool },
+}
+
+/// Item `it`'s rows from the frames' scratch rows (`stride` floats a frame, its values from column `c`; `pick`: those
+/// of its values alone), each frame's or the frame its `remap` names; held once by its `held` test.
+fn col_rows(scratch: &[f64], stride: usize, n: usize, c: usize, it: &Item, pick: Option<&Vec<usize>>) -> Col {
+    let mut rows = Vec::<f64>::with_capacity(n * it.row);
+    for k in 0..n {
+        let kk = it.remap.as_ref().map_or(k, |m| m[k]);
+        let r = &scratch[kk * stride + c..];
+        match pick {
+            Some(p) => rows.extend(p.iter().map(|&j| r[j])),
+            None => rows.extend_from_slice(&r[..it.row]),
+        }
+    }
+    let still = match it.held {
+        Held::Never => false,
+        Held::Atol7 => held(&rows, it.row, 1e-5, 1e-7),
+        Held::Float32 => {
+            for v in rows.iter_mut() {
+                *v = *v as f32 as f64;
+            }
+            held(&rows, it.row, 1e-5, 1e-8)
+        }
+        Held::Ones => {
+            if rows.iter().all(|&v| v == 1.0) {
+                return Col::Ones;
+            }
+            false
+        }
+    };
+    let fr = if still { 1 } else { n };
+    Col::Rows { f32s: rows[..fr * it.row].iter().map(|&v| v as f32).collect(), still }
+}
+
 /// bake.bin's by-frame geometry of a by-frame object neither piece makes (`by_frame[].geoms`: per geometry its
 /// vertices `[v, 6]` and triangles `[t, 4]`, float offsets): copied from the source bake into `out` at float offset
 /// `*at`, the record's offsets rewritten (its `frames` kept).
@@ -1352,11 +1395,26 @@ pub fn write_with<F: Frames>(
     let srcbin = File::open(src.join("bake.bin")).with_context(|| format!("{}", src.join("bake.bin").display()))?;
     (&bin).seek(SeekFrom::Start(at * 4))?; // after the joints, which pass 1 wrote at their offsets
     let mut w = BufWriter::with_capacity(1 << 22, &bin);
-    let mut rows = Vec::<f64>::new();
-    let mut f32s = Vec::<f32>::new();
     let mut node_shown: Vec<(usize, u64)> = Vec::new();
     for &ii in &order {
-        let it = &mut items[ii];
+        if let Some(p) = picks.get(&items[ii].key) {
+            items[ii].row = p.len();
+        }
+    }
+    // the columns' rows gathered from the scratch on every thread, a chunk of items at a time, taken in order
+    let (scr, items) = (&*scratch, &items);
+    let mut gathered = order.chunks(COLS_AT_ONCE).flat_map(|chunk| {
+        chunk
+            .par_iter()
+            .map(|&ii| match items[ii].fill {
+                Fill::Col(c) => Some(col_rows(scr, stride, n, c, &items[ii], picks.get(&items[ii].key))),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    for &ii in &order {
+        let pre = gathered.next().expect("an item's gathered rows");
+        let it = &items[ii];
         let fi = fam(&mut report.families, it.family);
         report.families[fi].arrays += 1;
         let (offset, frames_out, marked) = match &it.fill {
@@ -1407,46 +1465,20 @@ pub fn write_with<F: Frames>(
                 report.copied.push((it.key.clone(), why.clone()));
                 (at, fr, fr == n)
             }
-            Fill::Col(c) => {
-                rows.clear();
-                let pick = picks.get(&it.key);
-                if let Some(p) = pick {
-                    it.row = p.len();
+            Fill::Col(_) => match pre.expect("a column's rows") {
+                Col::Ones => {
+                    report.families[fi].omitted += 1;
+                    if let Patch::Field { path, field } = &it.patch {
+                        nav(&mut doc, path)?.set(field, J::Null);
+                    }
+                    continue;
                 }
-                for k in 0..n {
-                    let kk = it.remap.as_ref().map_or(k, |m| m[k]);
-                    let r = &scratch[kk * stride + c..];
-                    match pick {
-                        Some(p) => rows.extend(p.iter().map(|&j| r[j])),
-                        None => rows.extend_from_slice(&r[..it.row]),
-                    }
+                Col::Rows { f32s: rows, still } => {
+                    w.write_all(f32_bytes(&rows))?;
+                    let fr = if still { 1 } else { n };
+                    (at, fr, !still)
                 }
-                let still = match it.held {
-                    Held::Never => false,
-                    Held::Atol7 => held(&rows, it.row, 1e-5, 1e-7),
-                    Held::Float32 => {
-                        for v in rows.iter_mut() {
-                            *v = *v as f32 as f64;
-                        }
-                        held(&rows, it.row, 1e-5, 1e-8)
-                    }
-                    Held::Ones => {
-                        if rows.iter().all(|&v| v == 1.0) {
-                            report.families[fi].omitted += 1;
-                            if let Patch::Field { path, field } = &it.patch {
-                                nav(&mut doc, path)?.set(field, J::Null);
-                            }
-                            continue;
-                        }
-                        false
-                    }
-                };
-                let fr = if still { 1 } else { n };
-                f32s.clear();
-                f32s.extend(rows[..fr * it.row].iter().map(|&v| v as f32));
-                w.write_all(f32_bytes(&f32s))?;
-                (at, fr, !still)
-            }
+            },
         };
         if marked {
             report.families[fi].per_frame += 1;

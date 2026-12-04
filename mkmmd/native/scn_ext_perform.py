@@ -14,6 +14,7 @@ import json
 import os
 
 _RING = None
+_LITS = {}      # lit.json path -> [(mtime_ns, size), its bytes, its materials once parsed]: read once while it stands
 _RECORDED = {"rim": (0.30, 0.92), "rim_gain": 0.85}
 
 
@@ -32,11 +33,20 @@ def _lit(sc, mat):
     if rec is not None or not getattr(sc, "parts_dir", None):
         return rec
     found = []
+    keys = {json.dumps(mat.name).encode(), json.dumps(mat.name, ensure_ascii=False).encode()}
     for p in sorted(os.listdir(sc.parts_dir)):
         f = os.path.join(sc.parts_dir, p, "lit.json")
         if os.path.exists(f):
-            with open(f, encoding="utf-8") as fh:
-                m = json.load(fh).get("materials", {}).get(mat.name)
+            st = os.stat(f)
+            got = _LITS.get(f)
+            if got is None or got[0] != (st.st_mtime_ns, st.st_size):
+                with open(f, "rb") as fh:
+                    got = _LITS[f] = [(st.st_mtime_ns, st.st_size), fh.read(), None]
+            if not any(k in got[1] for k in keys):          # the name is nowhere in the file: not parsed
+                continue
+            if got[2] is None:
+                got[2] = json.loads(got[1]).get("materials", {})
+            m = got[2].get(mat.name)
             if m is not None:
                 found.append((p, m))
     if len(found) > 1:

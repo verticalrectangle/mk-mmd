@@ -65,3 +65,6 @@ pub mod clip;
 pub mod held;
 #[cfg(feature = "handles")]
 pub mod handles;
+/// The C library's single-precision sine and cosine over arrays (`mkmmd/scn/_xf32.py`'s `sinf`/`cosf`).
+#[cfg(feature = "cabi")]
+pub mod cabi_libm;

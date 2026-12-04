@@ -43,6 +43,7 @@ them with the live build, so that state the keep does not carry is named, not fo
 or a subprocess unread by Python is traced only when it is a part's file (its part.json is read) or names a file in
 the subprocess's arguments); keep nothing in module globals from one stage to the next (only `ctx` and the scene
 carry a stage's result); write into the tables only through `ctx.data`."""
+import contextlib
 import hashlib
 import io
 import os
@@ -605,6 +606,8 @@ class Trace:
 
     def __init__(self):
         self.tables = {}          # (path, kind) -> what was read
+        self.dtables = {}         # (path, kind) -> what was read inside `derived` (the cut's plan), as `tables`
+        self.taken = set()        # the names of what it took through `derived` (mkmmd.core.buildstamp.DERIVED)
         self.writes = []          # (op, path, pickled args) into the tables, in order
         self.paths = set()        # files opened for reading or stat'ed
         self.dirs = set()         # folders listed
@@ -614,13 +617,50 @@ class Trace:
         self.listings = {}        # sealed: folder -> its names' digest
 
     def state(self):
-        return {"tables": self.tables, "writes": self.writes, "stamps": self.stamps, "listings": self.listings}
+        return {"tables": self.tables, "dtables": self.dtables, "taken": self.taken, "writes": self.writes,
+                "stamps": self.stamps, "listings": self.listings}
 
     @classmethod
     def of(cls, d):
         t = cls()
         t.tables, t.writes, t.stamps, t.listings = d["tables"], d["writes"], d["stamps"], d["listings"]
+        t.dtables, t.taken = d.get("dtables", {}), d.get("taken", set())
         return t
+
+
+class _Derived:
+    """What the build takes through `mkmmd.blender.build.reads.derived(name)` (the cut's plan, `Ctx.cut_plan`; the
+    native bake's points) is read into the stage's `dtables`, not its `tables`: both are the stage's reads for the
+    rule, and the short paths (mkmmd.native.shortpath) tell a table a stage read from one it took only through what
+    mkmmd.core.buildstamp.DERIVED makes again from today's tables (`Build.record`'s `by`). Put in place of
+    `reads._tables` while a build is traced (natively nothing else uses it)."""
+    stage = ""
+
+    @contextlib.contextmanager
+    def taking(self, name):
+        global _CUR
+        t = _CUR
+        if t is None:
+            yield
+            return
+        sub = _CUR = Trace()
+        try:
+            yield
+        finally:
+            _CUR = t
+            for k, v in sub.tables.items():
+                t.dtables.setdefault(k, v)
+            for k, v in sub.dtables.items():
+                t.dtables.setdefault(k, v)
+            t.writes += sub.writes
+            t.paths |= sub.paths
+            t.dirs |= sub.dirs
+            t.code |= sub.code
+            t.wrote |= sub.wrote
+            t.taken |= sub.taken | {name}
+
+
+_DERIVED = _Derived()
 
 
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
@@ -840,6 +880,10 @@ def explain(project_dir, **args):
 class Off:
     """Stamps off: every stage runs, nothing is traced, kept or written."""
     unchanged = False
+    short = None
+
+    def note(self, ctx):
+        pass
 
     def scene(self):
         return None
@@ -963,25 +1007,52 @@ class Build:
         self.ran = {}
         self.times = {}
         data = (job.get("project") or {}).get("data")
-        self.first, self.why = self._first(data if isinstance(data, dict) else {})
+        self.data0 = data if isinstance(data, dict) else {}       # mk.toml's tables as given (the stages' writes not in)
+        self.project0 = dict(job.get("project") or {}, data=self.data0)
+        self.first, self.why = self._first(self.data0)
         self.unchanged = self.first is None
         self.base = None
         if not self.unchanged and self.old is not None and self.first > 0:
             kept = [i for i, s in enumerate(self.stages[:self.first]) if s in self.old["keeps"]
                     and os.path.isdir(self.old["keeps"][s]["folder"])]
             self.base = kept[-1] if kept else None
+        self.short = self.short_why = None
+        self._short_part = None
+        if not self.unchanged and self.old is not None and self.old.get("short") and not os.environ.get(FROM):
+            self.short = self._short()
         self.times["check"] = round(_cpu() - c0, 2)
-        if self.unchanged or dry:             # dry: the decision only (`explain`), nothing touched
+        if self.unchanged or dry or self.short:  # dry: the decision only (`explain`); short: `shortpath` builds
             return
-        if isinstance(data, dict):            # the tables traced from here on (the context's reads: SETUP)
-            view = wrap(data)
-            job["project"]["data"] = view
+        self.go(project)
+
+    def go(self, project=None, why=None):
+        """The stages as the rule says, traced from here on (a short path that could not be taken: `why`)."""
+        if why is not None:
+            self.short, self.short_why = None, why
+        if self.data0 is (self.job.get("project") or {}).get("data"):   # the tables traced (the context's: SETUP)
+            view = wrap(self.data0)
+            self.job["project"]["data"] = view
             if project is not None:
                 project.data = view
         self._since = _cpu()
         self._last_keep = 0.0
         self._trim()
         self._start()
+
+    def _short(self):
+        """A short path for what changed (mkmmd.native.shortpath): ("cameras", camera_change's) or ("looks",
+        look_change's) when mkmmd.core.buildstamp's rule takes it, every other read of every stage as it was (`_first`
+        with the changed tables' reads left to the rule); else None."""
+        from ..core import buildstamp as BS
+        rec = self.old["short"]
+        got = BS.camera_change(rec, self.project0, lambda: self._first(self.data0, ("shot",))[0] is None)
+        if got is not None:
+            return "cameras", got
+        changed = tuple(BS.changed_tables(rec, self.data0) or ())
+        got = BS.look_change(rec, self.project0, lambda: self._first(self.data0, changed)[0] is None)
+        if got is not None:
+            return "looks", got
+        return None
 
     def _trim(self):
         """The last stamp as far as this build keeps it (the stages up to `base`), written now: a build that stops
@@ -1002,8 +1073,9 @@ class Build:
                              made={}, failed=None))
 
     # --------------------------------------------------------------------------------------- the check
-    def _first(self, data):
-        """(index of the first stage to run, why) against the last build's stamp; (None, None) when none runs."""
+    def _first(self, data, skip=()):
+        """(index of the first stage to run, why) against the last build's stamp; (None, None) when none runs.
+        `skip`: top-level tables whose reads are not compared (a short path's: its own rule judges them)."""
         old = self.old
         if self.force:
             return 0, "--force"
@@ -1014,7 +1086,7 @@ class Build:
             return 0, f"the job's {part} changed"
         if old["stages"] != self.stages:
             return 0, "other stages"
-        why = self._changed(old["traces"][SETUP], data)
+        why = self._changed(old["traces"][SETUP], data, skip)
         if why:
             return 0, f"before the stages: {why}"
         copied = False
@@ -1026,7 +1098,7 @@ class Build:
             tr = old["traces"].get(st)
             if tr is None:
                 return i, "not built last time" if st not in (old.get("failed") or "") else "failed last time"
-            why = self._changed(tr, data)
+            why = self._changed(tr, data, skip)
             if why:
                 return i, why
             if st in made:
@@ -1040,11 +1112,15 @@ class Build:
             self._save_old()
         return None, None
 
-    def _changed(self, tr, data):
-        """What changed of what trace `tr` read (a line), or None."""
-        for (p, kind), v in tr.tables.items():
-            if _now(data, p, kind) != v:
-                return f"mk.toml {_show(p)} ({kind})"
+    def _changed(self, tr, data, skip=()):
+        """What changed of what trace `tr` read (a line), or None; the reads of the top-level tables `skip` are not
+        compared."""
+        for reads in (tr.tables, tr.dtables):
+            for (p, kind), v in reads.items():
+                if p and p[0] in skip:
+                    continue
+                if _now(data, p, kind) != v:
+                    return f"mk.toml {_show(p)} ({kind})"
         for p, was in tr.stamps.items():
             now = _stamp(p)
             if was is None or now is None or was[0] != "f" or now[0] != "f":
@@ -1091,6 +1167,9 @@ class Build:
         os.stat, os.lstat = _stat_traced, _lstat_traced
         _ACTIVE = self
         _monitor_on()
+        from ..blender.build import reads as RD
+        if not RD._tables:                    # the cut's plan read as taken (`_Derived`); natively nothing else uses it
+            RD._tables.append(_DERIVED)
         self.traces[SETUP] = _CUR = Trace()
 
     def close(self):
@@ -1103,6 +1182,9 @@ class Build:
         _ACTIVE = None
         os.stat, os.lstat = _stat0, _lstat0
         _monitor_off()
+        from ..blender.build import reads as RD
+        if RD._tables and RD._tables[0] is _DERIVED:
+            RD._tables.clear()
 
     def before(self, ctx, st):
         """Stage `st` starts: its reads are noted from here."""
@@ -1257,7 +1339,7 @@ class Build:
         """The stages' reports: the restored stages' from the last build, then this build's."""
         out = {}
         for i, s in enumerate(self.stages):
-            if self.base is not None and i <= self.base:
+            if self.base is not None and i <= self.base or s in self._kept:
                 out[s] = self.old["result"]["stages"].get(s, {})
             elif s in report:
                 out[s] = report[s]
@@ -1274,7 +1356,7 @@ class Build:
         last = self.stages.index(failed) if failed in self.stages else len(self.stages)
         stages = {}
         for i, s in enumerate(self.stages):
-            if self.base is not None and i <= self.base:
+            if self.base is not None and i <= self.base or s in self._kept:
                 traces[s] = old["traces"][s]
                 stages[s] = {"ran": False}
             elif s in self.traces and i < last:
@@ -1296,6 +1378,8 @@ class Build:
                 if p:
                     st.stamps.setdefault(os.path.abspath(str(p)), _stamp(str(p)))
             traces[SETUP] = st
+        elif SETUP in old.get("traces", {}):      # a short path: the stages restored, the context's reads as were
+            traces[SETUP] = old["traces"][SETUP]
         written = set(self.written)
         for s, tr in traces.items():
             if s in self.traces:
@@ -1307,24 +1391,29 @@ class Build:
                 tr.listings = {d: _names(d) for d in tr.dirs if not _under(d, self.roots) and not d.startswith(self.stem)}   # as the build leaves them
         _fingerprints(traces, old.get("traces") or {})
         keeps = {s: k for s, k in (old.get("keeps") or {}).items()
-                 if self.base is not None and self.stages.index(s) <= self.base}
+                 if self.base is not None and self.stages.index(s) <= min(self.base, self._stale - 1)}
         keeps.update(self.keeps)
         writers = {}
         for r in self.made_roots:
             ws = [s for s in self.stages if s in self.traces and any(_under(p, [r]) for p in self.traces[s].wrote)]
             if self.base is not None:
-                ws = [s for s in (old.get("writers") or {}).get(r, []) if self.stages.index(s) <= self.base] + ws
+                ws = [s for s in (old.get("writers") or {}).get(r, [])
+                      if self.stages.index(s) <= self.base or s in self._kept] + ws
+                ws.sort(key=self.stages.index)
             writers[r] = ws
         res["stages"] = self.report(res.get("stages") or {})
         doc = {"version": VERSION, "key": self.key, "stages": self.stages, "traces": traces, "keeps": keeps,
                "made": _made(self.made_roots), "writers": writers, "failed": failed,
-               "at": time.strftime("%Y-%m-%d %H:%M:%S"), "result": None}
+               "at": time.strftime("%Y-%m-%d %H:%M:%S"), "result": None,
+               "short": None if failed else self._record(traces)}
         self.times["record"] = round(_cpu() - c0, 2)
         res["stamps"] = {"stages": stages, "from": self._from(), "why": self.why, "stamp": self.dir,
                          "keeps": {s: {"cpu": k.get("cpu"), "mb": round(k["bytes"] / 1e6, 1)}
                                    for s, k in self.keeps.items()},
                          "cpu": dict(self.times, total=round(_cpu(), 2)),
                          "wall": round(time.time() - self._wall, 1)}
+        if self.short_why:
+            res["stamps"]["short"] = {"taken": False, "why": self.short_why}
         if self.checked:
             res["stamps"]["restore_check"] = self.checked
         doc["result"] = {k: v for k, v in res.items() if k != "stamps"}
@@ -1338,6 +1427,89 @@ class Build:
 
     def _from(self):
         return "START" if self.base is None else f"kept {self.stages[self.base]}"
+
+    # --------------------------------------------------------------------------------------- the short paths
+    def note(self, ctx):
+        """After the stages: what a short path (mkmmd.native.shortpath) needs of this build, as Blender's build keeps it
+        (mkmmd.blender.build.recamera.record: what the shots stage read, into `<stamp>/shots.json`, and what reads a
+        shot camera; the cast's materials as the shots stage found them). A build that restored the saved scene
+        (only the bake ran) carries the last build's."""
+        from ..blender.build import recamera as RC
+        if "save" not in self.stages or "shots" not in self.stages:
+            return
+        if "save" in self.ran:
+            cam = RC.record(ctx, os.path.join(self.dir, "shots.json"))
+            look = {"owned": ctx.look_owned} if getattr(ctx, "look_owned", None) is not None else None
+        else:
+            old = (self.old or {}).get("short") or {}
+            cam, look = old.get("camera"), old.get("look")
+        self._short_part = {"camera": cam, "look": look}
+
+    def _record(self, traces):
+        """The record mkmmd.core.buildstamp's short-path rules read (`camera_change`, `look_change`): the top-level
+        tables the stages read but through `derived` (ALL: the tables whole) with their hashes and readers, what they
+        took through `derived` made again, and `note`'s."""
+        if self._short_part is None:
+            return None
+        from ..core import buildstamp as BS
+        tops, by, taken = set(), {}, set()
+        for s, tr in traces.items():
+            for p, _ in tr.tables:
+                n = p[0] if p else BS.ALL
+                tops.add(n)
+                by.setdefault(n, set()).add(s)
+            taken |= tr.taken
+        return self._rec(self._short_part, sorted(tops), {n: sorted(v) for n, v in by.items()}, sorted(taken))
+
+    def _rec(self, part, tops, by, taken):
+        from ..core import buildstamp as BS
+        values = {}
+        hashes = BS.derived(self.project0, taken, values)[0]
+        cam = part.get("camera")
+        if cam:
+            cam = dict(cam, shot=self.data0.get("shot"), cut_frames=BS._digest(BS.cut_frames(values.get("cut"))))
+        return {"tables": BS.tables(self.data0, tops), "by": by, "derived": hashes, "camera": cam,
+                "look": part.get("look")}
+
+    def restore_saved(self):
+        """Whether the last build kept its state after `save` (a short path's start): `base` is then that keep."""
+        if "save" not in self.stages or "save" not in self.old["keeps"] \
+                or not os.path.isdir(self.old["keeps"]["save"]["folder"]):
+            return False
+        self.base = self.stages.index("save")
+        return True
+
+    def resume(self, first, why, kept=()):
+        """The stages from `stages[first]` on (a short path's clip, save and bake after it made its change) run traced
+        as a build's stages, the ones before restored; `kept`: stages after it the short path made what they make by
+        itself (the look path's bake.json), their traces kept as they were."""
+        self.base, self.first, self.why, self._kept = first - 1, first, why, tuple(kept)
+        self._since = _cpu()
+        self._last_keep = 0.0
+        self._start()
+
+    _stale = 10 ** 9                          # the index of the first stage whose keep no longer holds (`short_finish`)
+    _kept = ()                                # stages after `base` restored as they were (`resume`)
+
+    def short_finish(self, res, skip):
+        """`finish` for a short path that made the scene and the bake of today's tables: the reads of the tables
+        `skip` (which the rule judged) take today's values in every restored stage's trace, and the keeps from
+        shots on go (their scenes hold what the short path made again) but the one the stages it ran made."""
+        import copy
+        data, copied = self.data0, False
+        for st in [SETUP] + [s for i, s in enumerate(self.stages) if i <= self.base or s in self._kept]:
+            tr = self.old["traces"][st]
+            for reads in (tr.tables, tr.dtables):
+                for p, kind in list(reads):
+                    if p and p[0] in skip:
+                        reads[(p, kind)] = _now(data, p, kind)
+            if tr.writes:
+                if not copied:
+                    data, copied = copy.deepcopy(data), True
+                _replay(data, tr.writes)
+        self.traces.pop(SETUP, None)
+        self._stale = self.stages.index("shots")
+        return self.finish(res)
 
 
 def _fingerprints(traces, old):

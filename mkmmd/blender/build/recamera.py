@@ -106,6 +106,9 @@ def _readers(sc, cams):
         for md in ob.modifiers:
             if md.type == "NODES" and any(_is(md[k], ids) for k in md.keys()):
                 found.append(f"{ob.name}: {md.name} takes a shot camera")
+    native = getattr(ext, "readers", None)       # the native scene: its drivers', node groups' and trees' records
+    if native is not None:
+        return found + native(sc, list(cams) + [o.data.name for o in obs])
     for idb in sc.datablocks():
         if idb in ids:
             continue

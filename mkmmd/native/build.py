@@ -63,7 +63,8 @@ class BlenderTouched(RuntimeError):
 
 
 def blender_stubs():
-    """`bpy` raising on every attribute, `mathutils` as xf's classes (only when Blender's own are not there)."""
+    """`bpy` raising on every attribute, `bpy_extras`' names raising when called (a module that imports them, as the
+    bake's look records do, imports), `mathutils` as xf's classes (only when Blender's own are not there)."""
     if "bpy" not in sys.modules:
         class _Bpy(types.ModuleType):
             def __getattr__(self, k):
@@ -71,6 +72,19 @@ def blender_stubs():
                     raise AttributeError(k)
                 raise BlenderTouched(f"bpy.{k} reached outside Blender (a stage not ported to mkmmd.scn)")
         sys.modules["bpy"] = _Bpy("bpy")
+    if "bpy_extras" not in sys.modules:
+        class _Extras(types.ModuleType):
+            def __getattr__(self, k):
+                if k.startswith("__"):
+                    raise AttributeError(k)
+                where = f"{self.__name__}.{k}"
+
+                def touched(*a, **kw):
+                    raise BlenderTouched(f"{where} reached outside Blender (a stage not ported to mkmmd.scn)")
+                return touched
+        for name in ("bpy_extras", "bpy_extras.object_utils"):
+            sys.modules[name] = _Extras(name)
+        sys.modules["bpy_extras"].object_utils = sys.modules["bpy_extras.object_utils"]
     if "mathutils" not in sys.modules:
         mu = types.ModuleType("mathutils")
         for k in ("Vector", "Matrix", "Quaternion", "Euler"):
@@ -189,6 +203,8 @@ def _save(ctx, st):
         p.root["mk_use"] = json.dumps(p.card.get("use", {}))
     for check in ctx.before_save:
         check()
+    from ..blender.build import recamera as RC
+    RC.facts(ctx)                              # what reads a shot camera, on the finished scene (a camera change)
     path = scene_path(out)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     sc = ctx.sc
@@ -344,6 +360,11 @@ def run(ctx, stages, dumps=None, raise_failure=False, profile=None, stamp=None):
             if dumps:
                 _dump(ctx, st, rep, dumps)
             ctx.log(st, "done")
+            if st == "shots":                  # the cameras as the stage left them (recamera.facts: touched later)
+                from ..blender.build import recamera as RC
+                RC.watch(ctx)
+            from ..blender.build import targets
+            ctx.camera_targets = sorted(targets.CAMERA, key=repr)   # carried by a keep: recamera.facts reads them
             if stamp is not None:
                 stamp.after(ctx, st, rep)
     return report, None
@@ -367,6 +388,13 @@ def build(job, project=None, force=False):
     stamp = ST.start(job, project, force=force)        # the tables traced from here on (stamps on)
     if stamp.unchanged:
         return stamp.result()
+    if stamp.short:                                    # cameras or looks alone: made on the saved scene
+        from . import shortpath
+        res = shortpath.run(stamp, job, project)
+        if res is not None:
+            return res
+    from ..blender.build import targets
+    targets.CAMERA.clear()                             # as Blender's build begins (recamera.facts)
     try:
         sc = stamp.scene()
         if sc is None:
@@ -384,8 +412,11 @@ def build(job, project=None, force=False):
                 except Exception as e:  # noqa: BLE001  (the breathe stage's failure, when it comes: _breathe)
                     ctx.breathe_start_error = e
             stamp.restore(ctx)
+            targets.CAMERA.update(getattr(ctx, "camera_targets", ()))
             report, failed = run(ctx, stamp.to_run(stages), os.environ.get("MK_STAGE_DUMPS"),
                                  profile=os.environ.get("MK_STAGE_PROFILE"), stamp=stamp)
+            if failed is None:
+                stamp.note(ctx)
             if ctx.probe and failed is None:           # a breathe probe: saved for the build that started it
                 from ..blender.build import breathe
                 breathe.save_probe(ctx)

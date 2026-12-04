@@ -60,7 +60,8 @@ def continuous(quats):
 def key_bone_quats(arm, bone, frames, quats, interp="LINEAR", replace=True):
     """Bone-local rotation keys; quats (n, 4) w x y z."""
     pb = arm.pose.bones[bone]
-    pb.rotation_mode = "QUATERNION"
+    if pb.rotation_mode != "QUATERNION":
+        pb.rotation_mode = "QUATERNION"
     q = continuous(quats)
     path = f'pose.bones["{bone}"].rotation_quaternion'
     for c in range(4):

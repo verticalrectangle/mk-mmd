@@ -382,20 +382,42 @@ def check(stamp, key, out, project):
 def cameras(stamp, key, out, project):
     """When a build of `project` would differ from the last one only in some shots' cameras: {shots: their names,
     samples and reach: the files of what the last build's shots stage read and of where its clip search saw each
-    object, result: its report (`_report`'s), doc: the stamp}, else None. That is when the stamp holds (`check`) for
-    everything but `[[shot]]` entries that differ only in what makes their cameras (mkmmd.core.shotspec.CAMERA, in the
-    shot or in an output's table: `camera_shots`), no stage but shots read `[[shot]]` (the text stage's lyric zones read
-    the cut), the cut's plan gives the same but, maybe, which shot cuts on a point's frame (`cut_frames`), the build
-    kept its readings and found nothing else that reads a camera (`camera`: mkmmd.blender.build.recamera), no stage
-    after shots touched those cameras, and every target and mount they read was read on every frame."""
-    from . import shotspec as SP
+    object, result: its report (`_report`'s), doc: the stamp}, else None. The rule is `camera_change`'s, on the stamp
+    whose files and folders are all as they were (`_inputs`)."""
     doc = _load(stamp, key, out)
-    cam = (doc or {}).get("camera")
-    if not cam or cam.get("refused") or ALL in doc["tables"] or not isinstance(doc.get("by"), dict):
+    got = camera_change(doc, project, lambda: _inputs(doc)[0]) if doc else None
+    if got is None:
+        return None
+    return dict(got, result=_report(doc["result"], got.pop("extra")), doc=doc)
+
+
+def changed_tables(rec, data):
+    """The names of the top-level tables of mk.toml's `data` whose hash is not the one a build's record `rec` keeps
+    ({tables: {name: hash}, by: {name: [the stages that read it]}}); None when that build read mk.toml whole or kept
+    no readers."""
+    if ALL in rec["tables"] or not isinstance(rec.get("by"), dict):
+        return None
+    now = tables(data, rec["tables"])
+    return [n for n in now if now[n] != rec["tables"][n]]
+
+
+def camera_change(rec, project, held):
+    """THE rule of a camera change made on the saved scene, for either backend: when a build of `project` would differ
+    from the build that left the record `rec` ({tables, by, derived, camera}: what it read of mk.toml, the stages that
+    read each table, what it took through DERIVED, its camera readings) only in some shots' cameras: {shots: their
+    names, samples, reach, extra: DERIVED's second values}, else None. That is when the tables differ only in
+    `[[shot]]` entries that differ only in what makes their cameras (mkmmd.core.shotspec.CAMERA, in the shot or in an
+    output's table: `camera_shots`), no stage but shots read `[[shot]]` (the text stage's lyric zones read the cut),
+    everything else the build read is as it was (`held()`: the backend's own check of its files and other reads), the
+    cut's plan gives the same but, maybe, which shot cuts on a point's frame (`cut_frames`), the build kept its
+    readings and found nothing else that reads a camera (`camera`: mkmmd.blender.build.recamera), no stage after shots
+    touched those cameras, and every target and mount they read was read on every frame."""
+    from . import shotspec as SP
+    cam = rec.get("camera")
+    if not cam or cam.get("refused"):
         return None
     data = project.get("data") or {}
-    now = tables(data, doc["tables"])
-    if [n for n in now if now[n] != doc["tables"][n]] != ["shot"] or doc["by"].get("shot") != ["shots"]:
+    if changed_tables(rec, data) != ["shot"] or rec["by"].get("shot") != ["shots"]:
         return None
     names = camera_shots(cam.get("shot"), data.get("shot"))
     if not names or not os.path.isfile(cam.get("samples") or ""):
@@ -410,16 +432,14 @@ def cameras(stamp, key, out, project):
                 return None
             if any(not SP.is_point(r) and SP.ref_key(r) not in cam["points"] for r in SP.refs(sp)):
                 return None
-    held, _ = _inputs(doc)
-    if not held:
+    if not held():
         return None
     values = {}
-    hashes, extra = derived(project, doc["derived"], values)
-    if None in hashes.values() or any(hashes[n] != doc["derived"][n] and (
+    hashes, extra = derived(project, rec["derived"], values)
+    if None in hashes.values() or any(hashes[n] != rec["derived"][n] and (
             n != "cut" or _digest(cut_frames(values["cut"])) != cam.get("cut_frames")) for n in hashes):
         return None
-    return {"shots": names, "samples": cam["samples"], "reach": cam.get("reach"), "result": _report(doc["result"], extra),
-            "doc": doc}
+    return {"shots": names, "samples": cam["samples"], "reach": cam.get("reach"), "extra": extra}
 
 MEMBER_TABLES = ("pose", "perform", "sim", "move", "motion", "folds", "cloth")   # [<table>.<cast name>]
 MEMBER_LISTS = ("stepped",)                    # [[<table>]] entries, each of one `cast`
@@ -492,31 +512,40 @@ LOOK_TABLES = ("vector", "medium", "shot")    # a look's tables, when the shots 
 def looks(stamp, key, out, project):
     """When a build of `project` would differ from the last one only in looks: {tables: the changed ones, owned: what
     the last build's shots stage found of the cast's materials, result: its report (`_report`'s), doc: the stamp}, else
-    None. That is when the stamp holds (`check`) for everything but LOOK_TABLES that only the shots stage read, of
-    which `[[shot]]` entries differ only in a look's keys (mkmmd.core.shotspec.LOOK, in the shot or in an output's
-    table), the cut's plan gives the same, the project does not breathe (its probe's palette normalises the looks
-    too) and the build kept what its shots stage found (`look`: mkmmd.blender.build.relook)."""
-    from . import shotspec as SP
+    None. The rule is `look_change`'s, on the stamp whose files and folders are all as they were (`_inputs`)."""
     doc = _load(stamp, key, out)
-    if not doc or (doc.get("look") or {}).get("owned") is None or ALL in doc["tables"] \
-            or not isinstance(doc.get("by"), dict):
+    got = look_change(doc, project, lambda: _inputs(doc)[0]) if doc else None
+    if got is None:
+        return None
+    return dict(got, result=_report(doc["result"], got.pop("extra")), doc=doc)
+
+
+def look_change(rec, project, held):
+    """THE rule of a look change made on the saved scene, for either backend: when a build of `project` would differ
+    from the build that left the record `rec` ({tables, by, derived, camera, look}) only in looks: {tables: the
+    changed ones, owned: what its shots stage found of the cast's materials, extra: DERIVED's second values}, else
+    None. That is when the tables differ only in LOOK_TABLES that only the shots stage read, of which `[[shot]]`
+    entries differ only in a look's keys (mkmmd.core.shotspec.LOOK, in the shot or in an output's table), everything
+    else the build read is as it was (`held()`), the cut's plan gives the same, the project does not breathe (its
+    probe's palette normalises the looks too) and the build kept what its shots stage found (`look`:
+    mkmmd.blender.build.relook)."""
+    from . import shotspec as SP
+    if (rec.get("look") or {}).get("owned") is None:
         return None
     data = project.get("data") or {}
     if (data.get("look") or {}).get("breathe"):
         return None
-    now = tables(data, doc["tables"])
-    changed = [n for n in now if now[n] != doc["tables"][n]]
-    if not changed or any(n not in LOOK_TABLES or doc["by"].get(n) != ["shots"] for n in changed):
+    changed = changed_tables(rec, data)
+    if not changed or any(n not in LOOK_TABLES or rec["by"].get(n) != ["shots"] for n in changed):
         return None
-    if "shot" in changed and _only_keys(((doc.get("camera") or {}).get("shot")), data.get("shot"), SP.LOOK) is None:
+    if "shot" in changed and _only_keys(((rec.get("camera") or {}).get("shot")), data.get("shot"), SP.LOOK) is None:
         return None
-    held, _ = _inputs(doc)
-    if not held:
+    if not held():
         return None
-    hashes, extra = derived(project, doc["derived"])
-    if hashes != doc["derived"]:
+    hashes, extra = derived(project, rec["derived"])
+    if hashes != rec["derived"]:
         return None
-    return {"tables": changed, "owned": doc["look"]["owned"], "result": _report(doc["result"], extra), "doc": doc}
+    return {"tables": changed, "owned": rec["look"]["owned"], "extra": extra}
 
 
 

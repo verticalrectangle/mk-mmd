@@ -991,37 +991,53 @@ def _bend_frames(n):
     return check, sorted({int(round(x)) for x in np.linspace(0, n - 1, 10)[1:-1]} - set(check))
 
 
-def _bend_fits(rig_bin, scene_dir, frame0, n, freezes, want, store, work):
-    """`mkr-rig bend` (notes: bendfit_doc) over `want` [(object, mesh dump, part key or None)]: ({object: its fit
-    {fans, check, arrays...} or {error}}, check frames, fit frames). A fit or check frame inside a freeze reads the
-    held world's frame (`freezes`: bake.json's), as Blender's bake captures them in its loop."""
-    from ..core import freeze as FZ
-    check, fit = _bend_frames(n)
-    if not want:
-        return {}, check, fit
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir(parents=True)
-    store.mkdir(parents=True, exist_ok=True)
-    job = {"fit_frames": [FZ.source(freezes, frame0 + k) for k in fit],
-           "check_frames": [FZ.source(freezes, frame0 + k) for k in check], "store": str(store),
-           "meshes": [{"name": nm, "mesh": str(Path(d).resolve()), "key": key} for nm, d, key in want]}
-    with open(work / "job.json", "w", encoding="utf-8") as fh:
-        json.dump(job, fh, ensure_ascii=False)
-    r = subprocess.run([str(rig_bin), "bend", str(scene_dir), str(work / "job.json"), str(work / "out")],
-                       capture_output=True, text=True)
-    if r.returncode not in (0, 1) or not (work / "out" / "bend.json").is_file():
-        raise AssembleError(f"mkr-rig bend failed: {r.stderr.strip() or r.stdout.strip()}")
-    with open(work / "out" / "bend.json", encoding="utf-8") as fh:
-        doc = json.load(fh)
-    raw = np.fromfile(work / "out" / "bend.bin", np.uint8)
-    out = {}
-    for m in doc["meshes"]:
-        if "error" not in m:
-            for k, a in m["arrays"].items():
-                m[k] = np.frombuffer(raw, a["dtype"], int(np.prod(a["shape"])), a["offset"]).reshape(a["shape"])
-        out[m["name"]] = m
-    shutil.rmtree(work, ignore_errors=True)
-    return out, check, fit
+class _BendFits:
+    """`mkr-rig bend` (notes: bendfit_doc) over `want` [(object, mesh dump, part key or None)], started here and
+    running beside what follows (the walk): `fits()` waits for it, {object: its fit {fans, check, arrays...} or
+    {error}}; `check`, `fit`: the check and fit frames. A fit or check frame inside a freeze reads the held world's
+    frame (`freezes`: bake.json's), as Blender's bake captures them in its loop."""
+
+    def __init__(self, rig_bin, scene_dir, frame0, n, freezes, want, store, work):
+        from ..core import freeze as FZ
+        self.check, self.fit = _bend_frames(n)
+        self.names = {nm for nm, *_ in want}
+        self.work, self.proc, self._fits = work, None, {} if not want else None
+        if not want:
+            return
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        store.mkdir(parents=True, exist_ok=True)
+        job = {"fit_frames": [FZ.source(freezes, frame0 + k) for k in self.fit],
+               "check_frames": [FZ.source(freezes, frame0 + k) for k in self.check], "store": str(store),
+               "meshes": [{"name": nm, "mesh": str(Path(d).resolve()), "key": key} for nm, d, key in want]}
+        with open(work / "job.json", "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(job, ensure_ascii=False))
+        self.log = open(work / "log.txt", "w+", encoding="utf-8")
+        self.proc = subprocess.Popen([str(rig_bin), "bend", str(scene_dir), str(work / "job.json"), str(work / "out")],
+                                     stdout=self.log, stderr=subprocess.STDOUT, text=True)
+
+    def fits(self):
+        if self._fits is not None:
+            return self._fits
+        work = self.work
+        code = self.proc.wait()
+        self.log.seek(0)
+        said = self.log.read().strip()
+        self.log.close()
+        if code not in (0, 1) or not (work / "out" / "bend.json").is_file():
+            raise AssembleError(f"mkr-rig bend failed: {said}")
+        with open(work / "out" / "bend.json", encoding="utf-8") as fh:
+            doc = json.load(fh)
+        raw = np.fromfile(work / "out" / "bend.bin", np.uint8)
+        out = {}
+        for m in doc["meshes"]:
+            if "error" not in m:
+                for k, a in m["arrays"].items():
+                    m[k] = np.frombuffer(raw, a["dtype"], int(np.prod(a["shape"])), a["offset"]).reshape(a["shape"])
+            out[m["name"]] = m
+        shutil.rmtree(work, ignore_errors=True)
+        self._fits = out
+        return out
 
 
 def _put_bend(blob, f, src, corner, tri_loops, d, attrs):
@@ -1374,27 +1390,44 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             add_mats(r["materials"])
         report["native"]["screen type"] = [r["name"] for r in screen_recs]
     shown_tracks = [(o, kind, arm, why) for o, kind, arm, why in tracks if always[o["name"]] or shows[o["name"]].any()]
-    fits, check_k, fit_k = {}, None, None
-    if bend:                                            # the bend fit (v): `mkr-rig bend` over every bending mesh
-        tb = time.perf_counter()
+    bf = None
+    if bend:                                            # the bend fit (v): `mkr-rig bend` over every bending mesh,
+        tb = time.perf_counter()                        # beside the walk: its tables are written after it
         want = [(o["name"], mesh_dirs[o["name"]], (cap_mesh[o["name"]][0].meta.get("key")
                                                     if o["name"] in cap_mesh and o["name"] not in hand_dumps else None))
                 for o, kind, *_ in shown_tracks if (kind == "skinned" or S.shape_keys_of(o) is not None)
                 and o["name"] in mesh_dirs and (o["name"] in hand_dumps or o["name"] not in handed["meshes"])]
         store = Path(bend_store) if bend_store is not None else out_dir.with_name(out_dir.name + ".bendfit")
-        fits, check_k, fit_k = _bend_fits(_rig_bin(rig_bin), scene_dir, frame0, n, freezes, want, store,
-                                          out_dir.with_name(out_dir.name + ".bend"))
-        times["bend fit"] = time.perf_counter() - tb
-        report["bend"] = {nm: {k: f.get(k) for k in ("reused", "seconds", "error") if k in f} for nm, f in fits.items()}
+        bf = _BendFits(_rig_bin(rig_bin), scene_dir, frame0, n, freezes, want, store,
+                       out_dir.with_name(out_dir.name + ".bend"))
+        times["bend fit"] = time.perf_counter() - tb    # its start; the wait for it is added where it is taken
+
+    def fits():
+        """The bend fit's {object: fit or {error}}, waited for the first time."""
+        if bf is None:
+            return {}
+        if "bend" not in report:
+            tb = time.perf_counter()
+            got = bf.fits()
+            times["bend fit"] += time.perf_counter() - tb
+            report["bend"] = {nm: {k: f.get(k) for k in ("reused", "seconds", "error") if k in f}
+                              for nm, f in got.items()}
+        return bf.fits()
+
+    def check_meshes():
+        return {nm: {"normal_deg": f["check"]["normal_deg"]} for nm, f in fits().items()
+                if "error" not in f and f.get("check")}
 
     def bend_of(nm, nv, attrs, maps):
         """The mesh's bend record (writing its arrays): the native fit's (`maps()`: the bake's src, corner and
-        tri_loops and the mesh dump), else the borrowed bake's."""
-        f = fits.get(nm)
+        tri_loops and the mesh dump), else the borrowed bake's. A candidate before the walk composes none: a mesh
+        the fit was asked for is taken as fitted (a failed fit is borrowed or refused after the walk)."""
+        if isinstance(blob, _NullBlob) and bf is not None and nm in bf.names:
+            report["native"].setdefault("bend fit (v)", []).append(nm)
+            return None
+        f = fits().get(nm) if bf is not None and nm in bf.names else None
         if f is not None and "error" not in f:
             report["native"].setdefault("bend fit (v)", []).append(nm)
-            if isinstance(blob, _NullBlob):             # a candidate before the walk: composed for the members only
-                return None
             return _put_bend(blob, f, *maps(), attrs)
         brw.take("(v) bend fit", nm + (f": {f['error']}" if f else ""))
         if nm not in b_lit or b_lit[nm].get("bend") is None or b_lit[nm]["vertices"] != nv:
@@ -1795,10 +1828,9 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                "lights": lit_lights, "materials": mat_docs, "groups": groups, "images": images, "cameras": lit_cams,
                "objects": node_objects, "meshes": lit_meshes, "left_out": left_out, "records": records,
                "screen": None, "points": points, "points_error": points_error, "render_settings": render_settings,
-               "check": None if check_k is None else {
-                   "frames": check_k, "fit_frames": fit_k, "native": True,
-                   "meshes": {nm: {"normal_deg": f["check"]["normal_deg"]} for nm, f in fits.items()
-                              if "error" not in f and f.get("check")}}}
+               "check": None if bf is None else {
+                   "frames": bf.check, "fit_frames": bf.fit, "native": True,
+                   "meshes": None if rows else check_meshes()}}       # with the walk: after it (membership)
     if "spans" in lit_doc["view"]:                      # after lut, zero and floor, as bake_lit writes it
         lit_doc["view"]["spans"] = lit_doc["view"].pop("spans")
     tint_recs = [{"object": h, "prop": p, "offset": at()} for h, p in tints]
@@ -1827,8 +1859,9 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                                                        dict.fromkeys(slots_of(o)) if m is not None) if d], gdocs))
                  for o, _ in flex_shown}            # what its materials read off the mesh (bake_lit._reads)
         with open(blob_dir / "members_in.json", "w", encoding="utf-8") as fh:
-            json.dump({"objects": hide_names, "shape_keys": sk_names, "ribbons": rib, "reads": reads,
-                       "clip_frames": {nm: r["clip_frames"] for nm, r in wt_recs.items()}}, fh, ensure_ascii=False)
+            fh.write(json.dumps({"objects": hide_names, "shape_keys": sk_names, "ribbons": rib, "reads": reads,
+                                 "clip_frames": {nm: r["clip_frames"] for nm, r in wt_recs.items()}},
+                                ensure_ascii=False))
     for f, src in lut_files.items():
         _clone(src, blob_dir / f)
     times["write"] = time.perf_counter() - t
@@ -1871,6 +1904,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             b["shows"] = rng_of.get(b["name"], [])
         for k in ("lit meshes (i, ii)", "stage meshes (iii)", "bend fit (v)"):
             report["native"].pop(k, None)
+        if bf is not None:
+            D["lit"]["check"]["meshes"] = check_meshes()
         by_name = {tr[0]["name"]: tr for tr in shown_tracks}
         blob = _Blob(out_dir / "lit.static.bin")     # the members' static part, the live morph rows only
         blob.put_bytes(screen_bytes)                 # the screen words' arrays first, at 0 (their offsets)
@@ -1964,21 +1999,23 @@ def _points(proj, fps, frame0, n, store):
     import hashlib
     from ..core import palette as PAL
     from ..core import transition as TR
-    key = hashlib.sha256(json.dumps([proj.data, fps, frame0, n], sort_keys=True, default=str).encode()).hexdigest()
-    cache_file = Path(store) / f"{key}.json"
-    try:
-        with open(cache_file, encoding="utf-8") as fh:
-            got = json.load(fh)
-        return [tuple(x) for x in got["points"]], got["error"]
-    except (OSError, ValueError):
-        pass
-    look = proj.data.get("look", {})
-    error = None
-    try:
-        pl = TR.plan(proj.data, fps, frame0, PAL.get(look.get("palette", "rose-pine-moon"), look.get("slots")))
-        dem = TR.demands(pl) if TR.has_effects(pl) else {}
-    except TR.TransitionError as e:
-        dem, error = {}, str(e)
+    from ..blender.build import reads as RD
+    with RD.derived("cut"):
+        key = hashlib.sha256(json.dumps([proj.data, fps, frame0, n], sort_keys=True, default=str).encode()).hexdigest()
+        cache_file = Path(store) / f"{key}.json"
+        try:
+            with open(cache_file, encoding="utf-8") as fh:
+                got = json.load(fh)
+            return [tuple(x) for x in got["points"]], got["error"]
+        except (OSError, ValueError):
+            pass
+        look = proj.data.get("look", {})
+        error = None
+        try:
+            pl = TR.plan(proj.data, fps, frame0, PAL.get(look.get("palette", "rose-pine-moon"), look.get("slots")))
+            dem = TR.demands(pl) if TR.has_effects(pl) else {}
+        except TR.TransitionError as e:
+            dem, error = {}, str(e)
     shots_of = {}
     for f, items in dem.items():
         for it in items:
@@ -2136,7 +2173,7 @@ def _rows(scene_dir, S, static, out_dir, mesh_dirs, remap, rig_bin, clip=False):
                      for pb in o["pose"]["bones"]}
             doc[o["name"]] = bonemap.build_map(names)
     with open(bones, "w", encoding="utf-8") as fh:
-        json.dump(doc, fh, ensure_ascii=False)
+        fh.write(json.dumps(doc, ensure_ascii=False))
     cmd = [str(rig_bin), "bake", str(scene_dir), str(static), str(out_dir), "--bones", str(bones), "--meshes", str(md)]
     if clip:
         cmd.append("--clip")

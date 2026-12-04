@@ -63,6 +63,7 @@ _SIG = {
     "mkr_rig_settle": [_P, C.c_double, _P, _SZ, _P, _SZ],
     "mkr_rig_scene_patch": [_P, _P, _SZ, _P, _P, _P, _SZ, _P, _P, _SZ, C.c_uint8, _P],
     "mkr_rig_settle_part": [_P, C.c_double, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ],
+    "mkr_rig_settle_scan": [_P, _P, _SZ, _P, _SZ, _P],
     "mkr_rig_settle_variables": [_P, C.c_double, _P, _SZ, _P, _SZ, _P, _SZ],
     "mkr_rig_sample": [_P, _P, _SZ, _P, _P, _SZ],
     "mkr_rig_curves_eval": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _SZ, _P, _SZ],
@@ -76,12 +77,17 @@ _SIG = {
     "mkr_rig_bvh_query": [_P, _P, _P, _P, _SZ, _P, _P, _P, _P],
     "mkr_rig_normalise_keys": [_P, _SZ, _P, _P, _P],
     "mkr_rig_recalc_handles": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P],
+    "mkr_rig_recalc_handles_init": [_SZ, _P, _P, _P, _P, _P, _P, _P, _P, _P, _P],
+    "mkr_rig_fill_rows": [_P, _SZ, _P, _SZ],
     "mkr_rig_curve_bounds": [_P, _P, _SZ, _P, _SZ, _P, _SZ, C.c_uint8],
     "mkr_rig_curve_mesh_counts": [_P, _P, _SZ, _P, _P],
     "mkr_rig_curve_mesh": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _SZ, _P],
     "mkr_rig_curves_bounds": [_P, _P, _SZ, _P, _SZ, C.c_uint8, _P, _SZ, _P],
     "mkr_rig_apply_world": [_P, _P, _P, _P, _P],
     "mkr_rig_inverse_f32": [_P, _SZ, _P],
+    "mkr_rig_world_frames": [_SZ, _SZ, _P, _P, _SZ, _P, _P, _SZ, _P, _P],
+    "mkr_rig_sim_quats": [_SZ, _SZ, _P, _SZ, _P, _P],
+    "mkr_rig_sim_far": [_SZ, _SZ, _P, _P, _SZ, _P, _P, _P, _P, _P, _SZ, _P, _P, C.c_double, C.c_double, _P],
     "mkr_rig_parent_matrix_f32": [_SZ, _P, _P, _P, _P, _P, _P],
     "mkr_rig_skin_points": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _P, _SZ, _P, _SZ],
     "mkr_rig_held_counts": [_P, _P],
@@ -348,6 +354,16 @@ class Scene:
         _check(lib().mkr_rig_settle_part(self._h, float(frame), o.ctypes.data, len(o), w.ctypes.data, len(w),
                                          slots_out.ctypes.data, slots_out.size, matrices_out.ctypes.data,
                                          matrices_out.size))
+
+    def settle_scan(self, frames, want) -> np.ndarray:
+        """For each slot of `want` (indices into `settle_info()`'s slots), the index of the last of `frames` on which
+        its value is 0 (`settle_part`'s value there), -1 for none: `[len(want)]` int64. The frames from the end in
+        blocks on all cores, until each slot has one."""
+        fr = _arr(frames, np.float64, "frames", 1)
+        w = np.ascontiguousarray(want, dtype=np.uint32).reshape(-1)
+        out = np.empty(len(w), np.int64)
+        _check(lib().mkr_rig_settle_scan(self._h, fr.ctypes.data, len(fr), w.ctypes.data, len(w), out.ctypes.data))
+        return out
 
     def skin(self, obj: str, mesh_dir) -> "Skin":
         """Mesh object `obj` evaluated (its relative shape keys and Armature modifiers, from the scene's whole
@@ -739,13 +755,15 @@ def _per_curve(a, table: dict, n: int, what: str) -> np.ndarray:
 
 
 def recalc_handles_many(key_start, frames, values, left_types, right_types, handles, smoothing="CONT_ACCEL",
-                        extrapolation="CONSTANT", cyclic=False) -> np.ndarray:
+                        extrapolation="CONSTANT", cyclic=False, init=None) -> np.ndarray:
     """Many curves' handles as `FCurve.update()` leaves them, in parallel, written into `handles` (`[N, 4]` float64:
     left frame, value, right frame, value; read for FREE and ALIGNED handles; returned). Curve `c`'s keys are rows
     `key_start[c]:key_start[c + 1]` (as `normalise_keys` leaves them; Blender's 32-bit numbers); `left_types`,
     `right_types`: names or RNA's codes; `smoothing` (`NONE`, `CONT_ACCEL`), `extrapolation`, `cyclic` (the curve's
     first modifier a Cycles modifier repeating both ways without limits, `handles::Ends::new`): one, or one per
-    curve. An unimplemented case is a `RigError` naming it and the curve."""
+    curve. `init` (4 numbers: left frame, value, right frame, value): every key's stored handles before (keys just
+    made), set on all cores as they are computed, so `handles` may come uninitialised (`np.empty`). An unimplemented
+    case is a `RigError` naming it and the curve."""
     ks = _arr(key_start, np.uint64, "key_start", 1)
     nc = len(ks) - 1
     fr = _arr(frames, np.float64, "frames", 1)
@@ -761,10 +779,25 @@ def recalc_handles_many(key_start, frames, values, left_types, right_types, hand
     sm = _per_curve(smoothing, SMOOTHING, nc, "smoothing")
     ex = _per_curve(extrapolation, EXTRAPOLATION, nc, "extrapolation")
     cy = np.ascontiguousarray(np.broadcast_to(np.asarray(cyclic, dtype=bool), (nc,)).astype(np.uint8))
-    _check(lib().mkr_rig_recalc_handles(nc, ks.ctypes.data, fr.ctypes.data, va.ctypes.data, lt.ctypes.data,
-                                        rt.ctypes.data, sm.ctypes.data, ex.ctypes.data, cy.ctypes.data,
-                                        handles.ctypes.data))
+    args = (nc, ks.ctypes.data, fr.ctypes.data, va.ctypes.data, lt.ctypes.data, rt.ctypes.data, sm.ctypes.data,
+            ex.ctypes.data, cy.ctypes.data)
+    if init is None:
+        _check(lib().mkr_rig_recalc_handles(*args, handles.ctypes.data))
+    else:
+        t = np.ascontiguousarray(init, dtype=np.float64).reshape(4)
+        _check(lib().mkr_rig_recalc_handles_init(*args, t.ctypes.data, handles.ctypes.data))
     return handles
+
+
+def fill_rows(a, row) -> np.ndarray:
+    """Every row of the C-contiguous array `a` (along its first axis) set to `row` (cast to `a`'s type) on all cores;
+    returns `a`."""
+    if not (isinstance(a, np.ndarray) and a.flags.c_contiguous and a.flags.writeable):
+        raise RigError("fill_rows: a must be a writeable C-contiguous array")
+    r = np.ascontiguousarray(np.broadcast_to(np.asarray(row, dtype=a.dtype), a.shape[1:]))
+    if a.size:
+        _check(lib().mkr_rig_fill_rows(a.ctypes.data, a.shape[0], r.ctypes.data, r.nbytes))
+    return a
 
 
 def recalc_handles(frames, values, left_types, right_types, smoothing="CONT_ACCEL", extrapolation="CONSTANT",
@@ -967,6 +1000,67 @@ def inverse_f32(m) -> np.ndarray:
     out = np.empty_like(a)
     _check(lib().mkr_rig_inverse_f32(a.ctypes.data, len(a), out.ctypes.data))
     return out.reshape(shape)
+
+
+def world_frames(mats, world, pick, cols, pos, rot) -> None:
+    """Sampled bones' world frames as the sim stage reads its sources, on all cores: of `mats` (`[F, B, 4, 4]` pose
+    matrices), the bones `pick`, each `world[f] @ mats[f, b]` (`world` `[F, 4, 4]`, the armature's world matrix, as
+    `xf.matmul` multiplies; None: as they are), its translation into `pos[:, cols[i]]` (`[F, S, 3]` float64) and its
+    3x3 part, each column divided by its length (at least 1e-12, `geom.unscaled`'s), into `rot[:, cols[i]]` (`[F, S,
+    3, 3]` float64). `pos` and `rot` are written in place."""
+    m = np.ascontiguousarray(mats, dtype=np.float32)
+    F, nb = m.shape[:2]
+    w = None if world is None else np.ascontiguousarray(np.asarray(world, dtype=np.float32).reshape(F, 4, 4))
+    pk = np.ascontiguousarray(pick, dtype=np.uint64).reshape(-1)
+    cs = np.ascontiguousarray(cols, dtype=np.uint64).reshape(-1)
+    S = pos.shape[1]
+    for a, shape in ((pos, (F, S, 3)), (rot, (F, S, 3, 3))):
+        if not (isinstance(a, np.ndarray) and a.dtype == np.float64 and a.flags.c_contiguous and a.shape == shape):
+            raise RigError(f"world_frames: out arrays must be C-contiguous float64 {shape}")
+    if len(pk) != len(cs):
+        raise RigError(f"world_frames: {len(pk)} picks, {len(cs)} columns")
+    _check(lib().mkr_rig_world_frames(F, nb, m.ctypes.data, None if w is None else w.ctypes.data, len(pk),
+                                      pk.ctypes.data, cs.ctypes.data, S, pos.ctypes.data, rot.ctypes.data))
+
+
+def sim_far(pos, rot, cols, points, rad, mid, span, at, reach, cut, sure_cut) -> np.ndarray:
+    """The collider items out of a sim pass's reach on every frame, on all cores (`sim.far_items`' numbers): item i
+    the point `points[i]` (`[n, 3]`) in the frame of column `cols[i]` of `pos` (`[F, U, 3]`) and `rot` (`[F, U, 3, 3]`),
+    bounding radius `rad[i]`; far for sure when its least distance from `mid` (`[F, 3]`) less `span` (`[F]`) less its
+    radius is over `sure_cut`, else far when its distance from every anchor `at` (`[F, A, 3]`) less the anchor's
+    `reach` (`[A]`) less its radius is over `cut` on every frame. `[n]` bool."""
+    p, r = _arr(pos, np.float64, "pos", 3), _arr(rot, np.float64, "rot", 4)
+    F, U = p.shape[:2]
+    if r.shape != (F, U, 3, 3) or p.shape[2] != 3:
+        raise RigError(f"sim_far: pos {p.shape} and rot {r.shape} are not [F, U, 3] and [F, U, 3, 3]")
+    cs = np.ascontiguousarray(cols, dtype=np.uint64).reshape(-1)
+    n = len(cs)
+    pts = np.ascontiguousarray(points, dtype=np.float64).reshape(n, 3)
+    rd = np.ascontiguousarray(rad, dtype=np.float64).reshape(n)
+    md = np.ascontiguousarray(mid, dtype=np.float64).reshape(F, 3)
+    sp = np.ascontiguousarray(span, dtype=np.float64).reshape(F)
+    a = np.ascontiguousarray(at, dtype=np.float64)
+    A = a.shape[1] if a.ndim == 3 else 0
+    a = a.reshape(F, A, 3)
+    rc = np.ascontiguousarray(reach, dtype=np.float64).reshape(A)
+    out = np.zeros(n, np.uint8)
+    _check(lib().mkr_rig_sim_far(F, U, p.ctypes.data, r.ctypes.data, n, cs.ctypes.data, pts.ctypes.data,
+                                 rd.ctypes.data, md.ctypes.data, sp.ctypes.data, A, a.ctypes.data, rc.ctypes.data,
+                                 float(cut), float(sure_cut), out.ctypes.data))
+    return out.astype(bool)
+
+
+def sim_quats(rot, cols) -> np.ndarray:
+    """The sim stage's source quaternions on all cores (`sim._quats`' numbers): for each column of `cols` of `rot`
+    (`[F, U, 3, 3]`), its unit quaternions w x y z on every frame, sign-continuous along the frames: `[k, F, 4]`."""
+    r = _arr(rot, np.float64, "rot", 4)
+    F, U = r.shape[:2]
+    if r.shape[2:] != (3, 3):
+        raise RigError(f"sim_quats: rot {r.shape} is not [F, U, 3, 3]")
+    cs = np.ascontiguousarray(cols, dtype=np.uint64).reshape(-1)
+    out = np.empty((len(cs), F, 4))
+    _check(lib().mkr_rig_sim_quats(F, U, r.ctypes.data, len(cs), cs.ctypes.data, out.ctypes.data))
+    return out
 
 
 def parent_matrix_f32(armature, bone_matrix, bone_length, bone_relative=False, bone_matrix_local=None) -> np.ndarray:

@@ -92,6 +92,20 @@ what the stage read (the mk.toml paths, files, code) and keeps some stages' resu
 stage whose reads changed and the stages after it, and nothing when nothing changed; `mk build --native
 --verify-stamps` builds whole beside it and compares at tolerance 0. Off, a native build always builds every stage.
 
+**The short paths natively** (`mkmmd/native/shortpath.py`, stamps on): a change to some shots' cameras alone, or to a
+look alone, is made on the build the last native build kept after `save`, by Blender's rule (`buildstamp.camera_change`,
+`buildstamp.look_change`, on the record the stamp keeps: the top-level tables each stage read but through the cut's
+plan, which `reads.derived` marks and the rule makes again, what the shots stage read in `<stamp>/shots.json`, what
+reads a shot camera on the finished scene by `recamera.facts`, the cast's materials as the shots stage found them),
+every other read of every stage as it was. Cameras: the changed shots' cameras made again (`shots.replay`), then
+clip, save and bake run as in a whole build; looks: every look normalised again (`shots.relook`), bake.json's records
+of the looks written (`bake.relook`), the save, then the cameras' clip keys from the last search's `clip.json` and the
+scene file saved again (the bake's rows stand). Each condition under which Blender's path builds whole has the stamp's
+rule decide instead (the report's `stamps.short` says why); the keeps after shots are dropped (they hold the old
+cameras or looks). The report's `stamps.short`, `cameras` or `looks` say which path ran; `--verify-stamps` compares
+it with a whole build. Measured on the bench (loaded machine): a lens, 26 s wall (replay 3, save 6.5, bake 11); a
+tone's colour, 17 s wall / 10 CPU-s (relook 1.6, save 5.5, bake.json 1), against the stages from shots on.
+
 **Blender's backend bakes through the same assembler.** `mk build` in Blender writes its bake with the native bake
 too (`mkmmd/blender/build/bake_native.py`, `--baker native`, the CLI's default): Blender captures the built scene as
 one whole-scene part, then `mkmmd.native.bake.assemble` and `mkr-rig bake --clip` write the folder in a subprocess on
@@ -402,8 +416,11 @@ way with `"evaluated": true`. `meshcache::Mesh::read` reads it.
 
 - **Files**: `Scene.read(dir)` parses `scene.json` and memory-maps the key arrays read-only; a curve not written keeps
   its keys in the maps, the first write gives it its own small arrays. `scene.write(dir)` writes the F-curve table in
-  the dump's order; unchanged arrays are reflinked, changed ones streamed in runs. Lossless: a small scene byte for
-  byte, the bench record for record and key for key.
+  the dump's order; unchanged arrays are reflinked, changed ones streamed in runs (written curves a run at once).
+  Written again into the folder it last wrote (the bake's save after the clip keys), the curves not changed since keep
+  their place in the key files and only the others are appended (the format places a curve's keys by its `keys` and
+  `ext`). Lossless: a small scene byte for byte, the bench record for record and key for key. The hand-over's
+  computed corner normals are kept in the process by a digest of their inputs: a mesh saved again costs none.
 - **Handles**: `sc.objects`, `meshes`, `armatures`, ... are `bpy.data`'s (Blender's order: by name, case-folded;
   `[name]`, `[i]`, `get`, `in`, `new`, `remove`); `scene.objects` in Blender's collection-walk order; the same record
   is the same handle (`is` holds). Names a handle class defines answer first (parents, children, data, constraints,
@@ -489,6 +506,14 @@ Every lazy and every patched path is checked against the eager one: a run that p
 the same bytes, and patch on or off gives identical trees on every stage of three projects. Counts and times are in
 `sc.sync.counts` and `sc.sync.times`; tests `tests/test_scn_speed.py`.
 
+**What a look costs.** Preparing the document for a patch costs what changed since the last look: a kept array (a
+value handed out that writes through) is flushed into its record when first seen or when its record was logged since
+(`Scene.generation` logs in-place writes), an action's frame range is recomputed only when it or one of its written
+curves changed. A changed armature object's armature data goes with it only when the data was written (its writes are
+marked) or the evaluator may lack it (the object entered the scene, or points at other data). A walk's keyed hides
+(`_walk_debts`: where a hidden object keeps the last walk frame showing it) are one sample of the walk's frames, not
+one evaluation a frame. A part's mesh dump gives `weights` and polygon areas and centres on first access.
+
 **A structural patch** (`mkr-rig`'s `scene::Scene::patch`). A scene's record lists are `Vec<Arc<T>>`, so versions
 share every record they do not change and a version costs a copy of the pointer lists (under 1 ms on the bench); a
 record is changed by making a new one, never in place. The patch (JSON, records in `scene.json`'s form): `records`
@@ -522,7 +547,10 @@ library and the `mkr-rig` binary beside it are one build.
   4, 4]`, `bones[arm]` `[F, B, 4, 4]` armature space, `shape_keys` `[F, K]`, `hide_render`, `slots`); `s.unsupported`
   lists what it leaves as saved; `s.outputs` marks what IK moves.
 - **F-curves without a scene**: `rig.curve_eval`, `rig.curves_eval` (many curves in parallel); `rig.normalise_keys`,
-  `rig.recalc_handles(_many)` (`FCurve.update()`); `rig.hold`, `rig.windows`, `rig.clock` (the stepped stage).
+  `rig.recalc_handles(_many)` (`FCurve.update()`); `rig.hold`, `rig.windows`, `rig.clock` (the stepped stage);
+  `rig.recalc_handles_many(init=)` (new keys' handles set on the computing threads) and `rig.fill_rows` (a new
+  array's rows on all cores: `write_keys_many`); `rig.world_frames`, `rig.sim_quats`, `rig.sim_far` (the sim stage);
+  `rig.Scene.settle_scan` (each slot's last frame with value 0).
 - **Meshes**: `sc.skin(object, mesh_dir)` → `evaluate(frames, positions=, world=, bound_box=, corner_normals=)` in
   one parallel pass, `bvh(frame)`; `sc.skin_points` (the Armature modifier on loose points); `rig.Bvh` with
   `find_nearest`, `ray_cast` and their batched forms; `sc.curve_bounds` / `curves_bounds` (a curve's bevel-mesh box,
@@ -709,7 +737,8 @@ and which records ever show.
   fans for a bending mesh, Generated from the texspace, morph rows from the shape key positions), byte for byte the
   golden's arrays for the guitar strings (with `mk_u` and their morphs), the yarn's ball and bow. A stage mesh in no
   part and no hand-over takes its slots from the scene file's mesh data. Tangents of a stage mesh are refused.
-- **The bend fit**: one `mkr-rig bend` call for every bending lit mesh ([The bend fit](#the-bend-fit)).
+- **The bend fit**: one `mkr-rig bend` call for every bending lit mesh ([The bend fit](#the-bend-fit)), started
+  before the walk and taken after it (its tables and `lit.check`'s meshes are written with the members).
 - **Membership**: the assembler writes `members_in.json` (every object and shape-key datablock that may show, and
   the ribbons' constants read off their node group part); the walk answers `members.json` (each object's shown
   frames, each datablock's blocks that are ever non-zero); the assembler then writes the members' static lit.bin in
@@ -854,7 +883,8 @@ picks them), `skin` the positions, `Normals` the corner normals, then the fit an
 frames (`[max, p99, p99.9]` degrees, `lit.check`'s `normal_deg`). A fit is kept in the store under a hash of
 `FIT_CODE` (the fit's, the normals' and the skin's version, bumped by whoever changes what they compute: a rebuilt
 binary reuses the store), the part's key, the skin's settings and the rows it read on each fit frame (not the frame numbers), with
-`last/<name>` as the prior of the next fit: a build whose members did not move fits nothing.
+`last/<name>` as the prior of the next fit: a build whose members did not move fits nothing (0.6 CPU s on the bench,
+most of its wall the scene file's read, hidden beside the walk).
 
 The tables are a fit, not Blender's bits: `bakediff` shows them "over", and the self-check is the measure. Proof:
 Rust against numpy on Blender's own inputs: the same fans and edges everywhere but rounding-step ties (two candidate
@@ -887,7 +917,8 @@ What each needed:
 - **perform**: the gaze walk one `sample` a member (`then="last"`); one-frame reads one-frame samples reading
   `basis`. The guitar strings' shape keys (`sc.shape_key`), `mk_u` attribute (`sc.attribute`) and rebuilt ring
   material (`ring_material`, natively an edit of the material's lit record replaying a recorded graph) are handed over;
-  the handed-over strings' record equals the golden bake's in every key.
+  the handed-over strings' record equals the golden bake's in every key. The string material's part capture is found
+  by its name's bytes before any part's `lit.json` is parsed (each read once a run).
 - **ribbons**: materials and node group are parts; the centre line `sc.make("mesh_data", ..., edges=, attributes=)`,
   handed over; the modifier's drivers `sc.drive`. The push that clears the cast's bodies (`solvers.geom.penetration`)
   is the hot spot on both backends.
@@ -906,6 +937,13 @@ What each needed:
   `rig.Scene.skin_points`), its keys `sc.key`; the solvers run as they are, cached by a hash of their inputs; the
   stage's own `@` and inverses go through `mkmmd.core.exact`. Every solver input is Blender's bits but the sampled
   sources of bones under IK (3.6e-6 to 6.1e-4 on project A) and the strap's points weighted to an arm under IK.
+  What the stage computes over the sampled frames is `sc.ext("sim")` (`mkmmd/blender/scn_ext_sim.py` runs the stage's
+  numpy; the native twin one `mkr-rig` call each, on all cores, the same operations in the same order: the same
+  bits): `world_frames` (a bone's world frame, mathutils' 32-bit product, unscaled), `quats` (the sources'
+  quaternions, sign-continuous) and `far` (the collider items a pass never reaches). The cords are sampled in the
+  hair's first walk when the hair's keys do not move what they read, else in the straps' walk. `solve_all` hashes the
+  calls' inputs and reads their cached results on threads. A strap's band frames are kept under
+  `<cache>/strap_frames` by the strap solve's key and its frames, and linked into the build's `.wear` folder.
 - **folds**: keys equal to the golden's on project C.
 - **stepped, marionette**: `sc.ext("stepped").hold(sc, curves)` holds every curve under a stepped member (with its NLA
   strips' clocks and its strap's cache clock) in one call: natively one `sc.key_columns`, one `rig.hold` (`held`,
@@ -970,6 +1008,9 @@ them) and each operation computes in mathutils' order (`mkmmd/scn/_xf32.py`), ev
 (`tests/blender_scn_xf_cases.py`, `tests/blender_scn_xf_bits.py` record them; `tests/test_scn_xf.py`,
 `tests/test_scn_xf_bits.py` replay them in seconds). A matrix's rows, columns and translation are views;
 `Vector.wrap`, `Matrix.wrap`, `Quaternion.wrap`, `Euler.wrap` make values over storage the native scene keeps.
+The C library's `sinf`/`cosf` over eight values or more are one call for the array through `mkr-rig`'s
+`cabi_libm` (the same libm function the one-value ctypes path calls); without the library, as in Blender, one
+value at a time (`tests/test_fast_bits.py`).
 
 - **Inverse**: the adjugate by cofactor expansion, the determinant from the first column summed left to right, each
   entry divided by it; singular where that 32-bit determinant is 0.
@@ -1121,9 +1162,10 @@ native numbers on a loaded one.
 | the evaluator, the bench's 3101 frames | 1.5 s on 12 cores (8.5 s on one, half of it the 130 IK trees) | 69 s for the bake's walk; 186 s in a build's 78,569 frame changes | wall, load not recorded |
 | reading the bench's scene file (`Scene::read`) | 0.2 s | | wall, warm cache |
 | the bake's rows, the bench's 2741 frames | 0.71 s, layout and write 0.42 s | | wall, 12 cores, other jobs running |
-| `mkr-rig bake --clip` (one walk), the bench | 9.5-17 s wall; CPU: frame evaluations 28-56 s (2,743 instead of 8,237), skins 25-44 s, curves 4-9 s | the clip search alone 25.7 s on top of its frame changes | load 30-60 |
+| `mkr-rig bake --clip` (one walk), the bench | 4.1 s wall, 19 CPU s: frame evaluations 6.3, the clip's searches 5.1 (its skins 1.75, curves 0.9), by-frame meshes 3.2, rows 0.8; the write after the walk 0.18 s (0.54 before its rows were gathered on every thread) | the clip search alone 25.7 s on top of its frame changes | load 7-8 |
 | one camera's clip search, 600 objects of 2 M triangles | 0.6-1.2 ms (fisheye 1.3-1.9 ms) | `mkmmd.core.clip` 5.6-21 ms | wall, load from other jobs |
-| the assembler's static part, the bench | Python ≈5.4 CPU s; the bend fit from the store 0.46 s | Blender's static part 34-90 s | load 30-58 |
+| the assembler's static part, the bench | 0.8-1.3 s wall (the bend fit beside the walk: 0.03 s of waiting); membership 1.1-1.7 s (bake.json read and written 0.3, lit.bin's 227 MB of static arrays 0.3-0.75) | Blender's static part 34-90 s | load 5-8 |
+| the save, the bench | 4.1 CPU s: scene.json 0.54, keys 0.67, the hand-over's corner normals 0.6; the bake's second save (the clip keys) 2.24 -> 1.35 s wall (keys 0.81 -> 0.02, hand-over normals kept) | | whole build, load 2-5 |
 | Blender's backend baking through the assembler, the bench | bake stage 134 s wall (capture 4 + mesh dumps 15.5 + lit 31.9 + fit 50 (a store miss) + assembler 19.9) | Blender's own walk 394 s at the same load (225 s quiet) | load 32-65 |
 | the bend fit, the bench's 36 meshes | `mkr-rig bend` first build 15.4 CPU s, second 0.74 CPU s | numpy's fit on Blender's inputs 34 CPU s | load 48-58 |
 | corner normals, the bench's 36 meshes × 8 frames | 1.3-1.45 s one core | | load not recorded |
@@ -1135,6 +1177,8 @@ native numbers on a loaded one.
 | screen type through the assembler, project E's 20 words | 0.19 CPU s | the golden's bake stage 31.5 of its 32.3 s on the words (wall) | loaded |
 | `held`, 66,000 curves of 30 keys, two windows | 113-131 ms on 12 cores | the stage's Python 30 s (45 s on the bench's real curves) | wall, warm |
 | the stepped stage, the bench's 11,389 curves | 5-13 s | 38-84 s | loaded |
+| the sim stage, the bench (every solve a cache hit) | 6.1-8.1 s wall, 19.8-23.7 CPU s (was 14.5 / 24.6): sampling 3.1, key writes 1.5 (26 M keys), straps 2.4 | 140 s | wall, load 6-12 |
+| the bench's pose / perform alone (`--stage`, 4 Dec evening) | CPU, A/B interleaved: pose 11.7 → 10.4 (look and armature data), perform 10.6 → 8.3 (walk hides one sample), then perform 7.9 → 6.9 (`lowpass`, `sinf`/`cosf` over arrays); patches' text 62.6 → 38.5 MB | | CPU, loaded machine (load 10-14) |
 | a structural patch, the bench | 0.4-0.6 ms; the evaluator after it 0.036-0.05 s | (the whole text and open 0.12-0.18 s) | CPU, one thread, load 25-40 |
 | the backend after a frame change, the bench: `world` / a stored read | 0.2-0.25 / 0.4-0.5 ms | | CPU, load 30-50 |
 | the backend, the bench: a frame after a key write / after a new object | 70-87 / 100-113 ms (most of it the sampler's evaluator rebuilt) | | CPU, load 30-50 |

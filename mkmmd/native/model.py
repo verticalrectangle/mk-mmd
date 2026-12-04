@@ -218,6 +218,7 @@ class Scene:
         self._data_mats = {}  # id(mesh or curve record) -> (it, its materials): not in an older scene file
         self._keys_moved = False  # the key arrays are no longer the files read (absorb_keys): never copied
         self._fc_new = {}  # id(F-curve record) -> (it, the generation it was made at)
+        self._wrote = None  # the last `write`: {path, gen, at: id(F-curve record) -> (it, [start, count], ext), n, m}
         self._prefixes = {}  # (kind, name, path) -> handle: store_values' resolution
         self._rl_names = {}  # id(list of records) -> (it, its length, name -> first index): RecList lookups
         self.before_read = None
@@ -327,14 +328,19 @@ class Scene:
                        for an in doc["anim"]]
         same = not self._keys_moved and self.path is not None and order == list(range(len(F))) \
             and not any(id(F[i]) in self._own for i in order)
+        kept = None if same else self._kept_since_write(path)
+        self._wrote = None
         t1 = time.perf_counter()
+        recs = [F[i] for i in order]
         if same:
             out["fcurves"] = F
             n, m = self._keys["key_frame"].shape[0], self._keys["key_ext_f32"].shape[0]
             for k in ARRAYS:
                 _copy(os.path.join(self.path, doc["arrays"][k]["file"]), os.path.join(path, doc["arrays"][k]["file"]))
+        elif kept is not None:
+            out["fcurves"], n, m = self._write_keys(path, recs, kept, self._wrote_n, self._wrote_m)
         else:
-            out["fcurves"], n, m = self._write_keys(path, [F[i] for i in order])
+            out["fcurves"], n, m = self._write_keys(path, recs)
         arrays = {k: dict(v) for k, v in doc["arrays"].items()}
         for k in ("key_frame", "key_value", "key_interp"):
             arrays[k]["shape"] = [n]
@@ -349,18 +355,46 @@ class Scene:
                 from .model_json import dumps_indented
                 f.write(dumps_indented(out, indent))
         t3 = time.perf_counter()
-        return {"keys": n, "ext": m, "curves": len(order), "seconds": {"prepare": t1 - t0, "keys": t2 - t1,
-                                                                        "json": t3 - t2}}
+        self._wrote_n, self._wrote_m = n, m
+        self._wrote = {"path": os.path.realpath(path), "gen": self.generation,
+                       "at": {id(r): (r, w["keys"], w["ext"]) for r, w in zip(recs, out["fcurves"])}}
+        return {"keys": n, "ext": m, "curves": len(order), "appended": kept is not None,
+                "seconds": {"prepare": t1 - t0, "keys": t2 - t1, "json": t3 - t2}}
 
-    def _write_keys(self, path, recs):
+    def _kept_since_write(self, path):
+        """When the last `write` was to `path` and its key files are as it left them: {id(F-curve record): (it,
+        [start, count], ext)} of the curves written then whose keys and settings did not change since (a change of
+        everything, a merge: None). The scene file's format places each curve's keys by its `keys` and `ext`, so a
+        write there keeps those where they are and appends the others' (`_write_keys`)."""
+        w = self._wrote
+        if w is None or w["path"] != os.path.realpath(path):
+            return None
+        g = self.generation
+        if self._all_gen > w["gen"]:
+            return None
+        for k in ARRAYS:
+            f = os.path.join(path, self._doc["arrays"][k]["file"])
+            per = {"key_ext_f32": 28, "key_ext_u8": 3, "key_interp": 1}.get(k, 4)
+            want = (self._wrote_m if k.startswith("key_ext") else self._wrote_n) * per
+            if not os.path.isfile(f) or os.path.getsize(f) != want:
+                return None
+        if g == w["gen"]:
+            return w["at"]
+        moved = {id(x) for x, _ in self._recent(self._log, w["gen"])}
+        return {k: v for k, v in w["at"].items() if k not in moved}
+
+    def _write_keys(self, path, recs, kept=None, n0=0, m0=0):
         """Streams the key arrays: curves not written in runs straight from the maps (one write a contiguous run),
-        written ones from their own arrays."""
+        written ones a run of them at once from their own arrays. `kept` (`_kept_since_write`): the files there are
+        appended to (`n0` keys and `m0` handle rows in them), a curve in `kept` keeps its place."""
         K = self._keys
-        files = {k: open(os.path.join(path, self._doc["arrays"][k]["file"]), "wb") for k in ARRAYS}
+        files = {k: open(os.path.join(path, self._doc["arrays"][k]["file"]), "ab" if kept is not None else "wb")
+                 for k in ARRAYS}
         out = []
-        n = m = 0
+        n, m = n0, m0
         run = [0, 0]  # the pending run of keys [start, end) in the source
         xrun = [0, 0]  # of handle rows
+        own, xown = [], []  # the pending run of written curves: their keys, those with handle rows
 
         def flush_keys():
             if run[1] > run[0]:
@@ -374,10 +408,28 @@ class Scene:
                 files["key_ext_u8"].write(np.ascontiguousarray(K["key_ext_u8"][xrun[0]:xrun[1]]).data)
             xrun[0] = xrun[1] = 0
 
+        def flush_own():
+            if own:
+                co = np.concatenate([o.co for o in own])
+                files["key_frame"].write(co[:, 0].astype(np.float32).data)
+                files["key_value"].write(co[:, 1].astype(np.float32).data)
+                files["key_interp"].write(np.concatenate([o.ip for o in own]).astype(np.uint8, copy=False).data)
+                own.clear()
+            if xown:
+                cat = lambda k: np.concatenate([getattr(o, k) for o in xown])  # noqa: E731
+                files["key_ext_f32"].write(np.concatenate([cat("hl"), cat("hr"), cat("bap")], 1).astype(np.float32).data)
+                files["key_ext_u8"].write(np.stack([cat("hlt"), cat("hrt"), cat("ease")], 1).astype(np.uint8).data)
+                xown.clear()
+
         try:
             for rec in recs:
+                p = kept.get(id(rec)) if kept is not None else None
+                if p is not None and p[0] is rec:
+                    out.append(dict(rec, keys=p[1], ext=p[2]))
+                    continue
                 o = self._own.get(id(rec))
                 if o is None:
+                    flush_own()
                     s, c = rec["keys"]
                     if run[1] != s or run[1] == run[0]:
                         flush_keys()
@@ -396,23 +448,20 @@ class Scene:
                 flush_keys()
                 flush_ext()
                 c = len(o)
-                files["key_frame"].write(o.co[:, 0].astype(np.float32).data)
-                files["key_value"].write(o.co[:, 1].astype(np.float32).data)
-                files["key_interp"].write(np.ascontiguousarray(o.ip).data)
-                x = o.ext()
-                if x is not None:
-                    files["key_ext_f32"].write(np.ascontiguousarray(x[0]).data)
-                    files["key_ext_u8"].write(np.ascontiguousarray(x[1]).data)
-                out.append(dict(rec, keys=[n, c], ext=None if x is None else m))
+                own.append(o)
+                x = bool((o.ip > 1).any())               # Own.ext's test: handle rows unless all constant or linear
+                if x:
+                    xown.append(o)
+                out.append(dict(rec, keys=[n, c], ext=m if x else None))
                 n += c
-                m += 0 if x is None else c
+                m += c if x else 0
             flush_keys()
             flush_ext()
+            flush_own()
         finally:
             for f in files.values():
                 f.close()
         return out, n, m
-
     # --- changes -------------------------------------------------------------------------------------------------
     @property
     def generation(self):
@@ -910,9 +959,14 @@ class Scene:
         rows = {}
         if len(ext):  # the handle rows copied once (the caller's columns may change), a curve's a view of them
             n = (st[1:] - st[:-1])[ext]
-            src = np.repeat(es[ext] - np.cumsum(n) + n, n) + np.arange(n.sum())
-            f = np.asarray(cols["key_ext_f32"], np.float32)[src]
-            u = np.asarray(cols["key_ext_u8"], np.uint8)[src]
+            e0 = es[ext]
+            if (e0[1:] == e0[:-1] + n[:-1]).all():  # the rows one run (a hold's): copied as a slice
+                f = np.array(np.asarray(cols["key_ext_f32"], np.float32)[e0[0]:e0[0] + n.sum()])
+                u = np.array(np.asarray(cols["key_ext_u8"], np.uint8)[e0[0]:e0[0] + n.sum()])
+            else:
+                src = np.repeat(e0 - np.cumsum(n) + n, n) + np.arange(n.sum())
+                f = np.asarray(cols["key_ext_f32"], np.float32)[src]
+                u = np.asarray(cols["key_ext_u8"], np.uint8)[src]
             at = np.zeros(len(ext) + 1, np.int64)
             at[1:] = np.cumsum(n)
             for c, j in enumerate(ext.tolist()):

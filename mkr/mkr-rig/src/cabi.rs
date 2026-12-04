@@ -670,6 +670,72 @@ pub unsafe extern "C" fn mkr_rig_settle_part(
     })
 }
 
+/// For each slot `want[i]` (indices into [`mkr_rig_settle_info`]'s `slots`), the last of `frames` (`n_frames`, in
+/// order) on which its value is 0 (as [`mkr_rig_settle_part`] gives it on that frame), into `last[i]` (an index into
+/// `frames`, -1: none). The frames are taken from the end in blocks, a block on all cores, until every slot has one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_settle_scan(
+    scene: *const SceneHandle,
+    frames: *const f64,
+    n_frames: usize,
+    want: *const u32,
+    n_want: usize,
+    last: *mut i64,
+) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null(), "settle_scan: a null scene");
+        let core = unsafe { &*scene }.0.current();
+        let ev = core.whole()?;
+        let frames = unsafe { slice(frames, n_frames, "settle_scan: frames")? };
+        let want = unsafe { slice(want, n_want, "settle_scan: want")? };
+        let ns = ev.anim().len();
+        if let Some(&w) = want.iter().find(|&&w| w as usize >= ns) {
+            bail!("settle_scan: slot {w} of {ns}");
+        }
+        ensure!(n_want == 0 || (!last.is_null() && last.is_aligned()), "settle_scan: a null or misaligned last");
+        if n_want == 0 {
+            return Ok(());
+        }
+        let out = unsafe { std::slice::from_raw_parts_mut(last, n_want) };
+        out.fill(-1);
+        let key = (Vec::new(), want.to_vec());
+        let cut = {
+            let mut cuts = core.cuts.lock().unwrap_or_else(|e| e.into_inner());
+            match cuts.get(&key) {
+                Some(c) => c.clone(),
+                None => {
+                    let scope = Scope { slots: want.iter().map(|&w| w as usize).collect(), ..Scope::default() };
+                    let c = Arc::new(ev.cut(&scope)?);
+                    cuts.insert(key, c.clone());
+                    c
+                }
+            }
+        };
+        let block = 4 * rayon::current_num_threads().max(1);
+        let mut end = n_frames;
+        while end > 0 && out.iter().any(|&l| l < 0) {
+            let start = end.saturating_sub(block);
+            let shown: Vec<Vec<bool>> = (start..end)
+                .into_par_iter()
+                .map(|at| -> Result<Vec<bool>> {
+                    let (mut st, mut fr) = (ev.state(), ev.new_frame());   // fresh, as settle_part's
+                    ev.eval_cut(&cut, &mut st, frames[at], &mut fr)?;
+                    Ok(want.iter().map(|&w| fr.slots[w as usize] == 0.0).collect())
+                })
+                .collect::<Result<_>>()?;
+            for (i, l) in out.iter_mut().enumerate() {
+                if *l < 0 {
+                    if let Some(k) = (0..end - start).rev().find(|&k| shown[k][i]) {
+                        *l = (start + k) as i64;
+                    }
+                }
+            }
+            end = start;
+        }
+        Ok(())
+    })
+}
+
 // --- Sampling ------------------------------------------------------------------------------------------------------
 
 #[derive(Deserialize, Default, Clone)]
@@ -1811,33 +1877,95 @@ pub unsafe extern "C" fn mkr_rig_recalc_handles(
     cyclic: *const u8,
     handles_io: *mut f64,
 ) -> i32 {
+    guard(|| unsafe {
+        recalc_handles_c(n_curves, key_start, frames, values, left_types, right_types, smoothing, extrapolation, cyclic, std::ptr::null(), handles_io)
+    })
+}
+
+/// [`mkr_rig_recalc_handles`] of keys just made: every key's stored handles first `init` (`[4]` f64: left frame,
+/// value, right frame, value, each relative to nothing: as written), set on all cores beside the computation, so
+/// `handles` (`[N, 4]` f64) is only written.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mkr_rig_recalc_handles_init(
+    n_curves: usize,
+    key_start: *const u64,
+    frames: *const f64,
+    values: *const f64,
+    left_types: *const u8,
+    right_types: *const u8,
+    smoothing: *const u8,
+    extrapolation: *const u8,
+    cyclic: *const u8,
+    init: *const f64,
+    handles_out: *mut f64,
+) -> i32 {
+    guard(|| unsafe {
+        ensure!(!init.is_null(), "recalc_handles_init: a null init");
+        recalc_handles_c(n_curves, key_start, frames, values, left_types, right_types, smoothing, extrapolation, cyclic, init, handles_out)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn recalc_handles_c(
+    n_curves: usize,
+    key_start: *const u64,
+    frames: *const f64,
+    values: *const f64,
+    left_types: *const u8,
+    right_types: *const u8,
+    smoothing: *const u8,
+    extrapolation: *const u8,
+    cyclic: *const u8,
+    init: *const f64,
+    handles_io: *mut f64,
+) -> Result<()> {
+    let ks = unsafe { slice(key_start, n_curves + 1, "recalc_handles: key_start")? };
+    let n = *ks.last().unwrap() as usize;
+    check_offsets(ks, n, "recalc_handles: key_start")?;
+    let fr = unsafe { slice(frames, n, "recalc_handles: frames")? };
+    let va = unsafe { slice(values, n, "recalc_handles: values")? };
+    let types = |p: *const u8, what: &str| -> Result<Vec<HandleType>> {
+        unsafe { slice(p, n, what)? }.par_iter().map(|&t| HandleType::from_rna(t)).collect()
+    };
+    let (lt, rt) = (types(left_types, "recalc_handles: left types")?, types(right_types, "recalc_handles: right types")?);
+    let sm = unsafe { slice(smoothing, n_curves, "recalc_handles: smoothing")? };
+    let ex = unsafe { slice(extrapolation, n_curves, "recalc_handles: extrapolation")? };
+    let cy = unsafe { slice(cyclic, n_curves, "recalc_handles: cyclic")? };
+    let init = if init.is_null() { None } else { Some(unsafe { *(init as *const [f64; 4]) }) };
+    let curves = (0..n_curves)
+        .map(|c| {
+            let smoothing = match sm[c] {
+                0 => Smoothing::None,
+                1 => Smoothing::ContAccel,
+                s => bail!("recalc_handles: curve {c}: unknown smoothing code {s} (0 NONE, 1 CONT_ACCEL)"),
+            };
+            ensure!(ex[c] <= 1 && cy[c] <= 1, "recalc_handles: curve {c}: extrapolation {} or cyclic {} not 0 or 1", ex[c], cy[c]);
+            Ok(CurveRange { start: ks[c] as usize, count: (ks[c + 1] - ks[c]) as usize, smoothing, ends: Ends { linear: ex[c] == 1, cyclic: cy[c] == 1 } })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(n == 0 || (!handles_io.is_null() && handles_io.is_aligned()), "recalc_handles: a null or misaligned handles array");
+    let h = if n == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(handles_io as *mut [f64; 4], n) } };
+    handles::recalc_handles_many_init(fr, va, &lt, &rt, &curves, init, h)
+}
+
+/// `n` rows of `row_bytes` bytes each at `dst` set to the bytes of `row`, on all cores (a column of constant values
+/// filled fast: the pages of a new array are first touched by many threads).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_fill_rows(dst: *mut u8, n: usize, row: *const u8, row_bytes: usize) -> i32 {
     guard(|| {
-        let ks = unsafe { slice(key_start, n_curves + 1, "recalc_handles: key_start")? };
-        let n = *ks.last().unwrap() as usize;
-        check_offsets(ks, n, "recalc_handles: key_start")?;
-        let fr = unsafe { slice(frames, n, "recalc_handles: frames")? };
-        let va = unsafe { slice(values, n, "recalc_handles: values")? };
-        let types = |p: *const u8, what: &str| -> Result<Vec<HandleType>> {
-            unsafe { slice(p, n, what)? }.iter().map(|&t| HandleType::from_rna(t)).collect()
-        };
-        let (lt, rt) = (types(left_types, "recalc_handles: left types")?, types(right_types, "recalc_handles: right types")?);
-        let sm = unsafe { slice(smoothing, n_curves, "recalc_handles: smoothing")? };
-        let ex = unsafe { slice(extrapolation, n_curves, "recalc_handles: extrapolation")? };
-        let cy = unsafe { slice(cyclic, n_curves, "recalc_handles: cyclic")? };
-        let curves = (0..n_curves)
-            .map(|c| {
-                let smoothing = match sm[c] {
-                    0 => Smoothing::None,
-                    1 => Smoothing::ContAccel,
-                    s => bail!("recalc_handles: curve {c}: unknown smoothing code {s} (0 NONE, 1 CONT_ACCEL)"),
-                };
-                ensure!(ex[c] <= 1 && cy[c] <= 1, "recalc_handles: curve {c}: extrapolation {} or cyclic {} not 0 or 1", ex[c], cy[c]);
-                Ok(CurveRange { start: ks[c] as usize, count: (ks[c + 1] - ks[c]) as usize, smoothing, ends: Ends { linear: ex[c] == 1, cyclic: cy[c] == 1 } })
-            })
-            .collect::<Result<Vec<_>>>()?;
-        ensure!(n == 0 || (!handles_io.is_null() && handles_io.is_aligned()), "recalc_handles: a null or misaligned handles array");
-        let h = if n == 0 { &mut [][..] } else { unsafe { std::slice::from_raw_parts_mut(handles_io as *mut [f64; 4], n) } };
-        handles::recalc_handles_many(fr, va, &lt, &rt, &curves, h)
+        let row = unsafe { slice(row, row_bytes, "fill_rows: row")? };
+        if n == 0 || row_bytes == 0 {
+            return Ok(());
+        }
+        ensure!(!dst.is_null(), "fill_rows: a null dst");
+        let d = unsafe { std::slice::from_raw_parts_mut(dst, n * row_bytes) };
+        d.par_chunks_mut(row_bytes * 4096).for_each(|c| {
+            for r in c.chunks_exact_mut(row_bytes) {
+                r.copy_from_slice(row);
+            }
+        });
+        Ok(())
     })
 }
 
@@ -2158,6 +2286,226 @@ pub unsafe extern "C" fn mkr_rig_apply_world(
                 }
             }
         }
+        Ok(())
+    })
+}
+
+/// Sampled bones' world frames as the sim stage reads its sources (`sim.sample_sources`), on all cores over the
+/// frames: of the `nb` matrices a frame of `mats` (`[F, nb, 16]` f32 row-major), the `k` picked ones (`pick`), each
+/// multiplied after `world` (`[F, 16]` f32, the armature's world matrix; null: taken as they are) as mathutils'
+/// Matrix @ Matrix (`xf.matmul`: each product in 32 bits, summed in 64 from +0.0 left to right, rounded to 32); then
+/// in 64 bits (`geom.unscaled`'s): column `cols[i]` of `pos` (`[F, s, 3]`) the translation and of `rot` (`[F, s, 9]`)
+/// the 3x3 part with each column divided by its length (its squares summed left to right; at least 1e-12).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_world_frames(
+    frames: usize,
+    nb: usize,
+    mats: *const f32,
+    world: *const f32,
+    k: usize,
+    pick: *const u64,
+    cols: *const u64,
+    s: usize,
+    pos: *mut f64,
+    rot: *mut f64,
+) -> i32 {
+    guard(|| {
+        let m = unsafe { slice(mats as *const [f32; 16], frames * nb, "world_frames: matrices")? };
+        let w = if world.is_null() { None } else { Some(unsafe { slice(world as *const [f32; 16], frames, "world_frames: world")? }) };
+        let pick = unsafe { slice(pick, k, "world_frames: pick")? };
+        let cols = unsafe { slice(cols, k, "world_frames: cols")? };
+        ensure!(pick.iter().all(|&i| (i as usize) < nb), "world_frames: a pick past {nb} matrices");
+        ensure!(cols.iter().all(|&j| (j as usize) < s), "world_frames: a column past {s}");
+        if frames == 0 || k == 0 {
+            return Ok(());
+        }
+        ensure!(!pos.is_null() && pos.is_aligned() && !rot.is_null() && rot.is_aligned(), "world_frames: a null or misaligned out");
+        let p = unsafe { std::slice::from_raw_parts_mut(pos, frames * s * 3) };
+        let r = unsafe { std::slice::from_raw_parts_mut(rot, frames * s * 9) };
+        p.par_chunks_mut(s * 3).zip(r.par_chunks_mut(s * 9)).enumerate().for_each(|(f, (pf, rf))| {
+            for (&i, &j) in pick.iter().zip(cols) {
+                let b = &m[f * nb + i as usize];
+                let a = match w {
+                    Some(w) => {
+                        let a = &w[f];
+                        let mut out = [0f32; 16];
+                        for row in 0..4 {
+                            for col in 0..4 {
+                                let mut acc = 0.0f64;
+                                for t in 0..4 {
+                                    acc += (a[row * 4 + t] * b[t * 4 + col]) as f64;
+                                }
+                                out[row * 4 + col] = acc as f32;
+                            }
+                        }
+                        out
+                    }
+                    None => *b,
+                };
+                let j = j as usize;
+                for row in 0..3 {
+                    pf[j * 3 + row] = a[row * 4 + 3] as f64;
+                }
+                for col in 0..3 {
+                    let (x, y, z) = (a[col] as f64, a[4 + col] as f64, a[8 + col] as f64);
+                    let n = ((x * x + y * y) + z * z).sqrt();
+                    let d = if n.is_nan() || n >= 1e-12 { n } else { 1e-12 };
+                    rf[j * 9 + col] = x / d;
+                    rf[j * 9 + 3 + col] = y / d;
+                    rf[j * 9 + 6 + col] = z / d;
+                }
+            }
+        });
+        Ok(())
+    })
+}
+
+/// The sim stage's test of which collider items stay out of a pass's reach on every frame (`sim._Pass.near`), on
+/// all cores over the items. Item `i` is the point `points[i]` in the frame of column `cols[i]` of `pos` (`[F, u,
+/// 3]`) and `rot` (`[F, u, 9]`): on frame `f` `pos + rot @ point` (`exact.mv`: the products summed left to right),
+/// with bounding radius `rad[i]`. It is far for sure when `min_f(sqrt(|c - mid[f]|²) - span[f]) - rad > sure_cut`
+/// (the squares summed as numpy's einsum sums three: (x² + z²) + y²); otherwise far when on every frame and anchor
+/// `a` (`at` `[F, n_at, 3]`, `reach` `[n_at]`) `(sqrt(|c - at|²) - reach[a]) - rad > cut` (the squares left to right,
+/// as `np.linalg.norm`). A NaN is never far. `far[i]` 1 or 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_sim_far(
+    frames: usize,
+    u: usize,
+    pos: *const f64,
+    rot: *const f64,
+    k: usize,
+    cols: *const u64,
+    points: *const f64,
+    rad: *const f64,
+    mid: *const f64,
+    span: *const f64,
+    n_at: usize,
+    at: *const f64,
+    reach: *const f64,
+    cut: f64,
+    sure_cut: f64,
+    far: *mut u8,
+) -> i32 {
+    guard(|| {
+        let pos = unsafe { slice(pos as *const [f64; 3], frames * u, "sim_far: pos")? };
+        let rot = unsafe { slice(rot as *const [f64; 9], frames * u, "sim_far: rot")? };
+        let cols = unsafe { slice(cols, k, "sim_far: cols")? };
+        let points = unsafe { slice(points as *const [f64; 3], k, "sim_far: points")? };
+        let rad = unsafe { slice(rad, k, "sim_far: rad")? };
+        let mid = unsafe { slice(mid as *const [f64; 3], frames, "sim_far: mid")? };
+        let span = unsafe { slice(span, frames, "sim_far: span")? };
+        let at = unsafe { slice(at as *const [f64; 3], frames * n_at, "sim_far: at")? };
+        let reach = unsafe { slice(reach, n_at, "sim_far: reach")? };
+        ensure!(cols.iter().all(|&c| (c as usize) < u), "sim_far: a column past {u}");
+        if k == 0 {
+            return Ok(());
+        }
+        ensure!(!far.is_null(), "sim_far: a null out");
+        let out = unsafe { std::slice::from_raw_parts_mut(far, k) };
+        out.par_iter_mut().enumerate().for_each(|(i, o)| {
+            let (c, p, r) = (cols[i] as usize, points[i], rad[i]);
+            let centre = |f: usize| {
+                let (m, t) = (&rot[f * u + c], &pos[f * u + c]);
+                std::array::from_fn::<f64, 3, _>(|n| t[n] + ((m[n * 3] * p[0] + m[n * 3 + 1] * p[1]) + m[n * 3 + 2] * p[2]))
+            };
+            let mut low = f64::INFINITY;
+            let mut nan = false;
+            for f in 0..frames {
+                let c = centre(f);
+                let d = [c[0] - mid[f][0], c[1] - mid[f][1], c[2] - mid[f][2]];
+                let v = ((d[0] * d[0] + d[2] * d[2]) + d[1] * d[1]).sqrt() - span[f];
+                if v.is_nan() {
+                    nan = true;
+                    break;
+                }
+                low = low.min(v);
+            }
+            if !nan && low - r > sure_cut {
+                *o = 1;
+                return;
+            }
+            *o = (0..frames).all(|f| {
+                let c = centre(f);
+                (0..n_at).all(|a| {
+                    let q = &at[f * n_at + a];
+                    let d = [c[0] - q[0], c[1] - q[1], c[2] - q[2]];
+                    ((d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]).sqrt() - reach[a] - r > cut
+                })
+            }) as u8;
+        });
+        Ok(())
+    })
+}
+
+/// The sim stage's source quaternions (`sim._quats`), on all cores over the columns: for each column `cols[i]` of
+/// `rot` (`[F, u, 9]` f64 rotations), on every frame the unit quaternion w x y z of `geom.mat_to_quat` (Shepperd's:
+/// the case of the largest of the trace and the diagonal, the first on a tie; divided by its length, the squares
+/// summed left to right), then made sign-continuous along the frames as `sim._continuous` (a frame flips where its
+/// dot with the frame before, numpy's einsum order (p0 + p2) + (p1 + p3) on the unflipped quaternions, is negative,
+/// counting again where it is neither negative nor positive), into `out[i]` (`[k, F, 4]` f64).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_sim_quats(frames: usize, u: usize, rot: *const f64, k: usize, cols: *const u64, out: *mut f64) -> i32 {
+    guard(|| {
+        let rot = unsafe { slice(rot as *const [f64; 9], frames * u, "sim_quats: rot")? };
+        let cols = unsafe { slice(cols, k, "sim_quats: cols")? };
+        ensure!(cols.iter().all(|&c| (c as usize) < u), "sim_quats: a column past {u}");
+        if k == 0 || frames == 0 {
+            return Ok(());
+        }
+        ensure!(!out.is_null() && out.is_aligned(), "sim_quats: a null or misaligned out");
+        let o = unsafe { std::slice::from_raw_parts_mut(out as *mut [f64; 4], k * frames) };
+        o.par_chunks_mut(frames).zip(cols.par_iter()).for_each(|(q, &c)| {
+            for (f, qf) in q.iter_mut().enumerate() {
+                let r = &rot[f * u + c as usize];
+                let g = |i: usize, j: usize| r[i * 3 + j];
+                let t = [g(0, 0) + g(1, 1) + g(2, 2), g(0, 0), g(1, 1), g(2, 2)];
+                let mut case = 0;
+                for i in 1..4 {
+                    if t[case].is_nan() {
+                        break;
+                    }
+                    if t[i] > t[case] || t[i].is_nan() {
+                        case = i;
+                    }
+                }
+                let root = |x: f64| 2.0 * (if x.is_nan() || x >= 1e-12 { x } else { 1e-12 }).sqrt();
+                let v = match case {
+                    0 => {
+                        let s = root(1.0 + t[0]);
+                        [0.25 * s, (g(2, 1) - g(1, 2)) / s, (g(0, 2) - g(2, 0)) / s, (g(1, 0) - g(0, 1)) / s]
+                    }
+                    1 => {
+                        let s = root(1.0 + g(0, 0) - g(1, 1) - g(2, 2));
+                        [(g(2, 1) - g(1, 2)) / s, 0.25 * s, (g(0, 1) + g(1, 0)) / s, (g(0, 2) + g(2, 0)) / s]
+                    }
+                    2 => {
+                        let s = root(1.0 - g(0, 0) + g(1, 1) - g(2, 2));
+                        [(g(0, 2) - g(2, 0)) / s, (g(0, 1) + g(1, 0)) / s, 0.25 * s, (g(1, 2) + g(2, 1)) / s]
+                    }
+                    _ => {
+                        let s = root(1.0 - g(0, 0) - g(1, 1) + g(2, 2));
+                        [(g(1, 0) - g(0, 1)) / s, (g(0, 2) + g(2, 0)) / s, (g(1, 2) + g(2, 1)) / s, 0.25 * s]
+                    }
+                };
+                let n = (((v[0] * v[0] + v[1] * v[1]) + v[2] * v[2]) + v[3] * v[3]).sqrt();
+                *qf = [v[0] / n, v[1] / n, v[2] / n, v[3] / n];
+            }
+            let (mut neg, mut base) = (0u64, 0u64);
+            let mut prev = q[0];
+            for qf in q.iter_mut().skip(1) {
+                let cur = *qf;
+                let d = (cur[0] * prev[0] + cur[2] * prev[2]) + (cur[1] * prev[1] + cur[3] * prev[3]);
+                if d < 0.0 {
+                    neg += 1;
+                } else if !(d > 0.0) {
+                    base = neg;
+                }
+                if (neg - base) % 2 == 1 {
+                    *qf = [-cur[0], -cur[1], -cur[2], -cur[3]];
+                }
+                prev = cur;
+            }
+        });
         Ok(())
     })
 }

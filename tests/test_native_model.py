@@ -108,6 +108,27 @@ def test_small_round_trip_with_one_curve_rewritten(tmp_path):
     _round_trip_with_one_curve_rewritten(SMALL, tmp_path)
 
 
+def test_written_again_into_its_folder_appends_only_what_changed(tmp_path):
+    s = Scene.read(SMALL)
+    a = tmp_path / "a"
+    s.write(a)
+    keys = a / json.loads((a / "scene.json").read_text())["arrays"]["key_frame"]["file"]
+    size = keys.stat().st_size
+    kp = next(iter(s.actions[len(s.actions) // 2].fcurves)).keyframe_points
+    kp.add(1)                                           # one curve one key longer
+    co = np.empty(2 * len(kp))
+    kp.foreach_get("co", co)
+    co[-2:] = co[-4] + 10.0, 0.25
+    kp.foreach_set("co", co)
+    s.write(a)
+    assert keys.stat().st_size == size + 4 * len(kp)   # the other curves' keys kept where they were
+    s.write(a)                                          # nothing changed since: nothing appended
+    assert keys.stat().st_size == size + 4 * len(kp)
+    s.write(tmp_path / "b")                             # the same scene written whole
+    assert same(tmp_path / "b", a)
+    assert json.loads((a / "scene.json").read_text())["arrays"]["key_frame"]["shape"] == [keys.stat().st_size // 4]
+
+
 @pytest.mark.skipif(not (BENCH / "scene.json").exists(),
                     reason=f"the bench scene file is not here ({BENCH}; MK_SCENE_BENCH names another)")
 def test_bench_round_trip_lossless():

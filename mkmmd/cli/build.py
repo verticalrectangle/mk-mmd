@@ -98,12 +98,15 @@ def add(sub):
                    help="build in this process on the native scene, no Blender (mkmmd.native.build): the scene file "
                         "<blend minus .blend>.scene/ instead of the .blend; with stamps on (native_stamps in the "
                         "user config, or MK_NATIVE_STAMPS=1) a stage whose reads did not change since the last "
-                        "native build is restored, not run (the report's \"stamps\" says which ran and why; --force "
-                        "runs every stage); a stage the native side refuses fails the build")
+                        "native build is restored, not run, and a change to some shots' cameras or to a look alone "
+                        "is made on the saved build as Blender's backend makes it (the report's \"stamps\" says which "
+                        "ran and why, \"cameras\" or \"looks\" what was made again; --force runs every stage); a "
+                        "stage the native side refuses fails the build")
     p.add_argument("--verify-stamps", action="store_true",
-                   help="--native: after the build, build the project whole (no stamps) into a scratch out and "
-                        "compare it with what this build left (scene file at tolerance 0, bakediff at 0, the files "
-                        "beside it): the report's \"verify_stamps\"; exit 1 when they differ")
+                   help="--native: after the build (stamps restored, a short path taken or not), build the project "
+                        "whole (no stamps) into a scratch out and compare it with what this build left (scene file at "
+                        "tolerance 0, bakediff at 0, the files beside it): the report's \"verify_stamps\"; exit 1 "
+                        "when they differ")
     p.add_argument("--blender", action="store_true", help="build in Blender (the reference backend)")
     add_project_arg(p)
     p.set_defaults(func=run)

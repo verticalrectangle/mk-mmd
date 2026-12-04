@@ -110,6 +110,7 @@ class Sync:
         self._done = 0          # how much of `log` is decided for every object (`_decide_all`)
         self._based = model.mark()  # the model's mark `_rebase` looked at last
         self._ok = {}           # id(slots) -> (slots, mask of those the scene file keeps or None: all)
+        self._looked = None     # (the model's generation, {id: kept handle} flushed) at `_doc`'s last look
         self._units = {}        # id(settle_info slots) -> (slots, `_slot_units`): the last few versions'
         self._writes, self._wus = set(), []   # datablocks the owed / logged versions have slots of, their units
         self._wkeys = {}        # datablock -> the record keys those units write (`_writes_attr`; with `_wus`)
@@ -131,24 +132,43 @@ class Sync:
         self.times["stand"] = 0.0
 
     # ------------------------------------------------------------------------------------------------- the scene
-    def _doc(self):
-        """The model's document as the evaluator reads it, and the written curves [(index, Own)]."""
+    def _doc(self, own=False):
+        """The model's document as the evaluator reads it, and with `own` the written curves [(index, Own)]. Costs
+        what changed since the last look (`_looked`): a kept array is flushed when first seen or when its record was
+        written since (an in-place write marks it: `Scene.generation`), an action's frame range recomputed when it
+        or one of its written curves changed since; everything again after a change that may touch any record."""
         m = self.m
+        g = m.generation                           # in-place writes found and logged before the log is read
+        last = self._looked
+        changed = None if last is None or m._all_gen > last[0] else {id(x) for x, _ in m._recent(m._log, last[0])}
+        seen = {} if changed is None else last[1]
+        flushed = {}
         for h in list(m._kept):
-            h._flush()
+            if seen.get(id(h)) is not h or id(h._rec) in changed:
+                h._flush()
+            flushed[id(h)] = h
         m._resolve_targets()
         doc = m._doc
         in_scene = m._scene_names()
         for r in doc["objects"]:
             r["in_scene"] = r["name"] in in_scene
-        fm = m._fc_map() if m._own else {}         # (curve record id -> index: the model's, kept as it grows)
-        own = sorted(((fm[k], o) for k, o in m._own.items() if k in fm), key=lambda x: x[0])
-        if own:
-            mine = {i for i, _ in own}
+        if m._own:
+            fm = m._fc_map()                       # (curve record id -> index: the model's, kept as it grows)
+            F = doc["fcurves"]
+            if changed is None:
+                mine = {fm[k] for k in m._own if k in fm}
+            else:
+                mine = {i for i in (fm.get(k) for k in changed) if i is not None and id(F[i]) in m._own}
             for a in doc["actions"]:
-                if not a["use_frame_range"] and not mine.isdisjoint(a["fcurves"]):
+                if not a["use_frame_range"] and (not mine.isdisjoint(a["fcurves"])
+                                                 or (changed is not None and id(a) in changed
+                                                     and any(id(F[i]) in m._own for i in a["fcurves"]))):
                     a["frame_range"] = [num_out(x) for x in m._key_range(a)]
-        return doc, own
+        self._looked = (g, flushed)
+        if not own:
+            return doc, None
+        fm = m._fc_map() if m._own else {}
+        return doc, sorted(((fm[k], o) for k, o in m._own.items() if k in fm), key=lambda x: x[0])
 
     def scene(self):
         """A rig.Scene of the model as it stands."""
@@ -169,7 +189,7 @@ class Sync:
 
     def _open(self):
         t0 = time.perf_counter()
-        doc, own = self._doc()
+        doc, own = self._doc(own=True)
         m = self.m
         K = m._keys
         n0, m0 = K["key_frame"].shape[0], K["key_ext_f32"].shape[0]
@@ -208,6 +228,7 @@ class Sync:
         objects' in_scene, the animation owners, every datablock's name by kind, the read key arrays' shapes."""
         m, K = self.m, self.m._keys
         return {"nfc": len(doc["fcurves"]), "in_scene": {r["name"]: r["in_scene"] for r in doc["objects"]},
+                "data": {r["name"]: r["data"] for r in doc["objects"]},
                 "anim": anim, "names": {k: {r["name"] for r in doc.get(k, ())} for k in PATCH_KINDS},
                 "K": (K["key_frame"].shape[0], K["key_ext_f32"].shape[0])}
 
@@ -255,9 +276,13 @@ class Sync:
             if sent["in_scene"].get(r["name"]) != r["in_scene"]:
                 recs.setdefault("objects", {})[r["name"]] = r
                 owners.add(("objects", r["name"]))
+        marked = ch["records"]
         for r in list(recs.get("objects", {}).values()):   # with its data and shape keys (the evaluator keeps
             kind = DATA_KIND.get(r["type"])                # only what objects in the scene use)
             d = docs[kind].get(r["data"]) if kind and r["data"] else None
+            if d is not None and kind == "armatures" and (kind, r["data"]) not in marked and r["in_scene"] \
+                    and sent["in_scene"].get(r["name"]) and sent["data"].get(r["name"]) == r["data"]:
+                continue                       # an armature's own writes are marked: the evaluator holds this one
             if d is not None:
                 recs.setdefault(kind, {})[r["data"]] = d
                 owners.add((kind, r["data"]))
@@ -1048,25 +1073,19 @@ class Sync:
         golden)."""
         _names, frames = walk
         frames = [float(f) for f in frames]
-        info = rs.settle_info()
-        S, O = info["slots"], info["objects"]
-        todo = {n: j for j, (k, n, e, p, _) in enumerate(S)
-                if k == "objects" and e is None and p == "hide_viewport"}
+        S = rs.settle_info()["slots"]
+        todo = [(n, s) for k, n, e, p, s in S if k == "objects" and e is None and p == "hide_viewport"]
         if not todo or not frames:
             return []
-        vals, W = np.zeros(len(S)), np.zeros((len(O), 4, 4))
-        want = np.asarray(list(todo.values()), np.intp)
+        # every walk frame's keyed hides in one sample (the evaluator's slots, as a frame change writes them); an
+        # object's debt is the last frame showing it, unless that is the walk's last
+        V = rs.sampler(slots=[("objects", n, "hide_viewport", s) for n, s in todo]).sample(frames)["slots"]
+        self.counts["parts"] += 1
         last = {}
-        for at in range(len(frames) - 1, -1, -1):
-            rs.settle_part(frames[at], [], want, vals, W)
-            self.counts["parts"] += 1
-            for n, j in list(todo.items()):
-                if not vals[j]:
-                    if at < len(frames) - 1:               # shown at the end: the walk's own frame change
-                        last.setdefault(at, set()).add(n)
-                    del todo[n]
-            if not todo:
-                break
+        for c, (n, _) in enumerate(todo):
+            shown = np.flatnonzero(V[:, c] == 0)
+            if len(shown) and shown[-1] < len(frames) - 1:
+                last.setdefault(int(shown[-1]), set()).add(n)
         return [_Debt(frames[at], rs, last[at], True, held=True) for at in sorted(last)]
 
     def _recs(self):

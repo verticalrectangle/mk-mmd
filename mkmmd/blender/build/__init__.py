@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -70,6 +71,26 @@ class Member:
         self.twitched = set()       # the bones perform's `twitch` keyed (the sim keeps the flick on a chain bone)
         self.carried = {}           # bone -> how far the settled base pose moved its head from rest (world), measured by
         #                             the pose stage before any motion strip plays: the moves' places go with it (`carry`)
+
+
+def _solve_key(module, code, arrays):
+    """`Ctx.solve_all`'s cache key of one call: the solver's module and code, then each array by name (its name, dtype,
+    shape and C-order bytes), sha256's first 24 hex digits."""
+    h = hashlib.sha256()
+    h.update(module.encode())
+    h.update(code.encode())
+    for k in sorted(arrays):
+        a = np.ascontiguousarray(arrays[k])
+        h.update(k.encode())
+        h.update(str(a.dtype).encode() + str(a.shape).encode())
+        h.update(a.reshape(-1).view(np.uint8))              # its C-order bytes (tobytes()'s) without a copy
+    return h.hexdigest()[:24]
+
+
+def _load_result(path):
+    """A cached solve's arrays (`Ctx.solve_all`)."""
+    with np.load(path, allow_pickle=False) as z:
+        return {k: z[k] for k in z.files}
 
 
 class Ctx:
@@ -203,19 +224,14 @@ class Ctx:
         run side by side (a BATCHED solver's all in one process), as many at once as the cores and the memory hold, the
         biggest first. Returns [(output arrays, report dict)] in the order of `calls`, report being the solver's
         `report` JSON text when it writes one, with `cache`: {key, hit} (hit: the result was in the cache, not solved
-        by this call)."""
+        by this call). The keys are hashed, and the results read, on threads (one a call)."""
         jobs, todo = [], {}
-        for module, arrays, spec, tag in calls:
-            arrays = dict(arrays, spec=np.array(json.dumps(spec, sort_keys=True, default=str)))
-            h = hashlib.sha256()
-            h.update(module.encode())
-            h.update(solver_code(module, os.path.join(self.cache, "solver_code.json")).encode())
-            for k in sorted(arrays):
-                a = np.ascontiguousarray(arrays[k])
-                h.update(k.encode())
-                h.update(str(a.dtype).encode() + str(a.shape).encode())
-                h.update(a.tobytes())
-            key = h.hexdigest()[:24]
+        arrays_of = [dict(arrays, spec=np.array(json.dumps(spec, sort_keys=True, default=str)))
+                     for module, arrays, spec, tag in calls]
+        codes = {m: solver_code(m, os.path.join(self.cache, "solver_code.json")) for m, *_ in calls}
+        with ThreadPoolExecutor(min(len(calls), os.cpu_count() or 1) or 1) as pool:
+            keys = list(pool.map(lambda c: _solve_key(c[0][0], codes[c[0][0]], c[1]), zip(calls, arrays_of)))
+        for (module, _, spec, tag), arrays, key in zip(calls, arrays_of, keys):
             d = os.path.join(self.cache, module.rsplit(".", 1)[-1])
             os.makedirs(d, exist_ok=True)
             j = {"module": module, "arrays": arrays, "tag": tag, "key": key, "dir": d,
@@ -230,9 +246,9 @@ class Ctx:
         if todo:
             self._run_solvers(list(todo.values()))
         out = []
-        for j in jobs:
-            with np.load(j["out"], allow_pickle=False) as z:
-                res = {k: z[k] for k in z.files}
+        with ThreadPoolExecutor(min(len(jobs), os.cpu_count() or 1) or 1) as pool:
+            results = list(pool.map(_load_result, [j["out"] for j in jobs]))
+        for j, res in zip(jobs, results):
             report = json.loads(str(res.pop("report"))) if "report" in res else {}
             report["cache"] = {"key": j["key"], "hit": j["out"] not in todo}
             out.append((res, report))

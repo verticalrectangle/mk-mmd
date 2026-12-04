@@ -821,6 +821,15 @@ loop reads their values on every frame), or a reflection names an object no look
 was a mesh when the shots stage ran cannot be told on the finished scene). `tests/test_build_look.py`: a rule's
 `nearer`, a key of every shot's `cutout`, a tone's colour, each the bytes of a whole build.
 
+`mk build --native` with its stamp on takes both paths by the same rule (`buildstamp.camera_change`,
+`buildstamp.look_change`), on what the native stamp keeps of the last native build (the tables each stage read, but
+those read only through the cut's plan; what the shots stage read; what reads a shot camera; the cast's materials), and
+every other read of every stage must be as it was: it starts from that build's state after `save`, makes the cameras
+(then clip, save and bake as a build does) or the looks (then bake.json's records of them and the save) again, and
+the scene file and bake are a whole native build's to the bit (`mkmmd/native/shortpath.py`,
+`tests/test_native_stamps_short.py`, `--verify-stamps`). The native bake reads the tables only for the cut's points,
+through the same marker as the cut's plan.
+
 A change to one cast member's tables alone builds every stage and bakes for what that member reaches
 (`mkmmd/blender/build/partial.py`). The stamp keeps a hash of each member's part of the member tables (`[pose.<m>]`,
 `[perform.<m>]`, `[sim.<m>]`, `[move.<m>]`, `[motion.<m>]`, `[folds.<m>]`, `[cloth.<m>]`, and each `[[stepped]]`
