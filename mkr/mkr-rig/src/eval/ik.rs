@@ -35,7 +35,8 @@ impl Evaluator<'_> {
     }
 
     /// An IK tree: its bones' poses after IK (`ik::solve`), from their poses now (their own constraints applied, and
-    /// an earlier tree's result for the bones it shares). A goal whose influence is 0 on the frame is left out.
+    /// an earlier tree's result for the bones it shares). A goal whose influence is 0 on the frame stays in the solve
+    /// at influence 0 (Blender's: its chain's end held where it was; measured by the `ik` cases).
     pub(super) fn solve_tree(&self, st: &mut State, t: usize, out: &mut Frame) -> anyhow::Result<()> {
         let tree = &self.trees[t];
         if !tree.solve {
@@ -57,10 +58,8 @@ impl Evaluator<'_> {
         st.ik_goals.clear();
         for &(k, tip) in &tree.ik.goals {
             let c = &arm.iks[k];
-            let influence = c.influence.get(out);
-            if influence <= 0.0 {
-                continue;
-            }
+            // A goal of influence 0 stays in its tree (the solve holds its chain's end where it was).
+            let influence = c.influence.get(&out.slots).max(0.0);
             st.ik_goals.push(ik::Goal {
                 tip,
                 target: position(&c.target, out),

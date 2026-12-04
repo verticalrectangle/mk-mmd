@@ -1,0 +1,158 @@
+{
+ "format": 2,
+ "blender": "4.2.3 LTS",
+ "file": "",
+ "object": "keyonly",
+ "mesh": "keyonly",
+ "vertices": 25,
+ "edges": 45,
+ "faces": 22,
+ "corners": 90,
+ "triangles": 46,
+ "normals_domain": "FACE",
+ "has_custom_normals": false,
+ "auto_texspace": true,
+ "texspace_location": [
+  0.09695993363857269,
+  1.9950839281082153,
+  0.021334916353225708
+ ],
+ "texspace_size": [
+  0.5348753929138184,
+  2.0305886268615723,
+  0.5266591310501099
+ ],
+ "materials": [],
+ "uv_maps": [],
+ "uv_active": null,
+ "uv_active_render": null,
+ "color_active": null,
+ "color_default": null,
+ "shape_keys": [
+  "Basis",
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+  "G"
+ ],
+ "vertex_groups": [
+  "b0",
+  "b1",
+  "b2",
+  "b3",
+  "b4",
+  "ghost",
+  "mask",
+  "kmask"
+ ],
+ "attributes": [
+  {
+   "name": "sharp_face",
+   "domain": "FACE",
+   "data_type": "BOOLEAN",
+   "array": "attr:sharp_face"
+  }
+ ],
+ "arrays": {
+  "position": {
+   "offset": 0,
+   "dtype": "<f4",
+   "shape": [
+    25,
+    3
+   ]
+  },
+  "edge_verts": {
+   "offset": 304,
+   "dtype": "<u4",
+   "shape": [
+    45,
+    2
+   ]
+  },
+  "corner_vert": {
+   "offset": 672,
+   "dtype": "<u4",
+   "shape": [
+    90
+   ]
+  },
+  "corner_edge": {
+   "offset": 1040,
+   "dtype": "<u4",
+   "shape": [
+    90
+   ]
+  },
+  "face_offsets": {
+   "offset": 1408,
+   "dtype": "<u4",
+   "shape": [
+    23
+   ]
+  },
+  "tri_corners": {
+   "offset": 1504,
+   "dtype": "<u4",
+   "shape": [
+    46,
+    3
+   ]
+  },
+  "tri_face": {
+   "offset": 2064,
+   "dtype": "<u4",
+   "shape": [
+    46
+   ]
+  },
+  "corner_normal": {
+   "offset": 2256,
+   "dtype": "<f4",
+   "shape": [
+    90,
+    3
+   ]
+  },
+  "deform_offsets": {
+   "offset": 3344,
+   "dtype": "<u4",
+   "shape": [
+    26
+   ]
+  },
+  "deform_group": {
+   "offset": 3456,
+   "dtype": "<u4",
+   "shape": [
+    90
+   ]
+  },
+  "deform_weight": {
+   "offset": 3824,
+   "dtype": "<f4",
+   "shape": [
+    90
+   ]
+  },
+  "shape_key_position": {
+   "offset": 4192,
+   "dtype": "<f4",
+   "shape": [
+    8,
+    25,
+    3
+   ]
+  },
+  "attr:sharp_face": {
+   "offset": 6592,
+   "dtype": "|u1",
+   "shape": [
+    22
+   ]
+  }
+ }
+}

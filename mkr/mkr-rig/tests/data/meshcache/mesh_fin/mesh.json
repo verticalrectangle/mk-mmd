@@ -1,0 +1,110 @@
+{
+ "format": 1,
+ "blender": "4.2.3 LTS",
+ "file": "",
+ "object": "normals_fin",
+ "mesh": "fin",
+ "vertices": 22,
+ "edges": 34,
+ "faces": 13,
+ "corners": 52,
+ "triangles": 26,
+ "normals_domain": "POINT",
+ "has_custom_normals": false,
+ "auto_texspace": true,
+ "texspace_location": [
+  0.0,
+  0.0,
+  0.4000000059604645
+ ],
+ "texspace_size": [
+  1.0,
+  1.0,
+  0.4000000059604645
+ ],
+ "materials": [],
+ "uv_maps": [],
+ "uv_active": null,
+ "uv_active_render": null,
+ "color_active": null,
+ "color_default": null,
+ "shape_keys": null,
+ "vertex_groups": [],
+ "attributes": [
+  {
+   "name": "sharp_face",
+   "domain": "FACE",
+   "data_type": "BOOLEAN",
+   "array": "attr:sharp_face"
+  }
+ ],
+ "arrays": {
+  "position": {
+   "offset": 0,
+   "dtype": "<f4",
+   "shape": [
+    22,
+    3
+   ]
+  },
+  "edge_verts": {
+   "offset": 272,
+   "dtype": "<u4",
+   "shape": [
+    34,
+    2
+   ]
+  },
+  "corner_vert": {
+   "offset": 544,
+   "dtype": "<u4",
+   "shape": [
+    52
+   ]
+  },
+  "corner_edge": {
+   "offset": 752,
+   "dtype": "<u4",
+   "shape": [
+    52
+   ]
+  },
+  "face_offsets": {
+   "offset": 960,
+   "dtype": "<u4",
+   "shape": [
+    14
+   ]
+  },
+  "tri_corners": {
+   "offset": 1024,
+   "dtype": "<u4",
+   "shape": [
+    26,
+    3
+   ]
+  },
+  "tri_face": {
+   "offset": 1344,
+   "dtype": "<u4",
+   "shape": [
+    26
+   ]
+  },
+  "corner_normal": {
+   "offset": 1456,
+   "dtype": "<f4",
+   "shape": [
+    52,
+    3
+   ]
+  },
+  "attr:sharp_face": {
+   "offset": 2080,
+   "dtype": "|u1",
+   "shape": [
+    13
+   ]
+  }
+ }
+}

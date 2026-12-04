@@ -164,3 +164,18 @@ def test_mmd_tools_hashed_node_names_are_not_a_difference(tmp_path):
     rep = D.diff(*map(str, folders))
     assert rep["ok"], [e for e in rep["arrays"] if e["status"] not in ("equal", "within")]
     assert "lit.anim/material/skin/mmd_bind#0/input/Socket_0" in {e["key"] for e in rep["arrays"]}
+
+
+def test_a_flat_polygon_triangulated_otherwise_is_the_same(tmp_path):
+    """A curve's cap that Blender cuts one way and a native bake another (the same quad 0-1-2-3, split along either
+    diagonal) is the same drawing; a triangle over other vertices is not."""
+    rows = dict(_rows(), curve_tris=np.array([[0, 1, 2, 0], [0, 2, 3, 0]], np.float32))
+    a = write_bake(tmp_path / "a.bake", rows)
+    b = write_bake(tmp_path / "b.bake", dict(rows, curve_tris=np.array([[0, 1, 3, 0], [1, 2, 3, 0]], np.float32)))
+    rep = D.diff(str(a), str(b))
+    assert rep["ok"], [e for e in rep["arrays"] if e["status"] not in ("equal", "within")]
+    tri = next(e for e in rep["arrays"] if e["key"] == "by_frame/cable/triangles")
+    assert tri["status"] == "within" and "otherwise" in tri["note"]
+    c = write_bake(tmp_path / "c.bake", dict(rows, curve_tris=np.array([[0, 1, 4, 0], [1, 2, 3, 0]], np.float32)))
+    bad = [e for e in D.diff(str(a), str(c))["arrays"] if e["status"] == "over"]
+    assert [e["key"] for e in bad] == ["by_frame/cable/triangles"]

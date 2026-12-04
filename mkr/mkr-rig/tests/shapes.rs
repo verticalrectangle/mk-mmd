@@ -1,7 +1,7 @@
 #![cfg(feature = "shapes")]
 //! Shape key values and drivers against Blender's (tests/blender/shapes_cases.py).
 
-use mkr_rig::math::{mat4_rows, DMat4, DVec3};
+use mkr_rig::math::{mat4_rows, DMat4, DVec3, RotationMode};
 use mkr_rig::shapes::*;
 use serde_json::Value;
 use std::path::Path;

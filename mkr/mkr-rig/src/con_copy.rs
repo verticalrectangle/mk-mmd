@@ -30,69 +30,10 @@
 use anyhow::{bail, Result};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use crate::math::{DMat3, DMat4, DQuat, DVec3};
-
-/// Below this, `cos` of the middle Euler angle counts as zero (gimbal lock).
-const GIMBAL_COS: f64 = 3.75e-5;
+use crate::math::{DMat3, DMat4, DQuat, DVec3, EulerOrder};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Settings
-
-/// An Euler rotation order, named as Blender names it: `XYZ` turns about X first, then Y, then Z.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EulerOrder {
-    Xyz,
-    Xzy,
-    Yxz,
-    Yzx,
-    Zxy,
-    Zyx,
-}
-
-impl EulerOrder {
-    /// `XYZ` .. `ZYX`.
-    pub fn from_name(name: &str) -> Result<Self> {
-        Ok(match name {
-            "XYZ" => Self::Xyz,
-            "XZY" => Self::Xzy,
-            "YXZ" => Self::Yxz,
-            "YZX" => Self::Yzx,
-            "ZXY" => Self::Zxy,
-            "ZYX" => Self::Zyx,
-            _ => bail!("Euler order '{name}' is not implemented"),
-        })
-    }
-
-    /// A constraint's `euler_order` / `to_euler_order`: `AUTO` (the owner's order) is `None`.
-    pub fn setting(name: &str) -> Result<Option<Self>> {
-        if name == "AUTO" {
-            Ok(None)
-        } else {
-            Self::from_name(name).map(Some)
-        }
-    }
-
-    /// The order a constraint uses for an owner of this `rotation_mode`: its own if Euler, `XYZ` for `QUATERNION`
-    /// and `AXIS_ANGLE`.
-    pub fn of_rotation_mode(mode: &str) -> Result<Self> {
-        match mode {
-            "QUATERNION" | "AXIS_ANGLE" => Ok(Self::Xyz),
-            _ => Self::from_name(mode),
-        }
-    }
-
-    /// The axes in the order they turn, and whether that order is a cyclic shift of X, Y, Z.
-    fn axes(self) -> ([usize; 3], bool) {
-        match self {
-            Self::Xyz => ([0, 1, 2], true),
-            Self::Yzx => ([1, 2, 0], true),
-            Self::Zxy => ([2, 0, 1], true),
-            Self::Xzy => ([0, 2, 1], false),
-            Self::Yxz => ([1, 0, 2], false),
-            Self::Zyx => ([2, 1, 0], false),
-        }
-    }
-}
 
 /// Copy Transforms' `mix_mode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +153,7 @@ impl FromRotationMode {
             "SWING_TWIST_X" => Self::SwingTwist(0),
             "SWING_TWIST_Y" => Self::SwingTwist(1),
             "SWING_TWIST_Z" => Self::SwingTwist(2),
-            _ => match EulerOrder::from_name(name) {
+            _ => match EulerOrder::from_blender(name) {
                 Ok(order) => Self::Euler(order),
                 Err(_) => bail!("Transformation from_rotation_mode '{name}' is not implemented"),
             },
@@ -354,7 +295,7 @@ pub fn copy_transforms(owner: &DMat4, target: &DMat4, c: &CopyTransforms) -> DMa
 pub fn copy_rotation(owner: &DMat4, target: &DMat4, c: &CopyRotation, owner_order: EulerOrder) -> DMat4 {
     let order = c.euler_order.unwrap_or(owner_order);
     let parts = Trs::of(owner);
-    let own = euler_of(&unit_columns(owner), order);
+    let own = order.angles(&unit_columns(owner));
     let copied = euler_near(&unit_columns(&unshear_about_y(target, true)), &own, order);
 
     let mut e = copied;
@@ -371,7 +312,7 @@ pub fn copy_rotation(owner: &DMat4, target: &DMat4, c: &CopyRotation, owner_orde
             // The legacy offset: the triple so far, turned further by the owner's angle on this axis.
             let mut single = [0.0; 3];
             single[axis] = own[axis];
-            e = euler_of(&(euler_matrix(&e, order) * euler_matrix(&single, order)), order);
+            e = order.angles(&(order.mat3(e) * order.mat3(single)));
         }
         if c.invert[axis] {
             e[axis] = -e[axis];
@@ -383,7 +324,7 @@ pub fn copy_rotation(owner: &DMat4, target: &DMat4, c: &CopyRotation, owner_orde
         }
     }
     wrap_towards(&mut e, &own);
-    let copied = euler_matrix(&e, order);
+    let copied = order.mat3(e);
     let rot = match c.mix_mode {
         RotationMix::Before => copied * parts.rot,
         RotationMix::After => parts.rot * copied,
@@ -457,12 +398,12 @@ pub fn transformation(owner: &DMat4, target: &DMat4, c: &Transformation, owner_o
         TransformChannel::Rotation => {
             let order = c.to_euler_order.unwrap_or(owner_order);
             parts.rot = match c.mix_mode_rot {
-                TransformRotationMix::Replace => euler_matrix(&mapped, order),
-                TransformRotationMix::Before => euler_matrix(&mapped, order) * parts.rot,
-                TransformRotationMix::After => parts.rot * euler_matrix(&mapped, order),
+                TransformRotationMix::Replace => order.mat3(mapped),
+                TransformRotationMix::Before => order.mat3(mapped) * parts.rot,
+                TransformRotationMix::After => parts.rot * order.mat3(mapped),
                 TransformRotationMix::Add => {
-                    let own = euler_of(&unit_columns3(&parts.rot), order);
-                    euler_matrix(&std::array::from_fn(|i| mapped[i] + own[i]), order)
+                    let own = order.angles(&unit_columns3(&parts.rot));
+                    order.mat3(std::array::from_fn(|i| mapped[i] + own[i]))
                 }
             };
         }
@@ -575,61 +516,13 @@ fn unshear_about_y(m: &DMat4, normalize: bool) -> DMat4 {
 // ---------------------------------------------------------------------------------------------------------------
 // Euler angles
 
-/// The rotation of a triple `e` (`e[0]` about X ..) turning in `order`'s order: `R = R3 * R2 * R1`.
-pub(crate) fn euler_matrix(e: &[f64; 3], order: EulerOrder) -> DMat3 {
-    let about = |axis: usize| match axis {
-        0 => DMat3::from_rotation_x(e[0]),
-        1 => DMat3::from_rotation_y(e[1]),
-        _ => DMat3::from_rotation_z(e[2]),
-    };
-    let ([a, b, c], _) = order.axes();
-    about(c) * about(b) * about(a)
-}
-
-/// The two triples of a rotation matrix (unit columns) in `order`. With the axes `a, b, c` in turning order and
-/// `s = +1` for a cyclic order, `-1` else: `R[c][a] = -s sin(tb)`, `R[a][a] = cos(tb) cos(tc)`,
-/// `R[b][a] = s cos(tb) sin(tc)`, `R[c][b] = s cos(tb) sin(ta)`, `R[c][c] = cos(tb) cos(ta)` (`R[row][col]`); the
-/// second triple is `(ta + pi, pi - tb, tc + pi)`. At gimbal lock `tc = 0` and `ta` comes from the `b` row.
-fn euler_pair(m: &DMat3, order: EulerOrder) -> ([f64; 3], [f64; 3]) {
-    let ([a, b, c], cyclic) = order.axes();
-    let s = if cyclic { 1.0 } else { -1.0 };
-    let r = |row: usize, col: usize| m.col(col)[row];
-    let cb = r(a, a).hypot(r(b, a));
-    let sb = -s * r(c, a);
-    let mut one = [0.0; 3];
-    let mut two = [0.0; 3];
-    if cb > GIMBAL_COS {
-        one[a] = (s * r(c, b)).atan2(r(c, c));
-        one[b] = sb.atan2(cb);
-        one[c] = (s * r(b, a)).atan2(r(a, a));
-        two[a] = (-s * r(c, b)).atan2(-r(c, c));
-        two[b] = sb.atan2(-cb);
-        two[c] = (-s * r(b, a)).atan2(-r(a, a));
-    } else {
-        one[a] = (-s * r(b, c)).atan2(r(b, b));
-        one[b] = sb.atan2(cb);
-        two = one;
-    }
-    (one, two)
-}
-
 fn l1(e: &[f64; 3], to: &[f64; 3]) -> f64 {
     (0..3).map(|i| (e[i] - to[i]).abs()).sum()
 }
 
-/// A matrix's triple (unit columns): of the two, the one of the smaller angles (the first on a tie).
-pub(crate) fn euler_of(m: &DMat3, order: EulerOrder) -> [f64; 3] {
-    let (one, two) = euler_pair(m, order);
-    if l1(&one, &[0.0; 3]) > l1(&two, &[0.0; 3]) {
-        two
-    } else {
-        one
-    }
-}
-
 /// A matrix's triple (unit columns) nearest `near`: both triples moved by whole turns towards it, the nearer kept.
 fn euler_near(m: &DMat3, near: &[f64; 3], order: EulerOrder) -> [f64; 3] {
-    let (mut one, mut two) = euler_pair(m, order);
+    let (mut one, mut two) = order.pair(m);
     wrap_towards(&mut one, near);
     wrap_towards(&mut two, near);
     if l1(&one, near) > l1(&two, near) {
@@ -687,8 +580,8 @@ fn pseudo_angle(v: f64) -> f64 {
 /// The three rotation channels Transformation reads from its target.
 fn rotation_channels(m: &DMat4, auto_order: EulerOrder, mode: FromRotationMode) -> [f64; 3] {
     match mode {
-        FromRotationMode::Auto => euler_of(&unit_columns(m), auto_order),
-        FromRotationMode::Euler(order) => euler_of(&unit_columns(m), order),
+        FromRotationMode::Auto => auto_order.angles(&unit_columns(m)),
+        FromRotationMode::Euler(order) => order.angles(&unit_columns(m)),
         FromRotationMode::Quaternion => {
             let q = quat_of(m);
             [q.x, q.y, q.z].map(pseudo_angle)

@@ -2,7 +2,9 @@
 //!
 //! `mkmmd/blender/scene_dump.py` writes it from Blender (docs/native_build.md, "The scene file"): a folder with
 //! `scene.json` (the structure) and the raw little-endian arrays it names (every F-curve's keys). [`Scene::read`]
-//! reads it whole. Constraints, modifiers, F-curve modifiers, cameras, lights, curves' settings and objects' settings
+//! reads it whole; [`Scene::from_json`] builds one from the structure's text and key arrays already in memory (a
+//! caller's, shared without a copy: [`Shared`]). Constraints, modifiers, F-curve modifiers, cameras, lights, curves'
+//! settings and objects' settings
 //! are kept generically, every simple RNA property of the thing in a [`Props`] map, read through the [`Generic`]
 //! accessors, whose `Err` names the thing and the missing key. Values are Blender's 32-bit floats widened to `f64`.
 
@@ -10,6 +12,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Deserialize;
@@ -190,6 +193,33 @@ pub struct SceneInfo {
     pub custom_defaults: Props,
     /// The file's other scenes (not dumped).
     pub other_scenes: Vec<String>,
+    /// The scene's rigid body world, if it has one (the evaluator simulates none: an enabled one is unsupported).
+    #[serde(default)]
+    pub rigidbody_world: Option<RigidBodyWorld>,
+}
+
+/// A scene's rigid body world.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RigidBodyWorld {
+    pub enabled: bool,
+    /// The collection of its rigid bodies.
+    pub collection: Option<String>,
+    /// The number of objects in that collection.
+    pub objects: usize,
+    /// Its point cache's frame range.
+    pub frame_start: i32,
+    pub frame_end: i32,
+    /// Every simple property (`time_scale`, `substeps_per_frame`, `solver_iterations`, `point_cache` nested...).
+    pub props: Props,
+}
+
+impl Generic for RigidBodyWorld {
+    fn props(&self) -> &Props {
+        &self.props
+    }
+    fn label(&self) -> String {
+        "rigid body world".into()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -766,7 +796,10 @@ pub struct Driver {
     pub expression: String,
     pub use_self: bool,
     pub is_valid: bool,
-    pub is_simple_expression: bool,
+    /// Whether Blender's own simple evaluator runs the expression (else Python does). `None` (`null` in the file):
+    /// unknown, a driver a stage made natively; the reader decides by its own parse.
+    #[serde(default)]
+    pub is_simple_expression: Option<bool>,
     pub variables: Vec<DriverVar>,
 }
 
@@ -887,17 +920,64 @@ impl HandleType {
     }
 }
 
+/// An immutable array the scene reads: its own (`From<Vec<T>>`, as [`Scene::read`] makes it) or memory another owner
+/// keeps alive for as long as the scene shares it (any `AsRef<[T]>`: the C interface's view of a caller's arrays).
+/// Derefs to `[T]` (its own without a dynamic call: the evaluator's key reads); cloning shares it.
+#[derive(Clone)]
+pub struct Shared<T: 'static>(Store<T>);
+
+#[derive(Clone)]
+enum Store<T: 'static> {
+    Own(Arc<Vec<T>>),
+    Other(Arc<dyn AsRef<[T]> + Send + Sync>),
+}
+
+impl<T: 'static> Shared<T> {
+    pub fn new(data: impl AsRef<[T]> + Send + Sync + 'static) -> Self {
+        Self(Store::Other(Arc::new(data)))
+    }
+}
+
+impl<T: 'static> From<Vec<T>> for Shared<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self(Store::Own(Arc::new(v)))
+    }
+}
+
+impl<T: 'static> Default for Shared<T> {
+    fn default() -> Self {
+        Vec::new().into()
+    }
+}
+
+impl<T: 'static> std::ops::Deref for Shared<T> {
+    type Target = [T];
+    #[inline]
+    fn deref(&self) -> &[T] {
+        match &self.0 {
+            Store::Own(v) => v,
+            Store::Other(o) => (**o).as_ref(),
+        }
+    }
+}
+
+impl<T: 'static> std::fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{} items]", self.len())
+    }
+}
+
 /// Every F-curve's keys, as stored (Blender's 32-bit floats).
 #[derive(Debug, Clone, Default)]
 pub struct Keys {
-    pub frame: Vec<f32>,
-    pub value: Vec<f32>,
+    pub frame: Shared<f32>,
+    pub value: Shared<f32>,
     /// [`Interp`] codes.
-    pub interp: Vec<u8>,
+    pub interp: Shared<u8>,
     /// Per key of a curve with `ext`: handle left x, y, handle right x, y, back, amplitude, period.
-    pub ext_f32: Vec<[f32; 7]>,
+    pub ext_f32: Shared<[f32; 7]>,
     /// Per key of a curve with `ext`: handle left type, handle right type ([`HandleType`]), easing ([`Easing`]).
-    pub ext_u8: Vec<[u8; 3]>,
+    pub ext_u8: Shared<[u8; 3]>,
 }
 
 /// One curve's keys, as slices.
@@ -1098,19 +1178,47 @@ impl Scene {
         let text = std::fs::read(&json_path).with_context(|| format!("scene file: {}", json_path.display()))?;
         let doc: Doc =
             serde_json::from_slice(&text).with_context(|| format!("scene file: {}", json_path.display()))?;
+        let a = &doc.arrays;
+        let keys = Keys {
+            frame: read_array(dir, &a.key_frame, "float32", 1)?.into(),
+            value: read_array(dir, &a.key_value, "float32", 1)?.into(),
+            interp: read_array(dir, &a.key_interp, "uint8", 1)?.into(),
+            ext_f32: read_array(dir, &a.key_ext_f32, "float32", 7)?.into(),
+            ext_u8: read_array(dir, &a.key_ext_u8, "uint8", 3)?.into(),
+        };
+        Self::build(dir, doc, keys)
+    }
+
+    /// A scene from `scene.json`'s text and its key arrays already in memory (each as long as the shape `arrays`
+    /// gives it), checked as [`Scene::read`] checks a file. `dir` is the folder the scene's relative paths are of.
+    pub fn from_json(dir: impl AsRef<Path>, text: &[u8], keys: Keys) -> Result<Scene> {
+        let doc: Doc = serde_json::from_slice(text).context("scene file: scene.json text")?;
+        let a = &doc.arrays;
+        for (spec, dtype, elems, len) in [
+            (&a.key_frame, "float32", 1, keys.frame.len()),
+            (&a.key_value, "float32", 1, keys.value.len()),
+            (&a.key_interp, "uint8", 1, keys.interp.len()),
+            (&a.key_ext_f32, "float32", 7, keys.ext_f32.len()),
+            (&a.key_ext_u8, "uint8", 3, keys.ext_u8.len()),
+        ] {
+            ensure!(spec.dtype == dtype, "scene file: {} is {}, not {dtype}", spec.file, spec.dtype);
+            let per: usize = spec.shape.get(1..).map_or(1, |s| s.iter().product());
+            ensure!(
+                spec.shape.first() == Some(&len) && per == elems,
+                "scene file: {} has shape {:?}, the array given is [{len}, {elems}]",
+                spec.file,
+                spec.shape
+            );
+        }
+        Self::build(dir.as_ref(), doc, keys)
+    }
+
+    fn build(dir: &Path, doc: Doc, keys: Keys) -> Result<Scene> {
         ensure!(doc.format == FORMAT, "scene file: format {}, the reader reads {FORMAT}", doc.format);
         check_codes("interpolation", &doc.enums.interpolation, &INTERP)?;
         check_codes("easing", &doc.enums.easing, &EASING)?;
         check_codes("handle type", &doc.enums.handle_type, &HANDLE)?;
 
-        let a = &doc.arrays;
-        let keys = Keys {
-            frame: read_array(dir, &a.key_frame, "float32", 1)?,
-            value: read_array(dir, &a.key_value, "float32", 1)?,
-            interp: read_array(dir, &a.key_interp, "uint8", 1)?,
-            ext_f32: read_array(dir, &a.key_ext_f32, "float32", 7)?,
-            ext_u8: read_array(dir, &a.key_ext_u8, "uint8", 3)?,
-        };
         let n = keys.frame.len();
         ensure!(
             keys.value.len() == n && keys.interp.len() == n && keys.ext_f32.len() == keys.ext_u8.len(),

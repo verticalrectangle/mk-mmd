@@ -12,8 +12,8 @@
 //! - Which channels the NLA writes (the rest keep their stored values): every channel keyed by the action (even
 //!   under solo, where it does not play) or by a strip of an evaluated track (muted strips too). A channel written
 //!   but given nothing on a frame takes its property's default ([`default_of`]: location, Euler angles, axis-angle
-//!   0, quaternion (1, 0, 0, 0), scale 1, a shape key's value 0; a custom property its UI default, 0 without UI
-//!   data), not its stored value. A quaternion is one channel of four: when any component is written all four are,
+//!   0, quaternion (1, 0, 0, 0), scale 1, a shape key's value 0, a constraint's influence 0 (not 1); a custom property its
+//!   UI default, 0 without UI data), not its stored value. A quaternion is one channel of four: when any component is written all four are,
 //!   the others from the default.
 //! - Which strip of a track plays (one a track): the first strip whose frames hold the frame (ends included; of two
 //!   touching strips the earlier); before the first strip, the first strip held at its start when its
@@ -45,8 +45,9 @@
 //!
 //! Where ours differs: none measurable. The frame is taken as Blender's scene time, a 32-bit float, and the time
 //! mapping is done in 32-bit floats as Blender's (a frame at a cycle's end falls on the side Blender's rounding puts
-//! it: `fmod` of two 32-bit values, then the division); the blends are in 64-bit. The largest difference over the
-//! cases is 9.5e-7 (`tests/nla.rs`).
+//! it: `fmod` of two 32-bit values, then the division); so is a quaternion's COMBINE ([`blend_quaternion`]: Blender's
+//! 32-bit angle drops rotations under about 5e-4 rad); the other blends are in 64-bit. The largest difference over the
+//! cases is 1.6e-6 (`tests/nla.rs`).
 //! Not implemented (an `Err` naming it): transition, meta and sound strips, strip F-curve modifiers, tweak mode, a
 //! strip of an empty action range or a scale or repeat not above 0, overlapping strips on a track.
 
@@ -134,6 +135,8 @@ pub fn default_of(path: &str, index: usize) -> Option<f64> {
         "rotation_quaternion" | "delta_rotation_quaternion" => Some(if index == 0 { 1.0 } else { 0.0 }),
         "scale" | "delta_scale" => Some(1.0),
         "value" if path.starts_with("key_blocks[") => Some(0.0),
+        // Not the 1 a new constraint has: the NLA's default for it is 0.
+        "influence" if path.contains("constraints[") => Some(0.0),
         _ => None,
     }
 }
@@ -522,27 +525,34 @@ pub fn blend_combine(lower: f64, value: f64, default: f64, mix: Mix, influence: 
     }
 }
 
-/// COMBINE of a quaternion (`w, x, y, z`): `normalize(lower) * normalize(value)^influence`.
+/// COMBINE of a quaternion (`w, x, y, z`): `normalize(lower) * normalize(value)^influence`, in 32-bit floats as
+/// Blender's: each quaternion scaled by the reciprocal of its length, `value^influence` rebuilt as
+/// `(cos a, axis sin a)` with `a = influence acos(w)` and the axis `value`'s xyz scaled to length `sin a`. The 32-bit
+/// `w` makes this coarse at small angles: a rotation under about 5e-4 rad has `w` = 1 and is dropped, and one of
+/// 3e-3 rad comes out about 6% short. The long way round when `w` < 0.
 pub fn blend_quaternion(lower: [f64; 4], value: [f64; 4], influence: f64) -> [f64; 4] {
-    let a = normalized(lower);
-    let v = normalized(value);
-    // v^i: the rotation's angle times i about its axis (the long way round when w < 0, as Blender).
-    let half = v[0].clamp(-1.0, 1.0).acos() * influence;
-    let axis = (v[1] * v[1] + v[2] * v[2] + v[3] * v[3]).sqrt();
-    let s = if axis > 0.0 { half.sin() / axis } else { 0.0 };
-    let b = [half.cos(), v[1] * s, v[2] * s, v[3] * s];
+    let a = normalized32(lower.map(|x| x as f32));
+    let v = normalized32(value.map(|x| x as f32));
+    let angle = influence as f32 * v[0].clamp(-1.0, 1.0).acos();
+    let (si, co) = angle.sin_cos();
+    let d = v[1] * v[1] + v[2] * v[2] + v[3] * v[3];
+    let s = if d > 1e-35 { si / d.sqrt() } else { 0.0 };
+    let b = [co, v[1] * s, v[2] * s, v[3] * s];
     [
         a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
         a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
         a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
         a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
     ]
+    .map(f64::from)
 }
 
-fn normalized(q: [f64; 4]) -> [f64; 4] {
+/// A quaternion scaled to unit length by its length's reciprocal, in 32-bit floats; the zero one is the identity.
+fn normalized32(q: [f32; 4]) -> [f32; 4] {
     let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     if n > 0.0 {
-        q.map(|x| x / n)
+        let r = 1.0 / n;
+        q.map(|x| x * r)
     } else {
         [1.0, 0.0, 0.0, 0.0]
     }

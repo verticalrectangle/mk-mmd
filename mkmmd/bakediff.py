@@ -526,8 +526,14 @@ def compare_geoms(A, B, ga, gb, tol_of):
                               over=int(odd.sum())))
             continue
         best, n_over = (0.0, -1, -1, None, None), 0
+        keep, retri = range(len(pta)), 0
+        if part == "triangles":                # another triangulation of the same flat polygon (a cap at a tie)
+            same = [_retriangulated(A, B, x, y) for x, y in zip(pta, ptb)]
+            retri = sum(same)
+            keep = [i for i, r in enumerate(same) if not r]
         by_dtype = {}
-        for i, (x, y) in enumerate(zip(pta, ptb)):
+        for i in keep:
+            x, y = pta[i], ptb[i]
             by_dtype.setdefault((x[0], x[2], y[0], y[2]), []).append(i)
         for (file_a, dt_a, file_b, dt_b), idx in by_dtype.items():
             va, vb = A.view(file_a, dt_a), B.view(file_b, dt_b)
@@ -545,8 +551,36 @@ def compare_geoms(A, B, ga, gb, tol_of):
             where = (f"{A.label(int(pk[i]), 'frame')} (first of the frames showing geometry {int(pa[i])} in A, "
                      f"{int(pb[i])} in B), {'triangle' if part == 'triangles' else 'vertex'} {r}, "
                      f"{A.label(c, tuple(fields or ()))}")
-        out.append(_result(key, best + (n_over,), tol, where, [int(len(pa)), "rows"]))
+        note = (f"{retri} of {len(pa)} geometries triangulate a polygon otherwise (the same boundary edges)"
+                if retri else None)
+        e = _result(key, best + (n_over,), tol, where, [int(len(pa)), "rows"], note)
+        if retri and e["status"] == "equal":
+            e["status"] = "within"
+        out.append(e)
     return out
+
+
+def _retriangulated(A, B, x, y):
+    """Whether two parts `triangles` of a geometry (rows of three vertex indices, then a material in bake.bin's) differ
+    only by how some polygons are cut into triangles: as many rows, the rows that differ (as index triples) use the
+    same boundary edges in both, and their materials are equal (a curve's flat cap, whose sweep Blender orders by
+    float32 heights that tie, comes out another valid way). False when they are equal by index."""
+    if x[3] != y[3] or x[4] != y[4] or x[4] < 3:
+        return False
+    ta = A.view(x[0], x[2])[x[1] // np.dtype(x[2]).itemsize:][:x[3] * x[4]].reshape(x[3], x[4])
+    tb = B.view(y[0], y[2])[y[1] // np.dtype(y[2]).itemsize:][:y[3] * y[4]].reshape(y[3], y[4])
+    d = np.any(ta != tb, axis=1)
+    if not d.any() or np.any(ta[d, 3:] != tb[d, 3:]):
+        return False
+
+    def edges(t):
+        t = t[:, :3].astype(np.int64)
+        e = np.sort(np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]]), axis=1)
+        u, c = np.unique(e, axis=0, return_counts=True)
+        return u[c % 2 == 1]
+
+    ea, eb = edges(ta[d]), edges(tb[d])
+    return ea.shape == eb.shape and bool(np.array_equal(ea, eb))
 
 
 def compare_screen(A, B, key, ra, rb, tol_of):

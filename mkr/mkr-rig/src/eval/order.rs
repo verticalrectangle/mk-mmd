@@ -1,9 +1,10 @@
 //! The evaluation order: nodes at bone granularity (an object's transform; a pose bone, its matrix then its
-//! constraint stack; an IK tree), edges from parents, constraint targets, IK targets and poles; a topological order
-//! stable by node index, built once.
+//! constraint stack; an IK tree; a driver that reads a transform), edges from parents, constraint targets, IK targets
+//! and poles, drivers' targets and the slots they write; a topological order stable by node index, built once. A
+//! scope ([`Graph::closure`]) is a set of nodes and everything they depend on.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use anyhow::{Result, bail};
 
@@ -16,6 +17,8 @@ pub(super) enum Step {
     Object(usize),
     Bone(usize, usize),
     Tree(usize),
+    /// A transform driver (`anim::Animation::transform_drivers` index).
+    Driver(usize),
 }
 
 /// An IK tree (`ik::trees`) of an armature: its goals index the armature's `iks`.
@@ -27,10 +30,18 @@ pub(super) struct Tree {
     pub solve: bool,
 }
 
+/// A transform driver as the order sees it: what it reads and the slot it writes.
+pub(super) struct DriverDeps {
+    pub slot: usize,
+    /// The objects and bones it reads.
+    pub targets: Vec<Target>,
+    /// The slots its variables read.
+    pub reads: Vec<usize>,
+}
+
 /// Every armature's IK trees, each armature's in the order Blender solves them. The constraints are the bones'
-/// active IK constraints (not muted, a target, an influence animated or above 0) in `pose.bones` order; one whose
-/// influence is 0 on a frame is left out of the solve on that frame (Blender would build no tree for it then: the
-/// structure here is the one with every constraint on, decided once).
+/// active IK constraints (not muted, valid, a target) in `pose.bones` order; one whose influence is 0 on a frame
+/// stays in its tree at influence 0 (measured: the solve then holds its chain's end where it was).
 pub(super) fn trees(arms: &[Arm]) -> Result<Vec<Tree>> {
     let mut out = Vec::new();
     for (a, arm) in arms.iter().enumerate() {
@@ -48,17 +59,99 @@ pub(super) fn trees(arms: &[Arm]) -> Result<Vec<Tree>> {
     Ok(out)
 }
 
-/// The order, and which nodes IK moves (the trees' bones and everything that depends on a tree).
-pub(super) struct Order {
-    pub steps: Vec<Step>,
-    /// Per arm, per bone.
+/// The dependency graph: node ids are the objects, then each arm's bones, then the trees, then the drivers.
+pub(super) struct Graph {
+    n_obj: usize,
+    bone_base: Vec<usize>,
+    tree_base: usize,
+    driver_base: usize,
+    /// Per arm, per bone: the trees that hold it, in solve order.
+    trees_of: Vec<Vec<Vec<usize>>>,
+    deps: Vec<Vec<usize>>,
+    /// Evaluated nodes (not the objects left as saved), in topological order.
+    order: Vec<usize>,
+    /// Per arm, per bone: whether IK moves it (a tree's bone, or a bone that depends on a tree).
     pub ik_bones: Vec<Vec<bool>>,
-    /// Per scene object.
+    /// Per scene object: whether IK moves it.
     pub ik_objects: Vec<bool>,
 }
 
-pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names: &dyn Fn(Step) -> String) -> Result<Order> {
-    // Node ids: objects, then each arm's bones, then trees.
+impl Graph {
+    /// A graph of nothing (before [`graph`] makes the real one).
+    pub fn empty() -> Graph {
+        Graph {
+            n_obj: 0,
+            bone_base: Vec::new(),
+            tree_base: 0,
+            driver_base: 0,
+            trees_of: Vec::new(),
+            deps: Vec::new(),
+            order: Vec::new(),
+            ik_bones: Vec::new(),
+            ik_objects: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.deps.len()
+    }
+
+    pub fn step(&self, id: usize) -> Step {
+        if id < self.n_obj {
+            Step::Object(id)
+        } else if id >= self.driver_base {
+            Step::Driver(id - self.driver_base)
+        } else if id >= self.tree_base {
+            Step::Tree(id - self.tree_base)
+        } else {
+            let a = self.bone_base.partition_point(|&b| b <= id) - 1;
+            Step::Bone(a, id - self.bone_base[a])
+        }
+    }
+
+    /// The node that gives a bone's final matrix (its last tree, else its own node).
+    pub fn final_bone(&self, a: usize, b: usize) -> usize {
+        self.trees_of[a][b].last().map_or(self.bone_base[a] + b, |&t| self.tree_base + t)
+    }
+
+    /// The node of transform driver `i`.
+    pub fn driver(&self, i: usize) -> usize {
+        self.driver_base + i
+    }
+
+    /// Every step, in order.
+    pub fn steps(&self) -> Vec<Step> {
+        self.order.iter().map(|&id| self.step(id)).collect()
+    }
+
+    /// The steps of the nodes `wanted` and of everything they depend on, in order.
+    pub fn closure(&self, wanted: &[usize]) -> Vec<Step> {
+        let mut need = vec![false; self.len()];
+        let mut stack = wanted.to_vec();
+        while let Some(id) = stack.pop() {
+            if !std::mem::replace(&mut need[id], true) {
+                stack.extend(self.deps[id].iter().copied().filter(|&d| !need[d]));
+            }
+        }
+        self.order.iter().filter(|&&id| need[id]).map(|&id| self.step(id)).collect()
+    }
+}
+
+/// What reads slots, for the drivers' users: per object, per arm and bone, per tree, the slots it reads.
+pub(super) struct Reads<'r> {
+    pub objects: &'r [Vec<usize>],
+    pub bones: &'r [Vec<Vec<usize>>],
+    pub trees: &'r [Vec<usize>],
+}
+
+pub(super) fn graph(
+    objects: &[ObjectNode],
+    arms: &[Arm],
+    trees: &[Tree],
+    drivers: &[DriverDeps],
+    reads: &Reads,
+    names: &dyn Fn(Step) -> String,
+) -> Result<Graph> {
     let n_obj = objects.len();
     let mut bone_base = Vec::with_capacity(arms.len());
     let mut n = n_obj;
@@ -68,6 +161,8 @@ pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names:
     }
     let tree_base = n;
     n += trees.len();
+    let driver_base = n;
+    n += drivers.len();
     // Per bone, the trees that hold it, in solve order (a later tree on the same root starts from an earlier one's
     // result for the bones they share).
     let mut trees_of: Vec<Vec<Vec<usize>>> = arms.iter().map(|a| vec![Vec::new(); a.bones.len()]).collect();
@@ -76,68 +171,68 @@ pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names:
             trees_of[tree.arm][b].push(t);
         }
     }
-    let step = |id: usize| -> Step {
-        if id < n_obj {
-            Step::Object(id)
-        } else if id >= tree_base {
-            Step::Tree(id - tree_base)
-        } else {
-            let a = bone_base.partition_point(|&b| b <= id) - 1;
-            Step::Bone(a, id - bone_base[a])
-        }
-    };
-    // A node's result as others read it: a tree's bone is final after its last tree.
-    let final_bone = |a: usize, b: usize| trees_of[a][b].last().map_or(bone_base[a] + b, |&t| tree_base + t);
+    let mut g = Graph { n_obj, bone_base, tree_base, driver_base, trees_of, deps: vec![Vec::new(); n], order: Vec::new(), ik_bones: Vec::new(), ik_objects: Vec::new() };
     // Bone `b` as it stands before tree `before` (the last earlier tree that holds it, else its own node).
-    let bone_before = |a: usize, b: usize, before: usize| {
-        trees_of[a][b].iter().rev().find(|&&t| t < before).map_or(bone_base[a] + b, |&t| tree_base + t)
+    let bone_before = |g: &Graph, a: usize, b: usize, before: usize| {
+        g.trees_of[a][b].iter().rev().find(|&&t| t < before).map_or(g.bone_base[a] + b, |&t| g.tree_base + t)
     };
-    let final_target = |t: &Target| match *t {
+    let final_target = |g: &Graph, t: &Target| match *t {
         Target::Object(o) => objects[o].live.then_some(o),
-        Target::Bone { arm, bone, .. } => Some(final_bone(arm, bone)),
+        Target::Bone { arm, bone, .. } => Some(g.final_bone(arm, bone)),
     };
+    let writer: HashMap<usize, usize> = drivers.iter().enumerate().map(|(i, d)| (d.slot, driver_base + i)).collect();
+    let writers = |slots: &[usize]| slots.iter().filter_map(|s| writer.get(s).copied()).collect::<Vec<usize>>();
 
-    let mut deps: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut deps = std::mem::take(&mut g.deps);
     for (o, node) in objects.iter().enumerate() {
         if !node.live {
             continue;
         }
         match node.parent {
             Some(ObjParent::Object(p)) if objects[p].live => deps[o].push(p),
-            Some(ObjParent::Bone { arm, bone, .. }) => deps[o].push(final_bone(arm, bone)),
+            Some(ObjParent::Bone { arm, bone, .. }) => deps[o].push(g.final_bone(arm, bone)),
             _ => {}
         }
-        deps[o].extend(node.constraints.iter().filter_map(|c| c.target.as_ref().and_then(final_target)));
+        deps[o].extend(node.constraints.iter().filter_map(|c| c.target.as_ref().and_then(|t| final_target(&g, t))));
+        deps[o].extend(writers(&reads.objects[o]));
     }
     for (a, arm) in arms.iter().enumerate() {
         for (b, bone) in arm.bones.iter().enumerate() {
-            let id = bone_base[a] + b;
+            let id = g.bone_base[a] + b;
             deps[id].push(arm.object);
             if let Some(p) = bone.parent {
                 // The parent as it stands when this bone's first tree starts (final, when the bone is in none).
-                deps[id].push(match trees_of[a][b].first() {
-                    Some(&t) => bone_before(a, p, t),
-                    None => final_bone(a, p),
+                deps[id].push(match g.trees_of[a][b].first() {
+                    Some(&t) => bone_before(&g, a, p, t),
+                    None => g.final_bone(a, p),
                 });
             }
-            deps[id].extend(bone.constraints.iter().filter_map(|c| c.target.as_ref().and_then(final_target)));
+            deps[id].extend(bone.constraints.iter().filter_map(|c| c.target.as_ref().and_then(|t| final_target(&g, t))));
+            deps[id].extend(writers(&reads.bones[a][b]));
         }
     }
     for (t, tree) in trees.iter().enumerate() {
         let arm = &arms[tree.arm];
         let id = tree_base + t;
-        deps[id].extend(tree.ik.bones.iter().map(|&b| bone_before(tree.arm, b, t)));
+        deps[id].extend(tree.ik.bones.iter().map(|&b| bone_before(&g, tree.arm, b, t)));
         for &(k, _) in &tree.ik.goals {
             let ik = &arm.iks[k];
-            deps[id].extend(final_target(&ik.target));
-            deps[id].extend(ik.pole.as_ref().and_then(final_target));
+            deps[id].extend(final_target(&g, &ik.target));
+            deps[id].extend(ik.pole.as_ref().and_then(|p| final_target(&g, p)));
         }
+        deps[id].extend(writers(&reads.trees[t]));
     }
+    for (i, d) in drivers.iter().enumerate() {
+        let id = driver_base + i;
+        deps[id].extend(d.targets.iter().filter_map(|t| final_target(&g, t)));
+        deps[id].extend(writers(&d.reads));
+    }
+    g.deps = deps;
 
     // Kahn's algorithm, the smallest ready id first.
     let mut users: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut waiting = vec![0usize; n];
-    for (id, d) in deps.iter_mut().enumerate() {
+    for (id, d) in g.deps.iter_mut().enumerate() {
         d.sort_unstable();
         d.dedup();
         waiting[id] = d.len();
@@ -145,7 +240,6 @@ pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names:
             users[p].push(id);
         }
     }
-    let live = |id: usize| id >= n_obj || objects[id].live;
     let mut ready: BinaryHeap<Reverse<usize>> = (0..n).filter(|&id| waiting[id] == 0).map(Reverse).collect();
     let mut order = Vec::with_capacity(n);
     while let Some(Reverse(id)) = ready.pop() {
@@ -163,9 +257,9 @@ pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names:
         let mut path = vec![(0..n).find(|&id| stuck(id)).unwrap()];
         loop {
             let cur = *path.last().unwrap();
-            let next = deps[cur].iter().copied().find(|&d| stuck(d)).unwrap();
+            let next = g.deps[cur].iter().copied().find(|&d| stuck(d)).unwrap();
             if let Some(at) = path.iter().position(|&p| p == next) {
-                let cycle: Vec<String> = path[at..].iter().rev().map(|&id| names(step(id))).collect();
+                let cycle: Vec<String> = path[at..].iter().rev().map(|&id| names(g.step(id))).collect();
                 bail!("a dependency cycle: {} (each needs the one before it)", cycle.join(" -> "));
             }
             path.push(next);
@@ -174,10 +268,10 @@ pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names:
 
     // What depends on a tree.
     let mut affected = vec![false; n];
-    let mut stack: Vec<usize> = (tree_base..n).collect();
+    let mut stack: Vec<usize> = (tree_base..driver_base).collect();
     for tree in trees {
         for &b in &tree.ik.bones {
-            affected[bone_base[tree.arm] + b] = true;
+            affected[g.bone_base[tree.arm] + b] = true;
         }
     }
     while let Some(id) = stack.pop() {
@@ -188,9 +282,8 @@ pub(super) fn order(objects: &[ObjectNode], arms: &[Arm], trees: &[Tree], names:
             }
         }
     }
-    Ok(Order {
-        steps: order.into_iter().filter(|&id| live(id)).map(step).collect(),
-        ik_bones: arms.iter().enumerate().map(|(a, arm)| (0..arm.bones.len()).map(|b| affected[bone_base[a] + b]).collect()).collect(),
-        ik_objects: (0..n_obj).map(|o| affected[o]).collect(),
-    })
+    g.order = order.into_iter().filter(|&id| id >= n_obj || objects[id].live).collect();
+    g.ik_bones = arms.iter().enumerate().map(|(a, arm)| (0..arm.bones.len()).map(|b| affected[g.bone_base[a] + b]).collect()).collect();
+    g.ik_objects = (0..n_obj).map(|o| affected[o]).collect();
+    Ok(g)
 }

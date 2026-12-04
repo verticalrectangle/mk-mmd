@@ -1,0 +1,66 @@
+{
+ "version": 1,
+ "scene": "Scene",
+ "blender": "4.2.3 LTS",
+ "frames": {
+  "file": "frames.f32",
+  "shape": [
+   16
+  ]
+ },
+ "objects": {
+  "names": [
+   "Prop",
+   "Cord",
+   "Spark"
+  ],
+  "matrix_world": {
+   "file": "objects_matrix_world.f32",
+   "shape": [
+    16,
+    3,
+    16
+   ]
+  },
+  "hide_render": {
+   "file": "objects_hide_render.f32",
+   "shape": [
+    16,
+    3
+   ]
+  }
+ },
+ "armatures": [],
+ "shape_keys": [],
+ "cameras": [],
+ "camera_fields": [
+  "lens",
+  "shift_x",
+  "shift_y",
+  "sensor_width",
+  "clip_start",
+  "clip_end"
+ ],
+ "curves": [
+  {
+   "name": "Cord",
+   "splines": [
+    "BEZIER"
+   ],
+   "file": "curve_000.f32",
+   "shape": [
+    16,
+    12,
+    4
+   ]
+  }
+ ],
+ "influences": {
+  "entries": [],
+  "file": "influences.f32",
+  "shape": [
+   16,
+   0
+  ]
+ }
+}

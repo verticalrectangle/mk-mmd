@@ -3681,6 +3681,369 @@
     0.800000011920929,
     0.800000011920929
    ]
+  },
+  {
+   "owner": {
+    "collection": "materials",
+    "name": "Mat",
+    "embedded": null
+   },
+   "path": "diffuse_color",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.20000000298023224,
+    0.20000000298023224,
+    0.3815789222717285,
+    0.6539473533630371,
+    0.9263157248497009,
+    1.2894736528396606,
+    1.5678948163986206,
+    1.9552631378173828,
+    2.4998791217803955,
+    2.5,
+    1.4375,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "materials",
+    "name": "Mat",
+    "embedded": null
+   },
+   "path": "diffuse_color",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.20000000298023224,
+    0.20000000298023224,
+    0.3815789222717285,
+    0.6539473533630371,
+    0.9263157248497009,
+    1.2894736528396606,
+    1.5678948163986206,
+    1.9552631378173828,
+    2.4998791217803955,
+    2.5,
+    1.4375,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "materials",
+    "name": "Mat",
+    "embedded": null
+   },
+   "path": "diffuse_color",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.20000000298023224,
+    0.20000000298023224,
+    0.3815789222717285,
+    0.6539473533630371,
+    0.9263157248497009,
+    1.2894736528396606,
+    1.5678948163986206,
+    1.9552631378173828,
+    2.4998791217803955,
+    2.5,
+    1.4375,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "materials",
+    "name": "Mat",
+    "embedded": null
+   },
+   "path": "diffuse_color",
+   "index": 3,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.20000000298023224,
+    0.20000000298023224,
+    0.3815789222717285,
+    0.6539473533630371,
+    0.9263157248497009,
+    1.2894736528396606,
+    1.5678948163986206,
+    1.9552631378173828,
+    2.4998791217803955,
+    2.5,
+    1.4375,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "node_groups",
+    "name": "Grp",
+    "embedded": null
+   },
+   "path": "nodes[\"Value\"].outputs[0].default_value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.5,
+    0.5,
+    1.1964285373687744,
+    2.2410714626312256,
+    3.2857143878936768,
+    4.6785712242126465,
+    5.746428966522217,
+    6.666666507720947,
+    3.667332887649536,
+    3.6666667461395264,
+    0.8333334922790527,
+    -3.0,
+    -3.0,
+    -3.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "node_groups",
+    "name": "Grp",
+    "embedded": null
+   },
+   "path": "nodes[\"Mix\"].inputs[0].default_value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": null,
+   "values": [
+    -1.0,
+    -1.0,
+    -0.7631579041481018,
+    -0.40789473056793213,
+    -0.05263155698776245,
+    0.42105257511138916,
+    0.7842105627059937,
+    1.2894737720489502,
+    1.9998421669006348,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "lights",
+    "name": "LampData",
+    "embedded": null
+   },
+   "path": "energy",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    10.0,
+    10.0,
+    8.815789222717285,
+    7.039473533630371,
+    5.263157844543457,
+    2.8947367668151855,
+    1.0789470672607422,
+    -1.4473686218261719,
+    -4.999211311340332,
+    -5.0,
+    -5.0,
+    -5.0,
+    -5.0,
+    -5.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "lights",
+    "name": "LampData",
+    "embedded": null
+   },
+   "path": "color",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.5,
+    0.5,
+    0.6973684430122375,
+    0.9934210777282715,
+    1.2894737720489502,
+    1.6842105388641357,
+    1.986842155456543,
+    2.4078946113586426,
+    2.999868392944336,
+    3.0,
+    1.725000023841858,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "lights",
+    "name": "LampData",
+    "embedded": null
+   },
+   "path": "color",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.5,
+    0.5,
+    0.6973684430122375,
+    0.9934210777282715,
+    1.2894737720489502,
+    1.6842105388641357,
+    1.986842155456543,
+    2.4078946113586426,
+    2.999868392944336,
+    3.0,
+    1.725000023841858,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "lights",
+    "name": "LampData",
+    "embedded": null
+   },
+   "path": "color",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.5,
+    0.5,
+    0.6973684430122375,
+    0.9934210777282715,
+    1.2894737720489502,
+    1.6842105388641357,
+    1.986842155456543,
+    2.4078946113586426,
+    2.999868392944336,
+    3.0,
+    1.725000023841858,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "PathFollower",
+    "embedded": null
+   },
+   "path": "constraints[\"Path\"].offset_factor",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    -0.5,
+    -0.5,
+    -0.34210526943206787,
+    -0.10526314377784729,
+    0.13157892227172852,
+    0.44736844301223755,
+    0.6894737482070923,
+    1.0263158082962036,
+    1.4998947381973267,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5
+   ]
   }
  ],
  "mover": [
@@ -4671,6 +5034,24 @@
    1.0
   ],
   [
+   "constraints",
+   "influence",
+   0.0,
+   1.0
+  ],
+  [
+   "constraints",
+   "offset",
+   -1048574.0,
+   1048574.0
+  ],
+  [
+   "constraints",
+   "offset_factor",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
    "modifiers",
    "factor",
    0.0,
@@ -4969,6 +5350,168 @@
    "radius",
    0.0,
    3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "color",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "specular_factor",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "diffuse_factor",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "transmission_factor",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "volume_factor",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "cutoff_distance",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "energy",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "shadow_buffer_clip_start",
+   9.999999974752427e-07,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "shadow_buffer_bias",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "shadow_color",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "shadow_soft_size",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "contact_shadow_distance",
+   0.0,
+   9999.0
+  ],
+  [
+   "lights",
+   "contact_shadow_bias",
+   0.0010000000474974513,
+   9999.0
+  ],
+  [
+   "lights",
+   "contact_shadow_thickness",
+   0.0,
+   9999.0
+  ],
+  [
+   "lights",
+   "shadow_filter_radius",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "shadow_maximum_resolution",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "lights",
+   "shadow_jitter_overblur",
+   0.0,
+   100.0
+  ],
+  [
+   "materials",
+   "alpha_threshold",
+   0.0,
+   1.0
+  ],
+  [
+   "materials",
+   "refraction_depth",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "materials",
+   "max_vertex_displacement",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "materials",
+   "diffuse_color",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "materials",
+   "specular_color",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "materials",
+   "roughness",
+   0.0,
+   1.0
+  ],
+  [
+   "materials",
+   "specular_intensity",
+   0.0,
+   1.0
+  ],
+  [
+   "materials",
+   "metallic",
+   0.0,
+   1.0
+  ],
+  [
+   "materials",
+   "line_color",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "node_sockets",
+   "default_value",
+   0.0,
+   1.0
   ]
  ]
 }

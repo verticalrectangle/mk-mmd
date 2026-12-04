@@ -204,6 +204,52 @@ for path, discrete in [("hide_render", True), ("pass_index", False)]:
         cases.append(record(f"{path}_{c}", fc, probe_frames(fc), discrete=discrete, integer=True))
 groups["typed"] = cases
 
+# Segments at high frame numbers, where a 32-bit frame's step (6e-5 at 1000, 1e-3 at 10,000, 8e-3 at 100,000) is
+# coarse: Blender forms the time cubic in 32-bit floats. Short and long, steep and flat, every handle type. Its own
+# generator, so the groups above stay as they were.
+hrng = random.Random(20261205)
+cases = []
+for base in [1000.0, 10000.0, 100000.0]:
+    for i in range(10):
+        n = hrng.randint(2, 6)
+        long = i % 2 == 1
+        x = base + hrng.uniform(-40.0, 40.0)
+        if i % 3 == 0:
+            x = float(round(x))
+        xs = []
+        for _ in range(n):
+            xs.append(x)
+            x += hrng.uniform(10.0, 80.0) if long else hrng.uniform(0.6, 4.0)
+        steep = i % 4 < 2
+        amp = hrng.choice([5.0, 50.0]) if steep else hrng.choice([0.01, 0.3])
+        ys = [hrng.uniform(-amp, amp) for _ in range(n)]
+        interps = ["BEZIER" if hrng.random() < 0.8 else hrng.choice(["LINEAR", "CONSTANT"]) for _ in range(n)]
+        if i < 4:
+            types = [("AUTO_CLAMPED", "AUTO_CLAMPED")] * n
+        else:
+            types = [(hrng.choice(HANDLE_TYPES), hrng.choice(HANDLE_TYPES)) for _ in range(n)]
+        free = []
+        for j in range(n):
+            hl, hr = types[j]
+            left = right = (None, None)
+            if hl in ("FREE", "ALIGNED"):
+                gap = xs[j] - xs[j - 1] if j > 0 else 2.0
+                left = (-hrng.uniform(0.05, 1.5) * gap, hrng.uniform(-amp, amp))
+            if hr in ("FREE", "ALIGNED"):
+                gap = xs[j + 1] - xs[j] if j + 1 < n else 2.0
+                right = (hrng.uniform(0.05, 1.5) * gap, hrng.uniform(-amp, amp))
+            free.append((left, right))
+        fc = build(xs, ys, interps, types, hrng.choice(["CONSTANT", "LINEAR"]), free)
+        frames = []
+        for a, b in zip(xs, xs[1:]):
+            frames += [hrng.uniform(a, b) for _ in range(14)]
+            frames += [float(f) for f in range(int(a) + 1, int(b) + 1)][:20]  # whole frames, as a scene plays
+        for x in xs:
+            frames += [x, x - 3e-4 * base / 1000.0, x + 3e-4 * base / 1000.0]
+        frames += [xs[0] - hrng.uniform(0.5, 5.0), xs[-1] + hrng.uniform(0.5, 5.0)]
+        cases.append(record(f"high_{int(base)}_{i}", fc, sorted(frames)))
+groups["high"] = cases
+
 for name, cs in groups.items():
     with open(os.path.join(OUT, f"{name}.json"), "w") as f:
         json.dump({"cases": cs}, f, separators=(",", ":"))

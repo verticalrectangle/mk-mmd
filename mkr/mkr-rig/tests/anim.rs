@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use mkr_rig::anim::{Animation, FLOAT_RANGES};
-use mkr_rig::math::{mat4_rows, DMat4, DVec3};
+use mkr_rig::math::{mat4_rows, DMat4, DVec3, EulerOrder, RotationMode};
 use mkr_rig::scene::{Owner, Scene};
-use mkr_rig::shapes::{ObjectTarget, RotationMode, Target};
+use mkr_rig::shapes::{ObjectTarget, Target};
 use serde_json::Value;
 
 const TOLERANCE: f64 = 2e-5;
@@ -99,7 +99,7 @@ fn props() {
                         parent: None,
                         basis: mat(&m["matrix_basis"]),
                         location: vec3(&m["location"]),
-                        rotation_mode: RotationMode::Euler(0),
+                        rotation_mode: RotationMode::Euler(EulerOrder::Xyz),
                         euler: vec3(&m["rotation_euler"]),
                     })
                 })

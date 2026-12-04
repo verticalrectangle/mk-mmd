@@ -7,15 +7,17 @@
 //! meshes have a `shown` row), computed from a scene's values frame by frame ([`Frames`]) instead of Blender's frame
 //! changes.
 //!
-//! - [`Frames`]: where the values come from: Blender's own evaluation ([`TruthFrames`], the truth dump) or, later,
-//!   the evaluator (`eval::Evaluator`) behind the same trait.
+//! - [`Frames`]: where the values come from: Blender's own evaluation ([`TruthFrames`], the truth dump) or the
+//!   evaluator (`eval::Evaluator`) behind the same trait.
 //! - [`Plan`]: which rows to write and where each one's values come from in the scene; [`Plan::from_bake`] reads it
 //!   off an existing bake (Blender still writes the static part and the names: this is the first use and the proof).
 //! - [`write`]: every row computed in 64-bit exactly as the bake's Python computes it (`gl`, `affine`, the joints
 //!   `gl(W P B⁻¹ W⁻¹)`, a world-space mesh's motion since frame0, a by-frame mesh's lit matrix on a hidden frame the
-//!   last shown frame's, the held-once calls), frames in parallel, into a new bake folder beside the static arrays,
-//!   which are copied unchanged from the source bake (lit.bin, scene.glb, the LUTs, images, bake.bin's by-frame
-//!   geometry: [`by_frame_geometry`] is where the by-frame mesh pieces will be called).
+//!   last shown frame's, the held-once calls), frames in parallel, into a new bake folder beside the static files,
+//!   which are copied unchanged from the source bake (lit.bin's static part, scene.glb, the LUTs, images). The
+//!   by-frame meshes ([`ByFrame`]: bevelled curves by `curvemesh`, meshes played from a point cache by `meshcache`)
+//!   are made per frame and stored as the bake stores them (bake.bin's `by_frame/*`, lit.bin's by-frame parts and
+//!   both `frames` lists); one neither piece makes is copied from the source bake and named in the report.
 //!
 //! Where ours differs from Blender's bake: the bake reads Blender's float32 values and computes in numpy float64,
 //! which this does too; the inverses (numpy's LU against glam's cofactors) and the products' summation order differ
@@ -27,18 +29,20 @@
 //! float32-rounded values with allclose's defaults, in float64 (numpy 2 sums `atol + rtol·|b|` in float32: a value
 //! exactly at the boundary could be called otherwise).
 
+mod byframe;
 mod json;
 mod plan;
 mod source;
 mod write;
 
+pub use byframe::{ByFrame, Make, BAKE_BIN_CAP, CACHE_VALUES, LIT_CAP};
 pub use json::J;
 pub use plan::{
-    Attr, ByFrame, Camera, Focus, Joints, Light, LightKind, LitCamera, LitMesh, LitMorphs, LitObject, Morphs, Node,
-    Plan, Point, PointAt, Shows, ShowsList, Socket, Src, Tint,
+    Attr, Camera, Focus, Joints, Light, LightKind, LitCamera, LitMesh, LitMorphs, LitObject, Morphs, Node,
+    Inputs, Plan, Point, PointAt, Shows, ShowsList, Socket, Src, Tint,
 };
 pub use source::{Frames, TruthFrames};
-pub use write::{by_frame_geometry, write, Family, Report};
+pub use write::{write, Family, Report};
 
 use crate::math::DMat4;
 

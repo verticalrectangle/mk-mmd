@@ -265,5 +265,7 @@
    0.0
   ],
   "on": false
- }
+ },
+ "switch_level": 0,
+ "holder_color": 3.0
 }

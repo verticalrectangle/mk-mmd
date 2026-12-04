@@ -26,7 +26,7 @@ def _code():
     if not _CODE:
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         h = hashlib.sha1()
-        for sub in ("blender", "core"):
+        for sub in ("blender", "core", "scn"):
             for d, dirs, files in sorted(os.walk(os.path.join(root, sub))):
                 dirs.sort()
                 for f in sorted(files):

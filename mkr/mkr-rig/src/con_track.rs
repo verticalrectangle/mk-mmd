@@ -41,99 +41,7 @@
 
 use anyhow::{bail, Result};
 
-use crate::math::{DMat3, DMat4, DVec3};
-
-/// An Euler rotation order: the axes in the order the rotations apply (`Xyz`: about X first, then Y, then Z).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EulerOrder {
-    Xyz,
-    Xzy,
-    Yxz,
-    Yzx,
-    Zxy,
-    Zyx,
-}
-
-impl EulerOrder {
-    /// From Blender's name of the order (`XYZ`, ..., `ZYX`).
-    pub fn from_blender(name: &str) -> Result<Self> {
-        Ok(match name {
-            "XYZ" => Self::Xyz,
-            "XZY" => Self::Xzy,
-            "YXZ" => Self::Yxz,
-            "YZX" => Self::Yzx,
-            "ZXY" => Self::Zxy,
-            "ZYX" => Self::Zyx,
-            _ => bail!("Euler order {name:?} is not implemented"),
-        })
-    }
-
-    /// The order a constraint's AUTO takes from an owner's rotation mode: its Euler order, XYZ for `QUATERNION` and
-    /// `AXIS_ANGLE`.
-    pub fn of_rotation_mode(mode: &str) -> Result<Self> {
-        match mode {
-            "QUATERNION" | "AXIS_ANGLE" => Ok(Self::Xyz),
-            _ => Self::from_blender(mode).map_err(|_| anyhow::anyhow!("rotation mode {mode:?} is not implemented")),
-        }
-    }
-
-    /// The axes (0 = X) in the order the rotations apply.
-    fn axes(self) -> [usize; 3] {
-        match self {
-            Self::Xyz => [0, 1, 2],
-            Self::Xzy => [0, 2, 1],
-            Self::Yxz => [1, 0, 2],
-            Self::Yzx => [1, 2, 0],
-            Self::Zxy => [2, 0, 1],
-            Self::Zyx => [2, 1, 0],
-        }
-    }
-
-    /// Whether the axes, in order, are an odd permutation of X, Y, Z.
-    fn odd(self) -> bool {
-        matches!(self, Self::Xzy | Self::Yxz | Self::Zyx)
-    }
-}
-
-/// The rotation matrix of Euler angles (`angles[0]` about X, ...) in an order.
-pub fn euler_to_mat3(angles: [f64; 3], order: EulerOrder) -> DMat3 {
-    let about = |axis: usize| match axis {
-        0 => DMat3::from_rotation_x(angles[0]),
-        1 => DMat3::from_rotation_y(angles[1]),
-        _ => DMat3::from_rotation_z(angles[2]),
-    };
-    let [a, b, c] = order.axes();
-    about(c) * about(b) * about(a)
-}
-
-/// Euler angles of an orthonormal rotation matrix in an order: of the two triples giving the matrix, the one with the
-/// smaller sum of magnitudes (the first on a tie), as Blender chooses.
-pub fn mat3_to_euler(m: &DMat3, order: EulerOrder) -> [f64; 3] {
-    // In coordinates renamed so that the order's axes are X, Y, Z, the matrix is Rz(g) Ry(b) Rx(a) with the same angles
-    // (an even renaming) or with the angles negated (an odd one, which mirrors the frame).
-    let axes = order.axes();
-    let r = |row: usize, col: usize| m.col(axes[col])[axes[row]];
-    // First column (cos b cos g, cos b sin g, -sin b); last row (-sin b, cos b sin a, cos b cos a).
-    let cb = r(0, 0).hypot(r(1, 0));
-    let (first, second) = if cb > 16.0 * f32::EPSILON as f64 {
-        (
-            [r(2, 1).atan2(r(2, 2)), (-r(2, 0)).atan2(cb), r(1, 0).atan2(r(0, 0))],
-            [(-r(2, 1)).atan2(-r(2, 2)), (-r(2, 0)).atan2(-cb), (-r(1, 0)).atan2(-r(0, 0))],
-        )
-    } else {
-        // Gimbal lock: g = 0 and Ry(b) Rx(a)'s second row is (0, cos a, -sin a).
-        let t = [(-r(1, 2)).atan2(r(1, 1)), (-r(2, 0)).atan2(cb), 0.0];
-        (t, t)
-    };
-    let size = |t: &[f64; 3]| t.iter().map(|x| x.abs()).sum::<f64>();
-    let pick = if size(&first) > size(&second) { second } else { first };
-    let sign = if order.odd() { -1.0 } else { 1.0 };
-    let mut out = [0.0; 3];
-    for (k, &axis) in axes.iter().enumerate() {
-        out[axis] = sign * pick[k];
-    }
-    out
-}
+use crate::math::{DMat3, DMat4, DVec3, EulerOrder};
 
 /// Limit Rotation's settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,17 +56,6 @@ pub struct LimitRotation {
     pub euler_order: Option<EulerOrder>,
     /// `use_legacy_behavior`: clamp the angles plainly, not the short way round the circle.
     pub use_legacy_behavior: bool,
-}
-
-impl LimitRotation {
-    /// Limit Rotation's `euler_order` from Blender's name: `None` for `AUTO`.
-    pub fn euler_order_from_blender(name: &str) -> Result<Option<EulerOrder>> {
-        if name == "AUTO" {
-            Ok(None)
-        } else {
-            EulerOrder::from_blender(name).map(Some)
-        }
-    }
 }
 
 /// An angle clamped into `[min, max]` the short way round the circle: unchanged inside the range (taken modulo a turn),
@@ -237,7 +134,7 @@ pub fn limit_rotation(owner: &DMat4, s: &LimitRotation, owner_order: EulerOrder)
     // A mirrored matrix's angles are read as they come (the same formulas on its entries) and the rebuilt rotation is
     // proper: the mirror is lost.
     let order = s.euler_order.unwrap_or(owner_order);
-    let mut angles = mat3_to_euler(&dirs, order);
+    let mut angles = order.angles(&dirs);
     for i in 0..3 {
         if s.use_limit[i] {
             angles[i] = if s.use_legacy_behavior {
@@ -254,7 +151,7 @@ pub fn limit_rotation(owner: &DMat4, s: &LimitRotation, owner_order: EulerOrder)
             };
         }
     }
-    Ok(with_location(scale_cols(euler_to_mat3(angles, order), lengths), loc))
+    Ok(with_location(scale_cols(order.mat3(angles), lengths), loc))
 }
 
 /// A tracking constraint's `track_axis`.

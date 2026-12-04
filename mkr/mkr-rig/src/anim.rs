@@ -178,6 +178,8 @@ pub struct TargetRef {
     pub object: usize,
     /// The pose bone's index in the armature (`Pose::bones` order), for a bone target.
     pub bone: Option<usize>,
+    /// Read in its local space (`LOCAL_SPACE` of a `TRANSFORMS` or `LOC_DIFF` variable).
+    pub local: bool,
 }
 
 /// How a slot's property stores a written value.
@@ -656,7 +658,10 @@ impl<'a> Animation<'a> {
             }
             let Some((w, stored)) = self.resolve(&at, property(scene, &ad.owner, path, index)) else { continue };
             let slot = self.slot_for(oi, path, index, w, stored) as u32;
-            let default = match nla::default_of(path, index).or_else(|| custom_default(scene, &ad.owner, path, index)) {
+            let default = match nla::default_of(path, index)
+                .or_else(|| custom_default(scene, &ad.owner, path, index))
+                .or_else(|| addon_default(scene, &ad.owner, path))
+            {
                 Some(d) => d,
                 None => {
                     let why = if path.ends_with("\"]") {
@@ -819,7 +824,8 @@ impl<'a> Animation<'a> {
             shapes::DriverType::Min => DKind::Min,
             shapes::DriverType::Max => DKind::Max,
             shapes::DriverType::Scripted(e) => {
-                if !d.is_simple_expression {
+                // Unknown (`None`: a driver made natively) counts as simple; our parser refuses what it cannot run.
+                if d.is_simple_expression == Some(false) {
                     self.note(at,
                         &format!("expression {e:?} is Python's (not Blender's simple evaluator): evaluated by ours"),
                     );
@@ -840,7 +846,9 @@ impl<'a> Animation<'a> {
                     let n = if v.kind == "TRANSFORMS" { 1 } else { 2 };
                     ensure!(v.targets.len() >= n, "variable '{}' has {} targets", v.name, v.targets.len());
                     for t in &v.targets[..n] {
-                        targets.push(target_ref(scene, t)?);
+                        let mut r = target_ref(scene, t)?;
+                        r.local = v.kind != "ROTATION_DIFF" && t.transform_space == "LOCAL_SPACE";
+                        targets.push(r);
                     }
                     let t = &v.targets[0];
                     let kind = match v.kind.as_str() {
@@ -1048,6 +1056,8 @@ impl<'a> Animation<'a> {
 
     #[inline]
     fn curve_value(&self, c: &CurveRef, cursor: &mut u32, frame: f64) -> f64 {
+        // Blender evaluates a curve at a 32-bit frame.
+        let frame = frame as f32 as f64;
         let (s, n) = (c.start as usize, c.len as usize);
         let fr = &self.keys.frame[s..s + n];
         let va = &self.keys.value[s..s + n];
@@ -1178,11 +1188,25 @@ fn bezier_segment(a: [f64; 2], ar: [f64; 2], bl: [f64; 2], b: [f64; 2], frame: f
     if !(xs[0] <= xs[1] && xs[1] <= xs[3] && xs[0] <= xs[2] && xs[2] <= xs[3]) {
         return None;
     }
-    let ys = [a[1], a[1] + out[1], b[1] + inn[1], b[1]];
-    // x(t) - frame in the power basis, and its derivative.
-    let c = [xs[0] - frame, 3.0 * (xs[1] - xs[0]), 3.0 * (xs[2] - 2.0 * xs[1] + xs[0]), xs[3] - xs[0] + 3.0 * (xs[1] - xs[2])];
+    // x(t) - frame in the power basis, its coefficients rounded as Blender forms them (32-bit), and its derivative.
+    let c = fcurve::bezier_time_cubic(frame, a[0], ar[0], bl[0], b[0]);
     let f = |t: f64| ((c[3] * t + c[2]) * t + c[1]) * t + c[0];
     let df = |t: f64| (3.0 * c[3] * t + 2.0 * c[2]) * t + c[1];
+    if !(f(0.0) < 0.0 && f(1.0) > 0.0) {
+        return None;
+    }
+    // Where the time nearly stands still (its slope near 0 inside the segment), the 32-bit coefficients can give
+    // close roots, of which Blender takes a particular one: the module decides.
+    let mut slope_min = df(0.0).min(df(1.0));
+    if c[3] != 0.0 {
+        let v = -c[2] / (3.0 * c[3]);
+        if (0.0..=1.0).contains(&v) {
+            slope_min = slope_min.min(df(v));
+        }
+    }
+    if slope_min <= 1e-3 * (c[1].abs() + c[2].abs() + c[3].abs()) {
+        return None;
+    }
     let (mut l, mut h) = (0.0f64, 1.0f64);
     let mut t = (frame - xs[0]) / (xs[3] - xs[0]);
     for _ in 0..100 {
@@ -1206,8 +1230,7 @@ fn bezier_segment(a: [f64; 2], ar: [f64; 2], bl: [f64; 2], b: [f64; 2], frame: f
         }
         t = next;
     }
-    let u = 1.0 - t;
-    Some(u * u * u * ys[0] + 3.0 * u * t * (u * ys[1] + t * ys[2]) + t * t * t * ys[3])
+    Some(fcurve::bezier_value_at(t, a, ar, bl, b))
 }
 
 /// An animation data's NLA stack; an `Err` names what `nla` does not evaluate (the strip, the track).
@@ -1534,6 +1557,11 @@ pub const FLOAT_RANGES: &[(&str, &str, f64, f64)] = &[
     ("pose_bones", "rotation_axis_angle", -FLT_MAX, FLT_MAX),
     ("pose_bones", "scale", -FLT_MAX, FLT_MAX),
     ("constraints", "influence", 0.0, 1.0),
+    // Follow Path's: `offset_factor` is written unclamped (its [0, 1] is a soft range: keyed -0.5 and 1.5 hold),
+    // `offset` within MINAFRAME..MAXFRAME; a curve's `eval_time` (unbounded).
+    ("constraints", "offset_factor", -FLT_MAX, FLT_MAX),
+    ("constraints", "offset", -1048574.0, 1048574.0),
+    ("curves", "eval_time", -FLT_MAX, FLT_MAX),
     ("modifiers", "eval_frame", 0.0, 1048574.0),
     ("cameras", "lens", 1.0, FLT_MAX),
     ("cameras", "clip_start", 1e-6, FLT_MAX),
@@ -1544,6 +1572,9 @@ pub const FLOAT_RANGES: &[(&str, &str, f64, f64)] = &[
     ("cameras", "sensor_height", 1.0, FLT_MAX),
     ("cameras", "ortho_scale", 0.0, FLT_MAX),
     ("curves", "bevel_depth", -FLT_MAX, FLT_MAX),
+    ("lights", "energy", -FLT_MAX, FLT_MAX),
+    ("lights", "color", 0.0, FLT_MAX),
+    ("materials", "diffuse_color", 0.0, FLT_MAX),
     ("curves", "extrude", 0.0, FLT_MAX),
     ("spline_points", "co", -FLT_MAX, FLT_MAX),
     ("bezier_points", "co", -FLT_MAX, FLT_MAX),
@@ -1568,6 +1599,48 @@ const ENUMS: &[(&str, &str, &[(&str, i64)])] = &[(
 )];
 
 const BOOLS: &[(&str, &str)] = &[("objects", "hide_render"), ("objects", "hide_viewport"), ("objects", "hide_select")];
+
+/// Add-on properties (registered by an add-on, stored as ID properties once set) the store knows: their kind, path,
+/// write and default (the add-on's; what the property holds before anything sets it, and the NLA's default). Both
+/// listed here have update callbacks that run only on a UI or Python write, never on a frame change: keyed, they
+/// change nothing else.
+const ADDON: &[(&str, &[&str], Write, f64)] = &[
+    ("pose_bones", &["mmd_ik_toggle"], Write::Bool, 1.0),
+    ("objects", &["mmd_root", "show_meshes"], Write::Bool, 1.0),
+];
+
+/// An add-on property by its owner's kind and its path's names: its write, its stored value (`custom`'s, else the
+/// add-on's default) and its default.
+fn addon(kind: &str, segs: &[Seg], custom: &scene::Props) -> Option<(Write, f64, f64)> {
+    let names: Vec<&str> = segs.iter().map(|s| if let Seg::Name(n) = s { *n } else { "" }).collect();
+    let &(_, _, write, default) = ADDON.iter().find(|a| a.0 == kind && a.1 == names.as_slice())?;
+    let mut v = custom.0.get(names[0]);
+    for n in &names[1..] {
+        v = v.and_then(|x| x.get(*n));
+    }
+    let stored = match v {
+        Some(Value::Bool(b)) => *b as u8 as f64,
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(default),
+        _ => default,
+    };
+    Some((write, stored, default))
+}
+
+/// The add-on default of the property `path` of `owner` names, if it is one the store knows.
+fn addon_default(scene: &Scene, owner: &Owner, path: &str) -> Option<f64> {
+    if owner.collection != "objects" || owner.embedded.is_some() {
+        return None;
+    }
+    let segs = parse_path(path)?;
+    let o = scene.object(&owner.name).ok()?;
+    match segs.as_slice() {
+        [Seg::Name("pose"), Seg::Name("bones"), Seg::Key(b), rest @ ..] => {
+            let pb = o.pose.as_ref()?.bones.iter().find(|x| &x.name == b)?;
+            addon("pose_bones", rest, &pb.custom).map(|a| a.2)
+        }
+        segs => addon("objects", segs, &o.custom).map(|a| a.2),
+    }
+}
 
 fn float_range(kind: &str, name: &str) -> Option<(f64, f64)> {
     FLOAT_RANGES.iter().find(|r| r.0 == kind && r.1 == name).map(|r| (r.2, r.3))
@@ -1703,7 +1776,26 @@ fn property(scene: &Scene, owner: &Owner, path: &str, index: usize) -> Prop {
             [Seg::Key(k)] => custom(&scene.scene.custom, Some(&scene.scene.custom_ranges), k, index),
             _ => unknown(),
         },
-        (_, Some("node_tree")) => match segs.as_slice() {
+        ("lights", None) => {
+            let Ok(l) = scene.light(&owner.name) else {
+                return Prop::Missing(format!("no light '{}'", owner.name));
+            };
+            match segs.as_slice() {
+                [Seg::Name(n)] => {
+                    let stored = l.f64s(n).ok().and_then(|a| a.get(index).copied()).or_else(|| l.f64(n).ok());
+                    float("lights", n, stored)
+                }
+                [Seg::Key(k)] => custom(&l.custom, Some(&l.custom_ranges), k, index),
+                _ => unknown(),
+            }
+        }
+        // A material's own values are not in the scene file (only its animation): a slot nothing writes on a frame
+        // would read 0.
+        ("materials", None) => match segs.as_slice() {
+            [Seg::Name(n)] => float("materials", n, None),
+            _ => unknown(),
+        },
+        (_, Some("node_tree")) | ("node_groups", None) => match segs.as_slice() {
             [Seg::Name("nodes"), Seg::Key(_), Seg::Name("inputs" | "outputs"), Seg::Index(_), Seg::Name("default_value")] => {
                 Prop::Known(Write::Float(-f64::INFINITY, f64::INFINITY), 0.0)
             }
@@ -1715,6 +1807,9 @@ fn property(scene: &Scene, owner: &Owner, path: &str, index: usize) -> Prop {
 
 fn object_property(scene: &Scene, o: &scene::Object, segs: &[Seg], index: usize) -> Option<Prop> {
     let ranges = custom_ranges_object(o);
+    if let Some((w, stored, _)) = addon("objects", segs, &o.custom) {
+        return Some(Prop::Known(w, stored));
+    }
     Some(match segs {
         [Seg::Key(k)] => custom(&o.custom, ranges, k, index),
         [Seg::Name(n)] => {
@@ -1767,6 +1862,11 @@ fn object_property(scene: &Scene, o: &scene::Object, segs: &[Seg], index: usize)
             };
             match rest {
                 // An add-on's property (`mmd_ik_toggle`) is stored as an ID property of its name.
+                rest if addon("pose_bones", rest, &pb.custom).is_some() => {
+                    let (w, stored, _) = addon("pose_bones", rest, &pb.custom).unwrap();
+                    Prop::Known(w, stored)
+                }
+                // Another add-on's property, stored as an ID property of its name.
                 [Seg::Name(n)] if pb.custom.0.contains_key(*n) => custom(&pb.custom, custom_ranges_bone(pb), n, index),
                 [Seg::Name(n)] => channel(
                     "pose_bones",
@@ -1852,7 +1952,7 @@ fn target_ref(scene: &Scene, t: &scene::DriverTarget) -> Result<TargetRef> {
                 .ok_or_else(|| anyhow!("'{}' has no bone '{}'", id.name, t.bone_target))?,
         )
     };
-    Ok(TargetRef { object, bone })
+    Ok(TargetRef { object, bone, local: false })
 }
 
 // --- scripted expressions ---------------------------------------------------------------------------------------
@@ -2367,20 +2467,19 @@ mod tests {
             )
             .unwrap();
             for k in 1..20 {
-                let frame = fa + (fb - fa) * k as f64 / 20.0;
+                let frame = (fa + (fb - fa) * k as f64 / 20.0) as f32 as f64;
                 if let Some(v) = bezier_segment([fa, va], ar, bl, [fb, vb], frame) {
                     answered += 1;
                     let w = curve.eval(frame);
-                    // Where the time stands still (handles fitted to the span both ways) the root is
-                    // ill-conditioned: t is known to the cube root of the precision, in both solvers.
-                    assert!((v - w).abs() < 1e-4, "{v} {w} at {frame} of {fa} {va} {ar:?} {bl:?} {fb} {vb}");
+                    // The same t to ~1e-9 before both round it to 32 bits: at most an ulp of the value apart.
+                    assert!((v - w).abs() <= 1e-6 * w.abs().max(1.0), "{v} {w} at {frame} of {fa} {va} {ar:?} {bl:?} {fb} {vb}");
                     if (v - w).abs() > 1e-9 {
                         loose += 1;
                     }
                 }
             }
         }
-        assert!(answered > 10000 && loose * 20 < answered, "{answered} answered, {loose} beyond 1e-9");
+        assert!(answered > 10000, "{answered} answered, {loose} beyond 1e-9");
     }
 
     #[test]

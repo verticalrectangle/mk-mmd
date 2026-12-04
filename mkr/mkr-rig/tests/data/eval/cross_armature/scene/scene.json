@@ -50,7 +50,9 @@
   "markers": [],
   "custom": {},
   "custom_ranges": {},
-  "other_scenes": []
+  "custom_defaults": {},
+  "other_scenes": [],
+  "rigidbody_world": null
  },
  "collections": [
   {
@@ -189,6 +191,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Look",
     "is_editable": true,
@@ -617,7 +620,8 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "head",
@@ -704,7 +708,8 @@
        }
       ],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "eye",
@@ -792,7 +797,8 @@
        }
       ],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "twist",
@@ -923,12 +929,14 @@
        }
       ],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      }
     ]
    },
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "RigA",
     "is_editable": true,
@@ -1356,7 +1364,8 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "neck",
@@ -1410,12 +1419,14 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      }
     ]
    },
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "RigB",
     "is_editable": true,
@@ -1750,7 +1761,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "head",
@@ -1814,7 +1826,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "eye",
@@ -1878,7 +1891,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "twist",
@@ -1942,11 +1956,13 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     }
    ],
    "custom": {},
-   "custom_ranges": {}
+   "custom_ranges": {},
+   "custom_defaults": {}
   },
   {
    "name": "RigB",
@@ -2014,7 +2030,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "neck",
@@ -2078,11 +2095,13 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     }
    ],
    "custom": {},
-   "custom_ranges": {}
+   "custom_ranges": {},
+   "custom_defaults": {}
   }
  ],
  "meshes": [],

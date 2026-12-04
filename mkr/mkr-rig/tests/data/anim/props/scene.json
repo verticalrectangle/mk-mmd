@@ -51,7 +51,8 @@
   "custom": {},
   "custom_ranges": {},
   "custom_defaults": {},
-  "other_scenes": []
+  "other_scenes": [],
+  "rigidbody_world": null
  },
  "collections": [
   {
@@ -68,7 +69,9 @@
     "Const",
     "Drv",
     "Cam",
-    "Wire"
+    "Wire",
+    "Lamp",
+    "PathFollower"
    ],
    "hide_render": false,
    "hide_viewport": false,
@@ -2324,6 +2327,382 @@
    }
   },
   {
+   "name": "Lamp",
+   "type": "LIGHT",
+   "data": "LampData",
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Lamp",
+    "is_editable": true,
+    "data": {
+     "id_type": "LIGHT",
+     "name": "LampData"
+    },
+    "type": "LIGHT",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "NEG_Z",
+    "up_axis": "Y",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     0.0,
+     0.0
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": false,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": true,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
    "name": "Mover",
    "type": "EMPTY",
    "data": null,
@@ -2620,6 +2999,412 @@
      0.0,
      1.0,
      -1.2307692766189575,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "PathFollower",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [
+    {
+     "type": "FOLLOW_PATH",
+     "name": "Path",
+     "mute": false,
+     "influence": 1.0,
+     "target": null,
+     "subtarget": "",
+     "props": {
+      "name": "Path",
+      "type": "FOLLOW_PATH",
+      "is_override_data": false,
+      "owner_space": "WORLD",
+      "target_space": "WORLD",
+      "space_object": null,
+      "space_subtarget": "",
+      "mute": false,
+      "enabled": true,
+      "is_valid": false,
+      "active": true,
+      "influence": 1.0,
+      "error_location": 0.0,
+      "error_rotation": 0.0,
+      "target": null,
+      "offset": 0.0,
+      "offset_factor": -0.5,
+      "forward_axis": "FORWARD_Y",
+      "up_axis": "UP_Z",
+      "use_curve_follow": false,
+      "use_fixed_location": true,
+      "use_curve_radius": false
+     }
+    }
+   ],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "PathFollower",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
      0.0,
      0.0,
      0.0,
@@ -5284,7 +6069,59 @@
    "custom_defaults": {}
   }
  ],
- "lights": [],
+ "lights": [
+  {
+   "name": "LampData",
+   "props": {
+    "name": "LampData",
+    "is_editable": true,
+    "type": "POINT",
+    "color": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "specular_factor": 1.0,
+    "diffuse_factor": 1.0,
+    "transmission_factor": 1.0,
+    "volume_factor": 1.0,
+    "use_custom_distance": false,
+    "cutoff_distance": 40.0,
+    "use_shadow": true,
+    "node_tree": null,
+    "use_nodes": false,
+    "cycles": {
+     "name": "",
+     "max_bounces": 1024,
+     "use_multiple_importance_sampling": true,
+     "is_portal": false,
+     "is_caustics_light": false
+    },
+    "use_soft_falloff": true,
+    "energy": 10.0,
+    "shadow_buffer_clip_start": 0.05000000074505806,
+    "shadow_buffer_bias": 1.0,
+    "shadow_color": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "shadow_soft_size": 0.0,
+    "use_contact_shadow": false,
+    "contact_shadow_distance": 0.20000000298023224,
+    "contact_shadow_bias": 0.029999999329447746,
+    "contact_shadow_thickness": 0.20000000298023224,
+    "shadow_filter_radius": 1.0,
+    "shadow_maximum_resolution": 0.0010000000474974513,
+    "use_shadow_jitter": false,
+    "shadow_jitter_overblur": 10.0,
+    "use_absolute_resolution": false
+   },
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  }
+ ],
  "actions": [
   {
    "name": "CamDataAction",
@@ -5346,6 +6183,52 @@
    ]
   },
   {
+   "name": "GrpAction",
+   "id_root": "NODETREE",
+   "frame_range": [
+    1.0,
+    30.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    11,
+    12
+   ]
+  },
+  {
+   "name": "LampDataAction",
+   "id_root": "LIGHT",
+   "frame_range": [
+    1.0,
+    30.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    13,
+    14,
+    15,
+    16
+   ]
+  },
+  {
+   "name": "MatAction",
+   "id_root": "MATERIAL",
+   "frame_range": [
+    1.0,
+    30.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    17,
+    18,
+    19,
+    20
+   ]
+  },
+  {
    "name": "MoverAction",
    "id_root": "OBJECT",
    "frame_range": [
@@ -5355,29 +6238,7 @@
    "use_frame_range": false,
    "use_cyclic": false,
    "fcurves": [
-    11,
-    12,
-    13,
-    14,
-    15,
-    16,
-    17,
-    18,
-    19,
-    20,
-    21
-   ]
-  },
-  {
-   "name": "RawAction",
-   "id_root": "OBJECT",
-   "frame_range": [
-    1.0,
-    30.0
-   ],
-   "use_frame_range": false,
-   "use_cyclic": false,
-   "fcurves": [
+    21,
     22,
     23,
     24,
@@ -5387,16 +6248,28 @@
     28,
     29,
     30,
-    31,
+    31
+   ]
+  },
+  {
+   "name": "PathFollowerAction",
+   "id_root": "OBJECT",
+   "frame_range": [
+    1.0,
+    20.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
     32
    ]
   },
   {
-   "name": "RigAction",
+   "name": "RawAction",
    "id_root": "OBJECT",
    "frame_range": [
     1.0,
-    36.0
+    30.0
    ],
    "use_frame_range": false,
    "use_cyclic": false,
@@ -5410,7 +6283,30 @@
     39,
     40,
     41,
-    42
+    42,
+    43
+   ]
+  },
+  {
+   "name": "RigAction",
+   "id_root": "OBJECT",
+   "frame_range": [
+    1.0,
+    36.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53
    ]
   },
   {
@@ -5423,10 +6319,10 @@
    "use_frame_range": false,
    "use_cyclic": false,
    "fcurves": [
-    43,
-    44,
-    45,
-    46
+    54,
+    55,
+    56,
+    57
    ]
   },
   {
@@ -5439,7 +6335,7 @@
    "use_frame_range": false,
    "use_cyclic": false,
    "fcurves": [
-    47
+    58
    ]
   },
   {
@@ -5452,14 +6348,14 @@
    "use_frame_range": false,
    "use_cyclic": false,
    "fcurves": [
-    48,
-    49,
-    50,
-    51,
-    52,
-    53,
-    54,
-    55
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66
    ]
   }
  ],
@@ -5479,7 +6375,7 @@
    "nla_tracks": [],
    "drivers": [
     {
-     "fcurve": 56,
+     "fcurve": 67,
      "type": "AVERAGE",
      "expression": "0.0",
      "use_self": false,
@@ -5555,7 +6451,7 @@
      ]
     },
     {
-     "fcurve": 57,
+     "fcurve": 68,
      "type": "SUM",
      "expression": "0.0",
      "use_self": false,
@@ -5631,7 +6527,7 @@
      ]
     },
     {
-     "fcurve": 58,
+     "fcurve": 69,
      "type": "MIN",
      "expression": "0.0",
      "use_self": false,
@@ -5707,7 +6603,7 @@
      ]
     },
     {
-     "fcurve": 59,
+     "fcurve": 70,
      "type": "MAX",
      "expression": "0.0",
      "use_self": false,
@@ -5783,7 +6679,7 @@
      ]
     },
     {
-     "fcurve": 60,
+     "fcurve": 71,
      "type": "SCRIPTED",
      "expression": "-a * (b + 1) / 4 - -c + 2 * f",
      "use_self": false,
@@ -5881,7 +6777,7 @@
      ]
     },
     {
-     "fcurve": 61,
+     "fcurve": 72,
      "type": "SCRIPTED",
      "expression": "max(a, b) - min(a, b, 0.2) + abs(a) + clamp(b) + clamp(a, -0.5, 0.5)",
      "use_self": false,
@@ -5979,7 +6875,7 @@
      ]
     },
     {
-     "fcurve": 62,
+     "fcurve": 73,
      "type": "SCRIPTED",
      "expression": "lerp(a, b, f)",
      "use_self": false,
@@ -6077,7 +6973,7 @@
      ]
     },
     {
-     "fcurve": 63,
+     "fcurve": 74,
      "type": "SCRIPTED",
      "expression": "pow(abs(a) + 0.5, b)",
      "use_self": false,
@@ -6175,7 +7071,7 @@
      ]
     },
     {
-     "fcurve": 64,
+     "fcurve": 75,
      "type": "SCRIPTED",
      "expression": "(abs(a) + 0.5) ** b",
      "use_self": false,
@@ -6273,7 +7169,7 @@
      ]
     },
     {
-     "fcurve": 65,
+     "fcurve": 76,
      "type": "SCRIPTED",
      "expression": "smoothstep(-1, 2, a)",
      "use_self": false,
@@ -6371,7 +7267,7 @@
      ]
     },
     {
-     "fcurve": 66,
+     "fcurve": 77,
      "type": "SCRIPTED",
      "expression": "smoothstep(0.5, -0.5, b)",
      "use_self": false,
@@ -6469,7 +7365,7 @@
      ]
     },
     {
-     "fcurve": 67,
+     "fcurve": 78,
      "type": "SCRIPTED",
      "expression": "exp(b * 0.3)",
      "use_self": false,
@@ -6567,7 +7463,7 @@
      ]
     },
     {
-     "fcurve": 68,
+     "fcurve": 79,
      "type": "SCRIPTED",
      "expression": "log(abs(a) + 1)",
      "use_self": false,
@@ -6665,7 +7561,7 @@
      ]
     },
     {
-     "fcurve": 69,
+     "fcurve": 80,
      "type": "SCRIPTED",
      "expression": "log(abs(a) + 1, 2)",
      "use_self": false,
@@ -6763,7 +7659,7 @@
      ]
     },
     {
-     "fcurve": 70,
+     "fcurve": 81,
      "type": "SCRIPTED",
      "expression": "sqrt(abs(b))",
      "use_self": false,
@@ -6861,7 +7757,7 @@
      ]
     },
     {
-     "fcurve": 71,
+     "fcurve": 82,
      "type": "SCRIPTED",
      "expression": "sin(a * 2)",
      "use_self": false,
@@ -6959,7 +7855,7 @@
      ]
     },
     {
-     "fcurve": 72,
+     "fcurve": 83,
      "type": "SCRIPTED",
      "expression": "cos(b)",
      "use_self": false,
@@ -7057,7 +7953,7 @@
      ]
     },
     {
-     "fcurve": 73,
+     "fcurve": 84,
      "type": "SCRIPTED",
      "expression": "tan(f)",
      "use_self": false,
@@ -7155,7 +8051,7 @@
      ]
     },
     {
-     "fcurve": 74,
+     "fcurve": 85,
      "type": "SCRIPTED",
      "expression": "asin(clamp(f, -1, 1))",
      "use_self": false,
@@ -7253,7 +8149,7 @@
      ]
     },
     {
-     "fcurve": 75,
+     "fcurve": 86,
      "type": "SCRIPTED",
      "expression": "acos(clamp(b * 0.4, -1, 1))",
      "use_self": false,
@@ -7351,7 +8247,7 @@
      ]
     },
     {
-     "fcurve": 76,
+     "fcurve": 87,
      "type": "SCRIPTED",
      "expression": "atan(a)",
      "use_self": false,
@@ -7449,7 +8345,7 @@
      ]
     },
     {
-     "fcurve": 77,
+     "fcurve": 88,
      "type": "SCRIPTED",
      "expression": "atan2(a, b)",
      "use_self": false,
@@ -7547,7 +8443,7 @@
      ]
     },
     {
-     "fcurve": 78,
+     "fcurve": 89,
      "type": "SCRIPTED",
      "expression": "fmod(a * 3.7, 1.3)",
      "use_self": false,
@@ -7645,7 +8541,7 @@
      ]
     },
     {
-     "fcurve": 79,
+     "fcurve": 90,
      "type": "SCRIPTED",
      "expression": "fmod(-a * 3.7 - 0.2, 1.3)",
      "use_self": false,
@@ -7743,7 +8639,7 @@
      ]
     },
     {
-     "fcurve": 80,
+     "fcurve": 91,
      "type": "SCRIPTED",
      "expression": "radians(a * 90)",
      "use_self": false,
@@ -7841,7 +8737,7 @@
      ]
     },
     {
-     "fcurve": 81,
+     "fcurve": 92,
      "type": "SCRIPTED",
      "expression": "degrees(b)",
      "use_self": false,
@@ -7939,7 +8835,7 @@
      ]
     },
     {
-     "fcurve": 82,
+     "fcurve": 93,
      "type": "SCRIPTED",
      "expression": "floor(a * 2.5)",
      "use_self": false,
@@ -8037,7 +8933,7 @@
      ]
     },
     {
-     "fcurve": 83,
+     "fcurve": 94,
      "type": "SCRIPTED",
      "expression": "ceil(b * 2.5)",
      "use_self": false,
@@ -8135,7 +9031,7 @@
      ]
     },
     {
-     "fcurve": 84,
+     "fcurve": 95,
      "type": "SCRIPTED",
      "expression": "trunc(b * 2.5)",
      "use_self": false,
@@ -8233,7 +9129,7 @@
      ]
     },
     {
-     "fcurve": 85,
+     "fcurve": 96,
      "type": "SCRIPTED",
      "expression": "round(a * 2.5)",
      "use_self": false,
@@ -8331,7 +9227,7 @@
      ]
     },
     {
-     "fcurve": 86,
+     "fcurve": 97,
      "type": "SCRIPTED",
      "expression": "int(b * 2.5)",
      "use_self": false,
@@ -8429,7 +9325,7 @@
      ]
     },
     {
-     "fcurve": 87,
+     "fcurve": 98,
      "type": "SCRIPTED",
      "expression": "frame * 0.5 + a",
      "use_self": false,
@@ -8527,7 +9423,7 @@
      ]
     },
     {
-     "fcurve": 88,
+     "fcurve": 99,
      "type": "SCRIPTED",
      "expression": "(a > b) + (a <= 0.5) * 2 + (b == b) * 4 + (a != b) * 8",
      "use_self": false,
@@ -8625,7 +9521,7 @@
      ]
     },
     {
-     "fcurve": 89,
+     "fcurve": 100,
      "type": "SCRIPTED",
      "expression": "a if b > 0 else c",
      "use_self": false,
@@ -8723,7 +9619,7 @@
      ]
     },
     {
-     "fcurve": 90,
+     "fcurve": 101,
      "type": "SCRIPTED",
      "expression": "(a > 0 and b > 0) + (a > 0 or b > 0) * 2 + (not a > 0) * 4",
      "use_self": false,
@@ -8821,7 +9717,7 @@
      ]
     },
     {
-     "fcurve": 91,
+     "fcurve": 102,
      "type": "SCRIPTED",
      "expression": "pi * f + c",
      "use_self": false,
@@ -8919,7 +9815,7 @@
      ]
     },
     {
-     "fcurve": 92,
+     "fcurve": 103,
      "type": "SCRIPTED",
      "expression": "a / (f - f)",
      "use_self": false,
@@ -9017,7 +9913,7 @@
      ]
     },
     {
-     "fcurve": 93,
+     "fcurve": 104,
      "type": "SCRIPTED",
      "expression": "sqrt(b - 10)",
      "use_self": false,
@@ -9115,7 +10011,7 @@
      ]
     },
     {
-     "fcurve": 94,
+     "fcurve": 105,
      "type": "SCRIPTED",
      "expression": "a * 2.3",
      "use_self": false,
@@ -9147,7 +10043,7 @@
      ]
     },
     {
-     "fcurve": 95,
+     "fcurve": 106,
      "type": "SCRIPTED",
      "expression": "a * 0.4",
      "use_self": false,
@@ -9179,7 +10075,7 @@
      ]
     },
     {
-     "fcurve": 96,
+     "fcurve": 107,
      "type": "AVERAGE",
      "expression": "0.0",
      "use_self": false,
@@ -9211,7 +10107,7 @@
      ]
     },
     {
-     "fcurve": 97,
+     "fcurve": 108,
      "type": "AVERAGE",
      "expression": "0.0",
      "use_self": false,
@@ -9243,7 +10139,7 @@
      ]
     },
     {
-     "fcurve": 98,
+     "fcurve": 109,
      "type": "SUM",
      "expression": "0.0",
      "use_self": false,
@@ -9297,7 +10193,7 @@
      ]
     },
     {
-     "fcurve": 99,
+     "fcurve": 110,
      "type": "SCRIPTED",
      "expression": "x - 1",
      "use_self": false,
@@ -9329,7 +10225,7 @@
      ]
     },
     {
-     "fcurve": 100,
+     "fcurve": 111,
      "type": "SCRIPTED",
      "expression": "x * 2",
      "use_self": false,
@@ -9361,7 +10257,7 @@
      ]
     },
     {
-     "fcurve": 101,
+     "fcurve": 112,
      "type": "SCRIPTED",
      "expression": "x + 1",
      "use_self": false,
@@ -9442,6 +10338,21 @@
   {
    "owner": {
     "collection": "objects",
+    "name": "PathFollower",
+    "embedded": null
+   },
+   "action": "PathFollowerAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "objects",
     "name": "Raw",
     "embedded": null
    },
@@ -9454,7 +10365,7 @@
    "nla_tracks": [],
    "drivers": [
     {
-     "fcurve": 102,
+     "fcurve": 113,
      "type": "SCRIPTED",
      "expression": "frame * 0.1",
      "use_self": false,
@@ -9526,6 +10437,21 @@
   },
   {
    "owner": {
+    "collection": "lights",
+    "name": "LampData",
+    "embedded": null
+   },
+   "action": "LampDataAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
     "collection": "shape_keys",
     "name": "FaceKeys",
     "embedded": null
@@ -9539,7 +10465,7 @@
    "nla_tracks": [],
    "drivers": [
     {
-     "fcurve": 103,
+     "fcurve": 114,
      "type": "SCRIPTED",
      "expression": "v * 3",
      "use_self": false,
@@ -9571,7 +10497,7 @@
      ]
     },
     {
-     "fcurve": 104,
+     "fcurve": 115,
      "type": "SCRIPTED",
      "expression": "v + 0.1",
      "use_self": false,
@@ -9603,7 +10529,7 @@
      ]
     },
     {
-     "fcurve": 105,
+     "fcurve": 116,
      "type": "AVERAGE",
      "expression": "0.0",
      "use_self": false,
@@ -9635,7 +10561,7 @@
      ]
     },
     {
-     "fcurve": 106,
+     "fcurve": 117,
      "type": "SCRIPTED",
      "expression": "v",
      "use_self": false,
@@ -9687,6 +10613,21 @@
    "owner": {
     "collection": "materials",
     "name": "Mat",
+    "embedded": null
+   },
+   "action": "MatAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "materials",
+    "name": "Mat",
     "embedded": "node_tree"
    },
    "action": null,
@@ -9698,7 +10639,7 @@
    "nla_tracks": [],
    "drivers": [
     {
-     "fcurve": 107,
+     "fcurve": 118,
      "type": "SCRIPTED",
      "expression": "v * 2",
      "use_self": false,
@@ -9730,6 +10671,21 @@
      ]
     }
    ]
+  },
+  {
+   "owner": {
+    "collection": "node_groups",
+    "name": "Grp",
+    "embedded": null
+   },
+   "action": "GrpAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
   }
  ],
  "fcurves": [
@@ -9921,7 +10877,7 @@
    "integer": false
   },
   {
-   "data_path": "location",
+   "data_path": "nodes[\"Value\"].outputs[0].default_value",
    "array_index": 0,
    "extrapolation": "CONSTANT",
    "mute": false,
@@ -9930,6 +10886,176 @@
    "sampled": false,
    "keys": [
     29,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "nodes[\"Mix\"].inputs[0].default_value",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    32,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "energy",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    34,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "color",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    36,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "color",
+   "array_index": 1,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    39,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "color",
+   "array_index": 2,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    42,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "diffuse_color",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    45,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "diffuse_color",
+   "array_index": 1,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    48,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "diffuse_color",
+   "array_index": 2,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    51,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "diffuse_color",
+   "array_index": 3,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    54,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "location",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    57,
     4
    ],
    "ext": 6,
@@ -9946,7 +11072,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    33,
+    61,
     3
    ],
    "ext": null,
@@ -9963,7 +11089,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    36,
+    64,
     3
    ],
    "ext": 10,
@@ -9980,7 +11106,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    39,
+    67,
     3
    ],
    "ext": 13,
@@ -9997,7 +11123,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    42,
+    70,
     2
    ],
    "ext": null,
@@ -10014,7 +11140,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    44,
+    72,
     3
    ],
    "ext": 16,
@@ -10031,7 +11157,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    47,
+    75,
     2
    ],
    "ext": 19,
@@ -10048,7 +11174,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    49,
+    77,
     4
    ],
    "ext": 21,
@@ -10065,7 +11191,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    53,
+    81,
     4
    ],
    "ext": null,
@@ -10082,7 +11208,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    57,
+    85,
     3
    ],
    "ext": null,
@@ -10099,7 +11225,24 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    60,
+    88,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "constraints[\"Path\"].offset_factor",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    90,
     2
    ],
    "ext": null,
@@ -10116,7 +11259,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    62,
+    92,
     4
    ],
    "ext": null,
@@ -10133,7 +11276,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    66,
+    96,
     4
    ],
    "ext": null,
@@ -10150,7 +11293,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    70,
+    100,
     3
    ],
    "ext": null,
@@ -10167,7 +11310,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    73,
+    103,
     3
    ],
    "ext": null,
@@ -10184,7 +11327,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    76,
+    106,
     2
    ],
    "ext": null,
@@ -10201,7 +11344,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    78,
+    108,
     2
    ],
    "ext": null,
@@ -10218,7 +11361,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    80,
+    110,
     2
    ],
    "ext": null,
@@ -10235,7 +11378,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    82,
+    112,
     0
    ],
    "ext": null,
@@ -10252,7 +11395,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    82,
+    112,
     2
    ],
    "ext": null,
@@ -10269,7 +11412,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    84,
+    114,
     2
    ],
    "ext": 25,
@@ -10286,7 +11429,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": true,
    "keys": [
-    86,
+    116,
     13
    ],
    "ext": null,
@@ -10303,7 +11446,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    99,
+    129,
     3
    ],
    "ext": 27,
@@ -10320,7 +11463,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    102,
+    132,
     2
    ],
    "ext": 30,
@@ -10337,7 +11480,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    104,
+    134,
     2
    ],
    "ext": 32,
@@ -10354,7 +11497,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    106,
+    136,
     2
    ],
    "ext": 34,
@@ -10371,7 +11514,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    108,
+    138,
     2
    ],
    "ext": 36,
@@ -10388,7 +11531,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    110,
+    140,
     2
    ],
    "ext": null,
@@ -10405,7 +11548,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    112,
+    142,
     3
    ],
    "ext": 38,
@@ -10422,7 +11565,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    115,
+    145,
     3
    ],
    "ext": null,
@@ -10439,7 +11582,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    118,
+    148,
     2
    ],
    "ext": null,
@@ -10456,7 +11599,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    120,
+    150,
     2
    ],
    "ext": null,
@@ -10473,7 +11616,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    122,
+    152,
     3
    ],
    "ext": 41,
@@ -10490,7 +11633,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    125,
+    155,
     2
    ],
    "ext": 44,
@@ -10507,7 +11650,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    127,
+    157,
     3
    ],
    "ext": 46,
@@ -10524,7 +11667,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    130,
+    160,
     2
    ],
    "ext": 49,
@@ -10541,7 +11684,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    132,
+    162,
     3
    ],
    "ext": 51,
@@ -10558,7 +11701,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    135,
+    165,
     3
    ],
    "ext": 54,
@@ -10575,7 +11718,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    138,
+    168,
     3
    ],
    "ext": 57,
@@ -10592,7 +11735,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    141,
+    171,
     3
    ],
    "ext": 60,
@@ -10609,7 +11752,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    144,
+    174,
     3
    ],
    "ext": 63,
@@ -10626,7 +11769,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    147,
+    177,
     2
    ],
    "ext": 66,
@@ -10643,7 +11786,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    149,
+    179,
     2
    ],
    "ext": 68,
@@ -10660,7 +11803,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    151,
+    181,
     2
    ],
    "ext": 70,
@@ -10677,7 +11820,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    153,
+    183,
     2
    ],
    "ext": 72,
@@ -10694,7 +11837,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10733,7 +11876,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10772,7 +11915,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10811,7 +11954,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10850,7 +11993,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10889,7 +12032,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10928,7 +12071,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -10967,7 +12110,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11006,7 +12149,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11045,7 +12188,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11084,7 +12227,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11123,7 +12266,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11162,7 +12305,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11201,7 +12344,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11240,7 +12383,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11279,7 +12422,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11318,7 +12461,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11357,7 +12500,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11396,7 +12539,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11435,7 +12578,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11474,7 +12617,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11513,7 +12656,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11552,7 +12695,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11591,7 +12734,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11630,7 +12773,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11669,7 +12812,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11708,7 +12851,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11747,7 +12890,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11786,7 +12929,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11825,7 +12968,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11864,7 +13007,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11903,7 +13046,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11942,7 +13085,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -11981,7 +13124,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12020,7 +13163,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12059,7 +13202,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12098,7 +13241,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12137,7 +13280,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12176,7 +13319,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12215,7 +13358,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12254,7 +13397,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12293,7 +13436,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12333,7 +13476,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12372,7 +13515,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12411,7 +13554,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12450,7 +13593,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12489,7 +13632,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12528,7 +13671,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12567,7 +13710,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12606,7 +13749,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     0
    ],
    "ext": null,
@@ -12645,7 +13788,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    155,
+    185,
     3
    ],
    "ext": 74,
@@ -12662,7 +13805,7 @@
    "auto_smoothing": "CONT_ACCEL",
    "sampled": false,
    "keys": [
-    158,
+    188,
     0
    ],
    "ext": null,
@@ -12698,21 +13841,21 @@
    "file": "key_frame.f32",
    "dtype": "float32",
    "shape": [
-    158
+    188
    ]
   },
   "key_value": {
    "file": "key_value.f32",
    "dtype": "float32",
    "shape": [
-    158
+    188
    ]
   },
   "key_interp": {
    "file": "key_interp.u8",
    "dtype": "uint8",
    "shape": [
-    158
+    188
    ]
   },
   "key_ext_f32": {

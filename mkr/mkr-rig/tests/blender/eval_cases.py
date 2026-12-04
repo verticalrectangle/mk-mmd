@@ -12,7 +12,27 @@ Writes OUTDIR/<case>/scene/ and OUTDIR/<case>/truth/ for each case (the scenes a
 - keyed_influence: bone and object constraints whose influences are keyed through 0 and partial values;
 - connected_constraints: a connected chain under constraints in several spaces (`LOCAL_OWNER_ORIENT` too), inherit
   scale modes;
-- rest_position: an armature in rest position with posed, constrained bones and an object on a bone.
+- rest_position: an armature in rest position with posed, constrained bones and an object on a bone;
+- driver_world_location: drivers reading another object's world and local location and its own rotation channel
+  (`TRANSFORM_SPACE`) and a distance (`LOC_DIFF`) into an object's location and rotation, with a child and a
+  constraint reading the driven object after them;
+- driver_bone_to_shape_key: drivers reading a bone's local rotation (Euler and quaternion `W`) into shape keys, a
+  bone's world location into a constraint's influence, an object's world rotation into a bone's rotation;
+- driver_rotation_diff: rotation differences (two objects; a bone and an object) into a location and a shape key;
+- driver_chain: a driver reading what another driver drives, through a transform and through the property, into a
+  bone's location with an object on that bone;
+- hidden_and_excluded: objects disabled in viewports, in a collection disabled in viewports, in a collection
+  excluded from the view layer (each with a child, a constraint and a driver outside reading them, one alone, a mesh
+  with a keyed shape key; rigs alone and under an object in the excluded one), and in a collection hidden (eye) in
+  the view layer (one with a child, one alone). A collection hidden from renders changes nothing either (measured
+  aside, left out of the case for the file's size); and objects disabled in viewports with that flag keyed (held
+  true on every frame; true then false), alone;
+- child_of_bone: objects with a Child Of to a bone (partial channels, influence 0.5; all channels in a local owner
+  space) and to an object;
+- ride: an object under a parent with a Copy Location by offset on two axes, its influence keyed constant, then a
+  Limit Location in its local space;
+- fuse: a spark following a Bezier cord of auto handles at a driven fixed position (no follow), with a Copy Scale by
+  offset from the prop's root beside it and driven scale and rotation, the root keyed.
 """
 
 import json
@@ -114,6 +134,38 @@ def odd_inverse():
     return Matrix.LocRotScale((0.2, -0.1, 0.3), Euler((0.3, -0.2, 0.5)), (1.1, 0.9, 1.2))
 
 
+
+def drive(owner, path, expr, variables, index=-1):
+    """A scripted driver on `owner.path[index]`: `variables` as (name, type, [target settings dict, ...])."""
+    fc = owner.driver_add(path, index) if index >= 0 else owner.driver_add(path)
+    d = fc.driver
+    d.type = "SCRIPTED"
+    d.expression = expr
+    for name, kind, targets in variables:
+        v = d.variables.new()
+        v.name, v.type = name, kind
+        for t, settings in zip(v.targets, targets):
+            for k, x in settings.items():
+                setattr(t, k, x)
+    assert d.is_simple_expression, expr
+    return fc
+
+
+def tf(ob, kind, space="WORLD_SPACE", bone="", mode="AUTO"):
+    """A TRANSFORMS variable's target settings."""
+    return {"id": ob, "bone_target": bone, "transform_type": kind, "transform_space": space, "rotation_mode": mode}
+
+
+def mesh_with_keys(name, keys, loc=(0, 0, 0), collection=None):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+    o = bpy.data.objects.new(name, me)
+    (collection or bpy.context.scene.collection).objects.link(o)
+    o.location = loc
+    o.shape_key_add(name="Basis")
+    for k in keys:
+        o.shape_key_add(name=k)
+    return o
 # ---------------------------------------------------------------------------------------------------------- cases
 
 
@@ -331,7 +383,265 @@ def rest_position():
     on_bone(p, rig, "b")
 
 
-CASES = [bone_target_empty, cross_armature, object_stack, scaled_bone_parent, keyed_influence, connected_constraints, rest_position]
+
+
+def driver_world_location():
+    p = empty("P", (0.4, -0.3, 0.2))
+    p.rotation_euler = (0.3, -0.5, 0.8)
+    p.scale = (1.2, 0.9, 1.1)
+    wander(p, "location", 3, -1, 1)
+    a = empty("A", (0.5, 0.2, -0.1))
+    a.parent = p
+    a.matrix_parent_inverse = odd_inverse()
+    a.rotation_mode = "YXZ"
+    wander(a, "rotation_euler", 3, -1.2, 1.2)
+    wander(a, "location", 3, -0.6, 0.6)
+    b = empty("B", (0, 0, 0.5))
+    drive(b, "location", "x * 0.5 + 0.2", [("x", "TRANSFORMS", [tf(a, "LOC_X")])], index=0)
+    drive(b, "location", "z - 0.3", [("z", "TRANSFORMS", [tf(a, "LOC_Z", "LOCAL_SPACE")])], index=2)
+    drive(b, "rotation_euler", "r", [("r", "TRANSFORMS", [tf(a, "ROT_Y", "TRANSFORM_SPACE")])], index=2)
+    drive(b, "rotation_euler", "d * 0.7", [("d", "LOC_DIFF", [{"id": a}, {"id": p}])], index=0)
+    c = empty("BChild", (0.2, 0.3, 0.4))
+    c.parent = b
+    f = empty("Follower", (1, 1, 0))
+    con(f, "COPY_TRANSFORMS", target=b, influence=0.6)
+
+
+def driver_bone_to_shape_key():
+    rig = armature(
+        "Rig",
+        [
+            ("root", (0, 0, 0), (0, 0, 1), None, 0.0, False),
+            ("jaw", (0, 0, 1), (0, 0.5, 1.3), "root", 0.4, True),
+            ("cheek", (0.3, 0, 1), (0.3, 0.3, 1.4), "root", 0.0, False),
+            ("tail", (0, 0, 0), (0, -0.8, -0.2), "root", 0.0, False),
+        ],
+    )
+    rig.location = (0.3, 0.1, 0)
+    pb = rig.pose.bones
+    quat_wander(pb["root"])
+    pb["jaw"].rotation_mode = "XYZ"
+    wander(pb["jaw"], "rotation_euler", 3, -0.9, 0.9)
+    quat_wander(pb["cheek"])
+    wander(pb["cheek"], "location", 3, -0.4, 0.4)
+    face = mesh_with_keys("Face", ["open", "smile"], (2, 0, 0))
+    keys = face.data.shape_keys.key_blocks
+    drive(keys["open"], "value", "-r * 1.5", [("r", "TRANSFORMS", [tf(rig, "ROT_X", "LOCAL_SPACE", "jaw")])])
+    drive(keys["smile"], "value", "w", [("w", "TRANSFORMS", [tf(rig, "ROT_W", "LOCAL_SPACE", "cheek", "QUATERNION")])])
+    t = empty("Target", (1, 1, 1))
+    wander(t, "location", 3, -1, 1)
+    o = empty("Watcher", (0, 2, 0))
+    k = con(o, "COPY_LOCATION", target=t)
+    drive(k, "influence", "clamp(y + 0.5)", [("y", "TRANSFORMS", [tf(rig, "LOC_Y", "WORLD_SPACE", "cheek")])])
+    spin = empty("Spin")
+    wander(spin, "rotation_euler", 3, -1.5, 1.5)
+    pb["tail"].rotation_mode = "XYZ"
+    drive(pb["tail"], "rotation_euler", "z * 0.5", [("z", "TRANSFORMS", [tf(spin, "ROT_Z")])], index=0)
+    child = empty("OnTail", (0.1, 0.2, 0.0))
+    on_bone(child, rig, "tail")
+
+
+def driver_rotation_diff():
+    q1, q2 = empty("Q1"), empty("Q2", (1, 0, 0))
+    for q in (q1, q2):
+        q.rotation_mode = "QUATERNION"
+        quat_wander(q)
+    rig = armature("Rig", [("b", (0, 0, 0), (0, 0.4, 1), None, 0.2, False)], loc=(-1, 0, 0))
+    rig.rotation_euler = (0.2, 0.4, -0.3)
+    quat_wander(rig.pose.bones["b"])
+    o = empty("Moved")
+    drive(o, "location", "a", [("a", "ROTATION_DIFF", [{"id": q1}, {"id": q2}])], index=1)
+    m = mesh_with_keys("Blob", ["bend"], (0, -2, 0))
+    drive(m.data.shape_keys.key_blocks["bend"], "value", "a / 3", [("a", "ROTATION_DIFF", [{"id": rig, "bone_target": "b"}, {"id": q1}])])
+
+
+def driver_chain():
+    a = empty("A")
+    wander(a, "location", 3, -1, 1)
+    b = empty("B", (0, 1, 0))
+    drive(b, "location", "x + 0.25", [("x", "TRANSFORMS", [tf(a, "LOC_X")])], index=0)
+    c = empty("C", (0, 0, 1))
+    drive(c, "rotation_euler", "x * 0.8", [("x", "TRANSFORMS", [tf(b, "LOC_X")])], index=2)
+    d = empty("D", (1, 0, 0))
+    drive(d, "location", "v * 2", [("v", "SINGLE_PROP", [{"id": b, "data_path": "location[0]"}])], index=1)
+    rig = armature("Rig", [("b", (0, 0, 0), (0, 0, 1), None, 0.0, False), ("c", (0, 0, 1), (0, 0.3, 1.5), "b", 0.0, False)])
+    quat_wander(rig.pose.bones["b"])
+    drive(rig.pose.bones["c"], "location", "r * 0.3", [("r", "TRANSFORMS", [tf(c, "ROT_Z")])], index=1)
+    e = empty("OnC", (0.1, 0.0, 0.2))
+    on_bone(e, rig, "c")
+
+
+def hidden_and_excluded():
+    s = bpy.context.scene
+
+    def coll(name):
+        c = bpy.data.collections.new(name)
+        s.collection.children.link(c)
+        return c
+
+    def put(o, c):
+        if c is not None:
+            for u in list(o.users_collection):
+                u.objects.unlink(o)
+            c.objects.link(o)
+        return o
+
+    def group(tag, c, full=True, rigs=False):
+        """In c (or hidden themselves when c is None): X with a child outside, Lone alone; when `full`, XT a
+        constraint's target, XD a driver's target and a mesh with a keyed shape key; with `rigs`, a rig alone and a
+        rig with an object on its bone outside."""
+        names = (("X", (0.3, 0.2, 0.1)), ("Lone", (5, 5, 5))) + ((("XT", (1, 1, 1)), ("XD", (2, 0, 0))) if full else ())
+        inside = []
+        for n, loc in names:
+            o = put(empty(f"{tag}_{n}", loc), c)
+            wander(o, "location", 3, -1, 1)
+            inside.append(o)
+        ch = empty(f"{tag}_child", (0, 0, 1))
+        ch.parent = inside[0]
+        if full:
+            fo = empty(f"{tag}_follow")
+            con(fo, "COPY_LOCATION", target=inside[2])
+            dr = empty(f"{tag}_driven")
+            drive(dr, "location", "x", [("x", "TRANSFORMS", [tf(inside[3], "LOC_X")])], index=0)
+            km = put(mesh_with_keys(f"{tag}_Keys", ["k"]), c)
+            km.data.shape_keys.key_blocks["k"].value = 0.1
+            key(km.data.shape_keys.key_blocks["k"], "value", [(1, 0.2), (16, 0.9)])
+            inside.append(km)
+        for n in ("RigLone", "RigUsed") if rigs else ():
+            rig = put(armature(f"{tag}_{n}", [("b", (0, 0, 0), (0, 0, 1), None, 0.0, False)], loc=(0, -2, 0)), c)
+            quat_wander(rig.pose.bones["b"])
+            wander(rig, "location", 3, -1, 1)
+            inside.append(rig)
+        if rigs:
+            on = empty(f"{tag}_onbone", (0.2, 0.1, 0.3))
+            on_bone(on, inside[-1], "b")
+        return inside
+
+    for o in group("obj", None):
+        o.hide_viewport = True
+    for n, flags in (("KeyedHidden", ((1, True), (16, True))), ("KeyedShown", ((1, True), (8, False)))):
+        o = empty(n, (0.5, 0.5, 0.5))
+        wander(o, "location", 3, -1, 1)
+        for f, v in flags:
+            o.hide_viewport = v
+            o.keyframe_insert("hide_viewport", frame=f)
+        o.hide_viewport = True
+    c = coll("Disabled")
+    group("coll", c)
+    c.hide_viewport = True
+    group("excl", coll("Excluded"), rigs=True)
+    group("eye", coll("EyeHidden"), full=False)
+    vl = bpy.context.view_layer
+    vl.layer_collection.children["Excluded"].exclude = True
+    vl.layer_collection.children["EyeHidden"].hide_viewport = True
+
+
+def child_of_bone():
+    rig = armature(
+        "Rig",
+        [("root", (0, 0, 0), (0, 0, 1), None, 0.0, False), ("hand", (0, 0, 1), (0.4, 0.2, 1.6), "root", 0.6, True)],
+        loc=(0.5, -0.3, 0.2),
+    )
+    rig.rotation_euler = (0.3, -0.2, 0.7)
+    pb = rig.pose.bones
+    quat_wander(pb["root"])
+    pb["hand"].rotation_mode = "XZY"
+    wander(pb["hand"], "rotation_euler", 3, -1.0, 1.0)
+    wander(pb["hand"], "scale", 3, 0.6, 1.5)
+    held = empty("Held", (0.2, 0.1, -0.3))
+    held.rotation_mode = "YXZ"
+    wander(held, "rotation_euler", 3, -0.8, 0.8)
+    c = con(held, "CHILD_OF", target=rig, subtarget="hand", influence=0.5)
+    c.use_rotation_y = False
+    c.use_scale_x = False
+    c.use_location_z = False
+    c.inverse_matrix = odd_inverse()
+    c.set_inverse_pending = False
+    full = empty("Full", (0.3, 0.3, 0.3))
+    c = con(full, "CHILD_OF", target=rig, subtarget="hand", owner_space="LOCAL", target_space="WORLD")
+    c.inverse_matrix = odd_inverse().inverted()
+    c.set_inverse_pending = False
+    t = empty("Carrier")
+    wander(t, "location", 3, -1, 1)
+    wander(t, "rotation_euler", 3, -1, 1)
+    o = empty("Carried", (1, 0, 0))
+    c = con(o, "CHILD_OF", target=t)
+    c.use_location_x = False
+    c.use_scale_z = False
+    c.set_inverse_pending = False
+
+
+def ride():
+    parent = empty("Stage", (1.0, 0.5, 0.0))
+    parent.rotation_euler = (0.0, 0.0, 0.6)
+    parent.scale = (1.5, 1.5, 1.5)
+    car = empty("Car")
+    wander(car, "location", 3, -2, 2)
+    rider = empty("Rider", (0.2, 0.1, 0.0))
+    rider.parent = parent
+    wander(rider, "location", 3, -0.5, 0.5)
+    c = con(rider, "COPY_LOCATION", target=car, use_offset=True, use_y=False)
+    for f, v in ((1, 0.0), (5, 1.0), (12, 0.0)):
+        c.influence = v
+        c.keyframe_insert("influence", frame=f)
+    for k in c.id_data.animation_data.action.fcurves[-1].keyframe_points:
+        k.interpolation = "CONSTANT"
+    lim = con(rider, "LIMIT_LOCATION", owner_space="LOCAL")
+    lim.use_min_x, lim.min_x, lim.use_max_x, lim.max_x = True, -0.4, True, 0.6
+    lim.use_min_z, lim.min_z = True, 0.1
+
+
+def fuse():
+    root = empty("Prop", (0.4, 0.2, 0.0))
+    root.rotation_euler = (0.0, 0.0, 0.4)
+    wander(root, "scale", 3, 0.8, 1.3)
+    root["burn"] = 0.0
+    root.id_properties_ui("burn").update(min=0.0, max=1.0)
+    for f, v in ((1, 0.0), (6, 0.3), (16, 1.0)):
+        root["burn"] = v
+        root.keyframe_insert('["burn"]', frame=f)
+    cu = bpy.data.curves.new("Cord", "CURVE")
+    cu.dimensions = "3D"
+    cu.bevel_depth = 0.01
+    cu.use_path = True
+    sp = cu.splines.new("BEZIER")
+    pts = [(0, 0, 0), (0.3, 0.1, 0.2), (0.5, -0.2, 0.4), (0.9, 0.0, 0.5)]
+    sp.bezier_points.add(len(pts) - 1)
+    for bp, p in zip(sp.bezier_points, pts):
+        bp.co = p
+        bp.handle_left_type = bp.handle_right_type = "AUTO"
+    cord = link(bpy.data.objects.new("Cord", cu))
+    cord.parent = root
+    me = bpy.data.meshes.new("Spark")
+    me.from_pydata([(0, 0, 0), (0.02, 0, 0), (0, 0.02, 0)], [], [(0, 1, 2)])
+    spark = link(bpy.data.objects.new("Spark", me))
+    grow = con(spark, "COPY_SCALE", target=root, use_offset=True)
+    del grow
+    f = con(spark, "FOLLOW_PATH", target=cord, use_fixed_location=True, use_curve_follow=False)
+    burn = [("burn", "SINGLE_PROP", [{"id": root, "data_path": '["burn"]'}])]
+    drive(f, "offset_factor", "1 - burn", burn)
+    for i in range(3):
+        drive(spark, "scale", "0.8 + 0.4 * burn", burn, index=i)
+    drive(spark, "rotation_euler", "frame * 0.35", [], index=2)
+
+
+CASES = [
+    bone_target_empty,
+    cross_armature,
+    object_stack,
+    scaled_bone_parent,
+    keyed_influence,
+    connected_constraints,
+    rest_position,
+    driver_world_location,
+    driver_bone_to_shape_key,
+    driver_rotation_diff,
+    driver_chain,
+    hidden_and_excluded,
+    child_of_bone,
+    ride,
+    fuse,
+]
 
 DUMP = os.path.join(BLENDER_DIR, "truth_dump.py")
 os.makedirs(SCRATCH, exist_ok=True)

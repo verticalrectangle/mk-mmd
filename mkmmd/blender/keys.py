@@ -1,56 +1,32 @@
-"""Keying helpers: fast fcurve writes, world-space rotations to bone-local keys, morphs, object properties.
+"""Keying helpers: fast fcurve writes, world-space rotations to bone-local keys, morphs, object properties. Every key
+goes through the scene interface's `key` (mkmmd.scn: `sc.key`); the scene is `mkmmd.scn.current()` (the build's
+`ctx.sc`, Blender's own scene outside a build).
 
 World-axis composition (docs/design.md: Posing): a bone's posed world delta is D_bone = D_parent . q where q is the
 rotation it adds in WORLD axes; the bone-local quaternion to key is B^-1 q B with B the bone's rest rotation (armature
 world rotation included). So a chain such as upper_body -> upper_body2 -> neck -> head is keyed exactly from desired
 world deltas with q_child = D_parent^-1 . D_want."""
 import numpy as np
-from mathutils import Matrix, Quaternion, Vector
 
-INTERP = {"CONSTANT": 0, "LINEAR": 1, "BEZIER": 2}
+from .. import scn
+from ..scn.xf import Matrix, Quaternion, Vector
+
+INTERP = {k: scn.INTERP[k] for k in ("CONSTANT", "LINEAR", "BEZIER")}
 
 
 def ensure_action(id_data, name=None):
-    ad = id_data.animation_data or id_data.animation_data_create()
-    if ad.action is None:
-        import bpy
-        ad.action = bpy.data.actions.new(name or f"{id_data.name}_act")
-    return ad.action
+    """`id_data`'s action, made (`<name>_act`, or `name`) and assigned when it has none."""
+    return scn.current().make("action", name or f"{id_data.name}_act", owner=id_data)
 
 
 def set_fcurve(id_data, path, index, frames, values, interp="BEZIER", replace=True, group=None):
-    """Write keys (frames, values) to one fcurve in one go. replace=False merges: existing keys inside the new frame
-    range are removed first, keys outside it stay."""
-    act = ensure_action(id_data)
-    fc = act.fcurves.find(path, index=index)
-    if fc is None:
-        fc = act.fcurves.new(path, index=index, action_group=group) if group else act.fcurves.new(path, index=index)
-    frames = np.asarray(frames, float)
-    values = np.asarray(values, float)
-    if not replace and len(fc.keyframe_points):
-        old = np.empty(2 * len(fc.keyframe_points))
-        fc.keyframe_points.foreach_get("co", old)
-        of, ov = old[0::2], old[1::2]
-        keep = (of < frames.min() - 1e-6) | (of > frames.max() + 1e-6)
-        frames = np.concatenate([of[keep], frames])
-        values = np.concatenate([ov[keep], values])
-        order = np.argsort(frames, kind="stable")
-        frames, values = frames[order], values[order]
-    fc.keyframe_points.clear()
-    fc.keyframe_points.add(len(frames))
-    co = np.empty(2 * len(frames))
-    co[0::2], co[1::2] = frames, values
-    fc.keyframe_points.foreach_set("co", co)
-    fc.keyframe_points.foreach_set("interpolation", [INTERP[interp]] * len(frames))
-    if interp == "BEZIER":                               # RNA enum: FREE 0, AUTO 1, VECTOR 2, ALIGNED 3, AUTO_CLAMPED 4
-        fc.keyframe_points.foreach_set("handle_left_type", [4] * len(frames))
-        fc.keyframe_points.foreach_set("handle_right_type", [4] * len(frames))
-    fc.update()
-    return fc
+    """Write keys (frames, values) to one fcurve in one go (`sc.key`). replace=False merges: existing keys inside the
+    new frame range are removed first, keys outside it stay. Returns the F-curve."""
+    return scn.current().key(id_data, path, index, frames, values, interp=interp, replace=replace, group=group)
 
 
 def rest_rot(arm, bone):
-    return (arm.matrix_world.to_3x3() @ arm.data.bones[bone].matrix_local.to_3x3()).normalized()
+    return (scn.current().world(arm).to_3x3() @ arm.data.bones[bone].matrix_local.to_3x3()).normalized()
 
 
 def local_q(arm, bone, q_world):
@@ -63,11 +39,20 @@ def local_vec(arm, bone, v_world):
 
 
 def continuous(quats):
-    """Flip signs so consecutive quaternions (n, 4) stay on one hemisphere (smooth interpolation)."""
+    """Flip signs so consecutive quaternions (n, 4) stay on one hemisphere (smooth interpolation): each is flipped
+    when its dot with the one before (as that one ended up) is negative."""
     q = np.array(quats, float)
-    for i in range(1, len(q)):
-        if np.dot(q[i], q[i - 1]) < 0:
-            q[i] = -q[i]
+    if len(q) < 2:
+        return q
+    d = np.einsum("ij,ij->i", q[1:], q[:-1])              # each with the one before, both as given
+    neg = np.concatenate([[False], d < 0.0])
+    # flipped(i) = (flipped(i-1) and d >= 0) or (not flipped(i-1) and d < 0), but never after a d that is 0 or NaN
+    # (the product with the one before is then not negative: not flipped)
+    reset = np.concatenate([[True], ~(d > 0.0) & ~(d < 0.0)])
+    n = np.cumsum(neg)
+    base = np.maximum.accumulate(np.where(reset, n, 0))
+    flip = ((n - base) % 2).astype(bool)
+    q[flip] = -q[flip]
     return q
 
 
@@ -135,5 +120,5 @@ def key_vec(obj, path, frames, vecs, interp="BEZIER", replace=True):
 
 
 def mat(m):
-    """numpy (4, 4) -> mathutils Matrix."""
+    """numpy (4, 4) -> Matrix."""
     return Matrix([list(r) for r in np.asarray(m, float)])

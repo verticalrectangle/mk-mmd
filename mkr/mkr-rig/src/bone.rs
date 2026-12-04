@@ -41,7 +41,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::math::{DMat3, DMat4, DQuat, DVec3, DVec4, quat_wxyz};
+use crate::math::{DMat3, DMat4, DQuat, DVec3, DVec4, EulerOrder, quat_wxyz};
 
 /// How a bone takes its parent's scale (Blender's `Bone.inherit_scale`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,47 +69,6 @@ impl InheritScale {
     }
 }
 
-/// The order of an Euler rotation's turns: `Xyz` turns about X first, then Y, then Z (matrix `Rz Ry Rx`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EulerOrder {
-    Xyz,
-    Xzy,
-    Yxz,
-    Yzx,
-    Zxy,
-    Zyx,
-}
-
-impl EulerOrder {
-    /// From Blender's identifier (`"XYZ"` ... `"ZYX"`).
-    pub fn from_name(name: &str) -> Result<Self> {
-        Ok(match name {
-            "XYZ" => Self::Xyz,
-            "XZY" => Self::Xzy,
-            "YXZ" => Self::Yxz,
-            "YZX" => Self::Yzx,
-            "ZXY" => Self::Zxy,
-            "ZYX" => Self::Zyx,
-            _ => bail!("Euler order {name:?} is not implemented"),
-        })
-    }
-
-    /// The rotation of angles `e` (radians about X, Y and Z) in this order.
-    pub fn mat3(self, e: DVec3) -> DMat3 {
-        let x = DMat3::from_rotation_x(e.x);
-        let y = DMat3::from_rotation_y(e.y);
-        let z = DMat3::from_rotation_z(e.z);
-        match self {
-            Self::Xyz => z * y * x,
-            Self::Xzy => y * z * x,
-            Self::Yxz => z * x * y,
-            Self::Yzx => x * z * y,
-            Self::Zxy => y * x * z,
-            Self::Zyx => x * y * z,
-        }
-    }
-}
-
 /// A rotation channel in one of Blender's rotation modes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Rotation {
@@ -127,7 +86,7 @@ impl Rotation {
         Ok(match mode {
             "QUATERNION" => Self::Quaternion(quaternion),
             "AXIS_ANGLE" => Self::AxisAngle(axis_angle[0], DVec3::new(axis_angle[1], axis_angle[2], axis_angle[3])),
-            _ => Self::Euler(DVec3::from(euler), EulerOrder::from_name(mode)?),
+            _ => Self::Euler(DVec3::from(euler), EulerOrder::from_blender(mode)?),
         })
     }
 
@@ -143,7 +102,7 @@ impl Rotation {
                     DMat3::from_quat(quat_wxyz(q) * (1.0 / len))
                 }
             }
-            Self::Euler(e, order) => order.mat3(e),
+            Self::Euler(e, order) => order.mat3(e.to_array()),
             Self::AxisAngle(angle, axis) => {
                 // Blender treats an axis of squared length up to 1e-35 as none.
                 let len_sq = axis.length_squared();

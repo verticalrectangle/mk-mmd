@@ -32,6 +32,10 @@ fn small_structure() {
     let s = Scene::read(data().join("small")).unwrap();
     let e = expect();
     assert_eq!((s.scene.frame_start, s.scene.frame_end, s.scene.fps), (1, 48, 30));
+    let rb = s.scene.rigidbody_world.as_ref().unwrap();
+    assert!(!rb.enabled);
+    assert_eq!((rb.frame_end, rb.objects), (40, 0));
+    assert_eq!(rb.nested("point_cache").unwrap().i64("frame_end").unwrap(), 40);
 
     let mut names: Vec<&str> = s.objects.iter().map(|o| o.name.as_str()).collect();
     names.sort();
@@ -80,6 +84,13 @@ fn small_structure() {
     assert_eq!(holder.parent_bone, e["holder_parent_bone"].as_str().unwrap());
     assert_eq!(holder.matrix_parent_inverse.to_vec(), f64s(&e["holder_parent_inverse"]));
     assert_eq!(holder.str("empty_display_type").unwrap(), "PLAIN_AXES");
+    // A custom property named like a built-in one is kept, and a driver reads it.
+    assert_eq!(holder.custom.f64("color").unwrap(), e["holder_color"].as_f64().unwrap());
+    let cam_ad = s.anim_of("cameras", "LensData", None).unwrap();
+    let d = cam_ad.drivers.iter().find(|d| s.fcurves[d.fcurve].data_path == "shift_y").unwrap();
+    let t = &d.variables[0].targets[0];
+    assert_eq!((t.id.as_ref().unwrap().name.as_str(), t.data_path.as_str()), ("Holder", "[\"color\"]"));
+    assert_eq!(t.value.as_ref().unwrap().as_f64(), e["holder_color"].as_f64());
 
     let cam = s.camera(s.object("Cam").unwrap().data.as_deref().unwrap()).unwrap();
     assert_eq!(cam.f64("shift_x").unwrap() as f32, 0.1);
@@ -134,7 +145,7 @@ fn small_structure() {
     for (k, r) in e["switch_ranges"].as_object().unwrap() {
         assert_eq!(switch.custom_ranges[k].to_vec(), f64s(r), "{k}");
     }
-    assert_eq!(switch.custom.i64("level").unwrap(), 5);
+    assert_eq!(switch.custom.i64("level").unwrap(), e["switch_level"].as_i64().unwrap());
     // Custom properties' UI defaults, scalars and arrays.
     let want = e["switch_defaults"].as_object().unwrap();
     assert_eq!(switch.custom_defaults.i64("level").unwrap(), 2);
@@ -241,6 +252,31 @@ fn small_animation() {
     }
     let q = act.fcurves.iter().map(|&i| &s.fcurves[i]).find(|f| f.data_path.ends_with("rotation_quaternion")).unwrap();
     assert_eq!((q.discrete, q.integer), (Some(false), Some(false)));
+}
+
+/// A scene a stage wrote natively: a driver's `is_simple_expression` is `null` (unknown) or absent.
+#[test]
+fn driver_simple_expression_unknown() {
+    let src = data().join("small");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("scene_simple_expression_unknown");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in std::fs::read_dir(&src).unwrap() {
+        let f = f.unwrap().path();
+        std::fs::copy(&f, dir.join(f.file_name().unwrap())).unwrap();
+    }
+    let text = std::fs::read_to_string(src.join("scene.json")).unwrap();
+    let text = text
+        .replace("\"is_simple_expression\": true,", "\"is_simple_expression\": null,")
+        .replace("\"is_simple_expression\": false,", "");
+    std::fs::write(dir.join("scene.json"), text).unwrap();
+    let s = Scene::read(&dir).unwrap();
+    let drivers: Vec<_> = s.anim.iter().flat_map(|a| &a.drivers).collect();
+    assert_eq!(drivers.len(), 2);
+    assert!(drivers.iter().all(|d| d.is_simple_expression.is_none()));
+    let orig = Scene::read(&src).unwrap();
+    let mut known: Vec<_> = orig.anim.iter().flat_map(|a| &a.drivers).map(|d| d.is_simple_expression).collect();
+    known.sort();
+    assert_eq!(known, [Some(false), Some(true)]);
 }
 
 /// Counts of the bench's scene file against the bench's inventory (`~/mk-scratch/native/ref/inventory_bench13.json`),

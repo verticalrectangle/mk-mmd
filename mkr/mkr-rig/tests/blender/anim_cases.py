@@ -379,6 +379,30 @@ mat.use_nodes = True
 face.data.materials.append(mat)
 socket = mat.node_tree.nodes["Principled BSDF"].inputs["Roughness"]
 add_driver(mat.node_tree, socket.path_from_id("default_value"), -1, "SCRIPTED", "v * 2", [("v", key, 'key_blocks["k1"].value')])
+# Properties with a range Blender does not clamp to on write: a material's colour keyed above 1 and below 0, a node
+# group's sockets (a Value output, a Mix factor input of range [0, 1]) keyed past their ranges, a light's colour above
+# 1 and its energy below 0.
+for c in range(4):
+    keyed(mat, "diffuse_color", c, [(1, 0.2), (20, 2.5), (30, -0.5)], ["LINEAR"] * 3)
+grp = bpy.data.node_groups.new("Grp", "ShaderNodeTree")
+grp.nodes.new("ShaderNodeValue").name = "Value"
+mix = grp.nodes.new("ShaderNodeMix")
+mix.name = "Mix"
+mat.node_tree.nodes.new("ShaderNodeGroup").node_tree = grp
+keyed(grp, grp.nodes["Value"].outputs[0].path_from_id("default_value"), -1, [(1, 0.5), (15, 7.0), (30, -3.0)], ["LINEAR"] * 3)
+keyed(grp, mix.inputs[0].path_from_id("default_value"), -1, [(1, -1.0), (20, 2.0)], ["LINEAR"] * 2)
+lamp_data = bpy.data.lights.new("LampData", "POINT")
+link(bpy.data.objects.new("Lamp", lamp_data))
+keyed(lamp_data, "energy", -1, [(1, 10.0), (20, -5.0)], ["LINEAR"] * 2)
+for c in range(3):
+    keyed(lamp_data, "color", c, [(1, 0.5), (20, 3.0), (30, -1.0)], ["LINEAR"] * 3)
+
+# A Follow Path constraint's offset factor (soft range [0, 1]) keyed past it.
+follower = empty("PathFollower")
+follow_path = follower.constraints.new("FOLLOW_PATH")
+follow_path.name = "Path"
+follow_path.use_fixed_location = True
+keyed(follower, 'constraints["Path"].offset_factor', -1, [(1, -0.5), (20, 1.5)], ["LINEAR"] * 2)
 
 # --- Record ------------------------------------------------------------------------------------------------------
 
@@ -393,6 +417,8 @@ def owner_of(idb):
     if isinstance(idb, bpy.types.NodeTree) and idb.is_embedded_data:
         return {"collection": "materials", "name": mat.name, "embedded": "node_tree"}
     coll = {
+        bpy.types.NodeTree: "node_groups",
+        bpy.types.Light: "lights",
         bpy.types.Object: "objects",
         bpy.types.Key: "shape_keys",
         bpy.types.Camera: "cameras",
@@ -406,7 +432,7 @@ def owner_of(idb):
 
 
 def evaluated(idb):
-    if isinstance(idb, bpy.types.NodeTree):
+    if isinstance(idb, bpy.types.NodeTree) and idb.is_embedded_data:
         return mat.evaluated_get(dg).node_tree
     return idb.evaluated_get(dg)
 
@@ -441,7 +467,7 @@ def read(idb, path, index):
 
 entries = []
 seen = set()
-for idb in [mover, spinner, flags, raw, face, rig, src_me.shape_keys, key, drv, cam_data, cu, mat.node_tree]:
+for idb in [mover, spinner, flags, raw, face, rig, src_me.shape_keys, key, drv, cam_data, cu, mat.node_tree, mat, grp, lamp_data, follower]:
     ad = idb.animation_data
     curves = list(ad.action.fcurves) if ad and ad.action else []
     curves += list(ad.drivers) if ad else []
@@ -496,18 +522,22 @@ for e in entries:
         e["driver"]["is_simple_expression"] = fc.driver.is_simple_expression
 
 # The hard ranges of the floats the store's table lists, by the struct they belong to.
-STRUCTS = {
-    "objects": mover,
-    "pose_bones": alpha,
-    "constraints": turn,
-    "modifiers": cache,
-    "cameras": cam_data,
-    "curves": cu,
-    "spline_points": sp.points[0],
-    "bezier_points": bez.bezier_points[0],
-}
+STRUCTS = [
+    ("objects", mover),
+    ("pose_bones", alpha),
+    ("constraints", turn),
+    ("constraints", follow_path),
+    ("modifiers", cache),
+    ("cameras", cam_data),
+    ("curves", cu),
+    ("spline_points", sp.points[0]),
+    ("bezier_points", bez.bezier_points[0]),
+    ("lights", lamp_data),
+    ("materials", mat),
+    ("node_sockets", mix.inputs[0]),
+]
 ranges = []
-for kind, struct in STRUCTS.items():
+for kind, struct in STRUCTS:
     for p in struct.bl_rna.properties:
         if p.type == "FLOAT" and not p.is_readonly:
             ranges.append([kind, p.identifier, scene_dump.num(p.hard_min), scene_dump.num(p.hard_max)])

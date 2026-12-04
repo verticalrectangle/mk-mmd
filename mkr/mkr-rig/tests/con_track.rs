@@ -3,7 +3,7 @@
 //! (`tests/data/con_track/*.json`, written by `tests/blender/con_track_cases.py`).
 
 use mkr_rig::con_track::*;
-use mkr_rig::math::{mat4_rows, DMat4};
+use mkr_rig::math::{mat4_rows, DMat4, EulerOrder};
 use serde_json::Value;
 
 const TOL: f64 = 2e-5;
@@ -76,7 +76,7 @@ fn limit_rotation_cases() {
             use_limit: ax("use_limit").map(|v| v.as_bool().unwrap()),
             min: ax("min").map(|v| v.as_f64().unwrap()),
             max: ax("max").map(|v| v.as_f64().unwrap()),
-            euler_order: LimitRotation::euler_order_from_blender(s["euler_order"].as_str().unwrap()).unwrap(),
+            euler_order: EulerOrder::setting(s["euler_order"].as_str().unwrap()).unwrap(),
             use_legacy_behavior: s["use_legacy_behavior"].as_bool().unwrap(),
         };
         let order = EulerOrder::of_rotation_mode(case["owner_rotation_mode"].as_str().unwrap()).unwrap();
@@ -113,7 +113,7 @@ fn unknown_settings_are_errors() {
     assert!(TrackAxis::from_blender("TRACK_W").is_err());
     assert!(LockAxis::from_blender("LOCK_W").is_err());
     assert!(UpAxis::from_blender("UP_W").is_err());
-    assert!(LimitRotation::euler_order_from_blender("XXY").is_err());
+    assert!(EulerOrder::setting("XXY").is_err());
     assert!(EulerOrder::of_rotation_mode("SPIN").is_err());
     assert!(bone_target_matrix(&DMat4::IDENTITY, 1.0, 0.5, true).is_err());
 }

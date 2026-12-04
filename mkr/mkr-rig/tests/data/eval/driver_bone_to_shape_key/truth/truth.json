@@ -1,0 +1,93 @@
+{
+ "version": 1,
+ "scene": "Scene",
+ "blender": "4.2.3 LTS",
+ "frames": {
+  "file": "frames.f32",
+  "shape": [
+   16
+  ]
+ },
+ "objects": {
+  "names": [
+   "Rig",
+   "Face",
+   "Target",
+   "Watcher",
+   "Spin",
+   "OnTail"
+  ],
+  "matrix_world": {
+   "file": "objects_matrix_world.f32",
+   "shape": [
+    16,
+    6,
+    16
+   ]
+  },
+  "hide_render": {
+   "file": "objects_hide_render.f32",
+   "shape": [
+    16,
+    6
+   ]
+  }
+ },
+ "armatures": [
+  {
+   "name": "Rig",
+   "bones": [
+    "root",
+    "jaw",
+    "cheek",
+    "tail"
+   ],
+   "file": "arm_000.f32",
+   "shape": [
+    16,
+    4,
+    16
+   ]
+  }
+ ],
+ "shape_keys": [
+  {
+   "name": "Key",
+   "user": "Face",
+   "blocks": [
+    "Basis",
+    "open",
+    "smile"
+   ],
+   "file": "key_000.f32",
+   "shape": [
+    16,
+    3
+   ]
+  }
+ ],
+ "cameras": [],
+ "camera_fields": [
+  "lens",
+  "shift_x",
+  "shift_y",
+  "sensor_width",
+  "clip_start",
+  "clip_end"
+ ],
+ "curves": [],
+ "influences": {
+  "entries": [
+   {
+    "owner": "Watcher",
+    "bone": null,
+    "constraint": "Copy Location"
+   }
+  ],
+  "file": "influences.f32",
+  "shape": [
+   16,
+   1
+  ]
+ }
+}

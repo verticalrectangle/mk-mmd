@@ -26,7 +26,8 @@
 //!   the bend in that plane after. A pole only counts when the tree has a single position goal.
 //! - takes the influence into the solve: without a pole, the goal is moved from the end's place before IK toward
 //!   the target by the influence and solved for fully; with a pole, each bone's solved turn is slerped from none by
-//!   it. (An influence of 0 makes no tree at all: the caller leaves such a constraint out of [`trees`].)
+//!   it. An influence of 0 still makes a tree: its goal holds its chain's end where it was (the other chains of the
+//!   tree solve around it).
 //! - gives a bone's matrix as its matrix relative to its parent's before IK, under its parent's after, turned by the
 //!   solve as if its scale were its y scale all round (x and z get theirs back after).
 //! - normalises several goals' weights to sum 1; solves a longer chain over a shorter one on the same root as a
@@ -40,6 +41,19 @@
 //! armatures within 5 m of the world's origin and 9.5e-5 at 100 m, and up to 4.2e-4 (end 7.9e-5 m) at 400 to 431 m:
 //! Blender computes the goal in world space in 32-bit floats (0.03 mm apart there), and the same rig moved 430 m
 //! from the origin moves Blender's own answer by up to 4.2e-4. Ours is the solve in armature space, without that.
+//!
+//! Where Blender's answer itself is sensitive (measured in Blender on the scene): the stopping rule is a threshold, so
+//! a solve whose last step's largest turn lands within ~1.5% of 1e-3 rad stops a step earlier or later depending on
+//! the last bits. The scene's worst near the origin (a limited knee held still for a while, frames 650.. and
+//! 2820..): from Blender's own inputs ours stops one step after Blender (last step 1.0064e-3 and 1.0153e-3 rad):
+//! 2.1e-4 and 2.3e-4 at the knee (5.4e-4 at the toe tip it carries); stopped one step earlier, 1.4e-4 and 7.6e-5.
+//! The arm with a pole 100 m out (frame 1985): one 32-bit step of the goal there (7.6e-6 m) moves Blender's own
+//! forearm by 5.8e-5 and, through the wrist's Copy Rotation, Copy Location and Limit Rotation, its wrist and fingers
+//! by 2.5e-3; a 1e-6 m nudge of the leg goal moves Blender's thigh and knee by 1.8e-6 (no amplification there).
+//! A limited knee can also stand at a fork between reaching the goal and stopping short of it
+//! (`scene_chain2_leg_branch`: from Blender's inputs ours stops short with it, within 7.5e-6): moving its thigh's head
+//! by 1e-5 m on one axis turns Blender's own answer by 0.6 (and ours the same way), so a pose 1e-5 off before IK
+//! can land on the other branch.
 //!
 //! Not implemented (an `Err`): stretch (`use_stretch` with a bone's `ik_stretch` > 0), orientation goals
 //! (`use_rotation` with `orient_weight` > 0), trees on different root bones sharing bones. iTaSC (`ik_type`) is the
@@ -102,7 +116,7 @@ pub struct Goal {
     pub pole: Option<Pole>,
     /// `weight` (position).
     pub weight: f64,
-    /// The constraint's influence.
+    /// The constraint's influence; 0 too (the goal then holds the chain's end where it was before IK).
     pub influence: f64,
     pub use_location: bool,
     pub use_rotation: bool,
@@ -123,7 +137,7 @@ pub struct Constraint {
 }
 
 /// Bones Blender solves together: IK chains that end on the same root bone, when one branches off another.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Tree {
     /// The armature's bone indices, parents first (the root first).
     pub bones: Vec<usize>,
@@ -139,104 +153,72 @@ pub struct Tree {
 const MAX_CHAIN: usize = 256;
 
 /// Blender's IK trees for an armature's IK constraints, in the order Blender solves them. `parents[b]` is bone
-/// `b`'s parent in the armature. `constraints` are the bones' active IK constraints in the armature's pose-bone order
+/// `b`'s parent in the armature. `constraints` are the bones' IK constraints in the armature's pose-bone order
 /// (`pose.bones`: a parent before its children), at most one a bone: the first IK constraint of the bone's stack
-/// that is not muted, whose influence is not 0 and whose target is set (a bone, when the target is an armature). A
-/// constraint whose chain is empty (`use_tail` off on a root bone) makes no tree.
+/// that is not muted and whose target is set (a bone, when the target is an armature). Its influence does not
+/// matter here: a constraint at influence 0 stays in its tree, and its goal holds its chain's end where it was
+/// before IK ([`Goal::influence`]; measured: dropping it, or building the trees without it, moves the other chains
+/// of its tree by radians). A constraint whose chain is empty (`use_tail` off on a root bone) makes no tree.
 ///
-/// A chain joins a tree on its root bone when the tree has a goal off the chain (the chains branch); a chain that
-/// holds every goal of the trees on its root (it runs through their tips: a longer chain over a shorter one) makes
-/// a tree of its own, solved after them, from where they left the bones they share. Trees on different root bones
-/// sharing bones are not implemented (an `Err`).
+/// A chain joins a tree on its root bone when the tree has a goal off the chain (the chains branch), and the tree
+/// then moves after the trees made on that root since; a chain that holds every goal of the trees on its root (it
+/// runs through their tips: a longer chain over a shorter one) makes a tree of its own, solved after them, from where
+/// they left the bones they share. Trees on different root bones sharing bones are not implemented (an `Err`).
 ///
 /// A tree is solved when its root bone is evaluated: after the root's parent, its targets and its bones' poses
 /// before IK. A bone's pose before IK has every constraint of its stack but the IK applied, those after the IK too:
 /// the solve's result is final (a Limit Rotation after the IK only shapes where the solve starts). A bone an
 /// earlier tree solved starts from that tree's result. The trees' bones' children are evaluated after them.
 pub fn trees(parents: &[Option<usize>], constraints: &[Constraint]) -> Result<Vec<Tree>> {
-    let mut b = TreeBuilder::default();
-    b.build(parents, constraints, |_| true)?;
-    b.trees.truncate(b.len);
-    Ok(b.trees)
-}
-
-/// [`trees`] again and again (a frame on which a constraint's influence is 0: Blender builds its trees without it,
-/// which is not the same as dropping its goal from a tree built with it), allocating only while its buffers grow.
-#[derive(Clone, Debug, Default)]
-pub struct TreeBuilder {
-    marked: Vec<bool>,
-    chain: Vec<usize>,
-    trees: Vec<Tree>,
-    len: usize,
-}
-
-impl TreeBuilder {
-    /// The trees of the constraints `active(i)` keeps, as [`trees`] builds them (goals name constraints by their
-    /// index in `constraints`).
-    pub fn build(
-        &mut self,
-        parents: &[Option<usize>],
-        constraints: &[Constraint],
-        active: impl Fn(usize) -> bool,
-    ) -> Result<&[Tree]> {
-        let TreeBuilder { marked, chain, trees, len } = self;
-        *len = 0;
-        // Blender's mark of the bones of the chains met so far (a tree's tip loses it when a later chain is checked)
-        marked.clear();
-        marked.resize(parents.len(), false);
-        for (ci, c) in constraints.iter().enumerate().filter(|&(ci, _)| active(ci)) {
-            ensure!(c.owner < parents.len(), "IK constraint {ci}: owner bone {} is not in the armature", c.owner);
-            let tip = if c.use_tail { Some(c.owner) } else { parents[c.owner] };
-            let Some(tip) = tip else { continue };
-            // the chain, tip first
-            chain.clear();
-            chain.push(tip);
-            while chain.len() != c.chain_count as usize && chain.len() < MAX_CHAIN {
-                match parents[*chain.last().unwrap()] {
-                    Some(p) => chain.push(p),
-                    None => break,
-                }
+    let mut out: Vec<Tree> = Vec::new();
+    // Blender's mark of the bones of the chains met so far (a tree's tip loses it when a later chain is checked)
+    let mut marked = vec![false; parents.len()];
+    for (ci, c) in constraints.iter().enumerate() {
+        ensure!(c.owner < parents.len(), "IK constraint {ci}: owner bone {} is not in the armature", c.owner);
+        let tip = if c.use_tail { Some(c.owner) } else { parents[c.owner] };
+        let Some(tip) = tip else { continue };
+        // the chain, tip first
+        let mut chain = vec![tip];
+        while chain.len() != c.chain_count as usize && chain.len() < MAX_CHAIN {
+            match parents[*chain.last().unwrap()] {
+                Some(p) => chain.push(p),
+                None => break,
             }
-            for &b in chain.iter() {
-                marked[b] = true;
+        }
+        for &b in &chain {
+            marked[b] = true;
+        }
+        let root = *chain.last().unwrap();
+        // the first tree on this root with a goal whose tip is off the chain
+        let mut join = None;
+        for (ti, t) in out.iter().enumerate().filter(|(_, t)| t.bones[0] == root) {
+            let off = t.goals.iter().any(|&(_, g)| !std::mem::replace(&mut marked[t.bones[g]], false));
+            if off {
+                join = Some(ti);
+                break;
             }
-            let root = *chain.last().unwrap();
-            // the first tree on this root with a goal whose tip is off the chain
-            let mut join = None;
-            for (ti, t) in trees[..*len].iter().enumerate().filter(|(_, t)| t.bones[0] == root) {
-                let off = t.goals.iter().any(|&(_, g)| !std::mem::replace(&mut marked[t.bones[g]], false));
-                if off {
-                    join = Some(ti);
-                    break;
-                }
-            }
-            marked[tip] = false;
-            let Some(ti) = join else {
-                if *len == trees.len() {
-                    trees.push(Tree::default());
-                }
-                let t = &mut trees[*len];
-                *len += 1;
-                let n = chain.len();
-                t.bones.clear();
-                t.bones.extend(chain.iter().rev());
-                t.parents.clear();
-                t.parents.extend((0..n).map(|i| i.checked_sub(1)));
-                t.goals.clear();
-                t.goals.push((ci, n - 1));
-                t.iterations = c.iterations;
-                continue;
-            };
-            let t = &mut trees[ti];
-            t.iterations = t.iterations.max(c.iterations);
-            // the chain's bones already in the tree: a run from the root
-            let common = chain.iter().rev().take_while(|b| t.bones.contains(b)).count();
-            let rest = &chain[..chain.len() - common];
-            if rest.is_empty() {
-                // Blender's own choice: a chain the tree holds whole puts its goal on the tree's last bone
-                t.goals.push((ci, t.bones.len() - 1));
-                continue;
-            }
+        }
+        marked[tip] = false;
+        let Some(ti) = join else {
+            let n = chain.len();
+            out.push(Tree {
+                bones: chain.iter().rev().copied().collect(),
+                parents: (0..n).map(|i| i.checked_sub(1)).collect(),
+                goals: vec![(ci, n - 1)],
+                iterations: c.iterations,
+            });
+            continue;
+        };
+        // the tree the chain joins is solved after the trees made since
+        let mut t = out.remove(ti);
+        t.iterations = t.iterations.max(c.iterations);
+        // the chain's bones already in the tree: a run from the root
+        let common = chain.iter().rev().take_while(|b| t.bones.contains(b)).count();
+        let rest = &chain[..chain.len() - common];
+        if rest.is_empty() {
+            // Blender's own choice: a chain the tree holds whole puts its goal on the tree's last bone
+            t.goals.push((ci, t.bones.len() - 1));
+        } else {
             let first = *rest.last().unwrap();
             let mut parent = t.bones.iter().position(|&b| Some(b) == parents[first]).unwrap_or(common - 1);
             for &b in rest.iter().rev() {
@@ -246,21 +228,16 @@ impl TreeBuilder {
             }
             t.goals.push((ci, t.bones.len() - 1));
         }
-        let built = &trees[..*len];
-        for (i, a) in built.iter().enumerate() {
-            for b in built[i + 1..].iter().filter(|b| b.bones[0] != a.bones[0]) {
-                if let Some(x) = a.bones.iter().find(|x| b.bones.contains(x)) {
-                    bail!("IK trees on different root bones sharing bone {x} are not implemented");
-                }
+        out.push(t);
+    }
+    for (i, a) in out.iter().enumerate() {
+        for b in out[i + 1..].iter().filter(|b| b.bones[0] != a.bones[0]) {
+            if let Some(x) = a.bones.iter().find(|x| b.bones.contains(x)) {
+                bail!("IK trees on different root bones sharing bone {x} are not implemented");
             }
         }
-        Ok(built)
     }
-
-    /// The trees the last [`Self::build`] made.
-    pub fn trees(&self) -> &[Tree] {
-        &self.trees[..self.len]
-    }
+    Ok(out)
 }
 
 /// The pose matrices after IK of a tree's bones (as [`Tree::bones`]), armature space. `root_parent` is the root
@@ -283,7 +260,7 @@ pub fn solve(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal], i
         bail!("IK stretch (use_stretch with a bone's ik_stretch > 0) is not implemented");
     }
     let mut s = Solver::new(root_parent, bones, goals);
-    s.run(std::env::var("IK_MAXIT").map_or(iterations, |v| v.parse().unwrap()));
+    s.run(iterations);
     Ok(s.poses(bones))
 }
 
@@ -972,11 +949,7 @@ impl Solver {
                 s.locked = [false; 3];
             }
             norm = norm.max(jac.dtheta.iter().fold(0.0, |m: f64, x| m.max(x.abs())));
-            if std::env::var_os("IK_TRACE").is_some() {
-                let d: Vec<f64> = self.tasks.iter().map(|t| (t.goal - self.segs[t.tip].g_tail).length()).collect();
-                eprintln!("it {it} norm {norm:.4e} err {d:?}");
-            }
-            if norm < std::env::var("IK_CONV").map_or(CONVERGED, |v| v.parse().unwrap()) && it > MIN_ITERATIONS {
+            if norm < CONVERGED && it > MIN_ITERATIONS {
                 break;
             }
         }

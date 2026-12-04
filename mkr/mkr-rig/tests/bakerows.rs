@@ -10,9 +10,10 @@ use std::time::Instant;
 
 use anyhow::Result;
 use mkr_rig::anim::Animation;
-use mkr_rig::bakerows::{self, Frames, Plan, Src, TruthFrames};
+use mkr_rig::bakerows::{self, Frames, Inputs, Plan, Src, TruthFrames};
+use mkr_rig::curvemesh::Tube;
 use mkr_rig::frame::{Frame, Layout};
-use mkr_rig::math::{mat4_rows, DMat4, DQuat, DVec3, DVec4};
+use mkr_rig::math::{mat4_rows, DMat3, DMat4, DQuat, DVec3, DVec4};
 use mkr_rig::scene::Scene;
 use mkr_rig::truth::Truth;
 use serde_json::{json, Value};
@@ -86,6 +87,7 @@ impl Frames for Fake {
                 "Face" => k == 2.0,
                 "Dancer" => k < 2.0,
                 "Switch" => k == 5.0,
+                "Wire" => k == 1.0,
                 _ => false,
             };
         }
@@ -96,7 +98,7 @@ impl Frames for Fake {
         out.cameras[0] = [50.0 + k, 0.01 * k, -0.02, 36.0, 0.1 + 0.01 * k, 100.0];
         for (c, pts) in out.curves.iter_mut().enumerate() {
             for (p, q) in pts.iter_mut().enumerate() {
-                *q = [p as f64 + c as f64, 0.1 * k * p as f64, 1.0, 1.0];
+                *q = [p as f64 + c as f64, 0.1 * k.min(3.0) * p as f64, 1.0, 1.0];
             }
         }
         Ok(())
@@ -146,7 +148,10 @@ fn template(dir: &Path) {
                  "matrix": {"offset": 692, "frames": 1}, "morphs": null, "by_frame": null},
                 {"name": "Arc", "kind": "by_frame", "instance": null, "aspect": null, "shown": 704,
                  "object_attrs": {}, "matrix": {"offset": 710, "frames": 6}, "morphs": null,
-                 "by_frame": {"geoms": [], "frames": frames_of(&[-1, 0, -1, 1, -1, 2])}}
+                 "by_frame": {"geoms": [], "frames": frames_of(&[-1, 0, -1, 1, -1, 2])}},
+                {"name": "Wire", "kind": "by_frame", "instance": null, "aspect": null, "shown": 781, "materials": ["x"],
+                 "object_attrs": {}, "matrix": {"offset": 781, "frames": 6}, "morphs": null,
+                 "by_frame": {"geoms": [], "frames": frames_of(&[0, 0, 0, 0, 0, 0])}}
             ],
             "points": {
                 "p0": {"expr": "Vector((1.0, 2.0, 3.0))", "offset": 782, "frames": [[1, 3, "a"]], "errors": []},
@@ -195,7 +200,7 @@ fn small_bake() {
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bakerows");
     let (src, dst) = (tmp.join("src.bake"), tmp.join("out.bake"));
     template(&src);
-    let plan = Plan::from_bake(&src, &scene, None, &HashMap::new()).unwrap();
+    let plan = Plan::from_bake(&src, &scene, &Inputs::default()).unwrap();
     assert!(matches!(plan.tints[0].value, Src::Unfed(_)), "a keyed custom property without the store is unfed");
     assert_eq!(plan.lit_meshes[0].attrs[0].value[3], Src::Const(1.0));
     let fake = Fake::new(&scene);
@@ -204,7 +209,8 @@ fn small_bake() {
         doc: serde_json::from_str(&std::fs::read_to_string(dst.join("bake.json")).unwrap()).unwrap(),
         bin: std::fs::read(dst.join("bake.bin")).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
     };
-    assert_eq!(std::fs::read(dst.join("lit.bin")).unwrap(), b"static");
+    let lit = std::fs::read(dst.join("lit.bin")).unwrap();
+    assert_eq!(&lit[..6], b"static", "lit.bin's static part kept");
     let d = &out.doc;
     let idx = |name: &str| scene.objects.iter().position(|o| o.name == name).unwrap();
     let w = |name: &str, k: usize| fake_frame(&fake, k).matrix_world[idx(name)];
@@ -257,10 +263,59 @@ fn small_bake() {
     mark(&cam["offset"], 15, "camera:Cam");
     mark(&cam["clip_at"], 2, "camera:Cam");
 
-    // by-frame geometry: copied, its offsets moved
-    let g = &d["by_frame"][0]["geoms"][0];
-    close(out.rows(&g[0], 2, 6), &(558..570).map(f64::from).collect::<Vec<_>>(), "by_frame/Wire/vertices");
-    close(out.rows(&g[2], 1, 4), &(570..574).map(f64::from).collect::<Vec<_>>(), "by_frame/Wire/triangles");
+    // by-frame geometry: the curve made on each frame it shows, in the world (bake.bin) and in its own space (lit),
+    // a frame equal to the last stored geometry sharing it, equal triangles shared
+    let data = scene.curve(scene.objects[idx("Wire")].data.as_deref().unwrap()).unwrap();
+    let tube = Tube::new(data).unwrap();
+    let mesh = |k: usize| {
+        let pts = &fake_frame(&fake, k).curves[1];
+        let (mut p, mut nn, mut t) = (vec![[0f32; 3]; tube.max_vertices()], vec![[0f32; 3]; tube.max_vertices()], vec![[0u32; 3]; tube.max_triangles()]);
+        let s = tube.eval(pts, 0.019999999552965164, &mut tube.work(), &mut p, &mut nn, &mut t).unwrap();
+        (p[..s.vertices].to_vec(), nn[..s.vertices].to_vec(), t[..s.triangles].to_vec())
+    };
+    let v3 = |a: [f32; 3]| DVec3::new(a[0] as f64, a[1] as f64, a[2] as f64);
+    let bf = &d["by_frame"][0];
+    assert_eq!(bf["frames"], json!([0, -1, 1, 2, 3, 4]));
+    let geoms = bf["geoms"].as_array().unwrap();
+    assert_eq!(geoms.len(), 5);
+    assert!(geoms.iter().all(|g| g[2] == geoms[0][2]), "one triangle array, shared");
+    for (gi, k) in [(0usize, 0usize), (1, 2), (4, 5)] {
+        let (p, nn, t) = mesh(k);
+        let g = &geoms[gi];
+        let wm = w("Wire", k);
+        let inv_t = DMat3::from_mat4(wm).inverse().transpose();
+        let want: Vec<f64> = p
+            .iter()
+            .zip(&nn)
+            .flat_map(|(&p, &n)| [xyz(wm.transform_point3(v3(p))), xyz((inv_t * v3(n)).normalize())].concat())
+            .collect();
+        assert_eq!(g[1].as_u64().unwrap() as usize, p.len());
+        close(out.rows(&g[0], p.len(), 6), &want, &format!("by_frame/Wire/vertices k {k}"));
+        let want: Vec<f64> = t.iter().flat_map(|t| [t[0] as f64, t[1] as f64, t[2] as f64, 0.0]).collect();
+        close(out.rows(&g[2], t.len(), 4), &want, "by_frame/Wire/triangles");
+    }
+    let lw = &d["lit"]["meshes"][3];
+    assert_eq!(lw["by_frame"]["frames"], json!([0, -1, 1, 2, 2, 2]), "object space: frames 3 to 5 alike");
+    close(out.rows(&lw["shown"], N, 1), &[1.0, 0.0, 1.0, 1.0, 1.0, 1.0], "lit Wire shown");
+    mark(&lw["shown"], 1, "");
+    let want: Vec<f64> = [0, 0, 2, 3, 4, 5].iter().flat_map(|&k| affine(gl(w("Wire", k)))).collect();
+    close(out.rows(&lw["matrix"]["offset"], N, 12), &want, "lit Wire matrix");
+    mark(&lw["matrix"]["offset"], 12, "mesh:Wire");
+    let lg = &lw["by_frame"]["geoms"][2];
+    let (p, nn, t) = mesh(4);
+    let litf = |at: &Value, n: usize| -> Vec<f32> {
+        let at = at.as_u64().unwrap() as usize;
+        lit[at..at + 4 * n].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+    };
+    assert_eq!(lg["vertices"].as_u64().unwrap() as usize, p.len());
+    let want: Vec<f64> = p.iter().flat_map(|&p| xyz(v3(p))).collect();
+    close(&litf(&lg["attributes"]["position"]["offset"], 3 * p.len()), &want, "lit Wire position");
+    let want: Vec<f64> = nn.iter().flat_map(|&n| xyz(v3(n).normalize())).collect();
+    close(&litf(&lg["attributes"]["normal"]["offset"], 3 * p.len()), &want, "lit Wire normal");
+    let at = lg["triangles"]["offset"].as_u64().unwrap() as usize;
+    let got: Vec<u32> = lit[at..at + 12 * t.len()].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+    assert_eq!(got, t.concat(), "lit Wire triangles");
+    assert_eq!(lw["by_frame"]["geoms"][0]["triangles"]["offset"], lg["triangles"]["offset"], "equal triangles shared");
 
     // a tint fed by nothing: copied
     close(out.rows(&d["looks"]["tints"][0]["offset"], N, 1), &(574..580).map(f64::from).collect::<Vec<_>>(), "tints");
@@ -323,7 +378,7 @@ fn small_bake() {
         .collect();
     close(out.rows(&pts["p2"]["offset"], N, 3), &want, "p2 (a bone's tail)");
     let want: Vec<f64> = (0..N)
-        .flat_map(|k| xyz(w("Wire", k).transform_point3(DVec3::new(2.0 + 1.0, 0.1 * k as f64 * 2.0, 1.0))))
+        .flat_map(|k| xyz(w("Wire", k).transform_point3(DVec3::new(2.0 + 1.0, 0.1 * (k as f64).min(3.0) * 2.0, 1.0))))
         .collect();
     close(out.rows(&pts["p3"]["offset"], N, 3), &want, "p3 (a curve point)");
     for p in ["p0", "p1", "p2", "p3"] {
@@ -357,7 +412,7 @@ fn small_bake() {
     marks.sort();
     assert_eq!(got, marks);
     assert_eq!(report.marks, marks.len());
-    assert_eq!(report.copied.len(), 3, "the tint, the gain and Wire's geometry: {:?}", report.copied);
+    assert_eq!(report.copied.len(), 3, "the tint, the gain and the Bezier arc: {:?}", report.copied);
     // the layout keeps the source's order: Holder's held node before the camera rows, the lit objects last
     assert!(d["nodes"][1]["offset"].as_u64() < cam["offset"].as_u64());
     assert!(lo["Holder"]["offset"].as_u64().unwrap() + 12 == out.bin.len() as u64);
@@ -404,7 +459,16 @@ fn bench() {
     let names: HashMap<String, HashMap<String, String>> =
         serde_json::from_reader(std::fs::File::open(home("mk-scratch/native/rows/bone_names.json")).unwrap()).unwrap();
     let t = Instant::now();
-    let plan = Plan::from_bake(&src, &scene, Some(&anim), &names).unwrap();
+    let inputs = Inputs {
+        anim: Some(&anim),
+        bone_names: names,
+        meshes: Some(home("mk-scratch/native/cache/straps")),
+        remap: vec![(
+            "/home/alexis/Videos/stars_calling/build/stars_calling.wear".into(),
+            home("mk-scratch/perf/bench13/proj/build/stars_calling.wear").to_string_lossy().into_owned(),
+        )],
+    };
+    let plan = Plan::from_bake(&src, &scene, &inputs).unwrap();
     let t_plan = t.elapsed().as_secs_f64();
     let frames = TruthFrames::new(&truth, &scene, Some(&anim)).unwrap();
     let r = bakerows::write(&plan, &scene, &frames, &src, &out).unwrap();

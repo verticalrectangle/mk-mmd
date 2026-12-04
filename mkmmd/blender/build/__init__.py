@@ -110,6 +110,9 @@ class Ctx:
         self.log_lines = []
         self.before_save = []          # checks on the finished scene (a pattern that must match what later stages make)
         self.t0 = time.time()
+        from ... import scn
+        from ..scn_bpy import Scene
+        self.sc = scn.use(Scene(self))   # the scene the stages talk to (mkmmd.scn): Blender's backend
 
     # time
     def frame(self, t):
@@ -447,13 +450,15 @@ def build(args):
                 check()
             RC.facts(ctx)
             bpy.context.scene.frame_set(ctx.frame0)
-            bpy.ops.wm.save_as_mainfile(filepath=out, compress=True)
+            ctx.sc.save(out)
             report["save"] = {"out": out}
         else:
             report[st] = importlib.import_module(f"{__name__}.{st}").run(ctx) or {}
             if st == "shots":
                 RC.watch(ctx)
         report[st]["seconds"] = round(time.time() - t0, 2)
+        if os.environ.get("MK_STAGE_DUMPS"):           # the scene file after every stage (stagedump.py)
+            importlib.import_module(f"{__name__}.stagedump").after(ctx, st, report[st])
         ctx.log(st, "done")
     memo = getattr(ctx, "walk_memo", None)        # the walks' readings kept (walkmemo.py)
     if memo is not None:

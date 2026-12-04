@@ -47,3 +47,15 @@ pub mod curvemesh;
 pub mod meshcache;
 #[cfg(feature = "bakerows")]
 pub mod bakerows;
+#[cfg(feature = "scenediff")]
+pub mod scenediff;
+#[cfg(feature = "skin")]
+pub mod skin;
+#[cfg(feature = "cabi")]
+pub mod cabi;
+#[cfg(feature = "clip")]
+pub mod clip;
+#[cfg(feature = "held")]
+pub mod held;
+#[cfg(feature = "handles")]
+pub mod handles;

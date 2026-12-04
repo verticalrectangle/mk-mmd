@@ -8,7 +8,8 @@ influence of 0.3), keyed bone channels with constant, linear, Bezier and an ease
 bone; a camera with a keyed lens; a mesh with two shape keys, one keyed and one driven by it; a poly curve with a
 keyed point and a hook; a Bezier curve; an empty with an NLA track of two strips (one scaled and repeated) and a keyed
 influence; an empty with keyed integer, boolean and float properties (the F-curves' discrete / integer flags: by
-`keyframe_insert`, and by `fcurves.new`, which sets none) and custom properties with hard ranges.
+`keyframe_insert`, and by `fcurves.new`, which sets none) and custom properties with hard ranges and defaults; a custom
+property named like a built-in one (`["color"]`), read by a driver; a disabled rigid body world.
 """
 
 import importlib.util
@@ -232,6 +233,20 @@ for f in switch.animation_data.action.fcurves:
         for k in f.keyframe_points:
             k.interpolation = "LINEAR"
 
+# A custom property named like a built-in one (`["color"]` beside `color`), read by a driver.
+holder["color"] = 3.0
+dfc = cam.driver_add("shift_y")
+dfc.driver.type = "AVERAGE"
+dv = dfc.driver.variables.new()
+dv.type = "SINGLE_PROP"
+dv.targets[0].id = holder
+dv.targets[0].data_path = '["color"]'
+
+# A disabled rigid body world.
+bpy.ops.rigidbody.world_add()
+sc.rigidbody_world.enabled = False
+sc.rigidbody_world.point_cache.frame_end = 40
+
 scene_dump.dump(os.path.join(out, "small"))
 
 fq = [f for f in act.fcurves if f.data_path.endswith("rotation_quaternion") and f.array_index == 0][0]
@@ -275,6 +290,8 @@ expect = {
     },
     "switch_ranges": {"level": [0, 5], "gain": [-1.0, 2.0]},
     "switch_defaults": {k: switch.id_properties_ui(k).as_dict()["default"] for k in ("level", "gain", "tint", "on")},
+    "switch_level": switch["level"],
+    "holder_color": holder["color"],
 }
 with open(os.path.join(out, "small_expect.json"), "w") as f:
     json.dump(expect, f, indent=1)

@@ -1,17 +1,21 @@
 //! The evaluator's command line.
 //!
 //! `mkr-rig check SCENE TRUTH [--frames A:B[:STEP]] [--worst N] [--tol 2e-5] [--ik-tol 2e-4] [--far 50]
-//! [--far-tol 2e-4] [--ik-far-tol 5e-4] [--strict]`: evaluates the frames (all the truth dump holds, by default) on
-//! all cores and compares every kind with Blender's truth dump. Bones and objects that IK moves are compared apart,
-//! and so are matrices whose world position is `--far` metres or more from the origin (Blender's 32-bit floats are
-//! coarser there: 3e-5 apart at 430 m). Exits 1 when a family is beyond its tolerance.
+//! [--far-tol 2e-4] [--ik-far-tol 5e-4] [--strict] [--scope NAME[,NAME..]]`: evaluates the frames (all the truth dump
+//! holds, by default) on all cores and compares every kind with Blender's truth dump. Bones and objects that IK moves
+//! are compared apart, and so are matrices whose world position is `--far` metres or more from the origin (Blender's
+//! 32-bit floats are coarser there: 3e-5 apart at 430 m). Exits 1 when a family is beyond its tolerance. With
+//! `--scope` the evaluator is scoped (`eval::Scope::parse`: an armature's name is all its bones, another object's its
+//! matrix, `ARMATURE/BONE` one bone) and only the scope's matrices are compared.
 //!
-//! `mkr-rig time SCENE [--frames A:B[:STEP]] [--threads N]`: evaluation only (the scene's frame range by default).
+//! `mkr-rig time SCENE [--frames A:B[:STEP]] [--threads N] [--scope NAME[,NAME..]]`: evaluation only (the scene's
+//! frame range by default); with `--scope`, the scoped evaluator's time beside the whole one's.
 //!
-//! `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--from-truth TRUTH]` (feature `bakerows`): the
-//! bake's per-frame rows (`bakerows`): the plan read off SRC_BAKE, the frames from the evaluator (or from Blender's
-//! truth dump), written into OUT_BAKE beside SRC_BAKE's static files; prints the report with times. Exits 1 on an
-//! error.
+//! `mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
+//! [--from-truth TRUTH]` (feature `bakerows`): the bake's per-frame rows and by-frame meshes (`bakerows`): the plan
+//! read off SRC_BAKE, the frames from the evaluator (or from Blender's truth dump), written into OUT_BAKE beside
+//! SRC_BAKE's static files; prints the report with times. `--meshes`: a folder of mesh dumps by object name (the base
+//! meshes of mesh caches); `--remap`: a mesh cache path's prefix OLD read as NEW. Exits 1 on an error.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
@@ -20,7 +24,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 
-use mkr_rig::eval::Evaluator;
+use mkr_rig::eval::{Evaluator, Scope};
 use mkr_rig::frame::Frame;
 use mkr_rig::math::rows_mat4;
 use mkr_rig::scene::Scene;
@@ -28,9 +32,10 @@ use mkr_rig::truth::{Comparison, Kind, Truth};
 
 const USAGE: &str = "usage:
   mkr-rig check SCENE TRUTH [--frames A:B[:STEP]] [--worst N] [--tol 2e-5] [--ik-tol 2e-4] [--far 50]
-                            [--far-tol 2e-4] [--ik-far-tol 5e-4] [--strict]
-  mkr-rig time SCENE [--frames A:B[:STEP]] [--threads N]
-  mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--from-truth TRUTH]";
+                            [--far-tol 2e-4] [--ik-far-tol 5e-4] [--strict] [--scope NAME[,NAME..]]
+  mkr-rig time SCENE [--frames A:B[:STEP]] [--threads N] [--scope NAME[,NAME..]]
+  mkr-rig bake SCENE SRC_BAKE OUT_BAKE [--bones BONE_NAMES.json] [--meshes DIR] [--remap OLD=NEW]...
+               [--from-truth TRUTH]";
 
 struct Args {
     positional: Vec<String>,
@@ -43,10 +48,11 @@ struct Args {
     ik_far_tol: f64,
     strict: bool,
     threads: Option<usize>,
+    scope: Option<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
-    let mut a = Args { positional: Vec::new(), frames: None, worst: 10, tol: 2e-5, ik_tol: 2e-4, far: 50.0, far_tol: 2e-4, ik_far_tol: 5e-4, strict: false, threads: None };
+    let mut a = Args { positional: Vec::new(), frames: None, worst: 10, tol: 2e-5, ik_tol: 2e-4, far: 50.0, far_tol: 2e-4, ik_far_tol: 5e-4, strict: false, threads: None, scope: None };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().cloned().ok_or_else(|| anyhow!("{name} needs a value"));
@@ -68,6 +74,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--ik-far-tol" => a.ik_far_tol = value("--ik-far-tol")?.parse()?,
             "--threads" => a.threads = Some(value("--threads")?.parse()?),
             "--strict" => a.strict = true,
+            "--scope" => a.scope = Some(value("--scope")?),
             s if s.starts_with("--") => bail!("unknown option {s}\n{USAGE}"),
             s => a.positional.push(s.to_string()),
         }
@@ -100,6 +107,8 @@ fn main() -> ExitCode {
                 }
             };
         }
+        #[cfg(feature = "scenediff")]
+        Some("diff") => mkr_rig::scenediff::cli(&args[1..]).map(|code| code == 0),
         _ => Err(anyhow!("{USAGE}")),
     };
     match r {
@@ -129,29 +138,54 @@ fn time(a: &Args) -> Result<bool> {
     let t = Instant::now();
     let scene = Scene::read(scene_dir)?;
     let t_read = t.elapsed().as_secs_f64();
-    let t = Instant::now();
-    let ev = Evaluator::new(&scene, a.strict)?;
-    let t_build = t.elapsed().as_secs_f64();
     let s = &scene.scene;
     let frames = frame_list(a.frames.unwrap_or((s.frame_start as f64, s.frame_end as f64, s.frame_step.max(1) as f64)));
     let pool = rayon::ThreadPoolBuilder::new().num_threads(a.threads.unwrap_or(0)).build()?;
     let threads = pool.current_num_threads();
+    let run = |ev: &Evaluator| -> Result<f64> {
+        let t = Instant::now();
+        pool.install(|| {
+            frames.par_iter().try_for_each_init(
+                || (ev.state(), ev.new_frame()),
+                |(st, out), &f| ev.eval_with(st, f, out),
+            )
+        })?;
+        Ok(t.elapsed().as_secs_f64())
+    };
+    let per_frame = |t: f64| 1000.0 * t * threads as f64 / frames.len() as f64;
+    let work = |ev: &Evaluator| {
+        let ([o, b, t, d], part) = ev.work();
+        let store = match part {
+            Some((c, g, dr)) => format!("the store's {c} curves, {g} NLA stacks, {dr} drivers"),
+            None => "the whole store".into(),
+        };
+        format!("{o} objects, {b} bones, {t} IK trees, {d} transform drivers; {store}")
+    };
     let t = Instant::now();
-    pool.install(|| {
-        frames.par_iter().try_for_each_init(
-            || (ev.state(), ev.new_frame()),
-            |(st, out), &f| ev.eval_with(st, f, out),
-        )
-    })?;
-    let t_eval = t.elapsed().as_secs_f64();
+    let ev = Evaluator::new(&scene, a.strict)?;
+    let t_build = t.elapsed().as_secs_f64();
+    let t_eval = run(&ev)?;
     print_unsupported(&ev);
     println!("IK trees: {}", ev.ik_trees());
     println!(
         "times: reading {t_read:.3} s, building {t_build:.3} s, evaluating {} frames on {threads} threads {t_eval:.3} s \
-         ({:.3} ms a frame a thread)",
+         ({:.3} ms a frame a thread): {}",
         frames.len(),
-        1000.0 * t_eval * threads as f64 / frames.len() as f64
+        per_frame(t_eval),
+        work(&ev)
     );
+    if let Some(names) = &a.scope {
+        let t = Instant::now();
+        let sc = Evaluator::scoped(&scene, a.strict, &Scope::parse(&scene, names)?)?;
+        let t_build = t.elapsed().as_secs_f64();
+        let t_scope = run(&sc)?;
+        println!(
+            "scope {names}: building {t_build:.3} s, evaluating {t_scope:.3} s ({:.3} ms a frame a thread, {:.3} of the whole): {}",
+            per_frame(t_scope),
+            t_scope / t_eval,
+            work(&sc)
+        );
+    }
     Ok(true)
 }
 
@@ -208,7 +242,16 @@ fn check(a: &Args) -> Result<bool> {
     let truth = Truth::read(truth_dir)?;
     let t_truth = t.elapsed().as_secs_f64();
     let t = Instant::now();
-    let ev = Evaluator::new(&scene, a.strict)?;
+    let scope = a.scope.as_deref().map(|s| Scope::parse(&scene, s)).transpose()?;
+    let ev = match &scope {
+        Some(s) => Evaluator::scoped(&scene, a.strict, s)?,
+        None => Evaluator::new(&scene, a.strict)?,
+    };
+    // What the scope compares: objects' matrices, bones (`ARMATURE/BONE`).
+    let in_scope_object = |name: &str| scope.as_ref().is_none_or(|s| s.objects.iter().chain(&s.armatures).any(|n| n == name));
+    let in_scope_bone = |arm: &str, bone: &str| {
+        scope.as_ref().is_none_or(|s| s.armatures.iter().any(|n| n == arm) || s.bones.iter().any(|(a, b)| a == arm && b == bone))
+    };
     let t_build = t.elapsed().as_secs_f64();
     let layout = ev.layout();
     let n_trees = ev.ik_trees();
@@ -219,7 +262,10 @@ fn check(a: &Args) -> Result<bool> {
         .iter()
         .enumerate()
         .map(|(ti, n)| scene.objects.iter().position(|o| &o.name == n).map(|i| (ti, i, n.as_str())).ok_or_else(|| anyhow!("the scene has no object {n:?}")))
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|&(_, _, n)| in_scope_object(n))
+        .collect();
     // (layout armature, truth armature, per truth bone: our bone, name).
     let mut armatures = Vec::new();
     for (ta, arm) in truth.armatures.iter().enumerate() {
@@ -233,7 +279,12 @@ fn check(a: &Args) -> Result<bool> {
             .bones
             .iter()
             .map(|b| pose.bones.iter().position(|p| &p.name == b).map(|i| (i, format!("{}/{}", arm.name, b))).ok_or_else(|| anyhow!("armature {:?} has no bone {b:?}", arm.name)))
-            .collect::<Result<_>>()?;
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .zip(&arm.bones)
+            .filter(|(_, b)| in_scope_bone(&arm.name, b))
+            .map(|(x, _)| x)
+            .collect();
         armatures.push((la, ta, bones));
     }
     // (truth key, our key, per truth block: our block, name).
@@ -282,6 +333,9 @@ fn check(a: &Args) -> Result<bool> {
         })
         .collect::<Result<_>>()?;
 
+    // A scope compares its matrices only.
+    let (keys, cameras, curves, influences) =
+        if scope.is_some() { (Vec::new(), Vec::new(), Vec::new(), Vec::new()) } else { (keys, cameras, curves, influences) };
     let frames: Vec<(usize, f64)> = truth
         .frames
         .iter()
@@ -317,12 +371,25 @@ fn check(a: &Args) -> Result<bool> {
     let mut t_cmp = 0.0;
     const CHUNK: usize = 128;
     let template = ev.new_frame();
+    // A scene whose frames depend on the ones before (keyed `hide_viewport`) is walked in order by one Frame.
+    let in_order = ev.walks_in_order();
+    let (mut walker, mut walker_state) = (template.clone(), ev.state());
+    if in_order {
+        println!("frames walked in order on one thread (an object's keyed hide_viewport)");
+    }
     for chunk in frames.chunks(CHUNK) {
         let mut outs: Vec<Frame> = vec![template.clone(); chunk.len()];
         let t = Instant::now();
-        pool.install(|| {
-            outs.par_iter_mut().zip(chunk).try_for_each_init(|| ev.state(), |st, (out, &(_, f))| ev.eval_with(st, f, out))
-        })?;
+        if in_order {
+            for (out, &(_, f)) in outs.iter_mut().zip(chunk) {
+                ev.eval_with(&mut walker_state, f, &mut walker)?;
+                out.clone_from(&walker);
+            }
+        } else {
+            pool.install(|| {
+                outs.par_iter_mut().zip(chunk).try_for_each_init(|| ev.state(), |st, (out, &(_, f))| ev.eval_with(st, f, out))
+            })?;
+        }
         t_eval += t.elapsed().as_secs_f64();
         let t = Instant::now();
         for (out, &(fi, frame)) in outs.iter().zip(chunk) {
@@ -349,7 +416,9 @@ fn check(a: &Args) -> Result<bool> {
                 let fm = &mut fams[f];
                 fm.floor.add(fm.tol, &ours, t, out.matrix_world[o].w_axis.truncate(), name, frame);
                 fm.c.diff(Kind::MatrixWorld, name, frame, &ours, t);
-                fams[8].c.diff(Kind::HideRender, name, frame, &[out.hide_render[o] as u8 as f64], &truth.hide_render.frame(fi)[ti..ti + 1]);
+                if scope.is_none() {
+                    fams[8].c.diff(Kind::HideRender, name, frame, &[out.hide_render[o] as u8 as f64], &truth.hide_render.frame(fi)[ti..ti + 1]);
+                }
             }
             for &(tk, k, ref blocks) in &keys {
                 let values = truth.shape_keys[tk].values.frame(fi);
@@ -426,15 +495,21 @@ fn bake(_: &[String]) -> Result<()> {
 #[cfg(feature = "bakerows")]
 fn bake(args: &[String]) -> Result<()> {
     use mkr_rig::anim::Animation;
-    use mkr_rig::bakerows::{self, Plan, Report, TruthFrames};
+    use mkr_rig::bakerows::{self, Inputs, Plan, Report, TruthFrames};
     use std::collections::HashMap;
 
     let t_start = Instant::now();
-    let (mut pos, mut bones, mut truth_dir) = (Vec::new(), None, None);
+    let (mut pos, mut bones, mut truth_dir, mut meshes, mut remap) = (Vec::new(), None, None, None, Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--bones" => bones = Some(it.next().ok_or_else(|| anyhow!("--bones needs a file"))?.clone()),
+            "--meshes" => meshes = Some(std::path::PathBuf::from(it.next().ok_or_else(|| anyhow!("--meshes needs a folder"))?)),
+            "--remap" => {
+                let v = it.next().ok_or_else(|| anyhow!("--remap needs OLD=NEW"))?;
+                let (a, b) = v.split_once('=').ok_or_else(|| anyhow!("--remap OLD=NEW, not {v}"))?;
+                remap.push((a.to_string(), b.to_string()));
+            }
             "--from-truth" => truth_dir = Some(it.next().ok_or_else(|| anyhow!("--from-truth needs a folder"))?.clone()),
             s if s.starts_with("--") => bail!("unknown option {s}\n{USAGE}"),
             s => pos.push(s.to_string()),
@@ -454,7 +529,8 @@ fn bake(args: &[String]) -> Result<()> {
     let anim = Animation::new(&scene)?;
     let t_anim = t.elapsed().as_secs_f64();
     let t = Instant::now();
-    let plan = Plan::from_bake(src, &scene, Some(&anim), &names)?;
+    let inputs = Inputs { anim: Some(&anim), bone_names: names, meshes, remap };
+    let plan = Plan::from_bake(src, &scene, &inputs)?;
     let t_plan = t.elapsed().as_secs_f64();
     let t = Instant::now();
     let (report, source, t_source): (Report, &str, f64) = match &truth_dir {
@@ -476,10 +552,10 @@ fn bake(args: &[String]) -> Result<()> {
         "read: scene {t_scene:.2} s, property store {t_anim:.2} s, plan (bake.json) {t_plan:.2} s, frame source {t_source:.2} s"
     );
     println!(
-        "compute {:.2} s (summed over threads: frames {:.2} s, rows {:.2} s, joints' writes {:.2} s); write {:.2} s; \
-         static copy {:.2} s; bake.bin {} bytes, {} per-frame marks",
-        report.compute_s, report.frames_cpu_s, report.rows_cpu_s, report.joints_write_cpu_s, report.write_s,
-        report.copy_s, report.bytes, report.marks
+        "compute {:.2} s (summed over threads: frames {:.2} s, rows {:.2} s, joints' writes {:.2} s); by-frame meshes \
+         {:.2} s; write {:.2} s (of which lit.bin {:.2} s); static copy {:.2} s; bake.bin {} bytes, {} per-frame marks",
+        report.compute_s, report.frames_cpu_s, report.rows_cpu_s, report.joints_write_cpu_s, report.by_frame_s,
+        report.write_s, report.lit_s, report.copy_s, report.bytes, report.marks
     );
     for f in &report.families {
         println!(
@@ -487,12 +563,13 @@ fn bake(args: &[String]) -> Result<()> {
             f.name, f.arrays, f.per_frame, f.held, f.omitted, f.copied
         );
     }
-    let mut why: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, w) in &report.copied {
-        *why.entry(w.as_str()).or_default() += 1;
+    let mut why: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (k, w) in &report.copied {
+        why.entry(w.as_str()).or_default().push(k.as_str());
     }
-    for (w, n) in why {
-        println!("copied from the source bake: {n} ({w})");
+    for (w, keys) in why {
+        let shown: Vec<&str> = keys.iter().take(8).copied().collect();
+        println!("copied from the source bake: {} ({w}): {}{}", keys.len(), shown.join(", "), if keys.len() > 8 { ", ..." } else { "" });
     }
     for n in &report.notes {
         println!("note: {n}");

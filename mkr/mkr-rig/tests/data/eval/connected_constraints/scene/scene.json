@@ -50,7 +50,9 @@
   "markers": [],
   "custom": {},
   "custom_ranges": {},
-  "other_scenes": []
+  "custom_defaults": {},
+  "other_scenes": [],
+  "rigidbody_world": null
  },
  "collections": [
   {
@@ -188,6 +190,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Orient",
     "is_editable": true,
@@ -613,7 +616,8 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "b2",
@@ -742,7 +746,8 @@
        }
       ],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "b3",
@@ -911,7 +916,8 @@
        }
       ],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "b4",
@@ -1037,7 +1043,8 @@
        }
       ],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "ref",
@@ -1091,12 +1098,14 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      }
     ]
    },
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Rig",
     "is_editable": true,
@@ -1431,7 +1440,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "b2",
@@ -1495,7 +1505,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "b3",
@@ -1559,7 +1570,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "b4",
@@ -1623,7 +1635,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "ref",
@@ -1687,11 +1700,13 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     }
    ],
    "custom": {},
-   "custom_ranges": {}
+   "custom_ranges": {},
+   "custom_defaults": {}
   }
  ],
  "meshes": [],

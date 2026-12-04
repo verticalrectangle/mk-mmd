@@ -125,15 +125,8 @@ fn run(case: &Case) -> anyhow::Result<Vec<DMat4>> {
     // the bones as they are now: solved by a tree (done), or following a parent that moved
     let mut out = pre.clone();
     let mut done = vec![false; out.len()];
-    // Blender builds its trees without a constraint whose influence is 0 (`IK_DROP=1`: build them with it and drop
-    // its goal, to show the difference)
-    let drop = std::env::var_os("IK_DROP").is_some();
-    let live = |i: usize| case.constraints[order[i]].influence != 0.0;
-    let mut builder = ik::TreeBuilder::default();
-    for tree in builder.build(&parents, &cons, |i| drop || live(i))? {
-        if !tree.goals.iter().any(|&(ci, _)| live(ci)) {
-            continue;
-        }
+    // every constraint, influence 0 too: Blender keeps it in its tree (its goal holds its chain's end)
+    for tree in ik::trees(&parents, &cons)? {
         let root = tree.bones[0];
         let root_parent = match parents[root] {
             Some(p) => Some(RootParent { rest: mat4_rows(&case.bones[p].rest), pose: out[p] }),
@@ -157,7 +150,6 @@ fn run(case: &Case) -> anyhow::Result<Vec<DMat4>> {
         let goals: Vec<Goal> = tree
             .goals
             .iter()
-            .filter(|&&(ci, _)| live(ci))
             .map(|&(ci, tip)| {
                 let c = &case.constraints[order[ci]];
                 Goal {

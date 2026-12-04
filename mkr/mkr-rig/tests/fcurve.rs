@@ -53,7 +53,11 @@ fn curve(c: &Case) -> Curve {
 /// `sample` give the same numbers.
 #[test]
 fn agrees_with_blender() {
-    let mut worst = (0.0f64, String::new());
+    // Per group (the case name before its number): the largest difference relative to the range, and where.
+    let mut worst: std::collections::BTreeMap<String, (f64, String)> = Default::default();
+    // At high frame numbers, the largest difference in steps of a 32-bit float at the value: Blender's 32-bit time
+    // cubic, followed, keeps us within 6; solved from 64-bit coefficients it was 4.4e-5 at a value of 40 (12 steps).
+    let (mut high_ulps, mut high_abs) = (0.0f64, 0.0f64);
     for c in cases() {
         let cu = curve(&c);
         let lo = c.values.iter().chain(c.keys.iter().map(|k| &k.1)).fold(f64::INFINITY, |a, &b| a.min(b));
@@ -65,13 +69,26 @@ fn agrees_with_blender() {
             let got = cu.eval(f);
             assert_eq!(got.to_bits(), sampled[i].to_bits(), "{} at {f}: eval {got} sample {}", c.name, sampled[i]);
             let err = (got - want).abs() / scale;
-            if err > worst.0 {
-                worst = (err, format!("{} at {f}: ours {got} Blender {want}", c.name));
+            let group = c.name.trim_end_matches(|ch: char| ch.is_ascii_digit()).to_string();
+            let w = worst.entry(group).or_default();
+            if err >= w.0 {
+                *w = (err, format!("{} at {f}: ours {got} Blender {want}", c.name));
             }
             assert!(err <= 2e-5, "{} at frame {f}: ours {got}, Blender {want} (relative {err:e})", c.name);
+            if c.name.starts_with("high_") {
+                let ulp = (want.abs().max(1.0) as f32).to_bits();
+                let ulp = (f32::from_bits(ulp + 1) - f32::from_bits(ulp)) as f64;
+                let ulps = (got - want).abs() / ulp;
+                high_ulps = high_ulps.max(ulps);
+                high_abs = high_abs.max((got - want).abs());
+                assert!(ulps <= 8.0, "{} at frame {f}: ours {got}, Blender {want} ({ulps} f32 steps)", c.name);
+            }
         }
     }
-    println!("largest difference {:e}: {}", worst.0, worst.1);
+    for (group, (err, at)) in &worst {
+        println!("{group:<24} largest difference {err:.2e}: {at}");
+    }
+    println!("high frames: largest difference {high_abs:.2e} ({high_ulps:.1} f32 steps)");
 }
 
 #[test]

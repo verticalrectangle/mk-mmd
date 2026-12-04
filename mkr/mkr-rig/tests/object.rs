@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use mkr_rig::math::{mat4_rows, quat_wxyz, DMat4, DVec3};
+use mkr_rig::math::{mat4_rows, quat_wxyz, DMat4, DVec3, RotationMode};
 use mkr_rig::object::*;
 use serde::Deserialize;
 

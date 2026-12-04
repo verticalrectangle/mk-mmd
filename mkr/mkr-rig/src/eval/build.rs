@@ -6,13 +6,15 @@ use std::collections::HashMap;
 use anyhow::{Result, anyhow, bail};
 
 use crate::anim::Animation;
-use crate::bone::{self, BoneRest, InheritScale};
+use crate::bone::{BoneRest, InheritScale};
 use crate::con_copy::{self, CopyLocation, CopyRotation, CopyTransforms, Transformation};
-use crate::con_track::{self, LimitRotation, LockAxis, TrackAxis, UpAxis};
+use crate::con_more::{ChildOf, CopyScale, LimitDistance, Limits};
+use crate::con_track::{LimitRotation, LockAxis, TrackAxis, UpAxis};
 use crate::conspace::Space;
-use crate::frame::{Frame, Influence, Unsupported};
-use crate::math::{DMat4, mat4_rows};
-use crate::object::{ParentKind, RotationMode};
+use crate::frame::Unsupported;
+use crate::follow_path;
+use crate::math::{DMat4, DVec3, EulerOrder, RotationMode, mat4_rows};
+use crate::object::ParentKind;
 use crate::scene::{self, Constraint, Generic, Scene};
 use crate::values::quote;
 
@@ -48,16 +50,36 @@ pub(super) enum Target {
     Bone { arm: usize, bone: usize, head_tail: f64 },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum ConKind {
     CopyTransforms(CopyTransforms),
-    CopyRotation(CopyRotation, con_copy::EulerOrder),
+    CopyRotation(CopyRotation, EulerOrder),
     CopyLocation(CopyLocation),
-    Transformation(Transformation, con_copy::EulerOrder),
-    LimitRotation(LimitRotation, con_track::EulerOrder),
+    Transformation(Transformation, EulerOrder),
+    LimitRotation(LimitRotation, EulerOrder),
     DampedTrack(TrackAxis),
     LockedTrack(TrackAxis, LockAxis),
     TrackTo(TrackAxis, UpAxis, bool),
+    /// The target's rotation order, the owner's.
+    ChildOf(ChildOf, EulerOrder, EulerOrder),
+    LimitLocation(Limits),
+    LimitScale(Limits),
+    CopyScale(CopyScale),
+    LimitDistance(LimitDistance),
+    FollowPath(Box<FollowCurve>),
+}
+
+/// A Follow Path constraint: its settings, its animated ones, and its curve's path (built once: its points are not
+/// animated) and time.
+#[derive(Clone, Debug)]
+pub(super) struct FollowCurve {
+    pub con: follow_path::FollowPath,
+    pub offset_factor: Src,
+    pub offset: Src,
+    pub path: Option<follow_path::Path>,
+    pub eval_time: Src,
+    pub path_duration: f64,
+    pub use_path_clamp: bool,
 }
 
 impl ConKind {
@@ -65,6 +87,11 @@ impl ConKind {
     /// `con_copy::bone_target_at`.
     pub fn tracks(&self) -> bool {
         matches!(self, ConKind::DampedTrack(..) | ConKind::LockedTrack(..) | ConKind::TrackTo(..))
+    }
+
+    /// Its result is the owner's world matrix whatever its owner space (Child Of, measured; Follow Path).
+    pub fn world_result(&self) -> bool {
+        matches!(self, ConKind::ChildOf(..) | ConKind::FollowPath(..))
     }
 }
 
@@ -99,12 +126,15 @@ pub(super) struct ObjectNode {
     pub constraints: Vec<Con>,
     /// Its index in `arms` for an armature object of the layout.
     pub arm: Option<usize>,
+    /// Its keyed `hide_viewport`, when nothing evaluated needs it: on a frame where it is true the object is not
+    /// evaluated (it keeps what the `Frame` holds: its last evaluated matrix when frames are walked in order).
+    pub hide: Option<Src>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum RotSrc {
     Quaternion([Src; 4]),
-    Euler([Src; 3], bone::EulerOrder),
+    Euler([Src; 3], EulerOrder),
     AxisAngle([Src; 4]),
 }
 
@@ -154,6 +184,9 @@ pub(super) struct Built {
     pub objects: Vec<ObjectNode>,
     pub arms: Vec<Arm>,
     pub unsupported: Vec<Unsupported>,
+    /// Per object: in the scene but outside Blender's depsgraph (disabled in viewports and needed by nothing): none
+    /// of its animation applies, every property of it holds as saved.
+    pub outside: Vec<bool>,
 }
 
 struct Ctx<'s> {
@@ -166,8 +199,9 @@ struct Ctx<'s> {
     datas: Vec<usize>,
     /// Per arm, bone name to index.
     bone_index: Vec<HashMap<&'s str, usize>>,
-    influences: HashMap<Influence, usize>,
     unsupported: Vec<Unsupported>,
+    /// Animated constraint settings read per frame: (object, path).
+    consumed: std::cell::RefCell<Vec<(String, String)>>,
 }
 
 impl Ctx<'_> {
@@ -200,6 +234,99 @@ impl Ctx<'_> {
         Ok(Some(Target::Bone { arm, bone, head_tail }))
     }
 
+    /// A constraint target's rotation mode: its pose bone's for a bone target, else its object's.
+    fn target_mode(&self, c: &Constraint) -> Result<&str> {
+        let name = c.target.as_deref().ok_or_else(|| anyhow!("no target"))?;
+        let &o = self.object_index.get(name).ok_or_else(|| anyhow!("no object '{name}'"))?;
+        let ob = &self.scene.objects[o];
+        if !c.subtarget.is_empty() && ob.kind == "ARMATURE" {
+            if let Some(pb) = ob.pose.as_ref().and_then(|p| p.bones.iter().find(|b| b.name == c.subtarget)) {
+                return Ok(&pb.rotation_mode);
+            }
+        }
+        Ok(&ob.rotation_mode)
+    }
+
+    /// A followed curve's path (its first spline as saved, built once) and time: `Err` when its points, tilts or
+    /// radii are animated or hooked (the path would move).
+    fn follow_curve(&self, name: &str) -> Result<(Option<follow_path::Path>, Src, f64, bool)> {
+        let &o = self.object_index.get(name).ok_or_else(|| anyhow!("no object '{name}'"))?;
+        let ob = &self.scene.objects[o];
+        let data = ob.data.as_deref().filter(|_| ob.kind == "CURVE").ok_or_else(|| anyhow!("target '{name}' is not a curve"))?;
+        let cu = self.scene.curve(data)?;
+        if self.anim.slots().iter().any(|s| {
+            let w = &self.scene.anim[s.owner].owner;
+            w.collection == "curves" && w.name == data && w.embedded.is_none() && s.path.starts_with("splines[")
+        }) {
+            bail!("Follow Path along curve '{data}' whose points are animated (its path is built from the saved points)");
+        }
+        for m in ob.modifiers.iter().filter(|m| m.kind == "HOOK") {
+            if !m.i64s("vertex_indices")?.is_empty() && m.bool("show_viewport")? {
+                bail!("Follow Path along curve object '{name}' whose hooks move points");
+            }
+        }
+        use follow_path::{ControlPoint, HandleType, Interpolation, SplineType};
+        let splines = cu
+            .splines
+            .iter()
+            .take(1)
+            .map(|s| -> Result<follow_path::Spline> {
+                let kind = SplineType::from_name(&s.kind)?;
+                let points = if kind == SplineType::Bezier {
+                    s.bezier_points
+                        .iter()
+                        .map(|p| -> Result<ControlPoint> {
+                            Ok(ControlPoint {
+                                co: DVec3::from(p.co),
+                                w: 1.0,
+                                handle_left: DVec3::from(p.handle_left),
+                                handle_right: DVec3::from(p.handle_right),
+                                handle_left_type: HandleType::from_name(&p.handle_left_type)?,
+                                handle_right_type: HandleType::from_name(&p.handle_right_type)?,
+                                tilt: p.tilt,
+                                radius: p.radius,
+                            })
+                        })
+                        .collect::<Result<_>>()?
+                } else {
+                    s.points
+                        .iter()
+                        .map(|p| ControlPoint {
+                            co: DVec3::new(p.co[0], p.co[1], p.co[2]),
+                            w: p.co[3],
+                            handle_left: DVec3::ZERO,
+                            handle_right: DVec3::ZERO,
+                            handle_left_type: HandleType::Free,
+                            handle_right_type: HandleType::Free,
+                            tilt: p.tilt,
+                            radius: p.radius,
+                        })
+                        .collect()
+                };
+                Ok(follow_path::Spline {
+                    kind,
+                    points,
+                    use_cyclic_u: s.bool("use_cyclic_u")?,
+                    resolution_u: s.i64("resolution_u")?.max(0) as u32,
+                    order_u: s.i64("order_u")?.max(0) as u32,
+                    use_endpoint_u: s.bool("use_endpoint_u")?,
+                    use_bezier_u: s.bool("use_bezier_u")?,
+                    tilt_interpolation: Interpolation::from_name(s.str("tilt_interpolation")?)?,
+                    radius_interpolation: Interpolation::from_name(s.str("radius_interpolation")?)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let settings = follow_path::CurveSettings {
+            twist_mode: follow_path::TwistMode::from_name(cu.str("twist_mode")?)?,
+            twist_smooth: cu.f64("twist_smooth")?,
+            is_3d: cu.str("dimensions")? == "3D",
+        };
+        let path = follow_path::Path::new(&splines, &settings)?;
+        let owner = scene::Owner { collection: "curves".into(), name: data.into(), embedded: None };
+        let eval_time = self.src(&owner, "eval_time", 0, cu.f64("eval_time")?);
+        Ok((path, eval_time, cu.f64("path_duration")?, cu.bool("use_path_clamp")?))
+    }
+
     /// A constraint's influence source (`prefix`: `pose.bones["b"].` for a bone's constraint, else empty).
     fn influence(&self, owner: &scene::Owner, prefix: &str, c: &Constraint) -> Inf {
         self.src(owner, &format!("{prefix}constraints[{}].influence", quote(&c.name)), 0, c.influence)
@@ -207,13 +334,13 @@ impl Ctx<'_> {
 
     /// One non-IK constraint parsed; `Ok(None)` for one Blender skips (muted, no influence, invalid, no target), an
     /// `Err` for a setting no module implements (the caller makes it an `Unsupported`).
-    fn constraint(&self, c: &Constraint, owner_mode: &str, inf: Inf, what: &str) -> Result<Option<Con>> {
+    fn constraint(&self, c: &Constraint, owner: &scene::Owner, prefix: &str, owner_mode: &str, inf: Inf, what: &str) -> Result<Option<Con>> {
         if skipped(c, inf) {
             return Ok(None);
         }
-        let owner_space = Space::from_name(c.str("owner_space")?)?;
-        let target_space = Space::from_name(c.str("target_space")?)?;
-        let order_copy = || con_copy::EulerOrder::of_rotation_mode(owner_mode);
+        let mut owner_space = Space::from_name(c.str("owner_space")?)?;
+        let mut target_space = Space::from_name(c.str("target_space")?)?;
+        let owner_order = EulerOrder::of_rotation_mode(owner_mode)?;
         let flags = |p: &str| -> Result<[bool; 3]> { Ok([c.bool(&format!("{p}x"))?, c.bool(&format!("{p}y"))?, c.bool(&format!("{p}z"))?]) };
         let kind = match c.kind.as_str() {
             "COPY_TRANSFORMS" => ConKind::CopyTransforms(CopyTransforms {
@@ -225,9 +352,9 @@ impl Ctx<'_> {
                     use_axis: flags("use_")?,
                     invert: flags("invert_")?,
                     mix_mode: con_copy::RotationMix::from_name(c.str("mix_mode")?)?,
-                    euler_order: con_copy::EulerOrder::setting(c.str("euler_order")?)?,
+                    euler_order: EulerOrder::setting(c.str("euler_order")?)?,
                 },
-                order_copy()?,
+                owner_order,
             ),
             "COPY_LOCATION" => ConKind::CopyLocation(CopyLocation {
                 use_axis: flags("use_")?,
@@ -260,13 +387,13 @@ impl Ctx<'_> {
                             con_copy::axis_from_name(c.str("map_to_y_from")?)?,
                             con_copy::axis_from_name(c.str("map_to_z_from")?)?,
                         ],
-                        to_euler_order: con_copy::EulerOrder::setting(c.str("to_euler_order")?)?,
+                        to_euler_order: EulerOrder::setting(c.str("to_euler_order")?)?,
                         mix_mode: con_copy::LocationMix::from_name(c.str("mix_mode")?)?,
                         mix_mode_rot: con_copy::TransformRotationMix::from_name(c.str("mix_mode_rot")?)?,
                         mix_mode_scale: con_copy::ScaleMix::from_name(c.str("mix_mode_scale")?)?,
                         use_motion_extrapolate: c.bool("use_motion_extrapolate")?,
                     },
-                    order_copy()?,
+                    owner_order,
                 )
             }
             "LIMIT_ROTATION" => ConKind::LimitRotation(
@@ -274,10 +401,10 @@ impl Ctx<'_> {
                     use_limit: flags("use_limit_")?,
                     min: [c.f64("min_x")?, c.f64("min_y")?, c.f64("min_z")?],
                     max: [c.f64("max_x")?, c.f64("max_y")?, c.f64("max_z")?],
-                    euler_order: LimitRotation::euler_order_from_blender(c.str("euler_order")?)?,
+                    euler_order: EulerOrder::setting(c.str("euler_order")?)?,
                     use_legacy_behavior: c.bool("use_legacy_behavior")?,
                 },
-                con_track::EulerOrder::of_rotation_mode(owner_mode)?,
+                owner_order,
             ),
             "DAMPED_TRACK" => ConKind::DampedTrack(TrackAxis::from_blender(c.str("track_axis")?)?),
             "LOCKED_TRACK" => ConKind::LockedTrack(
@@ -289,9 +416,76 @@ impl Ctx<'_> {
                 UpAxis::from_blender(c.str("up_axis")?)?,
                 c.bool("use_target_z")?,
             ),
+            "CHILD_OF" => {
+                if c.bool("set_inverse_pending")? {
+                    bail!("Child Of set_inverse_pending (an inverse Blender sets at its first evaluation) is not implemented");
+                }
+                ConKind::ChildOf(
+                    ChildOf {
+                        use_location: flags("use_location_")?,
+                        use_rotation: flags("use_rotation_")?,
+                        use_scale: flags("use_scale_")?,
+                        inverse_matrix: c.mat4("inverse_matrix")?,
+                        set_inverse_pending: false,
+                    },
+                    EulerOrder::of_rotation_mode(self.target_mode(c)?)?,
+                    owner_order,
+                )
+            }
+            "LIMIT_LOCATION" | "LIMIT_SCALE" => {
+                let l = Limits {
+                    use_min: flags("use_min_")?,
+                    use_max: flags("use_max_")?,
+                    min: [c.f64("min_x")?, c.f64("min_y")?, c.f64("min_z")?],
+                    max: [c.f64("max_x")?, c.f64("max_y")?, c.f64("max_z")?],
+                };
+                if c.kind == "LIMIT_LOCATION" { ConKind::LimitLocation(l) } else { ConKind::LimitScale(l) }
+            }
+            "COPY_SCALE" => ConKind::CopyScale(CopyScale {
+                use_axis: flags("use_")?,
+                power: c.f64("power")?,
+                use_make_uniform: c.bool("use_make_uniform")?,
+                use_offset: c.bool("use_offset")?,
+                use_add: c.bool("use_add")?,
+            }),
+            "LIMIT_DISTANCE" => {
+                let distance = c.f64("distance")?;
+                if distance == 0.0 {
+                    bail!("Limit Distance of distance 0 (Blender sets it at its first evaluation) is not implemented");
+                }
+                ConKind::LimitDistance(LimitDistance { distance, limit_mode: crate::con_more::LimitMode::from_name(c.str("limit_mode")?)? })
+            }
+            "FOLLOW_PATH" => {
+                // Follow Path works on world matrices whatever its spaces.
+                (owner_space, target_space) = (Space::World, Space::World);
+                let setting = |name: &str| -> Result<Src> {
+                    let path = format!("{prefix}constraints[{}].{name}", quote(&c.name));
+                    self.consumed.borrow_mut().push((owner.name.clone(), path.clone()));
+                    Ok(self.src(owner, &path, 0, c.f64(name)?))
+                };
+                let curve = c.target.as_deref().ok_or_else(|| anyhow!("{what}: no curve"))?;
+                let (path, eval_time, path_duration, use_path_clamp) = self.follow_curve(curve)?;
+                ConKind::FollowPath(Box::new(FollowCurve {
+                    con: follow_path::FollowPath {
+                        use_fixed_location: c.bool("use_fixed_location")?,
+                        offset_factor: 0.0,
+                        offset: 0.0,
+                        use_curve_follow: c.bool("use_curve_follow")?,
+                        forward_axis: follow_path::ForwardAxis::from_name(c.str("forward_axis")?)?,
+                        up_axis: follow_path::UpAxis::from_name(c.str("up_axis")?)?,
+                        use_curve_radius: c.bool("use_curve_radius")?,
+                    },
+                    offset_factor: setting("offset_factor")?,
+                    offset: setting("offset")?,
+                    path,
+                    eval_time,
+                    path_duration,
+                    use_path_clamp,
+                }))
+            }
             other => bail!("constraint type {other} is not implemented"),
         };
-        let target = if matches!(kind, ConKind::LimitRotation(..)) {
+        let target = if matches!(kind, ConKind::LimitRotation(..) | ConKind::LimitLocation(..) | ConKind::LimitScale(..)) {
             None
         } else {
             let head_tail = if c.has("head_tail") { c.f64("head_tail")? } else { 0.0 };
@@ -312,7 +506,8 @@ impl Ctx<'_> {
     }
 
     fn ik(&self, c: &Constraint, owner: usize, inf: Inf, what: &str) -> Result<Option<IkCon>> {
-        if skipped(c, inf) {
+        // An IK of influence 0 stays in its tree (measured): only a muted or invalid one is left out.
+        if c.mute || invalid(c) {
             return Ok(None);
         }
         let Some(target) = self.target(c.target.as_deref(), &c.subtarget, 0.0, what)? else { return Ok(None) };
@@ -345,11 +540,47 @@ impl Ctx<'_> {
     }
 }
 
-/// Whether Blender skips a constraint whatever its settings: muted, a stored influence of 0, or flagged invalid
-/// (`is_valid` false: Blender neither evaluates it nor makes a dependency of its targets; an IK whose pole is the
-/// armature itself without a bone is one).
+/// Whether Blender skips a constraint whatever its settings: muted, a stored influence of 0, or invalid.
 fn skipped(c: &Constraint, inf: Inf) -> bool {
-    c.mute || matches!(inf, Inf::Stored(v) if v <= 0.0) || c.props.0.get("is_valid").and_then(|v| v.as_bool()) == Some(false)
+    c.mute || (inf.slot().is_none() && inf.value <= 0.0) || invalid(c)
+}
+
+/// Flagged invalid (`is_valid` false): Blender neither evaluates it nor makes a dependency of its targets (an IK whose
+/// pole is the armature itself without a bone is one).
+fn invalid(c: &Constraint) -> bool {
+    c.props.0.get("is_valid").and_then(|v| v.as_bool()) == Some(false)
+}
+
+/// Per scene object: disabled in viewports through its collections: none of its collections is
+/// enabled (an enabled collection: reachable from the scene's collection through collections neither disabled in
+/// viewports nor excluded from the view layer). The first view layer's exclusions are taken; other view layers that
+/// exclude otherwise are an `Unsupported`.
+fn disabled_objects(scene: &Scene, cx: &mut Ctx) -> Vec<bool> {
+    let layers = &scene.view_layers;
+    let excluded = |name: &str, layer: usize| layers.get(layer).and_then(|v| v.layer_collections.get(name)).is_some_and(|l| l.exclude);
+    if layers.len() > 1 {
+        for c in &scene.collections {
+            if (1..layers.len()).any(|l| excluded(&c.name, l) != excluded(&c.name, 0)) {
+                cx.unsupported(format!("collection '{}'", c.name), "excluded in one view layer and not in another (the first view layer's is taken)");
+            }
+        }
+    }
+    let by_name: HashMap<&str, &scene::Collection> = scene.collections.iter().map(|c| (c.name.as_str(), c)).collect();
+    let mut enabled: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    if let Some(master) = scene.collections.first() {
+        let mut stack = vec![master];
+        enabled.insert(master.name.as_str());
+        while let Some(c) = stack.pop() {
+            for child in &c.children {
+                if let Some(&k) = by_name.get(child.as_str()) {
+                    if !k.hide_viewport && !excluded(&k.name, 0) && enabled.insert(k.name.as_str()) {
+                        stack.push(k);
+                    }
+                }
+            }
+        }
+    }
+    scene.objects.iter().map(|o| !o.collections.iter().any(|c| enabled.contains(c.as_str()))).collect()
 }
 
 fn object_owner(name: &str) -> scene::Owner {
@@ -361,7 +592,7 @@ pub(super) fn layout_armatures(scene: &Scene) -> Vec<usize> {
     (0..scene.objects.len()).filter(|&i| scene.objects[i].in_scene && scene.objects[i].kind == "ARMATURE").collect()
 }
 
-pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], armatures: &[usize]) -> Result<Built> {
+pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Result<Built> {
     let object_index: HashMap<&str, usize> = scene.objects.iter().enumerate().map(|(i, o)| (o.name.as_str(), i)).collect();
     let arm_of: HashMap<usize, usize> = armatures.iter().enumerate().map(|(a, &o)| (o, a)).collect();
     let mut datas = Vec::new();
@@ -385,8 +616,8 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
         arm_of,
         datas: datas.clone(),
         bone_index,
-        influences: influences.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect(),
         unsupported: Vec::new(),
+        consumed: Default::default(),
     };
 
     // Armatures and their bones.
@@ -419,7 +650,7 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
             let rotation = match pb.rotation_mode.as_str() {
                 "QUATERNION" => RotSrc::Quaternion(cx.srcs(&owner, &path("rotation_quaternion"), pb.rotation_quaternion)),
                 "AXIS_ANGLE" => RotSrc::AxisAngle(cx.srcs(&owner, &path("rotation_axis_angle"), pb.rotation_axis_angle)),
-                m => RotSrc::Euler(cx.srcs(&owner, &path("rotation_euler"), pb.rotation_euler), bone::EulerOrder::from_name(m)?),
+                m => RotSrc::Euler(cx.srcs(&owner, &path("rotation_euler"), pb.rotation_euler), EulerOrder::from_blender(m)?),
             };
             let location = cx.srcs(&owner, &path("location"), pb.location);
             let scale = cx.srcs(&owner, &path("scale"), pb.scale);
@@ -428,9 +659,9 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
             }
             let mut constraints = Vec::new();
             let mut has_ik = false;
-            for (ci, c) in pb.constraints.iter().enumerate() {
+            for c in &pb.constraints {
                 let what = format!("constraint '{}' ({}) of bone '{}' of '{}'", c.name, c.kind, pb.name, ob.name);
-                let inf = cx.influence(c, o, Some(b), ci);
+                let inf = cx.influence(&owner, &format!("{base}."), c);
                 if c.kind == "IK" {
                     if has_ik {
                         continue;
@@ -445,7 +676,7 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
                     }
                     continue;
                 }
-                match cx.constraint(c, &pb.rotation_mode, inf, &what) {
+                match cx.constraint(c, &owner, &format!("{base}."), &pb.rotation_mode, inf, &what) {
                     Ok(Some(con)) => constraints.push(con),
                     Ok(None) => {}
                     Err(e) => cx.unsupported(what, e.to_string()),
@@ -479,11 +710,8 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
             parent_inverse: mat4_rows(&ob.matrix_parent_inverse),
             constraints: Vec::new(),
             arm: cx.arm_of.get(&o).copied(),
+            hide: None,
         };
-        if !ob.in_scene {
-            objects.push(node);
-            continue;
-        }
         let what = format!("object '{}'", ob.name);
         let channels: [(&str, &[f64]); 9] = [
             ("location", &ob.location),
@@ -502,6 +730,11 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
                 node.ch[k] = cx.src(&owner, path, i, v);
                 k += 1;
             }
+        }
+        if !ob.in_scene {
+            // Not evaluated; its channels are a driver's to read.
+            objects.push(node);
+            continue;
         }
         if cx.anim.slot(&owner, "rotation_mode", 0).is_some() {
             cx.unsupported(what.clone(), "an animated rotation_mode (its saved mode is used)");
@@ -527,16 +760,16 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
                 }
             }
         }
-        for (ci, c) in ob.constraints.iter().enumerate() {
+        for c in &ob.constraints {
             let cwhat = format!("constraint '{}' ({}) of object '{}'", c.name, c.kind, ob.name);
-            let inf = cx.influence(c, o, None, ci);
+            let inf = cx.influence(&owner, "", c);
             if c.kind == "IK" {
                 if !c.mute {
                     cx.unsupported(cwhat, "an IK constraint on an object is not implemented");
                 }
                 continue;
             }
-            match cx.constraint(c, &ob.rotation_mode, inf, &cwhat) {
+            match cx.constraint(c, &owner, "", &ob.rotation_mode, inf, &cwhat) {
                 Ok(Some(con)) => node.constraints.push(con),
                 Ok(None) => {}
                 Err(e) => cx.unsupported(cwhat, e.to_string()),
@@ -548,42 +781,63 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
         objects.push(node);
     }
 
-    // An object disabled in viewports (`hide_viewport`) is not in the depsgraph: its saved matrix holds (measured on
-    // the bench) -- unless an evaluated object or bone needs it (then Blender pulls it in: inferred, not measured).
-    // Armature objects are always evaluated.
+    // Measured (`tests/blender/eval_cases.py`, hidden_and_excluded): an object disabled in viewports (its own
+    // `hide_viewport`), or whose every collection is disabled in viewports (`Collection.hide_viewport`) or excluded
+    // from the view layer (or under one that is), is not in the depsgraph: its saved matrix holds -- unless an
+    // evaluated object needs it (as its parent, a constraint's or a driver's target), when Blender evaluates it
+    // whole. Hidden in the view layer (the eye) and hidden from renders change nothing.
+    let by_collection = disabled_objects(scene, &mut cx);
+    let disabled: Vec<bool> = scene.objects.iter().zip(&by_collection).map(|(o, &c)| o.hide_viewport || c).collect();
+    // Measured: an object whose `hide_viewport` is keyed is evaluated on the frames where the key is false and not on
+    // those where it is true (held true throughout: never). Unless something needs it, it is decided per frame.
+    let keyed_hide: Vec<Option<Src>> = scene
+        .objects
+        .iter()
+        .map(|ob| {
+            let owner = object_owner(&ob.name);
+            cx.anim.slot(&owner, "hide_viewport", 0).map(|_| cx.src(&owner, "hide_viewport", 0, ob.hide_viewport as u8 as f64))
+        })
+        .collect();
     let mut needed = vec![false; objects.len()];
-    for arm in &arms {
-        needed[arm.object] = true;
-        for b in &arm.bones {
-            for c in &b.constraints {
-                if let Some(Target::Object(t)) = c.target {
-                    needed[t] = true;
-                }
-            }
-        }
-        for ik in &arm.iks {
-            for t in std::iter::once(&ik.target).chain(&ik.pole) {
-                if let Target::Object(t) = *t {
-                    needed[t] = true;
-                }
-            }
+    for (o, d) in disabled.iter().enumerate() {
+        needed[o] = !d && keyed_hide[o].is_none();
+    }
+    // Drivers on datablocks other than objects (shape keys, materials): their targets are needed.
+    let mut driver_targets: Vec<Vec<usize>> = vec![Vec::new(); objects.len()];
+    for td in anim.transform_drivers() {
+        let owner = &scene.anim[anim.slots()[td.slot].owner].owner;
+        let targets = td.targets.iter().map(|t| t.object);
+        match cx.object_index.get(owner.name.as_str()) {
+            Some(&o) if owner.collection == "objects" && owner.embedded.is_none() => driver_targets[o].extend(targets),
+            _ => targets.for_each(|t| needed[t] = true),
         }
     }
+    let arm_index: HashMap<usize, usize> = arms.iter().enumerate().map(|(a, arm)| (arm.object, a)).collect();
     loop {
         let mut changed = false;
         for o in 0..objects.len() {
-            let live = objects[o].live && (!scene.objects[o].hide_viewport || needed[o]);
-            if !live {
+            if !(objects[o].live && needed[o]) {
                 continue;
             }
             let mut deps: Vec<usize> = objects[o].constraints.iter().filter_map(|c| match c.target {
                 Some(Target::Object(t)) => Some(t),
-                _ => None,
+                Some(Target::Bone { arm, .. }) => Some(arms[arm].object),
+                None => None,
             }).collect();
             match objects[o].parent {
                 Some(ObjParent::Object(p)) => deps.push(p),
                 Some(ObjParent::Bone { object, .. }) => deps.push(object),
                 None => {}
+            }
+            deps.extend_from_slice(&driver_targets[o]);
+            if let Some(&a) = arm_index.get(&o) {
+                let arm = &arms[a];
+                let ts = arm.bones.iter().flat_map(|b| b.constraints.iter().filter_map(|c| c.target.as_ref()));
+                let iks = arm.iks.iter().flat_map(|ik| std::iter::once(&ik.target).chain(&ik.pole));
+                deps.extend(ts.chain(iks).map(|t| match *t {
+                    Target::Object(t) => t,
+                    Target::Bone { arm, .. } => arms[arm].object,
+                }));
             }
             for d in deps {
                 if !needed[d] {
@@ -596,9 +850,17 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
             break;
         }
     }
+    let mut outside = vec![false; objects.len()];
     for (o, node) in objects.iter_mut().enumerate() {
-        if scene.objects[o].hide_viewport && !needed[o] {
-            node.live = false;
+        if needed[o] {
+            continue;
+        }
+        match keyed_hide[o] {
+            Some(h) if !by_collection[o] && node.live => node.hide = Some(h),
+            _ => {
+                outside[o] = node.live;
+                node.live = false;
+            }
         }
     }
 
@@ -608,12 +870,13 @@ pub(super) fn build(scene: &Scene, anim: &Animation, influences: &[Influence], a
         if owner.collection != "objects" || owner.embedded.is_some() {
             continue;
         }
-        if slot.path.contains("constraints[") && !slot.path.ends_with(".influence") {
+        let consumed = cx.consumed.borrow().iter().any(|(o, p)| *o == owner.name && *p == slot.path);
+        if slot.path.contains("constraints[") && !slot.path.ends_with(".influence") && !consumed {
             cx.unsupported(
                 format!("object '{}' property '{}[{}]'", owner.name, slot.path, slot.index),
                 "an animated constraint setting (its saved value is used)",
             );
         }
     }
-    Ok(Built { objects, arms, unsupported: cx.unsupported })
+    Ok(Built { objects, arms, unsupported: cx.unsupported, outside })
 }

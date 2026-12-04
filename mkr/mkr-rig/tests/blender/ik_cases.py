@@ -7,6 +7,9 @@
       a saved scene's IK chains: for each kind of chain, frames spread over the scene, the chain's pose with its IK
       constraint muted (before IK) and as evaluated (after). With --all, every chain on every one of those frames
       goes to ALLDIR as well.
+  bl -b SCENE.blend --python ik_cases.py -- OUTDIR --chains LABEL ARMATURE:OWNER:FRAME ...
+      named chains on named frames (each muted alone for its pose before IK) to OUTDIR/scene_LABEL.json, the bones
+      renamed.
 
 A case is one armature's IK at one moment:
   bones: the bones the case's IK constraints own or move, each {name, parent (index in this list, -1 when its parent
@@ -611,7 +614,31 @@ def scene_cases(outdir, alldir):
             print("IKCASES", path, len(cases), os.path.getsize(path))
 
 
-if bpy.data.filepath:
+def chain_cases(outdir, label, specs):
+    cases = []
+    for spec in specs:
+        arm, owner, frame = spec.rsplit(":", 2)
+        ob = bpy.data.objects[arm]
+        bpy.context.scene.frame_set(int(frame))
+        con = [c for c in ob.pose.bones[owner].constraints if c.type == "IK" and not c.mute][0]
+        case = record(ob, [(owner, con)], {"name": f"{label}_{frame}", "kind": label, "frame": int(frame)})
+        n = len(case["bones"])
+        for j, b in enumerate(case["bones"]):     # made-up bone names
+            b["name"] = f"b{n - 1 - j}"
+        if case["root_parent"]:
+            case["root_parent"]["name"] = "base"
+        cases.append(case)
+    os.makedirs(outdir, exist_ok=True)
+    path = os.path.join(outdir, f"scene_{label}.json")
+    with open(path, "w") as f:
+        json.dump(cases, f, separators=(",", ":"))
+    print("IKCASES", path, len(cases), os.path.getsize(path))
+
+
+if "--chains" in ARGS:
+    i = ARGS.index("--chains")
+    chain_cases(OUT, ARGS[i + 1], ARGS[i + 2:])
+elif bpy.data.filepath:
     scene_cases(OUT, ALL)
 else:
     synthetic(OUT)

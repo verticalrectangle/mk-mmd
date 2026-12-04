@@ -1,0 +1,427 @@
+{
+ "objects_new": {
+  "order": [
+   "a",
+   "a",
+   "a",
+   "-a.001",
+   "a",
+   "a.001",
+   "a.5",
+   "a.5",
+   "a.",
+   "a.0001",
+   "a.0001"
+  ],
+  "names": [
+   "a",
+   "a.001",
+   "a.002",
+   "a.001",
+   "a.003",
+   "a.5",
+   "a.004",
+   "a.",
+   "a.0001",
+   "a.006"
+  ]
+ },
+ "past_999": {
+  "made": "1000 x 'b', then 'b', 'b.999', remove 'b.500', 'b.999'",
+  "names": [
+   "b.1000",
+   "b.1001",
+   "b.500"
+  ]
+ },
+ "long_names": {
+  "ascii70": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "ascii70_again": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "e_acute40": "ééééééééééééééééééééééééééééééé",
+  "e_acute40_again": "ééééééééééééééééééééééééééééé"
+ },
+ "per_kind": {
+  "mesh_a": "a",
+  "camera_a": "a",
+  "action_a": "a"
+ },
+ "rename": {
+  "order": [
+   "a -> a.002 (taken)",
+   "-> fresh"
+  ],
+  "names": [
+   "a.007",
+   "fresh"
+  ]
+ },
+ "iteration_order": [
+  "_z",
+  "a",
+  "A",
+  "a10",
+  "a2",
+  "b",
+  "C",
+  "z0",
+  "Z1"
+ ],
+ "constraint_names": [
+  "IK",
+  "IK.001",
+  "Copy Location",
+  "IK.002"
+ ],
+ "constraint_order_after_remove": {
+  "value": [
+   "IK.001",
+   "IK.002"
+  ]
+ },
+ "modifier_names": [
+  "Hook",
+  "Hook.001"
+ ],
+ "nla_track_names": [
+  "NlaTrack",
+  "NlaTrack.001"
+ ],
+ "strip_names": [
+  "act",
+  "act.001"
+ ],
+ "marker_names": [
+  "m",
+  "m"
+ ],
+ "key_block_names": [
+  "K",
+  "K.001",
+  "Key",
+  "Key.001"
+ ],
+ "vertex_group_names": [
+  "g",
+  "g.001"
+ ],
+ "writes": {
+  "constraint.influence=2.0": {
+   "value": 1.0
+  },
+  "constraint.influence=-1.0": {
+   "value": 0.0
+  },
+  "constraint.influence=0.3": {
+   "value": 0.30000001192092896
+  },
+  "constraint.influence=nan": {
+   "value": "nan"
+  },
+  "ik.chain_count=1000": {
+   "value": 255
+  },
+  "ik.chain_count=-3": {
+   "value": 0
+  },
+  "ik.iterations=0": {
+   "value": 0
+  },
+  "ik.pole_angle=10.0": {
+   "value": 3.1415927410125732
+  },
+  "ik.chain_count=2.5": {
+   "error": "TypeError",
+   "message": "bpy_struct: item.attr = val: KinematicConstraint.chain_count expected an int type, not float"
+  },
+  "ik.chain_count=True": {
+   "value": 1
+  },
+  "ik.owner_space=BOGUS": {
+   "error": "TypeError",
+   "message": "bpy_struct: item.attr = val: enum \"BOGUS\" not found in ('WORLD', 'CUSTOM', 'LOCAL')"
+  },
+  "ik.no_such=1": {
+   "error": "AttributeError",
+   "message": "'KinematicConstraint' object has no attribute 'no_such'"
+  },
+  "ik.target=mesh_data": {
+   "error": "TypeError",
+   "message": "bpy_struct: item.attr = val: KinematicConstraint.target expected a Object type, not Mesh"
+  },
+  "camera.lens=0.1": {
+   "value": 1.0
+  },
+  "object.location=(0.1,1e20,-0.3)": {
+   "value": [
+    0.10000000149011612,
+    1.0000000200408773e+20,
+    -0.30000001192092896
+   ]
+  },
+  "object.location=(1,2)": {
+   "error": "ValueError",
+   "message": "bpy_struct: item.attr = val: sequences of dimension 0 should contain 3 items, not 2"
+  },
+  "object.rotation_mode=BOGUS": {
+   "error": "TypeError",
+   "message": "bpy_struct: item.attr = val: enum \"BOGUS\" not found in ('QUATERNION', 'XYZ', 'XZY', 'YXZ', 'YZX', 'ZXY', 'ZYX', 'AXIS_ANGLE')"
+  },
+  "object.hide_render=2": {
+   "error": "TypeError",
+   "message": "bpy_struct: item.attr = val: Object.hide_render expected True/False or 0/1, not int"
+  },
+  "object.empty_display_size=-1": {
+   "value": 9.999999747378752e-05
+  },
+  "object.name=''": {
+   "value": "Object"
+  }
+ },
+ "custom": {
+  "f": {
+   "value": 0.3,
+   "ui": {
+    "value": {
+     "subtype": "NONE",
+     "min": -3.4028234663852886e+38,
+     "max": 3.4028234663852886e+38,
+     "soft_min": -3.4028234663852886e+38,
+     "soft_max": 3.4028234663852886e+38,
+     "step": 1.0,
+     "precision": 3,
+     "default": 0.0
+    }
+   }
+  },
+  "i": {
+   "value": 7,
+   "ui": {
+    "value": {
+     "subtype": "NONE",
+     "min": -2147483648,
+     "max": 2147483647,
+     "soft_min": -2147483648,
+     "soft_max": 2147483647,
+     "step": 1,
+     "default": 0
+    }
+   }
+  },
+  "b": {
+   "value": true,
+   "ui": {
+    "value": {
+     "subtype": "NONE",
+     "default": false
+    }
+   }
+  },
+  "s": {
+   "value": "text",
+   "ui": {
+    "value": {
+     "subtype": "NONE",
+     "default": ""
+    }
+   }
+  },
+  "fa": {
+   "value": [
+    0.1,
+    0.2
+   ],
+   "ui": {
+    "value": {
+     "subtype": "NONE",
+     "min": -3.4028234663852886e+38,
+     "max": 3.4028234663852886e+38,
+     "soft_min": -3.4028234663852886e+38,
+     "soft_max": 3.4028234663852886e+38,
+     "step": 1.0,
+     "precision": 3,
+     "default": 0.0
+    }
+   }
+  },
+  "ia": {
+   "value": [
+    1,
+    2,
+    3
+   ],
+   "ui": {
+    "value": {
+     "subtype": "NONE",
+     "min": -2147483648,
+     "max": 2147483647,
+     "soft_min": -2147483648,
+     "soft_max": 2147483647,
+     "step": 1,
+     "default": 0
+    }
+   }
+  },
+  "f_after_max1_write5": 5.0,
+  "f_ui_after_update": {
+   "subtype": "NONE",
+   "min": 0.0,
+   "max": 1.0,
+   "soft_min": 0.0,
+   "soft_max": 1.0,
+   "step": 1.0,
+   "precision": 3,
+   "default": 0.0
+  }
+ },
+ "shape_key_ranges": {
+  "order": "each write then [value, slider_min, slider_max]",
+  "writes": {
+   "value=5.0": {
+    "value": [
+     1.0,
+     0.0,
+     1.0
+    ]
+   },
+   "value=-3.0": {
+    "value": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "slider_max=0.5": {
+    "value": [
+     0.0,
+     0.0,
+     0.5
+    ]
+   },
+   "value=0.8": {
+    "value": [
+     0.5,
+     0.0,
+     0.5
+    ]
+   },
+   "slider_min=0.7": {
+    "value": [
+     0.5,
+     0.49900001287460327,
+     0.5
+    ]
+   },
+   "slider_min=-20.0": {
+    "value": [
+     0.5,
+     -10.0,
+     0.5
+    ]
+   },
+   "slider_max=20.0": {
+    "value": [
+     0.5,
+     -10.0,
+     10.0
+    ]
+   },
+   "slider_max=-11.0": {
+    "value": [
+     -9.99899959564209,
+     -10.0,
+     -9.99899959564209
+    ]
+   }
+  }
+ },
+ "key_block_frames": [
+  0.0,
+  10.0,
+  20.0,
+  30.000001907348633
+ ],
+ "action_frame_range": {
+  "empty": [
+   0.0,
+   0.0
+  ],
+  "one key at 5": [
+   5.0,
+   5.0
+  ],
+  "keys 5, 12 (a handle at 20)": [
+   5.0,
+   12.0
+  ],
+  "and a key at -2.5 on another curve": [
+   -2.5,
+   12.0
+  ],
+  "manual 3, 4": [
+   3.0,
+   4.0
+  ]
+ },
+ "fcurves_new_twice": {
+  "error": "RuntimeError",
+  "message": "Error: F-Curve 'location[0]' already exists in action 'range'\n"
+ },
+ "driver_add_expression": {
+  "location[1]=0.25": "0.25",
+  "custom 7": "7"
+ },
+ "driver_add_all": [
+  "scale[0]",
+  "scale[1]",
+  "scale[2]"
+ ],
+ "driver_variables": {
+  "names": [
+   "var",
+   "var_001"
+  ],
+  "targets": 1,
+  "LOC_DIFF targets": 2,
+  "back to SINGLE_PROP targets": 1
+ },
+ "driver_target_id_mesh": {
+  "error": "TypeError",
+  "message": "bpy_struct: item.attr = val: DriverTarget.id expected a Object type, not Mesh"
+ },
+ "driver_target_id_type_default": "OBJECT",
+ "action_wrong_root": {
+  "value": null
+ },
+ "custom_type_change": {
+  "value": 3,
+  "ui": {
+   "subtype": "NONE",
+   "min": 0,
+   "max": 2,
+   "soft_min": 0,
+   "soft_max": 2,
+   "step": 1,
+   "default": 0
+  }
+ },
+ "remove_parent": {
+  "parent": null,
+  "matrix_parent_inverse_03": 2.0,
+  "target": null
+ },
+ "strip_new": {
+  "name": "strip_action",
+  "frame_start": 5.0,
+  "frame_end": 25.0,
+  "action_frame_start": 10.0,
+  "action_frame_end": 30.0
+ },
+ "strip_overlap": {
+  "error": "RuntimeError",
+  "message": "Error: Unable to add strip (the track does not have any space to accommodate this new strip)\n"
+ },
+ "f32": {
+  "influence=0.3": NaN,
+  "float32(0.3)": 0.30000001192092896
+ }
+}

@@ -1,0 +1,110 @@
+{
+ "format": 1,
+ "blender": "4.2.3 LTS",
+ "file": "",
+ "object": "normals_ngon",
+ "mesh": "ngon",
+ "vertices": 15,
+ "edges": 25,
+ "faces": 12,
+ "corners": 50,
+ "triangles": 26,
+ "normals_domain": "CORNER",
+ "has_custom_normals": false,
+ "auto_texspace": true,
+ "texspace_location": [
+  0.0,
+  0.04951557517051697,
+  0.0
+ ],
+ "texspace_size": [
+  0.9749279022216797,
+  0.9504843950271606,
+  0.75
+ ],
+ "materials": [],
+ "uv_maps": [],
+ "uv_active": null,
+ "uv_active_render": null,
+ "color_active": null,
+ "color_default": null,
+ "shape_keys": null,
+ "vertex_groups": [],
+ "attributes": [
+  {
+   "name": "sharp_face",
+   "domain": "FACE",
+   "data_type": "BOOLEAN",
+   "array": "attr:sharp_face"
+  }
+ ],
+ "arrays": {
+  "position": {
+   "offset": 0,
+   "dtype": "<f4",
+   "shape": [
+    15,
+    3
+   ]
+  },
+  "edge_verts": {
+   "offset": 192,
+   "dtype": "<u4",
+   "shape": [
+    25,
+    2
+   ]
+  },
+  "corner_vert": {
+   "offset": 400,
+   "dtype": "<u4",
+   "shape": [
+    50
+   ]
+  },
+  "corner_edge": {
+   "offset": 608,
+   "dtype": "<u4",
+   "shape": [
+    50
+   ]
+  },
+  "face_offsets": {
+   "offset": 816,
+   "dtype": "<u4",
+   "shape": [
+    13
+   ]
+  },
+  "tri_corners": {
+   "offset": 880,
+   "dtype": "<u4",
+   "shape": [
+    26,
+    3
+   ]
+  },
+  "tri_face": {
+   "offset": 1200,
+   "dtype": "<u4",
+   "shape": [
+    26
+   ]
+  },
+  "corner_normal": {
+   "offset": 1312,
+   "dtype": "<f4",
+   "shape": [
+    50,
+    3
+   ]
+  },
+  "attr:sharp_face": {
+   "offset": 1920,
+   "dtype": "|u1",
+   "shape": [
+    12
+   ]
+  }
+ }
+}

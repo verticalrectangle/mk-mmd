@@ -24,7 +24,7 @@
 //! 64-bit); we round each variable's and the driver's value to `f32` where Blender stores one, and compute the
 //! matrices' decompositions in 64-bit (within 2e-5 of Blender's on the cases).
 
-use crate::math::{DMat3, DMat4, DQuat, DVec3};
+use crate::math::{DMat3, DMat4, DQuat, DVec3, EulerOrder, RotationMode};
 use anyhow::{bail, Result};
 
 /// A shape key block's value from its curve's value: clamped to its slider range as Blender's setter does.
@@ -78,37 +78,13 @@ impl DriverType {
     }
 }
 
-/// A Blender rotation mode (an object's or a pose bone's `rotation_mode`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum RotationMode {
-    /// An Euler order: indices of Blender's `XYZ`, `XZY`, `YXZ`, `YZX`, `ZXY`, `ZYX` (0..6).
-    Euler(u8),
-    Quaternion,
-    AxisAngle,
-}
-
-const EULER_NAMES: [&str; 6] = ["XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"];
-
-impl RotationMode {
-    pub fn from_blender(mode: &str) -> Result<Self> {
-        Ok(match mode {
-            "QUATERNION" => Self::Quaternion,
-            "AXIS_ANGLE" => Self::AxisAngle,
-            _ => match EULER_NAMES.iter().position(|n| *n == mode) {
-                Some(i) => Self::Euler(i as u8),
-                None => bail!("rotation mode {mode} not implemented"),
-            },
-        })
-    }
-}
-
 /// A `TRANSFORMS` variable's rotation mode (`DriverTarget.rotation_mode`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ChannelRotation {
     /// `AUTO`: the target's own Euler order (XYZ if it is not Euler), kept compatible with its Euler angles.
     Auto,
-    /// An Euler order (0..6 as [`RotationMode::Euler`]).
-    Euler(u8),
+    /// An Euler order.
+    Euler(EulerOrder),
     Quaternion,
     /// `SWING_TWIST_X/Y/Z`: axis 0..3.
     SwingTwist(u8),
@@ -122,10 +98,7 @@ impl ChannelRotation {
             "SWING_TWIST_X" => Self::SwingTwist(0),
             "SWING_TWIST_Y" => Self::SwingTwist(1),
             "SWING_TWIST_Z" => Self::SwingTwist(2),
-            _ => match EULER_NAMES.iter().position(|n| *n == mode) {
-                Some(i) => Self::Euler(i as u8),
-                None => bail!("driver rotation mode {mode} not implemented"),
-            },
+            _ => Self::Euler(EulerOrder::from_blender(mode).map_err(|_| anyhow::anyhow!("driver rotation mode {mode} not implemented"))?),
         })
     }
 }
@@ -381,7 +354,7 @@ pub fn transform_channel(target: &Target, channel: Channel, rotation: ChannelRot
             };
             let order = match mode {
                 RotationMode::Euler(o) => o,
-                _ => 0,
+                _ => EulerOrder::Xyz,
             };
             let mut channels = rotation_channels(&m, order, rotation, c);
             if let (RotationMode::Euler(_), ChannelRotation::Auto) = (mode, rotation) {
@@ -395,7 +368,7 @@ pub fn transform_channel(target: &Target, channel: Channel, rotation: ChannelRot
 }
 
 /// `BKE_driver_target_matrix_to_rot_channels` (`angles` false): `[w, x, y, z]`, Euler angles in `x, y, z`.
-fn rotation_channels(m: &DMat4, auto_order: u8, rotation: ChannelRotation, channel: u8) -> [f64; 4] {
+fn rotation_channels(m: &DMat4, auto_order: EulerOrder, rotation: ChannelRotation, channel: u8) -> [f64; 4] {
     let mut r = [0.0; 4];
     match rotation {
         ChannelRotation::Auto | ChannelRotation::Euler(_) => {
@@ -455,43 +428,14 @@ fn mat4_to_quat(m: &DMat4) -> DQuat {
     }
 }
 
-/// Euler angles of a matrix's rotation in an order (0..6 as [`RotationMode::Euler`]). An order `(i, j, k)` (axis `i`
-/// turned first) is the XYZ case of the matrix with its axes relabelled `x→i, y→j, z→k`; an odd relabelling mirrors
-/// the frame, which turns every angle round. Of the two solutions (`b` and `π - b` for the middle angle) the one with
-/// the smaller sum of absolute angles is taken, as Blender takes it.
-fn mat4_to_euler(m: &DMat4, order: u8) -> [f64; 3] {
-    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
-    let axes = ORDERS[order as usize];
-    let mirrored = !matches!(order, 0 | 3 | 4);
-    let unit = [
+/// Euler angles of a matrix's rotation (its columns made unit) in an order, as Blender chooses them.
+fn mat4_to_euler(m: &DMat4, order: EulerOrder) -> [f64; 3] {
+    let unit = DMat3::from_cols(
         m.x_axis.truncate().normalize_or_zero(),
         m.y_axis.truncate().normalize_or_zero(),
         m.z_axis.truncate().normalize_or_zero(),
-    ];
-    // Row r, column c of the relabelled matrix R = Rz(c) Ry(b) Rx(a).
-    let r = |row: usize, col: usize| unit[axes[col]][axes[row]];
-    let cos_b = r(0, 0).hypot(r(1, 0));
-    let (first, second) = if cos_b > 16.0 * f32::EPSILON as f64 {
-        let a = r(2, 1).atan2(r(2, 2));
-        let b = (-r(2, 0)).atan2(cos_b);
-        let c = r(1, 0).atan2(r(0, 0));
-        let a2 = (-r(2, 1)).atan2(-r(2, 2));
-        let b2 = (-r(2, 0)).atan2(-cos_b);
-        let c2 = (-r(1, 0)).atan2(-r(0, 0));
-        ([a, b, c], [a2, b2, c2])
-    } else {
-        // Gimbal lock: the third angle is folded into the first.
-        let e = [(-r(1, 2)).atan2(r(1, 1)), (-r(2, 0)).atan2(cos_b), 0.0];
-        (e, e)
-    };
-    let size = |e: &[f64; 3]| e.iter().map(|v| v.abs()).sum::<f64>();
-    let chosen = if size(&first) > size(&second) { second } else { first };
-    let sign = if mirrored { -1.0 } else { 1.0 };
-    let mut euler = [0.0; 3];
-    for (n, axis) in axes.iter().enumerate() {
-        euler[*axis] = sign * chosen[n];
-    }
-    euler
+    );
+    order.angles(&unit)
 }
 
 /// Euler angles moved by whole turns towards `old` (the target's own angles), as Blender keeps an `AUTO` rotation

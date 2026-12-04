@@ -1,0 +1,147 @@
+{
+ "version": 1,
+ "scene": "Scene",
+ "blender": "4.2.3 LTS",
+ "frames": {
+  "file": "frames.f32",
+  "shape": [
+   16
+  ]
+ },
+ "objects": {
+  "names": [
+   "obj_X",
+   "obj_Lone",
+   "obj_XT",
+   "obj_XD",
+   "obj_child",
+   "obj_follow",
+   "obj_driven",
+   "obj_Keys",
+   "KeyedHidden",
+   "KeyedShown",
+   "coll_child",
+   "coll_follow",
+   "coll_driven",
+   "excl_child",
+   "excl_follow",
+   "excl_driven",
+   "excl_onbone",
+   "eye_child",
+   "coll_X",
+   "coll_Lone",
+   "coll_XT",
+   "coll_XD",
+   "coll_Keys",
+   "excl_X",
+   "excl_Lone",
+   "excl_XT",
+   "excl_XD",
+   "excl_Keys",
+   "excl_RigLone",
+   "excl_RigUsed",
+   "eye_X",
+   "eye_Lone"
+  ],
+  "matrix_world": {
+   "file": "objects_matrix_world.f32",
+   "shape": [
+    16,
+    32,
+    16
+   ]
+  },
+  "hide_render": {
+   "file": "objects_hide_render.f32",
+   "shape": [
+    16,
+    32
+   ]
+  }
+ },
+ "armatures": [
+  {
+   "name": "excl_RigLone",
+   "bones": [
+    "b"
+   ],
+   "file": "arm_000.f32",
+   "shape": [
+    16,
+    1,
+    16
+   ]
+  },
+  {
+   "name": "excl_RigUsed",
+   "bones": [
+    "b"
+   ],
+   "file": "arm_001.f32",
+   "shape": [
+    16,
+    1,
+    16
+   ]
+  }
+ ],
+ "shape_keys": [
+  {
+   "name": "Key",
+   "user": "obj_Keys",
+   "blocks": [
+    "Basis",
+    "k"
+   ],
+   "file": "key_000.f32",
+   "shape": [
+    16,
+    2
+   ]
+  },
+  {
+   "name": "Key.001",
+   "user": "coll_Keys",
+   "blocks": [
+    "Basis",
+    "k"
+   ],
+   "file": "key_001.f32",
+   "shape": [
+    16,
+    2
+   ]
+  },
+  {
+   "name": "Key.002",
+   "user": "excl_Keys",
+   "blocks": [
+    "Basis",
+    "k"
+   ],
+   "file": "key_002.f32",
+   "shape": [
+    16,
+    2
+   ]
+  }
+ ],
+ "cameras": [],
+ "camera_fields": [
+  "lens",
+  "shift_x",
+  "shift_y",
+  "sensor_width",
+  "clip_start",
+  "clip_end"
+ ],
+ "curves": [],
+ "influences": {
+  "entries": [],
+  "file": "influences.f32",
+  "shape": [
+   16,
+   0
+  ]
+ }
+}

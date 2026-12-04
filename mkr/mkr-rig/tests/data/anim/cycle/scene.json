@@ -51,7 +51,8 @@
   "custom": {},
   "custom_ranges": {},
   "custom_defaults": {},
-  "other_scenes": []
+  "other_scenes": [],
+  "rigidbody_world": null
  },
  "collections": [
   {

@@ -8,11 +8,13 @@ publish.workspace = true
 
 [lib]
 path = "src/lib.rs"
+# `cdylib`: the library Python loads (`mkmmd/native/rig.py`, feature `cabi`).
+crate-type = ["rlib", "cdylib"]
 
 # One feature a module, so a module builds and tests alone while the others are being written:
 #   cargo test -p mkr-rig --no-default-features --features fcurve
 [features]
-default = ["fcurve", "bone", "object", "conspace", "con_copy", "con_track", "ik", "shapes", "curve", "scene", "truth", "frame", "nla", "anim", "values", "eval", "bakerows"]
+default = ["fcurve", "bone", "object", "conspace", "con_copy", "con_track", "ik", "shapes", "curve", "scene", "truth", "frame", "nla", "anim", "values", "eval", "bakerows", "scenediff", "cabi"]
 fcurve = []
 bone = []
 object = []
@@ -30,11 +32,19 @@ frame = []
 nla = []
 anim = ["frame", "scene", "fcurve", "shapes", "nla"]
 values = ["frame", "anim", "shapes", "curve"]
-eval = ["frame", "anim", "values", "bone", "object", "conspace", "con_copy", "con_track", "ik", "truth"]
+eval = ["frame", "anim", "values", "bone", "object", "conspace", "con_copy", "con_track", "con_more", "follow_path", "ik", "truth"]
 # The bake's by-frame meshes and per-frame rows (docs/native_build.md, layer 2).
 curvemesh = ["scene"]
 meshcache = ["scene", "dep:memmap2"]
-bakerows = ["frame", "anim", "scene", "truth", "eval", "dep:memmap2"]
+bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "dep:memmap2"]
+# Layer 3: two scene files compared; a mesh's evaluated vertices; the C interface Python calls.
+scenediff = ["scene"]
+skin = ["meshcache", "frame"]
+cabi = ["eval", "scene", "fcurve"]
+# The clip stage's depth search; the stepped stage's holds of curves.
+clip = []
+handles = []
+held = ["fcurve", "handles"]
 
 # The command line of the evaluator: `mkr-rig check SCENE TRUTH` (docs/native_build.md).
 [[bin]]

@@ -1,0 +1,551 @@
+"""The native scene model (mkmmd/native/model.py): lossless round trips of scene files, Blender's defaults for new
+things and its rules for names and writes (recorded from Blender 4.2.3 into tests/data/native_model.json by
+mkmmd/blender/rna_dump.py), navigation and writes for each kind of handle, computed reads refused."""
+
+import json
+import math
+import os
+import shutil
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from mkmmd.native import Computed, NotInScene, NotModelled, Scene
+from mkmmd.native.model_rna import table
+
+ROOT = Path(__file__).resolve().parents[1]
+SMALL = ROOT / "mkr/mkr-rig/tests/data/scene/small"
+BENCH = Path(os.environ.get("MK_SCENE_BENCH", os.path.expanduser("~/mk-scratch/native/scenes/bench13")))
+SCRATCH = Path(os.environ.get("MK_NATIVE_SCRATCH", os.path.expanduser("~/mk-scratch/native/model")))
+CASES = json.loads((ROOT / "tests/data/native_model.json").read_text(encoding="utf-8"))
+
+
+def load(d):
+    doc = json.loads((Path(d) / "scene.json").read_text(encoding="utf-8"))
+    arrays = {k: np.memmap(Path(d) / v["file"], v["dtype"], "r", shape=tuple(v["shape"])) if np.prod(v["shape"])
+              else np.zeros(v["shape"], v["dtype"]) for k, v in doc["arrays"].items()}
+    return doc, arrays
+
+
+def same(a, b):
+    """Two scene files hold the same scene: every record equal, every curve's keys and handle rows equal (wherever
+    in the arrays they are)."""
+    da, A = load(a)
+    db, B = load(b)
+    rest = lambda d: {k: v for k, v in d.items() if k not in ("arrays", "fcurves")}  # noqa: E731
+    assert rest(da) == rest(db)
+    assert len(da["fcurves"]) == len(db["fcurves"])
+    for fa, fb in zip(da["fcurves"], db["fcurves"]):
+        assert {k: v for k, v in fa.items() if k not in ("keys", "ext")} == \
+               {k: v for k, v in fb.items() if k not in ("keys", "ext")}
+        (sa, n), (sb, m) = fa["keys"], fb["keys"]
+        assert n == m
+        for k in ("key_frame", "key_value", "key_interp"):
+            assert np.array_equal(A[k][sa:sa + n], B[k][sb:sb + n]), (fa["data_path"], k)
+        assert (fa["ext"] is None) == (fb["ext"] is None)
+        if fa["ext"] is not None:
+            for k in ("key_ext_f32", "key_ext_u8"):
+                assert np.array_equal(A[k][fa["ext"]:fa["ext"] + n], B[k][fb["ext"]:fb["ext"] + n])
+    return True
+
+
+@pytest.fixture
+def sc():
+    return Scene.read(SMALL)
+
+
+# --- round trips -------------------------------------------------------------------------------------------------
+
+def test_small_round_trip_is_byte_for_byte(tmp_path):
+    Scene.read(SMALL).write(tmp_path, indent=1)
+    for f in os.listdir(SMALL):
+        assert (tmp_path / f).read_bytes() == (SMALL / f).read_bytes(), f
+
+
+def test_small_round_trip_with_every_curve_rewritten(tmp_path):
+    s = Scene.read(SMALL)
+    n = 0
+    for a in s.actions:
+        for fc in a.fcurves:
+            fc._own()  # every curve its own arrays: the streamed write path for all of them
+            n += 1
+    assert n
+    s.write(tmp_path)
+    assert same(SMALL, tmp_path)
+
+
+@pytest.mark.skipif(not (BENCH / "scene.json").exists(), reason="the bench scene file is not here")
+def test_bench_round_trip_lossless_and_timed():
+    out = SCRATCH / "test_bench_round_trip"
+    shutil.rmtree(out, ignore_errors=True)
+    try:
+        t0 = time.perf_counter()
+        s = Scene.read(BENCH)
+        t1 = time.perf_counter()
+        fc = next(iter(s.actions[0].fcurves))
+        frame, value, interp = fc.key_arrays()
+        assert np.shares_memory(frame, s._keys["key_frame"])  # a view into the map, not a copy
+        s.write(out)
+        t2 = time.perf_counter()
+        print(f"\nbench: read {t1 - t0:.2f} s, write {t2 - t1:.2f} s")
+        assert same(BENCH, out)
+        assert t1 - t0 < 2.0 and t2 - t1 < 4.0  # 0.4 s and 0.3 s measured; generous for a loaded machine
+        # one curve rewritten: the others streamed from the maps, still lossless
+        a = s.actions[len(s.actions) // 2]
+        fc = next(iter(a.fcurves))
+        kp = fc.keyframe_points
+        co = np.empty(2 * len(kp))
+        kp.foreach_get("co", co)
+        kp.foreach_set("co", co)
+        shutil.rmtree(out)
+        s.write(out)
+        assert same(BENCH, out)
+    finally:
+        shutil.rmtree(out, ignore_errors=True)
+
+
+def test_writing_into_the_folder_read_is_refused(sc):
+    with pytest.raises(ValueError):
+        sc.write(SMALL)
+
+
+# --- names -------------------------------------------------------------------------------------------------------
+
+def test_unique_names_of_datablocks(sc):
+    c = CASES["objects_new"]
+    got = []
+    for step in c["order"]:
+        if step.startswith("-"):
+            sc.objects.remove(sc.objects[step[1:]])
+        else:
+            got.append(sc.objects.new(step, None).name)
+    assert got == c["names"]
+
+
+def test_names_past_999(sc):
+    for _ in range(1000):
+        sc.objects.new("b", None)
+    got = [sc.objects.new("b", None).name, sc.objects.new("b.999", None).name]
+    sc.objects.remove(sc.objects["b.500"])
+    got.append(sc.objects.new("b.999", None).name)
+    assert got == CASES["past_999"]["names"]
+
+
+def test_long_names(sc):
+    c = CASES["long_names"]
+    assert sc.objects.new("x" * 70, None).name == c["ascii70"]
+    assert sc.objects.new("x" * 70, None).name == c["ascii70_again"]
+    assert sc.objects.new("é" * 40, None).name == c["e_acute40"]
+    assert sc.objects.new("é" * 40, None).name == c["e_acute40_again"]
+
+
+def test_names_per_kind_rename_and_order(sc):
+    sc.objects.new("a", None)
+    assert sc.meshes.new("a").name == CASES["per_kind"]["mesh_a"]
+    assert sc.cameras.new("a").name == CASES["per_kind"]["camera_a"]
+    assert sc.actions.new("a").name == CASES["per_kind"]["action_a"]
+    for n in ("a", "a.001", "a.002"):
+        sc.objects.new(n, None) if n not in sc.objects else None
+    ob = sc.objects["a"]
+    for n in ("a.003", "a.004", "a.5", "a.0001", "a.006"):
+        sc.objects.new(n, None)
+    ob.name = "a.002"
+    assert ob.name == CASES["rename"]["names"][0]
+    ob.name = "fresh"
+    assert ob.name == "fresh" and sc.objects["fresh"] is ob and "a.007" not in sc.objects
+    for x in ("b", "a", "C", "a10", "a2", "A", "_z", "Z1", "z0"):
+        sc.lights.new(x, "POINT")
+    assert [x.name for x in sc.lights] == CASES["iteration_order"]
+
+
+def test_names_in_stacks_and_lists(sc):
+    e = sc.objects.new("e", None)
+    cn = [e.constraints.new("IK").name, e.constraints.new("IK").name, e.constraints.new("COPY_LOCATION").name]
+    e.constraints[2].name = "IK"
+    cn.append(e.constraints[2].name)
+    assert cn == CASES["constraint_names"]
+    e.constraints.remove(e.constraints[0])
+    assert e.constraints.keys() == CASES["constraint_order_after_remove"]["value"]
+    m = sc.objects.new("m", sc.meshes.new("m"))
+    assert [m.modifiers.new("Hook", "HOOK").name, m.modifiers.new("Hook", "HOOK").name] == CASES["modifier_names"]
+    ad = e.animation_data_create()
+    assert [ad.nla_tracks.new().name, ad.nla_tracks.new().name] == CASES["nla_track_names"]
+    act = sc.actions.new("act")
+    assert [ad.nla_tracks[0].strips.new("s", 1, act).name,
+            ad.nla_tracks[1].strips.new("s", 100, act).name] == CASES["strip_names"]
+    mk = sc.scene.timeline_markers
+    assert [mk.new("m", frame=1).name, mk.new("m", frame=2).name] == CASES["marker_names"]
+    assert [m.shape_key_add(name="K").name, m.shape_key_add(name="K").name, m.shape_key_add().name,
+            m.shape_key_add().name] == CASES["key_block_names"]
+    assert [b.frame for b in m.data.shape_keys.key_blocks] == CASES["key_block_frames"]
+
+
+# --- writes ------------------------------------------------------------------------------------------------------
+
+def _try(f):
+    try:
+        v = f()
+    except (TypeError, ValueError, AttributeError) as e:
+        return {"error": type(e).__name__, "message": str(e)}
+    if hasattr(v, "__len__") and not isinstance(v, str):
+        v = list(v)
+    if isinstance(v, float) and math.isnan(v):
+        v = "nan"
+    return {"value": v}
+
+
+def test_writes_as_blender_checks_them(sc):
+    w = CASES["writes"]
+    e = sc.objects.new("e", None)
+    c = e.constraints.new("COPY_ROTATION")
+    for val in (2.0, -1.0, 0.3, float("nan")):
+        assert _try(lambda: (setattr(c, "influence", val), c.influence)[1]) == w[f"constraint.influence={val}"]
+    k = e.constraints.new("IK")
+    for prop, val in (("chain_count", 1000), ("chain_count", -3), ("iterations", 0), ("pole_angle", 10.0),
+                      ("chain_count", True)):
+        assert _try(lambda: (setattr(k, prop, val), getattr(k, prop))[1]) == w[f"ik.{prop}={val}"]
+    for case, f in (("ik.chain_count=2.5", lambda: setattr(k, "chain_count", 2.5)),
+                    ("ik.owner_space=BOGUS", lambda: setattr(k, "owner_space", "BOGUS")),
+                    ("ik.no_such=1", lambda: setattr(k, "no_such", 1)),
+                    ("ik.target=mesh_data", lambda: setattr(k, "target", sc.meshes.new("m"))),
+                    ("object.location=(1,2)", lambda: setattr(e, "location", (1, 2))),
+                    ("object.rotation_mode=BOGUS", lambda: setattr(e, "rotation_mode", "BOGUS")),
+                    ("object.hide_render=2", lambda: setattr(e, "hide_render", 2))):
+        got = _try(f)
+        assert got["error"] == w[case]["error"], case
+        assert got["message"] == w[case]["message"], case
+    cam = sc.cameras.new("cam")
+    assert _try(lambda: (setattr(cam, "lens", 0.1), cam.lens)[1]) == w["camera.lens=0.1"]
+    assert _try(lambda: (setattr(e, "location", (0.1, 1e20, -0.3)), e.location)[1]) == \
+        w["object.location=(0.1,1e20,-0.3)"]
+    assert _try(lambda: (setattr(e, "empty_display_size", -1.0), e.empty_display_size)[1]) == \
+        w["object.empty_display_size=-1"]
+    with pytest.raises(AttributeError):
+        sc.objects["Rig"].data.bones[0].head_local = (0, 0, 0)  # rest bones are read-only outside edit mode
+
+
+def test_custom_properties(sc):
+    e = sc.objects.new("e", None)
+    for k, v in (("f", 0.3), ("i", 7), ("b", True), ("s", "text"), ("fa", [0.1, 0.2]), ("ia", [1, 2, 3])):
+        e[k] = v
+        rec = CASES["custom"][k]
+        got = e[k]
+        assert (list(got) if isinstance(got, list) else got) == rec["value"]
+        assert e.id_properties_ui(k).as_dict() == rec["ui"]["value"]
+    e.id_properties_ui("f").update(min=0.0, max=1.0)
+    e["f"] = 5.0
+    assert e["f"] == CASES["custom"]["f_after_max1_write5"]  # a write does not clamp
+    assert e.id_properties_ui("f").as_dict() == CASES["custom"]["f_ui_after_update"]
+    assert e._rec["custom_ranges"]["f"] == [0.0, 1.0]
+    e["swap"] = 1.5
+    e.id_properties_ui("swap").update(min=0.0, max=2.0)
+    e["swap"] = 3
+    c = CASES["custom_type_change"]
+    assert e["swap"] == c["value"] and e.id_properties_ui("swap").as_dict() == c["ui"]
+    assert "f" in e and "nope" not in e and e.get("nope", 1) == 1 and set(e.keys()) >= {"f", "i", "swap"}
+
+
+def test_shape_key_values_follow_the_slider_range(sc):
+    m = sc.objects.new("m", sc.meshes.new("m"))
+    m.shape_key_add(name="K")
+    sk = m.shape_key_add(name="K")
+    for step, want in CASES["shape_key_ranges"]["writes"].items():
+        prop, val = step.split("=")
+        setattr(sk, prop, float(val))
+        assert [sk.value, sk.slider_min, sk.slider_max] == want["value"], step
+    assert sk.relative_key.name == "K" and m.data.shape_keys.reference_key.name == "K"
+
+
+# --- defaults ----------------------------------------------------------------------------------------------------
+
+def test_new_things_take_blenders_defaults(sc):
+    T = table().templates
+    for kind in ("EMPTY", "MESH", "CURVE", "CAMERA", "LIGHT", "ARMATURE"):
+        data = {"EMPTY": None, "MESH": lambda: sc.meshes.new("d"), "CURVE": lambda: sc.curves.new("d", "CURVE"),
+                "CAMERA": lambda: sc.cameras.new("d"), "LIGHT": lambda: sc.lights.new("d", "SPOT"),
+                "ARMATURE": lambda: sc.armatures.new("d")}[kind]
+        ob = sc.objects.new(f"o_{kind}", data() if data else None)
+        rec = T[f"object/{kind}"]["record"]
+        assert ob.type == kind
+        assert list(ob.location) == rec["location"] and list(ob.scale) == rec["scale"]
+        assert ob.empty_display_size == rec["props"]["empty_display_size"]
+        assert ob.users_collection == () and ob.parent is None
+    e = sc.objects.new("e", None)
+    pb = sc.objects["Rig"].pose.bones[0]
+    for key in [k for k in T if k.startswith("constraint/object/")]:
+        t = key.rsplit("/", 1)[1]
+        c = e.constraints.new(t)
+        rec = T[key]["record"]
+        assert c.type == t and c.name == rec["name"] and c.influence == rec["influence"]
+        for name, v in rec["props"].items():
+            got = getattr(c, name)
+            if isinstance(v, list) and v and not isinstance(v[0], dict):
+                assert np.allclose(np.asarray(got, float).reshape(-1), [float(x) for x in v]), (t, name)
+            elif not isinstance(v, (dict, list)) and v is not None:
+                assert got == (set(v) if isinstance(got, set) else v) or (isinstance(v, str) and got == float(v)), \
+                    (t, name)
+        e.constraints.remove(c)
+        assert pb.constraints.new(t).type == t
+    ik = e.constraints.new("IK")
+    assert (ik.chain_count, ik.iterations, ik.use_tail, ik.pole_target) == (0, 500, True, None)
+    cam = sc.cameras.new("c")
+    assert (cam.lens, cam.sensor_width, cam.clip_start, cam.dof.use_dof) == (50.0, 36.0, f32(0.1), False)
+    assert cam.angle == T["camera"]["record"]["props"]["angle"]
+    cam.lens = 85.0
+    small = sc.cameras["LensData"]
+    assert cam.angle_x == pytest.approx(2 * math.atan(18 / 85), abs=1e-7)
+    assert small.angle == small._rec["props"]["angle"]
+    for t in ("POINT", "SUN", "SPOT", "AREA"):
+        li = sc.lights.new(t, t)
+        assert li.type == t and li.energy == T[f"light/{t}"]["record"]["props"]["energy"]
+    act = sc.actions.new("a")
+    assert act.frame_range == (0.0, 0.0) and act.id_root == ""
+    fc = act.fcurves.new("location", index=1, action_group="G")
+    assert (fc.extrapolation, fc.group.name, len(fc.keyframe_points)) == ("CONSTANT", "G", 0)
+    fc.keyframe_points.add(2)
+    kp = fc.keyframe_points[1]
+    k = T["keyframe"]["record"]
+    assert (kp.interpolation, kp.handle_left_type, kp.easing, list(kp.co)) == \
+        (k["interpolation"], k["handle_left_type"], k["easing"], k["co"])
+    sp = sc.curves.new("cu", "CURVE").splines.new("NURBS")
+    assert len(sp.points) == 1 and sp.order_u == T["spline/NURBS"]["record"]["props"]["order_u"]
+    sp.points.add(2)
+    assert list(sp.points[2].co) == T["spline_point"]["record"]["co"]
+
+
+def f32(x):
+    return float(np.float32(x))
+
+
+# --- animation ---------------------------------------------------------------------------------------------------
+
+def test_action_frame_range_and_curves(sc):
+    r = CASES["action_frame_range"]
+    a = sc.actions.new("range")
+    assert list(a.frame_range) == r["empty"]
+    f2 = a.fcurves.new("location", index=0)
+    f2.keyframe_points.add(1)
+    f2.keyframe_points[0].co = (5.0, 1.0)
+    assert list(a.frame_range) == r["one key at 5"]
+    f2.keyframe_points.add(1)
+    f2.keyframe_points[1].co = (12.0, 2.0)
+    f2.keyframe_points[1].handle_right = (20.0, 2.0)
+    assert list(a.frame_range) == r["keys 5, 12 (a handle at 20)"]
+    f3 = a.fcurves.new("location", index=1)
+    f3.keyframe_points.add(1)
+    f3.keyframe_points[0].co = (-2.5, 0.0)
+    assert list(a.frame_range) == r["and a key at -2.5 on another curve"]
+    a.use_frame_range = True
+    a.frame_start, a.frame_end = 3.0, 4.0
+    assert list(a.frame_range) == r["manual 3, 4"]
+    with pytest.raises(RuntimeError) as e:
+        a.fcurves.new("location", index=0)
+    assert str(e.value) == CASES["fcurves_new_twice"]["message"]
+    assert a.fcurves.find("location", index=1) is f3 and a.fcurves.find("scale") is None
+    a.fcurves.remove(f3)
+    assert a.fcurves.find("location", index=1) is None and len(a.fcurves) == 1
+
+
+def test_keys_written_and_read_back(sc, tmp_path):
+    ob = sc.objects["Spinner"]
+    act = sc.actions.new("spin")
+    ob.animation_data_create().action = act
+    assert act.id_root == "OBJECT"
+    fc = act.fcurves.new("rotation_euler", index=2)
+    kp = fc.keyframe_points
+    kp.add(4)
+    kp.foreach_set("co", [10, 1.0, 1, 0.1, 5, 0.5, 20, 2.0])
+    kp.foreach_set("interpolation", [1, 2, 2, 0])
+    kp.foreach_set("handle_left_type", [4] * 4)
+    kp.foreach_set("handle_right_type", [4] * 4)
+    fc.update()  # sorted by frame; handles marked for the handle step
+    co = np.empty(8)
+    kp.foreach_get("co", co)
+    assert co.tolist() == [1, f32(0.1), 5, 0.5, 10, 1.0, 20, 2.0]
+    assert [k.interpolation for k in kp] == ["BEZIER", "BEZIER", "LINEAR", "CONSTANT"]
+    with pytest.raises(TypeError):
+        kp.foreach_set("interpolation", [1, 2, 99, 0])
+    with pytest.raises(RuntimeError):
+        kp.foreach_get("co", np.empty(7))
+    kp[3].co[1] = 3.0  # in place, through the wrapped value
+    assert fc.key_arrays()[1][3] == 3.0
+    sc.write(tmp_path)
+    back = Scene.read(tmp_path)
+    f = back.actions["spin"].fcurves.find("rotation_euler", index=2)
+    assert f._rec["recalc_handles"] is True and f._rec["ext"] is not None
+    assert f.key_arrays()[0].tolist() == [1, 5, 10, 20] and f.key_arrays()[1].tolist() == [f32(0.1), 0.5, 1, 3]
+    assert [k.handle_right_type for k in f.keyframe_points] == ["AUTO_CLAMPED"] * 4
+    assert back.objects["Spinner"].animation_data.action.name == "spin"
+    same_unchanged = [x for x in back._doc["fcurves"] if x["data_path"] == "key_blocks[\"Smile\"].value"]
+    assert same_unchanged
+    kp.clear()
+    assert len(kp) == 0 and fc.is_empty
+
+
+def test_drivers(sc):
+    e = sc.objects.new("e", None)
+    e.location = (0.0, 0.25, 0.0)
+    fc = e.driver_add("location", 1)
+    assert fc.driver.expression == CASES["driver_add_expression"]["location[1]=0.25"]
+    assert fc.modifiers[0].type == "GENERATOR"  # driver_add gives its curve a Generator, as Blender's does
+    e["cp"] = 7
+    assert e.driver_add('["cp"]').driver.expression == CASES["driver_add_expression"]["custom 7"]
+    assert [f"{x.data_path}[{x.array_index}]" for x in e.driver_add("scale")] == CASES["driver_add_all"]
+    d = fc.driver
+    v1, v2 = d.variables.new(), d.variables.new()
+    c = CASES["driver_variables"]
+    assert [v1.name, v2.name] == c["names"] and len(v1.targets) == c["targets"]
+    v1.type = "LOC_DIFF"
+    assert len(v1.targets) == c["LOC_DIFF targets"]
+    v1.type = "SINGLE_PROP"
+    assert len(v1.targets) == c["back to SINGLE_PROP targets"]
+    t = v1.targets[0]
+    assert t.id_type == CASES["driver_target_id_type_default"]
+    with pytest.raises(TypeError) as err:
+        t.id = sc.meshes.new("m")
+    assert str(err.value) == CASES["driver_target_id_mesh"]["message"]
+    t.id = sc.objects["Face"]
+    t.data_path = "location[0]"
+    d.expression = "var * 2"
+    assert d._rec["is_simple_expression"] is None
+    sc._resolve_targets()
+    assert t._rec["value"] == sc.objects["Face"].location[0]
+    assert len(e.animation_data.drivers) == 5 and e.animation_data.drivers.find("location", index=1) is fc
+    assert e.driver_remove("scale") and len(e.animation_data.drivers) == 2
+
+
+def test_nla(sc):
+    act = sc.actions.new("strip_action")
+    g = act.fcurves.new("location", index=0)
+    g.keyframe_points.add(2)
+    g.keyframe_points[0].co = (10.0, 0.0)
+    g.keyframe_points[1].co = (30.0, 1.0)
+    e = sc.objects.new("e", None)
+    tr = e.animation_data_create().nla_tracks.new()
+    st = tr.strips.new("given", 5, act)
+    c = CASES["strip_new"]
+    assert {k: getattr(st, k) for k in c} == c
+    with pytest.raises(RuntimeError) as err:
+        tr.strips.new("again", 20, act)
+    assert str(err.value) == CASES["strip_overlap"]["message"]
+    st.blend_type = "ADD"
+    assert st._rec["blend_type"] == st._rec["props"]["blend_type"] == "ADD"
+    with pytest.raises(NotModelled):
+        st.frame_start = 3
+    d = sc.objects["Dancer"].animation_data
+    assert [s.name for s in d.nla_tracks["Moves"].strips] == ["StepA", "StepB"]
+    assert d.nla_tracks["Moves"].strips["StepB"].fcurves.find("influence") is not None
+    ka = sc.actions.new("key_rooted")
+    ka.id_root = "KEY"
+    e.animation_data.action = ka
+    assert e.animation_data.action is None  # Blender leaves it unassigned (CASES["action_wrong_root"])
+    assert CASES["action_wrong_root"]["value"] is None
+
+
+# --- navigation --------------------------------------------------------------------------------------------------
+
+def test_objects_navigation_and_parenting(sc, tmp_path):
+    rig = sc.objects["Rig"]
+    assert sc.objects["Rig"] is rig and "Rig" in sc.objects and rig in sc.objects and sc.objects.get("x") is None
+    assert [o.name for o in rig.children] == ["Holder"] and sc.objects["Holder"].parent is rig
+    assert rig.data is sc.armatures["RigData"] and rig.data.bones["root"].children[0].name == "upper"
+    pb = rig.pose.bones["tip"]
+    assert pb.bone is rig.data.bones["tip"] and pb.parent.name == pb.bone.parent.name
+    assert pb.constraints["IK"].target is sc.objects["Goal"] and pb.constraints.get("nope") is None
+    assert rig.data.bones["tip"].matrix_local.to_translation() is not None
+    p = sc.objects.new("p", None)
+    ch = sc.objects.new("ch", None)
+    ch.parent = p
+    ch.matrix_parent_inverse = np.diag([1.0, 1, 1, 1]) + np.eye(4, k=3) * 2.0
+    cc = ch.constraints.new("COPY_LOCATION")
+    cc.target = p
+    assert p.children == (ch,) and cc._rec["target"] == "p" and cc._rec["props"]["target"]["name"] == "p"
+    p.name = "q"
+    assert cc._rec["target"] == "q" and ch.parent is p and ch._rec["parent"] == "q"
+    sc.objects.remove(p)
+    c = CASES["remove_parent"]
+    assert ch.parent is None and cc.target is None and c["parent"] is None and c["target"] is None
+    assert ch.matrix_parent_inverse[0][3] == c["matrix_parent_inverse_03"]
+    with pytest.raises(RuntimeError):
+        rig.parent = sc.objects["Holder"]  # a cycle
+    coll = sc.collections.new("extra")
+    sc.scene.collection.children.link(coll)
+    coll.objects.link(ch)
+    assert ch.users_collection == (coll,) and ch in sc.scene.objects.values()
+    sc.write(tmp_path)
+    back = Scene.read(tmp_path)
+    assert back.objects["ch"]._rec["in_scene"] and back.objects["ch"].matrix_parent_inverse[0][3] == 2.0
+    assert "extra" in back._doc["view_layers"][0]["layer_collections"]
+
+
+def test_channels_write_through_and_32_bits(sc):
+    ob = sc.objects["Spinner"]
+    loc = ob.location
+    loc[0] = 0.1  # in place: Blender's value is the object's
+    assert ob.location[0] == 0.1
+    ob._flush()
+    assert ob._rec["location"][0] == f32(0.1) == ob._rec["props"]["location"][0]
+    ob.rotation_mode = "ZXY"
+    assert ob.rotation_euler.order == "ZXY" and ob._rec["props"]["rotation_mode"] == "ZXY"
+    ob.rotation_quaternion = (1, 0, 0, 0)
+    assert list(ob.rotation_quaternion) == [1, 0, 0, 0]
+    ob.hide_render = True
+    assert ob._rec["hide_render"] is True is ob._rec["props"]["hide_render"]
+
+
+def test_computed_reads_are_refused_with_their_verb(sc):
+    rig = sc.objects["Rig"]
+    for f, verb in ((lambda: rig.matrix_world, "sc.sample"), (lambda: rig.pose.bones[0].matrix, "sc.sample"),
+                    (lambda: rig.pose.bones[0].head, "sc.sample"), (lambda: rig.pose.bones[0].tail, "sc.sample"),
+                    (lambda: rig.bound_box, "sc.mesh"), (lambda: rig.evaluated_get(None), "sc.sample"),
+                    (lambda: sc.objects["Face"].to_mesh(), "sc.mesh"),
+                    (lambda: sc.meshes["FaceData"].vertices, "sc.geometry"),
+                    (lambda: sc.actions[0].fcurves[0].evaluate(1.0), "sc.curve")):
+        with pytest.raises(Computed) as e:
+            f()
+        assert f"computed: use {verb}" in str(e.value)
+    with pytest.raises(Computed):
+        rig.matrix_world = np.eye(4)
+    with pytest.raises(NotInScene):
+        rig.pose.bones[0].lock_location  # a pose bone's field the scene file does not keep
+    rig.pose.bones[0].lock_location = (True, False, True)  # settable: kept from then on
+    assert list(rig.pose.bones[0].lock_location) == [True, False, True]
+    with pytest.raises(AttributeError):
+        rig.no_such_thing
+    with pytest.raises(NotModelled):
+        sc.images
+
+
+def test_curves_cameras_lights_markers_scene(sc):
+    wire = sc.objects["Wire"].data
+    sp = wire.splines[0]
+    n = len(sp.points)
+    co = np.empty(4 * n)
+    sp.points.foreach_get("co", co)
+    sp.points.foreach_set("co", co + 1.0)
+    assert list(sp.points[0].co) == (co[:4] + 1.0).tolist()
+    hook = sc.objects["Wire"].modifiers["Hook"]
+    assert hook.object is sc.objects["HookHandle"] and hook.type == "HOOK"
+    hook.falloff_radius = 2.0
+    assert hook._rec["props"]["falloff_radius"] == 2.0
+    cam = sc.objects["Cam"].data
+    assert cam.dof.focus_object is sc.objects["Goal"]
+    cam.dof.focus_distance = 3.5
+    assert cam._rec["props"]["dof"]["focus_distance"] == 3.5
+    s = sc.scene
+    s.frame_end = 99
+    s.camera = sc.objects["Cam"]
+    m = s.timeline_markers.new("shot", frame=12)
+    m.camera = sc.objects["Cam"]
+    s["mk_frame0"] = 3
+    s.render.fps = 60
+    assert (s.frame_end, s.camera.name, s.timeline_markers["shot"].frame, s["mk_frame0"], sc.fps) == \
+        (99, "Cam", 12, 3, 60.0)
+    s.render.resolution_x = 640
+    assert s.render.resolution_x == 640
+    with pytest.raises(NotInScene):
+        s.render.resolution_y
+    with pytest.raises(NotModelled):
+        s.view_settings

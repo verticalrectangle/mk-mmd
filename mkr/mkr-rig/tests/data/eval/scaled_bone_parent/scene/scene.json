@@ -50,7 +50,9 @@
   "markers": [],
   "custom": {},
   "custom_ranges": {},
-  "other_scenes": []
+  "custom_defaults": {},
+  "other_scenes": [],
+  "rigidbody_world": null
  },
  "collections": [
   {
@@ -191,6 +193,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Prop",
     "is_editable": true,
@@ -566,6 +569,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "PropChild",
     "is_editable": true,
@@ -941,6 +945,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Rel",
     "is_editable": true,
@@ -1369,7 +1374,8 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "lower",
@@ -1423,7 +1429,8 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      },
      {
       "name": "side",
@@ -1477,12 +1484,14 @@
       "ik_linear_weight": 0.0,
       "constraints": [],
       "custom": {},
-      "custom_ranges": {}
+      "custom_ranges": {},
+      "custom_defaults": {}
      }
     ]
    },
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Rig",
     "is_editable": true,
@@ -1857,6 +1866,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "SideProp",
     "is_editable": true,
@@ -2192,7 +2202,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "lower",
@@ -2256,7 +2267,8 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     },
     {
      "name": "side",
@@ -2320,11 +2332,13 @@
      "use_envelope_multiply": false,
      "bbone_segments": 1,
      "custom": {},
-     "custom_ranges": {}
+     "custom_ranges": {},
+     "custom_defaults": {}
     }
    ],
    "custom": {},
-   "custom_ranges": {}
+   "custom_ranges": {},
+   "custom_defaults": {}
   }
  ],
  "meshes": [],

@@ -23,6 +23,10 @@ impl J {
         J::Num(v.to_string())
     }
 
+    pub fn i64(v: i64) -> J {
+        J::Num(v.to_string())
+    }
+
     pub fn str(s: &str) -> J {
         J::Str(s.to_string())
     }

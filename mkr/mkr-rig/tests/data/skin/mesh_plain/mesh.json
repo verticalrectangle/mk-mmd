@@ -1,0 +1,140 @@
+{
+ "format": 2,
+ "blender": "4.2.3 LTS",
+ "file": "",
+ "object": "plain",
+ "mesh": "plain",
+ "vertices": 42,
+ "edges": 78,
+ "faces": 38,
+ "corners": 156,
+ "triangles": 80,
+ "normals_domain": "FACE",
+ "has_custom_normals": false,
+ "auto_texspace": true,
+ "texspace_location": [
+  0.12139321863651276,
+  1.99822998046875,
+  -0.013740837574005127
+ ],
+ "texspace_size": [
+  0.6074352264404297,
+  2.020536422729492,
+  0.5308688282966614
+ ],
+ "materials": [],
+ "uv_maps": [],
+ "uv_active": null,
+ "uv_active_render": null,
+ "color_active": null,
+ "color_default": null,
+ "shape_keys": null,
+ "vertex_groups": [
+  "b0",
+  "b1",
+  "b2",
+  "b3",
+  "b4",
+  "ghost",
+  "mask",
+  "kmask"
+ ],
+ "attributes": [
+  {
+   "name": "sharp_face",
+   "domain": "FACE",
+   "data_type": "BOOLEAN",
+   "array": "attr:sharp_face"
+  }
+ ],
+ "arrays": {
+  "position": {
+   "offset": 0,
+   "dtype": "<f4",
+   "shape": [
+    42,
+    3
+   ]
+  },
+  "edge_verts": {
+   "offset": 512,
+   "dtype": "<u4",
+   "shape": [
+    78,
+    2
+   ]
+  },
+  "corner_vert": {
+   "offset": 1136,
+   "dtype": "<u4",
+   "shape": [
+    156
+   ]
+  },
+  "corner_edge": {
+   "offset": 1760,
+   "dtype": "<u4",
+   "shape": [
+    156
+   ]
+  },
+  "face_offsets": {
+   "offset": 2384,
+   "dtype": "<u4",
+   "shape": [
+    39
+   ]
+  },
+  "tri_corners": {
+   "offset": 2544,
+   "dtype": "<u4",
+   "shape": [
+    80,
+    3
+   ]
+  },
+  "tri_face": {
+   "offset": 3504,
+   "dtype": "<u4",
+   "shape": [
+    80
+   ]
+  },
+  "corner_normal": {
+   "offset": 3824,
+   "dtype": "<f4",
+   "shape": [
+    156,
+    3
+   ]
+  },
+  "deform_offsets": {
+   "offset": 5696,
+   "dtype": "<u4",
+   "shape": [
+    43
+   ]
+  },
+  "deform_group": {
+   "offset": 5872,
+   "dtype": "<u4",
+   "shape": [
+    150
+   ]
+  },
+  "deform_weight": {
+   "offset": 6480,
+   "dtype": "<f4",
+   "shape": [
+    150
+   ]
+  },
+  "attr:sharp_face": {
+   "offset": 7088,
+   "dtype": "|u1",
+   "shape": [
+    38
+   ]
+  }
+ }
+}

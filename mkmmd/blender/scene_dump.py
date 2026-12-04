@@ -286,6 +286,20 @@ def fields(s, names):
     return {k: simple(props[k], getattr(s, k)) for k in names}
 
 
+def rigidbody_world(w):
+    """A scene's rigid body world (None without one): the evaluator refuses an enabled one."""
+    if w is None:
+        return None
+    return {
+        "enabled": w.enabled,
+        "collection": name(w.collection),
+        "objects": len(w.collection.objects) if w.collection is not None else 0,
+        "frame_start": w.point_cache.frame_start,
+        "frame_end": w.point_cache.frame_end,
+        "props": generic(w, depth=1),
+    }
+
+
 def custom(s):
     """ID properties (`s["name"]`), which F-curves and drivers can read and key; from their UI data the hard ranges a
     write to a numeric one clamps to (`custom_ranges`: `[min, max]` by name) and their defaults, which the NLA takes
@@ -297,7 +311,9 @@ def custom(s):
     rna = s.bl_rna.properties
     values, ranges, defaults = {}, {}, {}
     for k in keys:
-        if k == "_RNA_UI" or k in rna:
+        # An add-on's registered property is stored as an ID property of its name: skip those only (`is_runtime`); a
+        # custom property may well be named like a built-in one (`["color"]` beside `color`).
+        if k == "_RNA_UI" or (k in rna and rna[k].is_runtime):
             continue
         v = s[k]
         values[k] = plain(v)
@@ -674,6 +690,7 @@ def dump(out):
             "markers": [{"name": m.name, "frame": m.frame, "camera": name(m.camera)} for m in scene.timeline_markers],
             **custom(scene),
             "other_scenes": [s.name for s in bpy.data.scenes if s != scene],
+            "rigidbody_world": rigidbody_world(scene.rigidbody_world),
         },
         "collections": [
             {

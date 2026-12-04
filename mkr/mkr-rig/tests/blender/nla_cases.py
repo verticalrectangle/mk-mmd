@@ -161,6 +161,8 @@ def make_action(name, chans, span=(1.0, 11.0), nkeys=(2, 4), ranges=None):
             vr = (0.4, 2.5)
         elif "quaternion" in path or "axis_angle" in path:
             vr = (-1.0, 1.0)
+        elif path.endswith(".influence"):
+            vr = (0.1, 0.9)
         elif "key_blocks" in path:
             vr = (-0.5, 1.5)
         else:
@@ -296,6 +298,8 @@ def record(name, owner_id, ad, which_channels, frames=None, lo=None, hi=None, n_
         dg = bpy.context.evaluated_depsgraph_get()
         ev = owner_id.evaluated_get(dg)
         values.append([read(ev, p, i) for p, i in chans])
+    for ob in list(sc.collection.objects):  # done with: later cases need not evaluate it
+        sc.collection.objects.unlink(ob)
     return {"name": name, "channels": channels, "actions": actions, "anim": anim, "tracks": tracks,
             "frames": [t for _, _, t in times], "values": values}
 
@@ -461,6 +465,16 @@ for kind, which in [("object", ["loc", "eul", "quat", "aa", "scale", "cp", "cq"]
             put_strip(ad.nla_tracks.new(), make_action(f"bl_hi_{kind}_{mode}", upper_ch), 22.0, blend=mode,
                       extrapolation="NOTHING", influence=[("rel", 0.0, 0.3, "LINEAR"), ("rel", 1.0, 0.8, "LINEAR")])
             cases.append(record(f"{kind}_{mode}_over_{over}", oid, ad, which, kind=kind, frames=BLEND_FRAMES))
+# A constraint's influence (object and pose bone) keyed on a NOTHING strip: its default (0, not the 1 a new
+# constraint has).
+for kind, path in [("object", 'constraints["c"].influence'), ("bones", 'pose.bones["bn_a"].constraints["c"].influence')]:
+    o, oid = owner(kind)
+    con = (o if kind == "object" else o.pose.bones["bn_a"]).constraints.new("COPY_LOCATION")
+    con.name, con.influence = "c", 0.6
+    ad = o.animation_data
+    put_strip(ad.nla_tracks.new(), make_action(f"bl_con_{kind}", [(path, 0)]), 20.0, extrapolation="NOTHING",
+              blend_in=2.0)
+    cases.append(record(f"constraint_influence_{kind}", oid, ad, [(path, 0)], kind=kind, frames=BLEND_FRAMES))
 # A partial quaternion alone (the other components from the defaults) and a lower strip of each mode alone.
 for mode in MODES:
     o, oid = owner("object")
@@ -584,6 +598,74 @@ for name, kw in MK:
                 clock(s)
         cases.append(record(f"mk_{name}_{kind}", oid, ad, which, kind=kind, n_random=30))
 groups["mk"] = cases
+
+# --- quat: COMBINE of quaternions at small angles (Blender rebuilds the angle in 32-bit floats) --------------------
+QN = 250
+
+
+def random_rotation(kind):
+    """A quaternion (w, x, y, z): an angle of `kind` ("tiny" 1e-6..1e-2 rad, "small" 1e-2..0.3, "any" up to 2 pi)
+    about a random axis, sometimes negated (w < 0) or not of unit length."""
+    if kind == "tiny":
+        angle = 10 ** rng.uniform(-6, -2)
+    elif kind == "small":
+        angle = 10 ** rng.uniform(-2, math.log10(0.3))
+    else:
+        angle = rng.uniform(0, 2 * math.pi)
+    axis = [rng.gauss(0, 1) for _ in range(3)]
+    n = math.sqrt(sum(a * a for a in axis))
+    q = [math.cos(angle / 2)] + [a / n * math.sin(angle / 2) for a in axis]
+    if rng.random() < 0.2:
+        q = [-c for c in q]
+    if rng.random() < 0.3:
+        k = rng.uniform(0.7, 1.3)
+        q = [c * k for c in q]
+    return q
+
+
+def per_frame_action(name, path, quats):
+    """An action keying `path` (a quaternion) with one linear key on each frame 1..len(quats)."""
+    a = bpy.data.actions.new(name)
+    for i in range(4):
+        fc = a.fcurves.new(path, index=i)
+        fc.keyframe_points.add(len(quats))
+        fc.keyframe_points.foreach_set("co", [c for f, q in enumerate(quats) for c in (f + 1.0, q[i])])
+        fc.keyframe_points.foreach_set("interpolation", [1] * len(quats))
+        fc.update()
+    return a
+
+
+def quat_series(lower_kind_mix):
+    kinds = ["tiny"] * 6 + ["small"] * 2 + ["any"] * 2 if lower_kind_mix else ["tiny"] * 7 + ["small"] * 2 + ["any"]
+    return [random_rotation(rng.choice(kinds)) for _ in range(QN)]
+
+
+for infl in (1.0, 0.7, 0.3):
+    cases = []
+    for layout in ("action_over_default", "action_over_strip", "action_over_two", "strip_over_strip"):
+        o, oid = owner("object")
+        o.rotation_mode = "QUATERNION"
+        ad = o.animation_data
+        path = "rotation_quaternion"
+        tag = f"{layout}_{infl}"
+        const = [("rel", 0.0, 0.5, "LINEAR"), ("rel", 1.0, 0.5, "LINEAR")]
+        if layout == "action_over_default":
+            put_strip(ad.nla_tracks.new(), make_action(f"q_loc_{tag}", [("location", 0)], span=(1.0, QN)), 1.0)
+        else:
+            put_strip(ad.nla_tracks.new(), per_frame_action(f"q_lo_{tag}", path, quat_series(True)), 1.0)
+        if layout == "action_over_two":
+            put_strip(ad.nla_tracks.new(), per_frame_action(f"q_mid_{tag}", path, quat_series(True)), 1.0,
+                      influence=const)
+        top = per_frame_action(f"q_top_{tag}", path, quat_series(False))
+        if layout == "strip_over_strip":
+            put_strip(ad.nla_tracks.new(), top, 1.0, blend="COMBINE",
+                      influence=None if infl == 1.0 else [("rel", 0.0, infl, "LINEAR"), ("rel", 1.0, infl, "LINEAR")])
+        else:
+            ad.action = top
+            ad.action_blend_type, ad.action_extrapolation, ad.action_influence = "COMBINE", "HOLD", infl
+        cases.append(record(f"quat_{tag}", oid, ad, ["quat"], kind="object",
+                            frames=[float(f) for f in range(1, QN + 1)]))
+    groups[f"quat_{int(round(infl * 10))}"] = cases
 
 def short(x):
     """Every number as the shortest text that gives its 32-bit value back (all are Blender's 32-bit floats); one

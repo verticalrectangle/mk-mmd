@@ -14,94 +14,107 @@ without one. Materials: `<name>_yarn` (the thread, the ball, the bow) and `<name
 them tones with `[[vector.materials]]` rules."""
 import math
 
-import bpy
 import numpy as np
-from mathutils import Euler, Matrix
 
 from ...core import palette as PAL
 from ...core import paper_theatre as PT
 from ...core import yarn as YN
+from ...scn import Request, xf
 from .. import keys as K
 from .. import scene as S
-from .. import scope as SCOPE
-from ..library import mesh as LM
-from ..library import shell as SH
-from ..library.sets import nightkit as NK
-from . import BuildError, collection, targets
-from . import walkmemo as WM
+from . import BuildError, targets
 
 
 def _hex(ctx, c, where):
+    """A palette slot or '#rrggbb' as '#rrggbb'; 'slot:slot:t' mixes two slots (t the second's share)."""
     try:
-        return NK.hexof(ctx.palette, c)
+        if isinstance(c, str) and c.count(":") == 2:
+            a, b, t = c.split(":")
+            return PAL.mix(PAL.resolve(a, ctx.palette), PAL.resolve(b, ctx.palette), float(t))
+        return PAL.resolve(c, ctx.palette)
     except (KeyError, ValueError, AttributeError) as e:
         raise BuildError(f"{where}: colour {c!r}: {e} (palette slots: {', '.join(sorted(ctx.palette))})") from None
 
 
-def _material(name, hexc):
-    m = LM.material(name, hexc, rough=0.9)
+def _material(ctx, name, hexc):
+    m = ctx.sc.make("material", name, color=hexc, rough=0.9)
     m.diffuse_color = (*PAL.linear(hexc), 1.0)
     return m
 
 
-def _point(ctx, ref, where):
+def _ask(ctx, ref, req, where):
+    """Add to `req` what the tie point or a ball's point `ref` reads (targets.ask), and what its frame (`_frame`)
+    reads."""
     try:
-        return np.array(tuple(targets.point(ctx, ref)), float)
+        targets.ask(ctx, ref, req)
     except BuildError as e:
         raise BuildError(f"{where}: {e}") from None
     except (KeyError, AttributeError) as e:
         raise BuildError(f"{where}: cannot read {ref!r}: {e}") from None
+    return req
 
 
-def _frame(ctx, ref):
-    """The unscaled world rotation (3x3) of what the target `ref` rides: a bone's, a member's root, a prop's root (or the
-    object a use point rides), the world's for a world point."""
-    def rot(M):
-        return np.array(M.to_3x3().normalized())
+def _rides(ctx, ref):
+    """What the target `ref`'s frame (`_frame`) is read off: ("bone", member, bone), ("object", handle) or None (the
+    world's)."""
     if isinstance(ref, str) and ref.startswith("cast:"):
         name, _, bone = ref[5:].partition(".")
         m = ctx.cast[name]
-        if not bone:
-            return rot(m.root.matrix_world)
-        return rot(m.arm.matrix_world @ m.arm.pose.bones[S.resolve_bone(m.arm, bone)].matrix)
+        return ("bone", m, S.resolve_bone(m.arm, bone)) if bone else ("object", m.root)
     if isinstance(ref, str):
         prop, _, use = ref.partition(":")
         p = ctx.props.get(prop)
         if p is None:
-            return np.eye(3)
+            return None
         for items in p.card.get("use", {}).values():
             for u in items if isinstance(items, list) else []:
-                if isinstance(u, dict) and u.get("name") == use and u.get("object") in bpy.data.objects:
-                    return rot(bpy.data.objects[u["object"]].matrix_world)
-        return rot(p.root.matrix_world)
+                if isinstance(u, dict) and u.get("name") == use and u.get("object") in ctx.sc.objects:
+                    return ("object", ctx.sc.objects[u["object"]])
+        return ("object", p.root)
     if isinstance(ref, dict) and "prop" in ref and ref["prop"] in ctx.props:
-        return rot(ctx.props[ref["prop"]].root.matrix_world)
+        return ("object", ctx.props[ref["prop"]].root)
     if isinstance(ref, dict) and "cast" in ref and ref["cast"] in ctx.cast:
         m = ctx.cast[ref["cast"]]
         if ref.get("bone"):
-            return rot(m.arm.matrix_world @ m.arm.pose.bones[S.resolve_bone(m.arm, ref["bone"])].matrix)
-        return rot(m.root.matrix_world)
-    return np.eye(3)
+            return ("bone", m, S.resolve_bone(m.arm, ref["bone"]))
+        return ("object", m.root)
+    return None
 
 
-def _curve(name, coll, parent, mat, radius):
-    SH.purge(name)
-    old = bpy.data.curves.get(name)
-    if old is not None and old.users == 0:
-        bpy.data.curves.remove(old)
-    cu = bpy.data.curves.new(name, "CURVE")
+def _ask_frame(ctx, ref, req):
+    r = _rides(ctx, ref)
+    if r is not None and r[0] == "bone":
+        req.world(r[1].arm).bones(r[1].arm, [r[2]], matrix=True)
+    elif r is not None:
+        req.world(r[1])
+    return req
+
+
+def _frame(ctx, ref, got):
+    """The unscaled world rotation (F, 3, 3) of what the target `ref` rides on every frame of the Sample `got`: a
+    bone's, a member's root, a prop's root (or the object a use point rides), the world's for a world point."""
+    r = _rides(ctx, ref)
+    F = len(got.frames)
+    if r is None:
+        return np.repeat(np.eye(3)[None], F, 0)
+    if r[0] == "bone":
+        bs = got.bones(r[1].arm)
+        M = xf.matmul(got.matrix_world(r[1].arm), bs.matrix[:, bs.index(r[2])])
+    else:
+        M = got.matrix_world(r[1])
+    return xf.normalized3(M[:, :3, :3]).astype(float)
+
+
+def _curve(ctx, name, coll, parent, mat, radius):
+    pts = np.zeros((YN.POINTS, 4))
+    pts[:, 2] = -np.arange(YN.POINTS) / (YN.POINTS - 1)
+    pts[:, 3] = 1.0
+    o = ctx.sc.make("curve", name, coll, parent, splines=[("POLY", pts)], materials=[mat])
+    cu = o.data
     cu.dimensions = "3D"
     cu.bevel_depth = radius
     cu.bevel_resolution = 1
     cu.use_fill_caps = True
-    sp = cu.splines.new("POLY")
-    sp.points.add(YN.POINTS - 1)
-    for i, p in enumerate(sp.points):
-        p.co = (0.0, 0.0, -i / (YN.POINTS - 1), 1.0)
-    cu.materials.append(mat)
-    o = bpy.data.objects.new(name, cu)
-    coll.objects.link(o)
-    o.parent = parent
     return o
 
 
@@ -120,71 +133,69 @@ def _shown_keys(ctx, P, objs):
         return
     frames = np.arange(ctx.start, ctx.end + 1)
     show = YN.shown(P, (frames - ctx.frame0) / ctx.fps)
-    at = [0] + [i for i in range(1, len(frames)) if show[i] != show[i - 1]]
+    at = np.concatenate([[0], np.flatnonzero(show[1:] != show[:-1]) + 1])
     for ob in objs:
         K.set_fcurve(ob, "hide_render", 0, frames[at].astype(float), (~show[at]).astype(float), interp="CONSTANT")
 
 
-def build_one(ctx, P, coll):
+def _walk(ctx, P, req):
+    """What the yarn `P` reads on its poses' frames, added to the Request `req`: its poses' times and frames, and
+    the (targets, offset) the ball rides on each."""
     where = f"yarn {P['name']!r}"
-    N = YN.names(P)
-    mats = YN.materials(P)
-    yarn = _material(mats["yarn"], _hex(ctx, P["color"], f"{where} color"))
-    wind = _material(mats["wind"], _hex(ctx, P["wind"], f"{where} wind"))
-    SH.purge(N["root"])
-    root = bpy.data.objects.new(N["root"], None)
-    root.empty_display_size = 0.05
-    coll.objects.link(root)
-    thread = _curve(N["thread"], coll, root, yarn, P["radius"])
-    r0 = 0.5 * P["ball"]["size"]
-    ball = SH.mesh_object(N["ball"], YN.ball_mesh(P["radius"] / r0, P["seed"]), coll, root,
-                          lambda i: wind if i == 1 else yarn)
-    ball.rotation_mode = "QUATERNION"
-    objs = [thread, ball]
-    bow = None
-    if P["bow"] is not None:
-        bow = SH.mesh_object(N["bow"], YN.bow_mesh(P["bow"], P["radius"]), coll, root, lambda i: yarn)
-        bow.rotation_mode = "QUATERNION"
-        objs.append(bow)
-    for o in (ball, bow):
-        if o is not None:
-            SH.exempt(o, "yarn: soft thread wound and tied, no hard form")
-
     f_first = int(ctx.start + ctx.settle)                      # the pose settles over the pre-roll's first frames
     keys, ts, interp = PT.key_times(f_first, ctx.end, ctx.frame0, ctx.fps, P["step"], P["step_from"])
     shown_f = np.round(ctx.frame0 + ts * ctx.fps).astype(int)
     shown_f = np.clip(shown_f, f_first, ctx.end)
+    rides = YN.ball_rides(P, ts)                          # [(targets, offset)] a pose: a few distinct ones
+    held = {}                                             # (target keys, offset) -> its index
+    ride = np.array([held.setdefault((tuple(repr(r) for r in ats), tuple(off)), len(held)) for ats, off in rides])
+    at = {repr(r): r for ats, _ in rides for r in ats}
+    _ask_frame(ctx, P["from"], _ask(ctx, P["from"], req, f"{where} from"))
+    for r in at.values():
+        _ask(ctx, r, req, f"{where} ball.at")
+    return {"keys": keys, "ts": ts, "interp": interp, "frames": shown_f, "held": held, "ride": ride, "at": at}
+
+
+def build_one(ctx, P, coll, W, req):
+    """The yarn `P` in collection `coll` from its walk `W` (`_walk`), whose reads `req` asks: its objects first (the
+    sample's view-layer update then evaluates them: their bounds are saved), then the walk, then the keys."""
+    sc = ctx.sc
+    N = YN.names(P)
+    mats = YN.materials(P)
+    where = f"yarn {P['name']!r}"
+    yarn = _material(ctx, mats["yarn"], _hex(ctx, P["color"], f"{where} color"))
+    wind = _material(ctx, mats["wind"], _hex(ctx, P["wind"], f"{where} wind"))
+    root = sc.make("empty", N["root"], coll)
+    root.empty_display_size = 0.05
+    thread = _curve(ctx, N["thread"], coll, root, yarn, P["radius"])
+    r0 = 0.5 * P["ball"]["size"]
+    ball = sc.make("mesh", N["ball"], coll, root, mesh=YN.ball_mesh(P["radius"] / r0, P["seed"]),
+                   materials=lambda i: wind if i == 1 else yarn)
+    ball.rotation_mode = "QUATERNION"
+    objs = [thread, ball]
+    bow = None
+    if P["bow"] is not None:
+        bow = sc.make("mesh", N["bow"], coll, root, mesh=YN.bow_mesh(P["bow"], P["radius"]), materials=lambda i: yarn)
+        bow.rotation_mode = "QUATERNION"
+        objs.append(bow)
+    for o in (ball, bow):
+        if o is not None:
+            o["mk_form_exempt"] = "yarn: soft thread wound and tied, no hard form"   # (library.shell.exempt)
+
+    got = sc.sample(req, W["frames"], memo="yarn")             # the walk: every pose's frame at once
+    keys, ts, interp, shown_f = W["keys"], W["ts"], W["interp"], W["frames"]
     n = len(ts)
-    A = np.empty((n, 3))
-    C = np.empty((n, 3))
-    tied = np.empty((n, 3))
-    tie = np.empty((n, 3, 3))
-    turn = np.array(Euler(tuple(math.radians(a) for a in (P["bow"] or {}).get("turn", (0, 0, 0))), "XYZ").to_matrix())
+    turn = np.array(xf.Euler(tuple(math.radians(a) for a in (P["bow"] or {}).get("turn", (0, 0, 0))), "XYZ")
+                    .to_matrix())
     knot = np.asarray((P["bow"] or {}).get("at", (0.0, 0.0, 0.0)), float)   # the thread starts at the bow's knot
-    rides = YN.ball_rides(P, ts)
-    refs = [P["from"], *P["ball"]["at"], *[r for k in P["ball"]["keys"] for r in k["at"]]]
-    watch = [o for r in refs for o in targets.objects(ctx, r)]
-    sc = bpy.context.scene
-    keep = sc.frame_current
-    bpy.context.view_layer.update()
-    memo = WM.of(ctx)
-    key = memo.key("yarn", watch, (repr(P), [int(f) for f in shown_f])) if memo is not None else None
-    got = memo.get(key) if memo is not None else None
-    if got is not None:                               # what the walk read, kept (walkmemo)
-        tied[:], tie[:], A[:], C[:] = got["tied"], got["tie"], got["A"], got["C"]
-    else:
-        with SCOPE.only(watch):
-            for i, f in enumerate(shown_f):
-                sc.frame_set(int(f))
-                tied[i] = _point(ctx, P["from"], f"{where} from")
-                R = _frame(ctx, P["from"]) @ turn
-                tie[i] = R
-                A[i] = tied[i] + R @ knot
-                ats, off = rides[i]
-                C[i] = np.mean([_point(ctx, r, f"{where} ball.at") for r in ats], axis=0) + np.asarray(off, float)
-        if memo is not None:
-            memo.put(key, {"tied": tied, "tie": tie, "A": A, "C": C})
-    sc.frame_set(keep)
+    tied = targets.points(ctx, P["from"], got)
+    tie = _frame(ctx, P["from"], got) @ turn
+    A = tied + tie @ knot
+    pts = {k: targets.points(ctx, r, got) for k, r in W["at"].items()}
+    C = np.empty((n, 3))
+    for (ats, off), g in W["held"].items():
+        sel = np.flatnonzero(W["ride"] == g)
+        C[sel] = np.mean([pts[k][sel] for k in ats], axis=0) + np.asarray(off, float)
     res = YN.plan(P, ts, A, C, P["step"])
 
     cu = thread.data
@@ -220,7 +231,7 @@ def run(ctx):
         entries = [entries]
     if not entries:
         return {}
-    coll = collection("Yarn")
+    coll = ctx.sc.make("collection", "Yarn")
     out = {}
     seen = set()
     for i, spec in enumerate(entries):
@@ -232,7 +243,9 @@ def run(ctx):
             raise BuildError(f"yarn {i}: name {P['name']!r} is given twice")
         seen.add(P["name"])
         try:
-            out[P["name"]] = build_one(ctx, P, coll)
+            req = Request()
+            W = _walk(ctx, P, req)
+            out[P["name"]] = build_one(ctx, P, coll, W, req)
         except PT.TheatreError as e:
             raise BuildError(f"yarn {P['name']!r}: {e}") from None
         ctx.log("yarn", P["name"], out[P["name"]])

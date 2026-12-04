@@ -2,48 +2,119 @@
 //! order, with the property store (`anim`) and the other outputs (`values`) around them.
 //!
 //! The order (`eval/order.rs`) has a node per object transform, per pose bone (its matrix from its parent and
-//! channels, then its constraint stack) and per IK tree (the chains sharing a root bone, solved after their bones'
-//! own constraints and after their targets and poles; the bones below a tree wait for it). Edges come from parents
-//! (object, bone, `ARMATURE`), constraint targets and subtargets, IK targets and poles; a cycle is an `Err` naming
-//! it. The order is built once in [`Evaluator::new`], stable by node index (objects in scene order, then each
-//! armature's bones, then the trees).
+//! channels, then its constraint stack), per IK tree (the chains sharing a root bone, solved after their bones'
+//! own constraints and after their targets and poles; the bones below a tree wait for it) and per driver that reads a
+//! transform (`anim::Animation::transform_drivers`). Edges come from parents (object, bone, `ARMATURE`), constraint
+//! targets and subtargets, IK targets and poles, a driver's targets and the slots it reads, and from a driver to
+//! every node that reads the slot it writes (a channel, an influence); a cycle is an `Err` naming it. The order is
+//! built once in [`Evaluator::new`], stable by node index (objects in scene order, then each armature's bones, then
+//! the trees, then the drivers).
 //!
 //! A frame, as Blender evaluates it:
-//! - An object: its basis from its channels (`object::matrix_basis`), under its parent (`object::parent_matrix`
-//!   times `matrix_parent_inverse`), then its constraints.
-//! - A pose bone: `bone::pose_matrix` from its rest, its parent's final pose and its basis, then its constraints;
-//!   a connected bone with constraints gets its head back where it was before them.
-//! - A constraint (not muted, influence above 0, with a target where it needs one): the owner's matrix in its owner
-//!   space and the target's in its target space (`conspace`; a bone target moved along the bone by `head_tail`),
-//!   the constraint's result back in world space, then `conspace::blend` of the owner's world matrix before and
-//!   after by the influence. A bone's stack runs in its armature's pose space; going to world space and back is the
-//!   armature object's world matrix and its inverse (the same maps in exact arithmetic).
-//! - An armature in `REST` position: every pose matrix is the bone's rest (`matrix_local`), no constraints, no IK.
-//! - An IK tree (`ik::trees`, built once): solved by `ik::solve` from its bones' poses with every other constraint
-//!   of their stacks applied (those after the IK too: the solve's result is final), the targets and poles in
-//!   armature space, the influence inside the solve (not blended after it); a goal of influence 0 on a frame is left
-//!   out. A later tree on the same root starts from an earlier one's result. [`Evaluator::ik_bones`] and
-//!   [`Evaluator::ik_objects`] list what IK moves.
+//! - The property store (`anim`): every slot (its transform drivers left at their stored values).
+//! - The nodes in order:
+//!   - An object: its basis from its channels (`object::matrix_basis`), under its parent (`object::parent_matrix`
+//!     times `matrix_parent_inverse`), then its constraints.
+//!   - A pose bone: `bone::pose_matrix` from its rest, its parent's final pose and its basis, then its constraints;
+//!     a connected bone with constraints gets its head back where it was before them.
+//!   - A constraint (not muted, influence above 0, valid, with a target where it needs one): the owner's matrix in
+//!     its owner space and the target's in its target space (`conspace`; a bone target moved along the bone by
+//!     `head_tail`), the constraint's result back in world space, then `conspace::blend` of the owner's world matrix
+//!     before and after by the influence. A bone's stack runs in its armature's pose space; going to world space and
+//!     back is the armature object's world matrix and its inverse (the same maps in exact arithmetic).
+//!     Child Of (`con_more`) and Follow Path (`follow_path`) give the owner's WORLD matrix whatever its owner space
+//!     (Follow Path reads the owner and its curve in world space). Follow Path's curve: the path of its first spline
+//!     as saved, built once, its `eval_time` and the constraint's `offset_factor` / `offset` read from their slots
+//!     (a curve whose points are animated or hooked: `Unsupported`, as are Child Of's `set_inverse_pending` and Limit
+//!     Distance's `distance` 0, which Blender sets at a first evaluation).
+//!   - An armature in `REST` position: every pose matrix is the bone's rest (`matrix_local`), no constraints, no IK.
+//!   - An IK tree (`ik::trees`, built once): solved by `ik::solve` from its bones' poses with every other constraint
+//!     of their stacks applied (those after the IK too: the solve's result is final), the targets and poles in
+//!     armature space, the influence inside the solve (not blended after it); a goal of influence 0 on a frame
+//!     stays in at influence 0. A later tree on the same root starts from an earlier one's result. [`Evaluator::ik_bones`] and
+//!     [`Evaluator::ik_objects`] list what IK moves.
+//!   - A transform driver: its targets as they stand (`shapes::Target`: an object's world matrix, its parent's
+//!     `matrix_world @ matrix_parent_inverse`, its basis and channels; a bone's pose, its parent's, its basis and
+//!     channels: a connected bone's location counts in its basis, as `pose_bone.matrix_basis`), into its slot.
+//! - The other outputs (`values`: shape keys, influences, `hide_render`, cameras, curve points) from the slots, then
+//!   the curves' hooks.
+//!
+//! A scoped evaluator ([`Evaluator::scoped`], a [`Scope`]) runs only the nodes the scope's objects and bones need
+//! (and the transform drivers they or [`Scope::slots`] need) and only the part of the property store they read
+//! (`anim::Animation::part`). It does NOT compute, and leaves as the caller's `Frame` holds them: the matrices of
+//! objects and bones outside that closure; the slots none of them reads (unless in `Scope::slots`); `hide_render`,
+//! shape keys, cameras, curve points (keyed or hooked) and `Frame::influences` (the constraints read their
+//! influences from the slots).
 
 mod build;
 mod ik;
 mod order;
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 use crate::anim::{self, Animation};
-use crate::bone::{self, ParentTransform};
+use crate::bone::{self, InheritScale, ParentTransform};
 use crate::con_copy;
+use crate::con_more;
 use crate::con_track;
+use crate::follow_path;
 use crate::conspace::{self, BoneSpaces, ObjectSpaces, Space};
 use crate::frame::{Frame, Layout, Unsupported};
-use crate::math::{DMat4, DQuat, DVec3};
+use crate::math::{DMat4, DQuat, DVec3, RotationMode};
 use crate::object::{self, BoneParent, Parent};
 use crate::scene::Scene;
+use crate::shapes;
 use crate::values::Values;
 
-use build::{Arm, Con, ConKind, ObjParent, ObjectNode, RotSrc, Target};
-use order::{Step, Tree};
+use build::{Arm, BoneNode, Con, ConKind, ObjParent, ObjectNode, RotSrc, Target};
+use order::{DriverDeps, Graph, Reads, Step, Tree};
+
+/// What a scoped evaluator computes: objects' `matrix_world`, armatures' every bone (and their `matrix_world`), single
+/// bones; everything they depend on comes with them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scope {
+    pub objects: Vec<String>,
+    pub armatures: Vec<String>,
+    /// `(armature object, bone)`.
+    pub bones: Vec<(String, String)>,
+    /// Slots (`Animation::slot`) wanted besides: a scoped frame computes only the slots its matrices read, and these.
+    pub slots: Vec<usize>,
+}
+
+impl Scope {
+    /// From names as the command line gives them, comma-separated: an armature object's name is the armature (all
+    /// its bones), another object's name the object, `ARMATURE/BONE` one bone. `Err` for a name that is none.
+    pub fn parse(scene: &Scene, names: &str) -> Result<Scope> {
+        let mut s = Scope::default();
+        for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if let Some(o) = scene.objects.iter().find(|o| o.name == name) {
+                if o.kind == "ARMATURE" {
+                    s.armatures.push(name.to_string());
+                } else {
+                    s.objects.push(name.to_string());
+                }
+            } else if let Some((arm, bone)) = name.rsplit_once('/') {
+                s.bones.push((arm.to_string(), bone.to_string()));
+            } else {
+                bail!("scope: no object '{name}' (a bone is ARMATURE/BONE)");
+            }
+        }
+        Ok(s)
+    }
+}
+
+/// A transform driver's target, resolved.
+#[derive(Clone, Copy, Debug)]
+enum DriverTarget {
+    Object { o: usize, mode: RotationMode },
+    Bone { a: usize, b: usize, mode: RotationMode, inherits_fully: bool },
+}
+
+struct Driver {
+    targets: Vec<DriverTarget>,
+    /// Off when a target is not one the evaluator gives (its slot then holds its stored value).
+    run: bool,
+}
 
 /// A scene's evaluator: built once, then any number of frames, in parallel.
 pub struct Evaluator<'a> {
@@ -55,9 +126,57 @@ pub struct Evaluator<'a> {
     objects: Vec<ObjectNode>,
     arms: Vec<Arm>,
     trees: Vec<Tree>,
+    drivers: Vec<Driver>,
+    graph: Graph,
+    /// The steps a frame runs: all, or a scope's.
     steps: Vec<Step>,
-    ik_bones: Vec<Vec<bool>>,
-    ik_objects: Vec<bool>,
+    /// A scope's part of the property store (`None`: the whole store, and the non-matrix outputs).
+    part: Option<anim::Part>,
+    /// Objects outside Blender's depsgraph (their `hide_render` holds as saved) and shape-key datablocks only such
+    /// objects use (their blocks hold as saved).
+    held_objects: Vec<usize>,
+    held_keys: Vec<usize>,
+    /// Per object: its index in `kept` (`u32::MAX`: none).
+    kept_of: Vec<u32>,
+    /// The objects a keyed `hide_viewport` hides on some frames (and nothing evaluated needs).
+    kept: Vec<Kept>,
+    /// The scene's first frame: a hidden object's last shown frame is looked for no earlier.
+    frame_start: i64,
+}
+
+/// An object a keyed `hide_viewport` hides on some frames. Blender does not evaluate it on such a frame and keeps
+/// whatever its last evaluation left, which depends on the session's history (the frames visited before). We define
+/// it as its matrix on the last whole frame at or before this one (from the scene's first frame) where it is shown,
+/// else its saved matrix: a function of the frame alone (the bake's rows of a hidden object on a hidden frame are
+/// never drawn).
+struct Kept {
+    object: usize,
+    hide: build::Src,
+    /// What writes its `hide_viewport`.
+    hide_part: anim::Part,
+    /// It and what it depends on, and the part of the store they read.
+    steps: Vec<Step>,
+    part: anim::Part,
+}
+
+/// A thread's memory of a kept object: whole frames `(last, checked]` hide it (`last` shown, or none down to the
+/// scene's first frame), and its matrix on frame `at`.
+#[derive(Clone, Copy)]
+struct KeptCache {
+    checked: i64,
+    last: Option<i64>,
+    at: Option<i64>,
+    matrix: DMat4,
+    space: ObjectSpaces,
+}
+
+/// A thread's second, small evaluation (made on first use): kept objects' frames.
+struct Aside {
+    anim: anim::State,
+    /// The `hide_viewport` slots scanned.
+    slots: Vec<f64>,
+    st: State,
+    frame: Frame,
 }
 
 /// A thread's scratch: the property store's key cursors and what a frame's later steps read of its earlier ones.
@@ -72,6 +191,10 @@ pub struct State {
     /// An IK tree's bones and goals, reused.
     ik_bones: Vec<crate::ik::Bone>,
     ik_goals: Vec<crate::ik::Goal>,
+    /// A driver's targets, reused.
+    targets: Vec<shapes::Target>,
+    kept: Vec<KeptCache>,
+    aside: Option<Box<Aside>>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -81,18 +204,37 @@ impl<'a> Evaluator<'a> {
         let values = Values::new(scene, &anim)?;
         let mut layout = values.layout().clone();
         layout.armatures = build::layout_armatures(scene);
-        let built = build::build(scene, &anim, &layout.influences, &layout.armatures)?;
-        let mut unsupported: Vec<Unsupported> = anim.unsupported().to_vec();
+        let built = build::build(scene, &anim, &layout.armatures)?;
+        // The store names each transform driver as left to the evaluator: here they run.
+        let mut unsupported: Vec<Unsupported> = anim.unsupported().iter().filter(|u| u.why != anim::DEFERRED).cloned().collect();
         unsupported.extend(values.unsupported().iter().cloned());
         unsupported.extend(built.unsupported);
-        if !anim.transform_drivers().is_empty() {
-            unsupported.push(Unsupported {
-                what: format!("{} drivers", anim.transform_drivers().len()),
-                why: "a driver variable reading a transform is not given by the evaluator yet".into(),
-            });
+        let outside = built.outside;
+        for &o in &layout.armatures {
+            if outside[o] {
+                unsupported.push(Unsupported {
+                    what: format!("armature '{}'", scene.objects[o].name),
+                    why: "outside the depsgraph (disabled in viewports): Blender keeps its saved pose, which the scene file \
+                          does not hold (its bones are evaluated)"
+                        .into(),
+                });
+            }
         }
+        let held_objects: Vec<usize> = (0..outside.len()).filter(|&o| outside[o]).collect();
+        let held_keys = (0..scene.shape_keys.len())
+            .filter(|&k| {
+                let Some(user) = &scene.shape_keys[k].user else { return false };
+                let mut users = scene.objects.iter().enumerate().filter(|(_, o)| o.in_scene && o.data.as_deref() == Some(user.name.as_str()));
+                let mut any = false;
+                users.all(|(o, _)| {
+                    any = true;
+                    outside[o]
+                }) && any
+            })
+            .collect();
         let (objects, arms) = (built.objects, built.arms);
         let trees = order::trees(&arms)?;
+        let drivers = Self::drivers(scene, &anim, &layout.armatures, &arms, &mut unsupported);
         let mut ev = Evaluator {
             scene,
             anim,
@@ -102,21 +244,201 @@ impl<'a> Evaluator<'a> {
             objects,
             arms,
             trees,
+            drivers,
+            graph: Graph::empty(),
             steps: Vec::new(),
-            ik_bones: Vec::new(),
-            ik_objects: Vec::new(),
+            part: None,
+            held_objects,
+            held_keys,
+            kept_of: Vec::new(),
+            kept: Vec::new(),
+            frame_start: scene.scene.frame_start as i64,
         };
         ev.check_trees();
-        let ord = order::order(&ev.objects, &ev.arms, &ev.trees, &|s| ev.step_name(s))?;
-        ev.steps = ord.steps;
-        ev.ik_bones = ord.ik_bones;
-        ev.ik_objects = ord.ik_objects;
+        let reads = ev.reads();
+        let deps: Vec<DriverDeps> = ev
+            .anim
+            .transform_drivers()
+            .iter()
+            .zip(&ev.drivers)
+            .map(|(t, d)| DriverDeps {
+                slot: t.slot,
+                targets: if d.run { d.targets.iter().map(|x| x.target()).collect() } else { Vec::new() },
+                reads: t.reads.clone(),
+            })
+            .collect();
+        let r = Reads { objects: &reads.0, bones: &reads.1, trees: &reads.2 };
+        ev.graph = order::graph(&ev.objects, &ev.arms, &ev.trees, &deps, &r, &|s| ev.step_name(s))?;
+        ev.steps = ev.graph.steps();
+        ev.kept_of = vec![u32::MAX; ev.objects.len()];
+        for o in 0..ev.objects.len() {
+            let n = &ev.objects[o];
+            let Some(hide) = n.hide.filter(|_| n.live) else { continue };
+            let steps = ev.graph.closure(&[o]);
+            let part = ev.anim.part(ev.slots_of(&steps, &reads));
+            let hide_part = ev.anim.part(hide.slot());
+            ev.kept_of[o] = ev.kept.len() as u32;
+            ev.kept.push(Kept { object: o, hide, hide_part, steps, part });
+        }
         if strict {
             if let Some(u) = ev.unsupported.first() {
                 bail!("{}: {}", u.what, u.why);
             }
         }
         Ok(ev)
+    }
+
+    /// An evaluator of a scope only: [`Evaluator::eval_with`] then computes the scope's matrices (and what they
+    /// depend on) and nothing else; every other entry of the `Frame` keeps what it holds. `Err` for a name the scene
+    /// does not have.
+    pub fn scoped(scene: &'a Scene, strict: bool, scope: &Scope) -> Result<Evaluator<'a>> {
+        let mut ev = Self::new(scene, strict)?;
+        let object = |name: &str| scene.objects.iter().position(|o| o.name == name).ok_or_else(|| anyhow!("scope: no object '{name}'"));
+        let arm = |name: &str| -> Result<usize> {
+            let o = object(name)?;
+            ev.layout.armatures.iter().position(|&x| x == o).ok_or_else(|| anyhow!("scope: '{name}' is not an armature of the scene"))
+        };
+        let mut wanted = Vec::new();
+        for name in &scope.objects {
+            wanted.push(object(name)?);
+        }
+        for name in &scope.armatures {
+            let a = arm(name)?;
+            wanted.push(ev.arms[a].object);
+            wanted.extend((0..ev.arms[a].bones.len()).map(|b| ev.graph.final_bone(a, b)));
+        }
+        for (name, bone) in &scope.bones {
+            let a = arm(name)?;
+            let pose = scene.objects[ev.arms[a].object].pose.as_ref().unwrap();
+            let b = pose.bones.iter().position(|p| &p.name == bone).ok_or_else(|| anyhow!("scope: armature '{name}' has no bone '{bone}'"))?;
+            wanted.push(ev.graph.final_bone(a, b));
+        }
+        for &s in &scope.slots {
+            if let Some(i) = ev.anim.transform_drivers().iter().position(|d| d.slot == s) {
+                wanted.push(ev.graph.driver(i));
+            }
+        }
+        ev.steps = ev.graph.closure(&wanted);
+        let reads = ev.reads();
+        let mut slots = ev.slots_of(&ev.steps, &reads);
+        slots.extend_from_slice(&scope.slots);
+        ev.part = Some(ev.anim.part(slots));
+        Ok(ev)
+    }
+
+    /// The slots `steps` read.
+    fn slots_of(&self, steps: &[Step], reads: &(Vec<Vec<usize>>, Vec<Vec<Vec<usize>>>, Vec<Vec<usize>>)) -> Vec<usize> {
+        let mut slots = Vec::new();
+        for &s in steps {
+            match s {
+                Step::Object(o) => slots.extend_from_slice(&reads.0[o]),
+                Step::Bone(a, b) => slots.extend_from_slice(&reads.1[a][b]),
+                Step::Tree(t) => slots.extend_from_slice(&reads.2[t]),
+                Step::Driver(i) => {
+                    let d = &self.anim.transform_drivers()[i];
+                    slots.push(d.slot);
+                    slots.extend_from_slice(&d.reads);
+                    for t in &self.drivers[i].targets {
+                        // What the target's channels read (its basis and channels are the driver's to read).
+                        match *t {
+                            DriverTarget::Object { o, .. } => slots.extend_from_slice(&reads.0[o]),
+                            DriverTarget::Bone { a, b, .. } => slots.extend_from_slice(&reads.1[a][b]),
+                        }
+                    }
+                }
+            }
+        }
+        slots
+    }
+
+    /// The transform drivers' targets resolved; a target the evaluator does not give is an `Unsupported`.
+    fn drivers(scene: &Scene, anim: &Animation, armatures: &[usize], arms: &[Arm], unsupported: &mut Vec<Unsupported>) -> Vec<Driver> {
+        let mut out = Vec::new();
+        for td in anim.transform_drivers() {
+            let mut targets = Vec::new();
+            let mut why = None;
+            for t in &td.targets {
+                let ob = &scene.objects[t.object];
+                let r = match t.bone {
+                    None => RotationMode::from_blender(&ob.rotation_mode).map(|mode| DriverTarget::Object { o: t.object, mode }),
+                    Some(b) => match armatures.iter().position(|&x| x == t.object) {
+                        None => Err(anyhow!("a bone of '{}', which is not an armature of the scene", ob.name)),
+                        Some(a) => {
+                            let pb = &ob.pose.as_ref().unwrap().bones[b];
+                            let rest = &arms[a].bones[b].rest;
+                            let inherits_fully = rest.inherit_rotation && rest.inherit_scale == InheritScale::Full && rest.local_location;
+                            if t.local && !inherits_fully {
+                                Err(anyhow!(
+                                    "reads bone '{}' in its local space, which does not inherit its parent fully: not implemented",
+                                    pb.name
+                                ))
+                            } else {
+                                RotationMode::from_blender(&pb.rotation_mode).map(|mode| DriverTarget::Bone { a, b, mode, inherits_fully })
+                            }
+                        }
+                    },
+                };
+                match r {
+                    Ok(x) => targets.push(x),
+                    Err(e) => why = Some(format!("{e:#} (its stored value holds)")),
+                }
+            }
+            if let Some(why) = &why {
+                unsupported.push(Unsupported { what: td.what.clone(), why: why.clone() });
+            }
+            out.push(Driver { targets, run: why.is_none() });
+        }
+        out
+    }
+
+    /// The slots each node reads: per object, per arm and bone, per tree.
+    fn reads(&self) -> (Vec<Vec<usize>>, Vec<Vec<Vec<usize>>>, Vec<Vec<usize>>) {
+        let cons = |cs: &[Con], v: &mut Vec<usize>| {
+            for c in cs {
+                v.extend(c.influence.slot());
+                if let ConKind::FollowPath(f) = &c.kind {
+                    v.extend([f.offset_factor, f.offset, f.eval_time].iter().filter_map(|s| s.slot()));
+                }
+            }
+        };
+        let objects = self
+            .objects
+            .iter()
+            .map(|n| {
+                let mut v: Vec<usize> = n.ch.iter().chain(&n.hide).filter_map(|s| s.slot()).collect();
+                cons(&n.constraints, &mut v);
+                v
+            })
+            .collect();
+        let bones = self
+            .arms
+            .iter()
+            .map(|arm| {
+                arm.bones
+                    .iter()
+                    .map(|bn| {
+                        let rot: &[build::Src] = match &bn.rotation {
+                            RotSrc::Quaternion(x) | RotSrc::AxisAngle(x) => x,
+                            RotSrc::Euler(x, _) => x,
+                        };
+                        let mut v: Vec<usize> = bn.location.iter().chain(rot).chain(&bn.scale).filter_map(|s| s.slot()).collect();
+                        cons(&bn.constraints, &mut v);
+                        v
+                    })
+                    .collect()
+            })
+            .collect();
+        let trees = self
+            .trees
+            .iter()
+            .map(|t| t.ik.goals.iter().filter_map(|&(k, _)| self.arms[t.arm].iks[k].influence.slot()).collect())
+            .collect();
+        (objects, bones, trees)
+    }
+
+    /// The property store (its slots index `Frame::slots`, the same for a scoped evaluator).
+    pub fn anim(&self) -> &Animation<'a> {
+        &self.anim
     }
 
     pub fn layout(&self) -> &Layout {
@@ -133,12 +455,20 @@ impl<'a> Evaluator<'a> {
 
     /// Per armature of the layout, per bone: whether IK moves it (a tree's bone, or a bone that depends on a tree).
     pub fn ik_bones(&self) -> &[Vec<bool>] {
-        &self.ik_bones
+        &self.graph.ik_bones
     }
 
     /// Per scene object: whether IK moves it (it depends on an IK tree).
     pub fn ik_objects(&self) -> &[bool] {
-        &self.ik_objects
+        &self.graph.ik_objects
+    }
+
+    /// Whether a frame depends on the frames before it, so that one `Frame` must walk the frames in order: nothing
+    /// does today (an object hidden on a frame by its keyed `hide_viewport` keeps its matrix of its last shown frame,
+    /// computed from that frame). A rule that kept state from one evaluation to the next (a simulation, a cache that
+    /// Blender fills as it plays) would.
+    pub fn walks_in_order(&self) -> bool {
+        false
     }
 
     /// How many IK trees the scene has.
@@ -146,11 +476,26 @@ impl<'a> Evaluator<'a> {
         self.trees.len()
     }
 
+    /// What a frame runs: (objects, bones, IK trees, transform drivers) of the order, and of the property store
+    /// (curves, NLA stacks, drivers) for a scope (`None` for the whole store).
+    pub fn work(&self) -> ([usize; 4], Option<(usize, usize, usize)>) {
+        let mut n = [0; 4];
+        for s in &self.steps {
+            n[match s {
+                Step::Object(_) => 0,
+                Step::Bone(..) => 1,
+                Step::Tree(_) => 2,
+                Step::Driver(_) => 3,
+            }] += 1;
+        }
+        (n, self.part.as_ref().map(|p| p.size()))
+    }
+
     pub fn new_frame(&self) -> Frame {
         let mut f = self.values.new_frame();
         f.matrix_world = self.objects.iter().map(|o| o.saved).collect();
         f.bones = self.arms.iter().map(|a| vec![DMat4::IDENTITY; a.bones.len()]).collect();
-        f.slots = vec![0.0; self.anim.len()];
+        f.slots = (0..self.anim.len()).map(|s| self.anim.stored(s)).collect();
         f
     }
 
@@ -161,42 +506,55 @@ impl<'a> Evaluator<'a> {
             anim: self.anim.state(),
             parent_tf: self.arms.iter().map(|a| vec![tf; a.bones.len()]).collect(),
             obj_space: self.objects.iter().map(|o| ObjectSpaces::Free(o.saved)).collect(),
-            arm_inv: vec![DMat4::IDENTITY; self.arms.len()],
+            // An armature object outside the depsgraph keeps its saved matrix.
+            arm_inv: self.arms.iter().map(|a| self.objects[a.object].saved.inverse()).collect(),
             ik_bones: Vec::new(),
             ik_goals: Vec::new(),
+            targets: Vec::new(),
+            kept: vec![
+                KeptCache { checked: i64::MIN, last: None, at: None, matrix: DMat4::IDENTITY, space: ObjectSpaces::Free(DMat4::IDENTITY) };
+                self.kept.len()
+            ],
+            aside: None,
         }
     }
 
-    /// One frame, whole (a new [`State`] each call: [`Evaluator::eval_with`] keeps one per thread).
+    /// One frame (a new [`State`] each call: [`Evaluator::eval_with`] keeps one per thread).
     pub fn eval(&self, frame: f64, out: &mut Frame) -> Result<()> {
         self.eval_with(&mut self.state(), frame, out)
     }
 
-    /// One frame, whole, with a thread's scratch. Allocates nothing but what `ik::solve` returns.
+    /// One frame (whole, or the scope's), with a thread's scratch. Allocates nothing but what `ik::solve` returns.
     pub fn eval_with(&self, st: &mut State, frame: f64, out: &mut Frame) -> Result<()> {
         out.frame = frame;
-        self.anim.eval_with(&mut st.anim, frame, &mut out.slots)?;
+        match &self.part {
+            None => self.anim.eval_with(&mut st.anim, frame, &mut out.slots)?,
+            Some(p) => self.anim.eval_part(p, &mut st.anim, frame, &mut out.slots)?,
+        }
+        self.run(st, &self.steps, frame, out, true)?;
+        if self.part.is_some() {
+            return Ok(());
+        }
         let slots = std::mem::take(&mut out.slots);
         let r = self.values.eval(&slots, out);
         out.slots = slots;
         r?;
-        for &step in &self.steps {
-            match step {
-                Step::Object(o) => self.object(st, o, out)?,
-                Step::Bone(a, b) => self.bone(st, a, b, out)?,
-                Step::Tree(t) => self.solve_tree(st, t, out)?,
+        for &o in &self.held_objects {
+            out.hide_render[o] = self.scene.objects[o].hide_render;
+        }
+        for &k in &self.held_keys {
+            for (v, b) in out.shape_keys[k].iter_mut().zip(&self.scene.shape_keys[k].blocks) {
+                *v = b.value;
             }
         }
         self.values.hooks(&self.layout.armatures, out)
     }
 
-    fn object(&self, st: &mut State, o: usize, out: &mut Frame) -> Result<()> {
-        let n = &self.objects[o];
-        let s = &out.slots;
+    fn object_channels(&self, n: &ObjectNode, s: &[f64]) -> object::Channels {
         let v = |i: usize| n.ch[i].get(s);
         let v3 = |i: usize| DVec3::new(v(i), v(i + 1), v(i + 2));
         let q = |i: usize| DQuat::from_xyzw(v(i + 1), v(i + 2), v(i + 3), v(i));
-        let c = object::Channels {
+        object::Channels {
             location: v3(0),
             rotation_mode: n.mode,
             rotation_euler: v3(3),
@@ -207,8 +565,102 @@ impl<'a> Evaluator<'a> {
             delta_rotation_euler: v3(20),
             delta_rotation_quaternion: q(23),
             delta_scale: v3(27),
+        }
+    }
+
+    fn bone_channels(bn: &BoneNode, s: &[f64]) -> bone::Channels {
+        let get3 = |x: &[build::Src; 3]| DVec3::new(x[0].get(s), x[1].get(s), x[2].get(s));
+        let rotation = match &bn.rotation {
+            RotSrc::Quaternion(x) => bone::Rotation::Quaternion([x[0].get(s), x[1].get(s), x[2].get(s), x[3].get(s)]),
+            RotSrc::Euler(x, order) => bone::Rotation::Euler(get3(x), *order),
+            RotSrc::AxisAngle(x) => bone::Rotation::AxisAngle(x[0].get(s), DVec3::new(x[1].get(s), x[2].get(s), x[3].get(s))),
         };
-        let basis = object::matrix_basis(&c);
+        bone::Channels { location: get3(&bn.location), rotation, scale: get3(&bn.scale) }
+    }
+    /// `steps` on `frame` (the slots they read already in `out`); `kept`: hide kept objects on their hidden frames.
+    fn run(&self, st: &mut State, steps: &[Step], frame: f64, out: &mut Frame, kept: bool) -> Result<()> {
+        for &step in steps {
+            match step {
+                Step::Object(o) => self.object(st, o, out, kept)?,
+                Step::Bone(a, b) => self.bone(st, a, b, out)?,
+                Step::Tree(t) => self.solve_tree(st, t, out)?,
+                Step::Driver(i) => self.driver(st, i, frame, out)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn aside(&self) -> Box<Aside> {
+        Box::new(Aside { anim: self.anim.state(), slots: self.new_frame().slots, st: self.state(), frame: self.new_frame() })
+    }
+
+    /// Kept object `k` on a frame that hides it: its matrix on its last shown whole frame (see [`Kept`]).
+    fn keep(&self, st: &mut State, k: usize, out: &mut Frame) -> Result<()> {
+        let kp = &self.kept[k];
+        let o = kp.object;
+        let f = out.frame.floor() as i64;
+        let aside = st.aside.get_or_insert_with(|| self.aside());
+        let c = &mut st.kept[k];
+        if f < self.frame_start {
+            c.checked = i64::MIN;
+            c.last = None;
+        } else {
+            let shown = |aside: &mut Aside, j: i64| -> Result<bool> {
+                self.anim.eval_part(&kp.hide_part, &mut aside.anim, j as f64, &mut aside.slots)?;
+                Ok(kp.hide.get(&aside.slots) == 0.0)
+            };
+            let known = c.checked != i64::MIN && c.last.is_none_or(|m| m <= f);
+            if known && f >= c.checked {
+                // Frames after those known, upward.
+                for j in c.checked + 1..=f {
+                    if shown(aside, j)? {
+                        c.last = Some(j);
+                    }
+                }
+                c.checked = f;
+            } else if !(known && f < c.checked) {
+                // Anew, downward.
+                c.last = None;
+                for j in (self.frame_start..=f).rev() {
+                    if shown(aside, j)? {
+                        c.last = Some(j);
+                        break;
+                    }
+                }
+                c.checked = f;
+            }
+        }
+        match c.last {
+            None => {
+                c.matrix = self.objects[o].saved;
+                c.space = ObjectSpaces::Free(c.matrix);
+                c.at = None;
+            }
+            Some(m) if c.at != Some(m) => {
+                aside.frame.frame = m as f64;
+                self.anim.eval_part(&kp.part, &mut aside.st.anim, m as f64, &mut aside.frame.slots)?;
+                self.run(&mut aside.st, &kp.steps, m as f64, &mut aside.frame, false)?;
+                c.matrix = aside.frame.matrix_world[o];
+                c.space = aside.st.obj_space[o];
+                c.at = Some(m);
+            }
+            Some(_) => {}
+        }
+        out.matrix_world[o] = c.matrix;
+        st.obj_space[o] = c.space;
+        if let Some(a) = self.objects[o].arm {
+            st.arm_inv[a] = c.matrix.inverse();
+        }
+        Ok(())
+    }
+
+    fn object(&self, st: &mut State, o: usize, out: &mut Frame, kept: bool) -> Result<()> {
+        let n = &self.objects[o];
+        if kept && n.hide.is_some_and(|h| h.get(&out.slots) != 0.0) {
+            // Not evaluated on this frame (its keyed `hide_viewport`): its last shown frame's matrix.
+            return self.keep(st, self.kept_of[o] as usize, out);
+        }
+        let basis = object::matrix_basis(&self.object_channels(n, &out.slots));
         let (mut m, space) = match n.parent {
             None => (basis, ObjectSpaces::Free(basis)),
             Some(p) => {
@@ -238,14 +690,14 @@ impl<'a> Evaluator<'a> {
         };
         st.obj_space[o] = space;
         for con in &n.constraints {
-            let inf = con.influence.get(out);
+            let inf = con.influence.get(&out.slots);
             if inf <= 0.0 {
                 continue;
             }
             let owner = conspace::convert_object(&space, &m, Space::World, con.owner_space)?;
             let target = self.target(st, out, con, None)?;
-            let res = solve(con, &owner, &target)?;
-            let new = conspace::convert_object(&space, &res, con.owner_space, Space::World)?;
+            let res = solve(con, &owner, &target, &out.slots)?;
+            let new = if con.kind.world_result() { res } else { conspace::convert_object(&space, &res, con.owner_space, Space::World)? };
             m = conspace::blend(&m, &new, inf);
         }
         out.matrix_world[o] = m;
@@ -265,15 +717,7 @@ impl<'a> Evaluator<'a> {
             out.bones[a][b] = bn.rest.matrix_local;
             return Ok(());
         }
-        let s = &out.slots;
-        let get3 = |x: &[build::Src; 3]| DVec3::new(x[0].get(s), x[1].get(s), x[2].get(s));
-        let rotation = match &bn.rotation {
-            RotSrc::Quaternion(x) => bone::Rotation::Quaternion([x[0].get(s), x[1].get(s), x[2].get(s), x[3].get(s)]),
-            RotSrc::Euler(x, order) => bone::Rotation::Euler(get3(x), *order),
-            RotSrc::AxisAngle(x) => bone::Rotation::AxisAngle(x[0].get(s), DVec3::new(x[1].get(s), x[2].get(s), x[3].get(s))),
-        };
-        let channels = bone::Channels { location: get3(&bn.location), rotation, scale: get3(&bn.scale) };
-        let basis = bone::matrix_basis(&channels, bn.rest.connected);
+        let basis = bone::matrix_basis(&Self::bone_channels(bn, &out.slots), bn.rest.connected);
         let mut pose = tf.apply(&basis);
         if bn.has_constraints {
             let head = pose.w_axis;
@@ -281,7 +725,7 @@ impl<'a> Evaluator<'a> {
             let inv = st.arm_inv[a];
             let spaces = BoneSpaces { armature_world: world, rest: bn.rest.matrix_local, parent: tf };
             for con in &bn.constraints {
-                let inf = con.influence.get(out);
+                let inf = con.influence.get(&out.slots);
                 if inf <= 0.0 {
                     continue;
                 }
@@ -291,11 +735,15 @@ impl<'a> Evaluator<'a> {
                     s => conspace::convert_bone(&spaces, None, &pose, Space::Pose, s)?,
                 };
                 let target = self.target(st, out, con, Some(&bn.rest.matrix_local))?;
-                let res = solve(con, &owner, &target)?;
-                let new = match con.owner_space {
+                let res = solve(con, &owner, &target, &out.slots)?;
+                let new = if con.kind.world_result() {
+                    inv * res
+                } else {
+                    match con.owner_space {
                     Space::World => inv * res,
                     Space::Pose => res,
-                    s => conspace::convert_bone(&spaces, None, &res, s, Space::Pose)?,
+                        s => conspace::convert_bone(&spaces, None, &res, s, Space::Pose)?,
+                    }
                 };
                 pose = if inf >= 1.0 { new } else { inv * conspace::blend(&(world * pose), &(world * new), inf) };
             }
@@ -305,6 +753,54 @@ impl<'a> Evaluator<'a> {
         }
         out.bones[a][b] = pose;
         Ok(())
+    }
+
+    /// Transform driver `i`: its targets as they stand now, into its slot.
+    fn driver(&self, st: &mut State, i: usize, frame: f64, out: &mut Frame) -> Result<()> {
+        let d = &self.drivers[i];
+        if !d.run {
+            return Ok(());
+        }
+        st.targets.clear();
+        for t in &d.targets {
+            let x = match *t {
+                DriverTarget::Object { o, mode } => {
+                    let c = self.object_channels(&self.objects[o], &out.slots);
+                    shapes::Target::Object(shapes::ObjectTarget {
+                        world: out.matrix_world[o],
+                        parent: match st.obj_space[o] {
+                            ObjectSpaces::Parented(p) => Some(p),
+                            ObjectSpaces::Free(_) => None,
+                        },
+                        basis: object::matrix_basis(&c),
+                        location: c.location,
+                        rotation_mode: mode,
+                        euler: c.rotation_euler,
+                    })
+                }
+                DriverTarget::Bone { a, b, mode, inherits_fully } => {
+                    let arm = &self.arms[a];
+                    let bn = &arm.bones[b];
+                    let c = Self::bone_channels(bn, &out.slots);
+                    shapes::Target::Bone(shapes::BoneTarget {
+                        armature_world: out.matrix_world[arm.object],
+                        pose: out.bones[a][b],
+                        rest: bn.rest.matrix_local,
+                        parent: bn.parent.map(|p| (out.bones[a][p], arm.bones[p].rest.matrix_local)),
+                        basis: bone::matrix_basis(&c, false),
+                        location: c.location,
+                        rotation_mode: mode,
+                        euler: match c.rotation {
+                            bone::Rotation::Euler(e, _) => e,
+                            _ => DVec3::ZERO,
+                        },
+                        inherits_fully,
+                    })
+                }
+            };
+            st.targets.push(x);
+        }
+        self.anim.eval_transform_driver(i, &mut st.anim, frame, &st.targets, &mut out.slots)
     }
 
     /// A constraint's target matrix in its target space. `owner_rest`: the owner bone's rest, for
@@ -352,12 +848,23 @@ impl<'a> Evaluator<'a> {
                 let tree = &self.trees[t];
                 format!("the IK tree {t} of {}", self.step_name(Step::Bone(tree.arm, tree.ik.bones[0])))
             }
+            Step::Driver(i) => self.anim.transform_drivers()[i].what.clone(),
         }
     }
 }
 
-/// A constraint's result, in owner space, at influence 1.
-fn solve(con: &Con, owner: &DMat4, target: &DMat4) -> Result<DMat4> {
+impl DriverTarget {
+    /// The node it reads.
+    fn target(&self) -> Target {
+        match *self {
+            DriverTarget::Object { o, .. } => Target::Object(o),
+            DriverTarget::Bone { a, b, .. } => Target::Bone { arm: a, bone: b, head_tail: 0.0 },
+        }
+    }
+}
+
+/// A constraint's result at influence 1: in owner space, or in world space for [`ConKind::world_result`].
+fn solve(con: &Con, owner: &DMat4, target: &DMat4, slots: &[f64]) -> Result<DMat4> {
     Ok(match &con.kind {
         ConKind::CopyTransforms(c) => con_copy::copy_transforms(owner, target, c),
         ConKind::CopyRotation(c, order) => con_copy::copy_rotation(owner, target, c, *order),
@@ -367,5 +874,15 @@ fn solve(con: &Con, owner: &DMat4, target: &DMat4) -> Result<DMat4> {
         ConKind::DampedTrack(track) => con_track::damped_track(owner, target.w_axis.truncate(), *track),
         ConKind::LockedTrack(track, lock) => con_track::locked_track(owner, target.w_axis.truncate(), *track, *lock),
         ConKind::TrackTo(track, up, z) => con_track::track_to(owner, target, *track, *up, *z),
+        ConKind::ChildOf(c, target_order, owner_order) => con_more::child_of(owner, target, c, *target_order, *owner_order)?,
+        ConKind::LimitLocation(c) => con_more::limit_location(owner, c),
+        ConKind::LimitScale(c) => con_more::limit_scale(owner, c),
+        ConKind::CopyScale(c) => con_more::copy_scale(owner, target, c),
+        ConKind::LimitDistance(c) => con_more::limit_distance(owner, target, c)?,
+        ConKind::FollowPath(f) => {
+            let con = follow_path::FollowPath { offset_factor: f.offset_factor.get(slots), offset: f.offset.get(slots), ..f.con };
+            let time = follow_path::PathTime { eval_time: f.eval_time.get(slots), path_duration: f.path_duration, use_path_clamp: f.use_path_clamp };
+            follow_path::follow_path(owner, target, f.path.as_ref(), &con, &time)
+        }
     })
 }

@@ -20,44 +20,7 @@
 
 use anyhow::{bail, Result};
 
-use crate::math::{DMat3, DMat4, DQuat, DVec3, DVec4};
-
-/// The order an Euler rotation turns its axes in: `Xyz` turns about X first, then Y, then Z (`R = Rz · Ry · Rx`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EulerOrder {
-    Xyz,
-    Xzy,
-    Yxz,
-    Yzx,
-    Zxy,
-    Zyx,
-}
-
-/// `rotation_mode`: which of an object's rotation channels its matrix reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RotationMode {
-    Quaternion,
-    Euler(EulerOrder),
-    AxisAngle,
-}
-
-impl RotationMode {
-    /// Blender's name of a rotation mode (`QUATERNION`, `XYZ` .. `ZYX`, `AXIS_ANGLE`).
-    pub fn from_blender(name: &str) -> Result<Self> {
-        use EulerOrder::*;
-        Ok(match name {
-            "QUATERNION" => Self::Quaternion,
-            "AXIS_ANGLE" => Self::AxisAngle,
-            "XYZ" => Self::Euler(Xyz),
-            "XZY" => Self::Euler(Xzy),
-            "YXZ" => Self::Euler(Yxz),
-            "YZX" => Self::Euler(Yzx),
-            "ZXY" => Self::Euler(Zxy),
-            "ZYX" => Self::Euler(Zyx),
-            _ => bail!("rotation mode {name:?} is not implemented"),
-        })
-    }
-}
+use crate::math::{DMat3, DMat4, DQuat, DVec3, DVec4, EulerOrder, RotationMode};
 
 /// An object's transform channels on a frame, Blender's `Object` properties of these names.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,20 +58,6 @@ impl Default for Channels {
     }
 }
 
-/// The rotation of Euler angles `e` (radians about X, Y, Z) turned in `order`.
-pub fn euler_mat3(e: DVec3, order: EulerOrder) -> DMat3 {
-    let (x, y, z) = (DMat3::from_rotation_x(e.x), DMat3::from_rotation_y(e.y), DMat3::from_rotation_z(e.z));
-    // the first axis turned is the rightmost factor
-    match order {
-        EulerOrder::Xyz => z * y * x,
-        EulerOrder::Xzy => y * z * x,
-        EulerOrder::Yxz => z * x * y,
-        EulerOrder::Yzx => x * z * y,
-        EulerOrder::Zxy => y * x * z,
-        EulerOrder::Zyx => x * y * z,
-    }
-}
-
 /// The rotation of a quaternion as Blender reads a stored one: made unit first, a zero one a half turn about X.
 pub fn quat_mat3(q: DQuat) -> DMat3 {
     let n = q.length();
@@ -128,7 +77,7 @@ pub fn axis_angle_mat3(axis: DVec3, angle: f64) -> DMat3 {
 /// The object's rotation, its delta rotation and then its rotation (`R_delta · R_rot`).
 pub fn rotation_mat3(c: &Channels) -> DMat3 {
     match c.rotation_mode {
-        RotationMode::Euler(order) => euler_mat3(c.delta_rotation_euler, order) * euler_mat3(c.rotation_euler, order),
+        RotationMode::Euler(order) => order.mat3(c.delta_rotation_euler.to_array()) * order.mat3(c.rotation_euler.to_array()),
         RotationMode::Quaternion => quat_mat3(c.delta_rotation_quaternion) * quat_mat3(c.rotation_quaternion),
         RotationMode::AxisAngle => {
             let [angle, x, y, z] = c.rotation_axis_angle;

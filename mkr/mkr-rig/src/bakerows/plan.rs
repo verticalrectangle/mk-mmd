@@ -2,11 +2,13 @@
 //! bake by the names it gives ([`Plan::from_bake`]) or made by hand.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
+use super::byframe::{ByFrame, Make, CACHE_VALUES};
 use super::json::J;
 use super::source::object_index;
 use crate::anim::Animation;
@@ -89,11 +91,20 @@ pub struct Camera {
     pub order: u64,
 }
 
-/// A by-frame object of bake.bin: its geometry is another piece's ([`by_frame_geometry`](super::by_frame_geometry)).
-#[derive(Debug, Clone)]
-pub struct ByFrame {
-    pub name: String,
-    pub order: u64,
+/// What a plan is made with besides the bake and the scene ([`Plan::from_bake`]).
+#[derive(Debug, Clone, Default)]
+pub struct Inputs<'a> {
+    /// The property store the slots of a [`Frames`](super::Frames) come from; without it an animated property is
+    /// [`Src::Unfed`].
+    pub anim: Option<&'a Animation<'a>>,
+    /// Per armature object, a point expression's bone names that are not the bone's own (mk's semantic names
+    /// `wrist.L`, PMX names) to the bone's (what `mkmmd.core.bonemap` resolves).
+    pub bone_names: HashMap<String, HashMap<String, String>>,
+    /// A folder of mesh dumps (`mkmmd/blender/mesh_dump.py`) by object name: the base meshes of by-frame meshes played
+    /// from a point cache.
+    pub meshes: Option<PathBuf>,
+    /// `(old, new)` prefixes of a mesh cache's file path (a project moved since the scene was saved).
+    pub remap: Vec<(String, String)>,
 }
 
 /// `tints/OBJECT.PROP`: an object's custom property (0 when the object or the property is missing).
@@ -132,9 +143,9 @@ pub struct Shows {
 pub struct LitMesh {
     pub name: String,
     pub object: usize,
-    /// A by-frame mesh: its geometry per frame (-1 hidden), from the by-frame mesh piece: a hidden frame's matrix is
-    /// the last shown frame's (the first shown one's before it), `shown` is whether it has a geometry.
-    pub by_frame: Option<Vec<i64>>,
+    /// A by-frame mesh (its frames and geometry: [`ByFrame`] of the same name): a hidden frame's matrix is the last
+    /// shown frame's (the first shown one's before it), `shown` is whether it has a geometry.
+    pub by_frame: bool,
     pub always: bool,
     pub morphs: Option<LitMorphs>,
     pub attrs: Vec<Attr>,
@@ -429,20 +440,19 @@ impl Plan {
     pub fn from_bake(
         dir: impl AsRef<Path>,
         scene: &Scene,
-        anim: Option<&Animation>,
-        bone_names: &HashMap<String, HashMap<String, String>>,
+        inputs: &Inputs,
     ) -> Result<Plan> {
         let doc = J::read(&dir.as_ref().join("bake.json"))?;
-        Plan::from_doc(&doc, scene, anim, bone_names)
+        Plan::from_doc(&doc, scene, inputs)
     }
 
     /// [`Plan::from_bake`] on a bake.json already read.
     pub fn from_doc(
         doc: &J,
         scene: &Scene,
-        anim: Option<&Animation>,
-        bone_names: &HashMap<String, HashMap<String, String>>,
+        inputs: &Inputs,
     ) -> Result<Plan> {
+        let (anim, bone_names) = (inputs.anim, &inputs.bone_names);
         let res = Res { scene, anim };
         let index = object_index(scene);
         let obj = |name: &str, kind: Option<&str>| -> Result<usize> {
@@ -469,6 +479,7 @@ impl Plan {
         if doc.arr_at("freezes", "the bake")?.iter().next().is_some() {
             bail!("bake.json: freezes are not implemented (a frozen frame's cameras on their own keys)");
         }
+        let mut by_frame_info: HashMap<String, (usize, Vec<String>)> = HashMap::new();
         let mut plan = Plan {
             frame0: doc.at("frame0", "the bake")?.as_f64().ok_or_else(|| anyhow!("bake.json: frame0 is not a number"))?,
             frames: doc.u64_at("frames", "the bake")? as usize,
@@ -539,7 +550,11 @@ impl Plan {
                 .filter_map(|g| g.as_arr().and_then(|g| g.first()).and_then(J::as_u64))
                 .min()
                 .unwrap_or(0);
-            plan.by_frame.push(ByFrame { name: name.into(), order });
+            let materials = b.get("materials").and_then(J::as_arr).map_or(0, Vec::len);
+            let make = Make::Copy { why: String::new(), lit_frames: None };
+            let object = obj(name, None)?;
+            plan.by_frame.push(ByFrame { name: name.into(), object, bake_bin: true, lit: false, always: false, make, order });
+            by_frame_info.insert(name.to_string(), (materials, Vec::<String>::new()));
         }
         let rings = doc.at("rings", "the bake")?;
         if rings.get("points").and_then(J::as_obj).is_some_and(|p| !p.is_empty()) {
@@ -581,14 +596,48 @@ impl Plan {
             let object = obj(name, None)?;
             let ob = &scene.objects[object];
             let by_frame = match m.str_at("kind", name)? {
-                "static" | "skinned" => None,
-                "by_frame" => Some(
-                    m.at("by_frame", name)?
+                "static" | "skinned" => false,
+                "by_frame" => {
+                    let bf = m.at("by_frame", name)?;
+                    let frames = bf
                         .arr_at("frames", name)?
                         .iter()
                         .map(|f| f.as_i64().ok_or_else(|| anyhow!("bake.json: lit mesh '{name}': a frame is not a whole number")))
-                        .collect::<Result<Vec<i64>>>()?,
-                ),
+                        .collect::<Result<Vec<i64>>>()?;
+                    if frames.len() != n {
+                        bail!("bake.json: lit mesh '{name}': by-frame frames are not {n}");
+                    }
+                    let mut keys: Vec<String> = Vec::new();
+                    for g in bf.arr_at("geoms", name)? {
+                        for (k, _) in g.obj_at("attributes", name)? {
+                            if !keys.contains(k) {
+                                keys.push(k.clone());
+                            }
+                        }
+                    }
+                    let materials = m.get("materials").and_then(J::as_arr).map_or(0, Vec::len);
+                    let info = by_frame_info.entry(name.to_string()).or_insert((0, Vec::new()));
+                    info.0 = info.0.max(materials);
+                    info.1 = keys;
+                    let lit_frames = Some(frames);
+                    match plan.by_frame.iter_mut().find(|b| b.name == name) {
+                        Some(b) => {
+                            b.lit = true;
+                            b.always = always(scene, ob)?;
+                            b.make = Make::Copy { why: String::new(), lit_frames };
+                        }
+                        None => plan.by_frame.push(ByFrame {
+                            name: name.into(),
+                            object,
+                            bake_bin: false,
+                            lit: true,
+                            always: always(scene, ob)?,
+                            make: Make::Copy { why: String::new(), lit_frames },
+                            order: 0,
+                        }),
+                    }
+                    true
+                }
                 k => bail!("bake.json: lit mesh '{name}': kind '{k}' is not implemented"),
             };
             let mut order = offsets(m.at("matrix", name)?, &["offset"]);
@@ -615,10 +664,18 @@ impl Plan {
                 order = order.min(r.u64_at("offset", key)?);
                 attrs.push(Attr { key: key.clone(), value: res.object_attr(key, ob)? });
             }
-            if by_frame.as_ref().is_some_and(|f| f.len() != n) {
-                bail!("bake.json: lit mesh '{name}': by-frame frames are not {n}");
-            }
             plan.lit_meshes.push(LitMesh { name: name.into(), object, always: always(scene, ob)?, by_frame, morphs, attrs, order });
+        }
+        for b in &mut plan.by_frame {
+            let (materials, keys) = by_frame_info.get(&b.name).cloned().unwrap_or_default();
+            let lit_frames = match &b.make {
+                Make::Copy { lit_frames, .. } => lit_frames.clone(),
+                _ => None,
+            };
+            b.make = match make_of(&res, inputs, &scene.objects[b.object], materials, &keys)? {
+                Ok(m) => m,
+                Err(why) => Make::Copy { why, lit_frames },
+            };
         }
         for r in lit.arr_at("left_out", "lit")? {
             let name = r.str_at("name", "a left-out record")?;
@@ -748,6 +805,79 @@ impl Plan {
             plan.lit_objects.push(LitObject { name: name.clone(), object: obj(name, None)?, order: r.u64_at("offset", name)? });
         }
         Ok(plan)
+    }
+}
+
+/// How a by-frame object's mesh is made: `Ok(Err(why))` when neither piece makes it (it is then copied).
+fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[String]) -> Result<std::result::Result<Make, String>> {
+    if let Some(k) = keys.iter().find(|k| *k != "position" && *k != "normal") {
+        return Ok(Err(format!("its materials read '{k}', which the native by-frame meshes do not make")));
+    }
+    if materials > 1 {
+        return Ok(Err(format!("{materials} material slots (one is implemented)")));
+    }
+    let render: Vec<&crate::scene::Modifier> =
+        ob.modifiers.iter().filter(|m| m.props.0.get("show_render").and_then(Value::as_bool).unwrap_or(true)).collect();
+    let data = ob.data.as_deref().unwrap_or("");
+    match ob.kind.as_str() {
+        "CURVE" => {
+            if let Some(m) = render.iter().find(|m| m.kind != "HOOK") {
+                return Ok(Err(format!("a curve with a {} modifier", m.kind)));
+            }
+            let cu = res.scene.curve(data)?;
+            let tube = match crate::curvemesh::Tube::new(cu) {
+                Ok(t) => t,
+                Err(e) => return Ok(Err(format!("{e:#}"))),
+            };
+            let what = format!("curve '{}' bevel_depth", cu.name);
+            let depth = res.src(&owner("curves", &cu.name, None), "bevel_depth", 0, cu.f64("bevel_depth").ok(), &what)?;
+            if let Src::Const(d) = depth {
+                if d <= 0.0 {
+                    return Ok(Err("a curve without a bevel (a wire)".into()));
+                }
+            }
+            if let Src::Unfed(why) = &depth {
+                return Ok(Err(why.clone()));
+            }
+            Ok(Ok(Make::Tube { tube, depth }))
+        }
+        "MESH" => {
+            let [m] = render.as_slice() else {
+                return Ok(Err(format!("a mesh with modifiers {:?}", render.iter().map(|m| &m.kind).collect::<Vec<_>>())));
+            };
+            if m.kind != "MESH_CACHE" {
+                return Ok(Err(format!("a mesh with a {} modifier", m.kind)));
+            }
+            let mut settings = match crate::meshcache::Settings::from_modifier(m) {
+                Ok(s) => s,
+                Err(e) => return Ok(Err(format!("{e:#}"))),
+            };
+            if let Some((old, new)) = inputs.remap.iter().find(|(old, _)| settings.file.starts_with(old.as_str())) {
+                settings.file = format!("{new}{}", &settings.file[old.len()..]);
+            }
+            if !Path::new(&settings.file).is_file() {
+                bail!("by-frame mesh '{}': its mesh cache '{}' is not there (--remap OLD=NEW for a moved project)",
+                    ob.name, settings.file);
+            }
+            let Some(dir) = inputs.meshes.as_ref().map(|d| d.join(&ob.name)).filter(|d| d.is_dir()) else {
+                return Ok(Err("no dump of its base mesh (--meshes)".into()));
+            };
+            let mesh = Arc::new(crate::meshcache::Mesh::read(&dir)?);
+            let o = owner("objects", &ob.name, None);
+            let v = &settings.values;
+            let stored = [v.frame_start, v.frame_scale, v.eval_frame, v.eval_time, v.eval_factor, v.factor];
+            let mut values = Vec::new();
+            for (name, x) in CACHE_VALUES.iter().zip(stored) {
+                let path = format!("modifiers[{}].{name}", quoted(&m.name));
+                let s = res.src(&o, &path, 0, Some(x), &format!("'{}' {path}", ob.name))?;
+                if let Src::Unfed(why) = &s {
+                    return Ok(Err(why.clone()));
+                }
+                values.push(s);
+            }
+            Ok(Ok(Make::Cache { mesh, settings, values: values.try_into().expect("six") }))
+        }
+        k => Ok(Err(format!("a {k} object"))),
     }
 }
 

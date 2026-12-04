@@ -20,11 +20,15 @@
 //! Handles are taken as the scene stores them: Blender recomputes auto and aligned handles when keys are edited, not
 //! when it evaluates.
 //!
-//! Where ours differs: Blender computes in 32-bit floats, we in 64-bit; the largest difference over the cases is
-//! 3.4e-6 of the curve's value range (`tests/fcurve.rs`). A time cubic whose leading coefficient Blender rounds to
-//! exactly zero is a quadratic to it, while we may keep a tiny cubic term: both find the same root in [0, 1] when the
-//! segment's time is monotone (the cases' Bezier segments always were), and may differ in which root they take when
-//! it is not.
+//! Rounding: Blender evaluates at a 32-bit frame and forms a Bezier segment in 32-bit floats; at frames beyond ~1000
+//! a frame's step (6e-5 at 1000, 8e-3 at 100,000) makes that rounding move a steep segment's value by 5e-5 and more.
+//! So we take the frame as a 32-bit float, form the Bezier time cubic's coefficients (`bezier_time_cubic`) and the
+//! value's cubic in 32-bit floats as Blender does, and solve for the parameter in 64 bits (Blender's solve is in
+//! double too), keeping it as a 32-bit float. Constant and linear segments and extrapolation are computed in 64 bits.
+//! Largest difference over the cases: 6 steps of a 32-bit float at the value at high frame numbers (3.7e-5 at a
+//! value of 760), 1e-7 of the value range elsewhere, but 3.4e-6 of it at a triple root of the time cubic (two
+//! handles shortened to the span, time flat at mid-segment), where the root is ill-conditioned and Blender's
+//! closed-form solve and our bisection part.
 //! Not implemented (an `Err` when the curve is made): the easing interpolations (sine, quad, cubic, quart, quint,
 //! expo, circ, back, bounce, elastic) and curve modifiers (cyclic extrapolation is one).
 
@@ -121,8 +125,9 @@ impl Curve {
         &self.keys
     }
 
-    /// The value at `frame`.
+    /// The value at `frame`, taken as Blender takes it, a 32-bit float (at frame 100,000 its step is 1/128).
     pub fn eval(&self, frame: f64) -> f64 {
+        let frame = frame as f32 as f64;
         let n = self.keys.len();
         if n < 2 || frame <= self.keys[0].frame || self.keys[n - 1].frame <= frame {
             return self.outside(frame);
@@ -138,6 +143,7 @@ impl Curve {
         let n = self.keys.len();
         let mut i = 0;
         for (&frame, o) in frames.iter().zip(out.iter_mut()) {
+            let frame = frame as f32 as f64;
             *o = if n < 2 || frame <= self.keys[0].frame || self.keys[n - 1].frame <= frame {
                 self.outside(frame)
             } else {
@@ -214,28 +220,54 @@ fn bezier_value(frame: f64, a: &Key, b: &Key) -> f64 {
     if hi - lo < f32::EPSILON as f64 {
         return a.value;
     }
-    // Handle offsets from their keys, each shrunk (keeping its direction) to at most the segment's span in time.
-    let span = b.frame - a.frame;
-    let fit = |h: [f64; 2]| {
-        let s = if h[0].abs() > span { span / h[0].abs() } else { 1.0 };
-        [h[0] * s, h[1] * s]
-    };
-    let out = fit([a.right[0] - a.frame, a.right[1] - a.value]);
-    let inn = fit([b.left[0] - b.frame, b.left[1] - b.value]);
-    let xs = [a.frame, a.frame + out[0], b.frame + inn[0], b.frame];
-    let ys = [a.value, a.value + out[1], b.value + inn[1], b.value];
-    match segment_parameter(power_basis(xs, frame)) {
-        Some(t) => {
-            let u = 1.0 - t;
-            u * u * u * ys[0] + 3.0 * u * t * (u * ys[1] + t * ys[2]) + t * t * t * ys[3]
-        }
+    match segment_parameter(bezier_time_cubic(frame, a.frame, a.right[0], b.left[0], b.frame)) {
+        Some(t) => bezier_value_at(t, [a.frame, a.value], a.right, b.left, [b.frame, b.value]),
         None => 0.0,
     }
 }
 
-/// `[c0, c1, c2, c3]` with `c0 + c1 t + c2 t² + c3 t³` = the Bezier coordinate with control values `p`, less `shift`.
-fn power_basis(p: [f64; 4], shift: f64) -> [f64; 4] {
-    [p[0] - shift, 3.0 * (p[1] - p[0]), 3.0 * (p[2] - 2.0 * p[1] + p[0]), p[3] - p[0] + 3.0 * (p[1] - p[2])]
+/// A Bezier segment's value at parameter `t` (the root of `bezier_time_cubic`), from key `a` (right handle `ar`) to
+/// key `b` (left handle `bl`), all `[frame, value]`; rounded as Blender rounds it: `t`, the handles' values (shrunk
+/// with their times), the cubic's coefficients and its sum in 32-bit floats.
+pub fn bezier_value_at(t: f64, a: [f64; 2], ar: [f64; 2], bl: [f64; 2], b: [f64; 2]) -> f64 {
+    let (x0, x3) = (a[0] as f32, b[0] as f32);
+    let span = x3 - x0;
+    let fit = |key: [f32; 2], handle: [f64; 2]| {
+        let h = [handle[0] as f32, handle[1] as f32];
+        let dx = h[0] - key[0];
+        if dx.abs() > span { key[1] + (h[1] - key[1]) * (span / dx.abs()) } else { h[1] }
+    };
+    let (y0, y3) = (a[1] as f32, b[1] as f32);
+    let y1 = fit([x0, y0], ar);
+    let y2 = fit([x3, y3], bl);
+    let c1 = 3.0 * (y1 - y0);
+    let c2 = 3.0 * ((y0 - 2.0 * y1) + y2);
+    let c3 = (y3 - y0) + 3.0 * (y1 - y2);
+    let t = t as f32;
+    let tt = t * t;
+    (((y0 + t * c1) + tt * c2) + (tt * t) * c3) as f64
+}
+
+/// A Bezier segment's time less `frame` as a cubic in its parameter, `[c0, c1, c2, c3]` for `c0 + c1 t + c2 t² +
+/// c3 t³`, from the keys' frames (`key_a`, `key_b`) and the handles' (`right_a`, `left_b`), each handle shrunk to at
+/// most the segment's span. Formed as Blender forms it, in 32-bit floats, each operation rounded, in this order:
+/// `x - frame`, `3 (x1 - x0)`, `3 ((x0 - 2 x1) + x2)`, `(x3 - x0) + 3 (x1 - x2)`. At frames beyond ~1000 a frame's
+/// 32-bit step (6e-5 and up) makes that rounding move the root by as much: a steep segment's value by 5e-5 and more.
+pub fn bezier_time_cubic(frame: f64, key_a: f64, right_a: f64, left_b: f64, key_b: f64) -> [f64; 4] {
+    let (x0, x3) = (key_a as f32, key_b as f32);
+    let span = x3 - x0;
+    let fit = |key: f32, handle: f64| {
+        let h = handle as f32;
+        let out = h - key;
+        if out.abs() > span { key + out * (span / out.abs()) } else { h }
+    };
+    let (x1, x2) = (fit(x0, right_a), fit(x3, left_b));
+    [
+        (x0 - frame as f32) as f64,
+        (3.0 * (x1 - x0)) as f64,
+        (3.0 * ((x0 - 2.0 * x1) + x2)) as f64,
+        ((x3 - x0) + 3.0 * (x1 - x2)) as f64,
+    ]
 }
 
 fn poly(c: &[f64; 4], t: f64) -> f64 {

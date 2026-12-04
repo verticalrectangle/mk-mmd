@@ -3,9 +3,9 @@
 //! (`tests/data/con_more/*.json`, written by `tests/blender/con_more_cases.py`).
 
 use anyhow::{Context, Result};
-use mkr_rig::con_copy::{bone_target_at, EulerOrder};
+use mkr_rig::con_copy::bone_target_at;
 use mkr_rig::con_more::*;
-use mkr_rig::math::{mat4_rows, DMat4};
+use mkr_rig::math::{mat4_rows, DMat4, EulerOrder};
 use serde_json::Value;
 
 const TOL: f64 = 2e-5;

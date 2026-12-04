@@ -39,8 +39,7 @@
 
 use anyhow::{bail, Result};
 
-use crate::con_copy::{euler_matrix, euler_of, EulerOrder};
-use crate::math::{DMat3, DMat4, DVec3};
+use crate::math::{DMat3, DMat4, DVec3, EulerOrder};
 
 // ---------------------------------------------------------------------------------------------------------------
 // Settings
@@ -238,7 +237,7 @@ fn unit(v: DVec3) -> (DVec3, f64) {
 fn keep_channels(m: &DMat4, c: &ChildOf, order: EulerOrder) -> DMat4 {
     let cols = [0, 1, 2].map(|i| unit(m.col(i).truncate()));
     let rot = DMat3::from_cols(cols[0].0, cols[1].0, cols[2].0);
-    let mut e = euler_of(&rot, order);
+    let mut e = order.angles(&rot);
     let mut loc = m.w_axis.truncate();
     let mut scale = DVec3::new(cols[0].1, cols[1].1, cols[2].1);
     for axis in 0..3 {
@@ -252,7 +251,7 @@ fn keep_channels(m: &DMat4, c: &ChildOf, order: EulerOrder) -> DMat4 {
             scale[axis] = 1.0;
         }
     }
-    let mut out = DMat4::from_mat3(euler_matrix(&e, order) * DMat3::from_diagonal(scale));
+    let mut out = DMat4::from_mat3(order.mat3(e) * DMat3::from_diagonal(scale));
     out.w_axis = loc.extend(1.0);
     out
 }

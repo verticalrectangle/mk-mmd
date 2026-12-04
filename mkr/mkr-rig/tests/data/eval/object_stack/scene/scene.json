@@ -50,7 +50,9 @@
   "markers": [],
   "custom": {},
   "custom_ranges": {},
-  "other_scenes": []
+  "custom_defaults": {},
+  "other_scenes": [],
+  "rigidbody_world": null
  },
  "collections": [
   {
@@ -192,6 +194,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Base",
     "is_editable": true,
@@ -673,6 +676,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Body",
     "is_editable": true,
@@ -1121,6 +1125,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "Lone",
     "is_editable": true,
@@ -1493,6 +1498,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "T1",
     "is_editable": true,
@@ -1865,6 +1871,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "T2",
     "is_editable": true,
@@ -2237,6 +2244,7 @@
    "pose": null,
    "custom": {},
    "custom_ranges": {},
+   "custom_defaults": {},
    "props": {
     "name": "T3",
     "is_editable": true,
