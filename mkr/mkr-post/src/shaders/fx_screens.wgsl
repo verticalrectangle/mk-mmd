@@ -1,8 +1,10 @@
-// screens (fx/screens.rs; mkmmd.gpufx.screens): a toy television drawn on the canvas's grid of `cell` px, one pass a
-// set over its tile (P.tx0 .. P.tx1, P.ty0 .. P.ty1 in cells): a rounded box in its colour with a canvas pixel of
-// outline, two knobs, an aerial, a checker drop shadow, and on its screen a clip's frame read from its own planes
-// (fx/clip.rs; fx_sky.wgsl `yuv`'s sums) through the palette's ramps in ordered dither. A set that has just landed is
-// squashed about its foot. Every pixel takes its cell's colour; under a `ground` mask the figure stays as it was.
+// screens (fx/screens.rs; mkmmd.gpufx.screens): a toy television (`tv`) or a roundel (`roundel`) drawn on the canvas's
+// grid of `cell` px, one pass a set over its tile (P.tx0 .. P.tx1, P.ty0 .. P.ty1 in cells). A television: a rounded
+// box in its colour with a canvas pixel of outline, two knobs, an aerial, a checker drop shadow, and on its screen a
+// clip's frame read from its own planes (fx/clip.rs; fx_sky.wgsl `yuv`'s sums) through the palette's ramps in ordered
+// dither. A roundel: a disc in its colour, a ring round it, an upright window outlined in the ring's colour with the
+// clip in it, the outline and the shadow. A set that has just landed is squashed about its foot. Every pixel takes its
+// cell's colour; under a `ground` mask the figure stays as it was.
 
 struct Params {
     w: u32,
@@ -41,6 +43,7 @@ struct Params {
     line: vec4<f32>,
     shade: vec4<f32>,
     knob: vec4<f32>,
+    ring: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -208,6 +211,38 @@ fn rimmed(s: Shape, x: f32, y: f32) -> bool {
     return false;
 }
 
+// The screen's colour at `o` (cells from its top-left corner) of a screen `sw` x `sh` cells: the clip's frame fitted to
+// cover it, the cell's footprint averaged, then dithered.
+fn screen(o: vec2<f32>, sw: f32, sh: f32, gx: u32, gy: u32) -> vec3<f32> {
+    var u = o.x / max(sw, 1.0);
+    let v = o.y / max(sh, 1.0);
+    if ((P.flags & 2u) != 0u) {
+        u = 1.0 - u;
+    }
+    let fa = f32(P.fw) / f32(P.fh);
+    let sa = sw / max(sh, 1.0);
+    var cw = f32(P.fw);
+    var ch = f32(P.fh);
+    if (fa > sa) {
+        cw = ch * sa;
+    } else {
+        ch = cw / sa;
+    }
+    let ox = 0.5 * (f32(P.fw) - cw);
+    let oy = 0.5 * (f32(P.fh) - ch);
+    let du = cw / max(sw, 1.0) / P.sx;
+    let dv = ch / max(sh, 1.0) / P.sy;
+    var sum = vec3<f32>(0.0);
+    for (var b = 0; b < 3; b++) {
+        for (var a = 0; a < 3; a++) {
+            let fx = clamp(ox + u * cw + (f32(a) - 1.0) * du / 3.0, 0.0, f32(P.fw - 1u));
+            let fy = clamp(oy + v * ch + (f32(b) - 1.0) * dv / 3.0, 0.0, f32(P.fh - 1u));
+            sum += clip_rgb(u32(fx), u32(fy));
+        }
+    }
+    return dither(sum / 9.0, gx, gy);
+}
+
 @compute @workgroup_size(16, 16)
 fn tv(@builtin(global_invocation_id) id: vec3<u32>) {
     let x = P.tx0 * P.cell + id.x;
@@ -247,36 +282,135 @@ fn tv(@builtin(global_invocation_id) id: vec3<u32>) {
     } else if (what == 4u) {
         c = P.line.xyz;
     } else {
-        // the screen: the clip's frame fitted to cover it, the cell's footprint averaged, then dithered
-        let sw = s.sx1 - s.sx0 - 2.0;
-        let sh = s.sy1 - s.sy0 - 2.0;
-        var u = (q.x - s.sx0 - 1.0) / max(sw, 1.0);
-        let v = (q.y - s.sy0 - 1.0) / max(sh, 1.0);
-        if ((P.flags & 2u) != 0u) {
-            u = 1.0 - u;
+        let o = vec2<f32>(q.x - s.sx0 - 1.0, q.y - s.sy0 - 1.0);
+        c = screen(o, s.sx1 - s.sx0 - 2.0, s.sy1 - s.sy0 - 2.0, gx, gy);
+    }
+    dst[i] = vec4<f32>(c, src[i].w);
+}
+
+// A roundel in its tile's cells (tw x th): its disc's middle and radius (the ring's outer edge), the ring's width,
+// its window's outer edges and their stroke (fractions of the disc's diameter, each stroke at least a cell; the window
+// as wide and as high as the diameter is odd or even, so it sits in the middle on the grid).
+struct Round {
+    cx: f32,
+    cy: f32,
+    r: f32,
+    ring: f32,
+    wx0: f32,
+    wy0: f32,
+    wx1: f32,
+    wy1: f32,
+    st: f32,
+}
+
+// The whole number nearest `v` that is odd as `d` is (at least `least`).
+fn even_as(v: f32, d: f32, least: f32) -> f32 {
+    let p = d - 2.0 * floor(0.5 * d);
+    return max(round(0.5 * (v - p)) * 2.0 + p, least + 2.0 - p);
+}
+
+fn round_of(tw: f32, th: f32) -> Round {
+    var s: Round;
+    let aw = tw - 4.0 - f32(max(P.dx, 0));
+    let ah = th - 4.0 - f32(max(P.dy, 0));
+    let d = max(min(aw, ah), 3.0);
+    s.r = 0.5 * d;
+    s.cx = 2.0 + floor(0.5 * (aw - d)) + s.r;
+    s.cy = 2.0 + floor(0.5 * (ah - d)) + s.r;
+    s.ring = max(1.0, round(0.039 * d));
+    s.st = max(1.0, round(0.039 * d));
+    let hw = 0.5 * even_as(0.352 * d, d, 2.0 * s.st);
+    let hh = 0.5 * even_as(0.664 * d, d, 2.0 * s.st);
+    s.wx0 = s.cx - hw;
+    s.wx1 = s.cx + hw;
+    s.wy0 = s.cy - hh;
+    s.wy1 = s.cy + hh;
+    return s;
+}
+
+fn in_disc(s: Round, x: f32, y: f32) -> bool {
+    let d = vec2<f32>(x - s.cx, y - s.cy);
+    return dot(d, d) <= s.r * s.r;
+}
+
+// What the roundel is at (x, y) (cell middles in its tile's frame), before its outline: 0 nothing, 1 disc, 2 the clip,
+// 6 the ring and the window's outline.
+fn round_part(s: Round, x: f32, y: f32) -> u32 {
+    if (!in_disc(s, x, y)) {
+        return 0u;
+    }
+    if (x >= s.wx0 && x <= s.wx1 && y >= s.wy0 && y <= s.wy1) {
+        if (x >= s.wx0 + s.st && x <= s.wx1 - s.st && y >= s.wy0 + s.st && y <= s.wy1 - s.st) {
+            return 2u;
         }
-        let fa = f32(P.fw) / f32(P.fh);
-        let sa = sw / max(sh, 1.0);
-        var cw = f32(P.fw);
-        var ch = f32(P.fh);
-        if (fa > sa) {
-            cw = ch * sa;
-        } else {
-            ch = cw / sa;
-        }
-        let ox = 0.5 * (f32(P.fw) - cw);
-        let oy = 0.5 * (f32(P.fh) - ch);
-        let du = cw / max(sw, 1.0) / P.sx;
-        let dv = ch / max(sh, 1.0) / P.sy;
-        var sum = vec3<f32>(0.0);
-        for (var b = 0; b < 3; b++) {
-            for (var a = 0; a < 3; a++) {
-                let fx = clamp(ox + u * cw + (f32(a) - 1.0) * du / 3.0, 0.0, f32(P.fw - 1u));
-                let fy = clamp(oy + v * ch + (f32(b) - 1.0) * dv / 3.0, 0.0, f32(P.fh - 1u));
-                sum += clip_rgb(u32(fx), u32(fy));
+        return 6u;
+    }
+    // the ring: the cells within `ring` cells of the disc's own edge (a cell of the disc beyond them all inside it),
+    // so the ring is as thick all round as its staircase allows and whole between the disc and the outline, never
+    // letting them touch even at a corner
+    let d = vec2<f32>(x - s.cx, y - s.cy);
+    let ri = s.r - s.ring - 0.5;
+    if (ri > 0.0 && dot(d, d) <= ri * ri) {
+        return 1u;
+    }
+    let k = i32(s.ring);
+    let reach = max(k * k, 2);
+    for (var b = -k; b <= k; b++) {
+        for (var a = -k; a <= k; a++) {
+            if (a * a + b * b <= reach && !in_disc(s, x + f32(a), y + f32(b))) {
+                return 6u;
             }
         }
-        c = dither(sum / 9.0, gx, gy);
+    }
+    return 1u;
+}
+
+// Whether (x, y) is on the disc or on its outline: a cell beside the disc (not at a corner of it), so the outline is a
+// canvas pixel thick all round, on the diagonals too.
+fn round_rimmed(s: Round, x: f32, y: f32) -> bool {
+    return in_disc(s, x, y) || in_disc(s, x - 1.0, y) || in_disc(s, x + 1.0, y) || in_disc(s, x, y - 1.0)
+        || in_disc(s, x, y + 1.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn roundel(@builtin(global_invocation_id) id: vec3<u32>) {
+    let x = P.tx0 * P.cell + id.x;
+    let y = P.ty0 * P.cell + id.y;
+    if (x >= min(P.tx1 * P.cell, P.w) || y >= min(P.ty1 * P.cell, P.h)) {
+        return;
+    }
+    let i = y * P.w + x;
+    if ((P.flags & 1u) != 0u && cov[i].x >= 0.5) {
+        return;
+    }
+    let gx = x / P.cell;
+    let gy = y / P.cell;
+    let s = round_of(f32(P.tx1 - P.tx0), f32(P.ty1 - P.ty0));
+    // the cell's middle in the tile, carried back through the squash about the disc's foot
+    let foot = vec2<f32>(s.cx, s.cy + s.r);
+    let cxy = vec2<f32>(f32(gx - P.tx0) + 0.5, f32(gy - P.ty0) + 0.5);
+    let q = foot + (cxy - foot) / vec2<f32>(P.sx, P.sy);
+    var what = round_part(s, q.x, q.y);
+    if (what == 0u && round_rimmed(s, q.x, q.y)) {
+        what = 4u;
+    }
+    var c = vec3<f32>(0.0);
+    if (what == 0u) {
+        let o = q - vec2<f32>(f32(P.dx), f32(P.dy));
+        if (((gx + gy) & 1u) == 0u && round_rimmed(s, o.x, o.y)) {
+            c = P.shade.xyz;
+        } else {
+            return;
+        }
+    } else if (what == 1u) {
+        c = P.body.xyz;
+    } else if (what == 4u) {
+        c = P.line.xyz;
+    } else if (what == 6u) {
+        c = P.ring.xyz;
+    } else {
+        let o = vec2<f32>(q.x - s.wx0 - s.st, q.y - s.wy0 - s.st);
+        c = screen(o, s.wx1 - s.wx0 - 2.0 * s.st, s.wy1 - s.wy0 - 2.0 * s.st, gx, gy);
     }
     dst[i] = vec4<f32>(c, src[i].w);
 }

@@ -1,9 +1,11 @@
-//! screens: a wall of toy televisions on the canvas's grid (mkmmd.gpufx.screens works out the layout, which set
-//! shows which clip's frame and which have just landed; shaders/fx_screens.wgsl). Each set is drawn in its tile on
-//! cells of `cell` px from the frame's top-left corner: a rounded box in its colour, a canvas pixel of outline, two
-//! knobs, an aerial, a checker drop shadow, and on its screen its clip's frame (decoded by mkr-post itself, fx/clip.rs)
-//! through the palette's ramps in ordered dither; a set that has just landed squashed about its foot. Under a
-//! `ground` mask the figure (its layer, carried by its sheet's map) stays in front.
+//! screens: a wall of toy televisions (or roundels) on the canvas's grid (mkmmd.gpufx.screens works out the layout,
+//! which set shows which clip's frame and which have just landed; shaders/fx_screens.wgsl). Each set is drawn in its
+//! tile on cells of `cell` px from the frame's top-left corner: a television is a rounded box in its colour, a canvas
+//! pixel of outline, two knobs, an aerial, a checker drop shadow, and on its screen its clip's frame (decoded by
+//! mkr-post itself, fx/clip.rs) through the palette's ramps in ordered dither; a roundel is a disc in its colour, a
+//! ring round it, an upright window outlined in the ring's colour showing the clip, the outline and the shadow. A set
+//! that has just landed is squashed about its foot. Under a `ground` mask the figure (its layer, carried by its sheet's
+//! map) stays in front.
 
 use std::sync::Arc;
 
@@ -36,6 +38,16 @@ pub struct Shown {
     pub index: u32,
 }
 
+/// What each set of the wall is.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// A toy television: a rounded box, a screen, two knobs, an aerial.
+    Tv,
+    /// A round badge: a disc, a ring round it, an upright window twice as high as wide in the middle.
+    Roundel,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Screens {
     pub cell: u32,
@@ -45,6 +57,9 @@ pub struct Screens {
     /// The figure kept in front (its layer and the map that lays it); None: none.
     #[serde(default)]
     pub figure: Option<Cutout>,
+    pub set: Kind,
+    /// A roundel's ring and its window's outline.
+    pub ring: [f32; 3],
     pub line: [f32; 3],
     pub knob: [f32; 3],
     /// The drop shadow's colour and offset (cells); None: none.
@@ -91,6 +106,7 @@ struct Params {
     line: [f32; 4],
     shade: [f32; 4],
     knob: [f32; 4],
+    ring: [f32; 4],
 }
 
 impl Effect for Screens {
@@ -133,7 +149,7 @@ impl Effect for Screens {
         }
         let d = &self.dither;
         let ramps = cx.table("screens.ramps", &d.stops());
-        let k = cx.kernel("fx_screens", SRC, "tv");
+        let k = cx.kernel("fx_screens", SRC, match self.set { Kind::Tv => "tv", Kind::Roundel => "roundel" });
         let cell = self.cell.max(1);
         let (shade, [dx, dy]) = self.shadow.unwrap_or(([0.0; 3], [0, 0]));
         for set in &self.sets {
@@ -153,7 +169,8 @@ impl Effect for Screens {
                 lean: d.lean, a: (1.0f64 / 255.0) as f32,
                 body: [set.body[0], set.body[1], set.body[2], 0.0], line: [self.line[0], self.line[1], self.line[2], 0.0],
                 shade: if self.shadow.is_some() { [shade[0], shade[1], shade[2], 0.0] } else { [-1.0; 4] },
-                knob: [self.knob[0], self.knob[1], self.knob[2], 0.0], ..Default::default()
+                knob: [self.knob[0], self.knob[1], self.knob[2], 0.0],
+                ring: [self.ring[0], self.ring[1], self.ring[2], 0.0], ..Default::default()
             };
             let u = cx.uniform(&p);
             let groups = crate::gpu::tiles((x1 - x0) * cell, (y1 - y0) * cell);
