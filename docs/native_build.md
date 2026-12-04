@@ -1175,22 +1175,22 @@ pixel by pixel. On project A with every solver fed Blender's inputs, 0 to 166 pi
 ## Measured speeds
 
 All on one 12-core machine, 2026-12-02 to 2026-12-04. "Load" is the load average while measured; CPU is summed over
-threads and children. The bench's whole-build row was measured on the QUIET machine (4 Dec, 11:27, twice); the other
-native numbers on a loaded one.
+threads and children. The bench's whole-build row and the builds after an edit were measured on the QUIET machine; the
+other native numbers on a loaded one.
 
 | What | Native | Blender | Condition |
 |---|---|---|---|
-| **the bench, whole `mk build --native`** (no Blender process, parts and solver caches warm) | **56-59 s wall, 89-92 CPU s.** Wall per stage: cast 1.8, pose 11.3, perform 7.4, shots 0.6, keys 0.6, sim 13.4, stepped 2.1, marionette 1.7, yarn 1.8, save 3.8, bake 7.9-13.1 | 591 s wall: sets 23, props 4, cast 8, pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225 | both: wall, quiet machine. Ten times, not a hundred: what is left is the stages' own Python (pose, perform), the solves and their sampling (sim) and the walk with its assembler (bake) |
+| **the bench, whole `mk build --native`** (no Blender process, parts and solver caches warm, stamps off) | **39-43 s wall, 77-78 CPU s.** Wall per stage: props 1.0, cast 1.8, pose 8.8, perform 4.5, shots 0.7, keys 0.7, sim 5.8, stepped 1.0, marionette 1.7, yarn 1.05, save 3.25, bake 6.1 | 591 s wall: sets 23, props 4, cast 8, pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225 | both: wall, quiet machine. Fifteen times, not a hundred: what is left is the stages' own Python and the scene kept in step after each of their writes (pose, perform), the solves' sampling and key writes (sim) and the walk with its assembler (bake) |
+| the bench after an edit, stamps on | nothing changed 0.6 s; one shot's lens 9.1 s (the camera path); a tone's colour 7.6 s (the look path); the first build of a project with stamps on 55 s | | wall, quiet machine; each result the same as a whole build of the same mk.toml (scene and bake, tolerance 0). The build that follows a camera path: [Known limits](#known-limits) |
 | project A, whole native build, nothing fed | CPU pose 13.0, perform 3.2, sim 6.4, bake 8.2; ≈34 CPU s for all stages but sets | pose 12.5, perform 3.6, sim 9.7, bake 23.4 (wall) | load 30-50; grip solves all cache hits |
 | project A, the last three stages | bake 8.0 s wall | bake stage 23.4 s | loaded |
 | the evaluator, the bench's 3101 frames | 1.5 s on 12 cores (8.5 s on one, half of it the 130 IK trees) | 69 s for the bake's walk; 186 s in a build's 78,569 frame changes | wall, load not recorded |
 | reading the bench's scene file (`Scene::read`) | 0.2 s | | wall, warm cache |
 | the bake's rows, the bench's 2741 frames | 0.71 s, layout and write 0.42 s | | wall, 12 cores, other jobs running |
-| `mkr-rig bake --clip` (one walk), the bench | 4.1 s wall, 19 CPU s: frame evaluations 6.3, the clip's searches 5.1 (its skins 1.75, curves 0.9), by-frame meshes 3.2, rows 0.8; the write after the walk 0.18 s (0.54 before its rows were gathered on every thread) | the clip search alone 25.7 s on top of its frame changes | load 7-8 |
+| `mkr-rig bake --clip` (one walk), the bench | 4.1 s wall, 19 CPU s: frame evaluations 6.3, the clip's searches 5.1 (its skins 1.75, curves 0.9), by-frame meshes 3.2, rows 0.8; the write after the walk 0.18 s | the clip search alone 25.7 s on top of its frame changes | load 7-8 |
 | one camera's clip search, 600 objects of 2 M triangles | 0.6-1.2 ms (fisheye 1.3-1.9 ms) | `mkmmd.core.clip` 5.6-21 ms | wall, load from other jobs |
-| the assembler's static part, the bench | 0.8-1.3 s wall (the bend fit beside the walk: 0.03 s of waiting); membership 1.1-1.7 s (bake.json read and written 0.3, lit.bin's 227 MB of static arrays 0.3-0.75; the bend fits' composition, about 60 % of its second pass's Python by profile, now runs beside the walk) | Blender's static part 34-90 s | load 5-8 |
-| the save, the bench | 4.1 CPU s: scene.json 0.54, keys 0.67, the hand-over's corner normals 0.6; the bake's second save (the clip keys) 2.24 -> 1.35 s wall (keys 0.81 -> 0.02, hand-over normals kept) | | whole build, load 2-5 |
-| the save's scene file write, the bench (one-stage) | `scene.json` indented 0.58 -> 0.29 s a save (the indent 0.35 -> 0.05 s in Rust; two saves a build); the key files 0.79 -> 0.14 s of the save's wall (written beside the JSON) | | load 10-15 |
+| the assembler's static part, the bench | 0.8-1.3 s wall (the bend fit runs beside the walk: 0.03 s of waiting); membership 1.1-1.7 s (bake.json read and written 0.3, lit.bin's 227 MB of static arrays 0.3-0.75) | Blender's static part 34-90 s | load 5-8 |
+| the save, the bench | the save stage 3.25 s wall; in it `scene.json` 0.29 s (its indent 0.05 s), the key files 0.14 s of wall (written beside the JSON's encoding), the hand-over's corner normals 0.6; the bake's second save (the clip keys) 1.35 s wall | | whole build, quiet; the parts one-stage at load 10-15 |
 | Blender's backend baking through the assembler, the bench | bake stage 134 s wall (capture 4 + mesh dumps 15.5 + lit 31.9 + fit 50 (a store miss) + assembler 19.9) | Blender's own walk 394 s at the same load (225 s quiet) | load 32-65 |
 | the bend fit, the bench's 36 meshes | `mkr-rig bend` first build 15.4 CPU s, second 0.74 CPU s | numpy's fit on Blender's inputs 34 CPU s | load 48-58 |
 | corner normals, the bench's 36 meshes × 8 frames | 1.3-1.45 s one core | | load not recorded |
@@ -1201,10 +1201,9 @@ native numbers on a loaded one.
 | screen-type maps, one production's 150 words | 0.83 CPU s | ≈350 CPU s (evaluating 216, drawing 76, fitting 58) | loaded |
 | screen type through the assembler, project E's 20 words | 0.19 CPU s | the golden's bake stage 31.5 of its 32.3 s on the words (wall) | loaded |
 | `held`, 66,000 curves of 30 keys, two windows | 113-131 ms on 12 cores | the stage's Python 30 s (45 s on the bench's real curves) | wall, warm |
-| the stepped stage, the bench's 11,389 curves | 5-13 s; one stage alone 5.4 CPU s, 1.1-1.2 s wall (6.2 / 1.3 before the one-pass windows, A/B, 4 Dec 18:10) | 38-84 s | loaded (15-20) |
-| the sim stage, the bench (every solve a cache hit) | 6.1-8.1 s wall, 19.8-23.7 CPU s (was 14.5 / 24.6): sampling 3.1, key writes 1.5 (26 M keys), straps 2.4 | 140 s | wall, load 6-12 |
-| the bench's pose / perform alone (`--stage`, 4 Dec evening) | CPU, A/B interleaved: pose 11.7 → 10.4 (look and armature data), perform 10.6 → 8.3 (walk hides one sample), then perform 7.9 → 6.9 (`lowpass`, `sinf`/`cosf` over arrays); patches' text 62.6 → 38.5 MB | | CPU, loaded machine (load 10-14) |
-| the same, keys through `key_many` and `goal_path`'s turns made once (4 Dec, later) | CPU, A/B interleaved: pose 13.0 → 12.6, perform 9.8 → 9.4 (load 12-15: within the noise); inclusive (`timed.py`): pose's finger keys 3.9 → 1.5 s, perform's `Scene.key` 4.0 → 0.05 s, `key_bone_quats` 2.4 → 0.7 s, `goal_path` 6.9 → 0.4 % of perform | | CPU, loaded machine |
+| the stepped stage, the bench's 11,389 curves | 1.0 s wall in the build; one stage alone 5.4 CPU s, 1.1-1.2 s wall | 38-84 s | the build quiet; one stage at load 15-20 |
+| the sim stage, the bench (every solve a cache hit) | 5.8 s wall, 18.9 CPU s in the build: sampling about 3.1, key writes 1.5 (26 M keys), straps 2.4 | 140 s | the build quiet; the parts at load 6-12 |
+| the bench's pose and perform, where their time goes | pose 8.8 s, perform 4.5 s wall in the build; waiting for the scene after writes about a quarter of pose; a hand's finger keys 1.5 s and perform's bone keys 0.7 s inclusive (one `key_many` each); perform's samples 2.2 s over 13 calls | 30 s, 46 s | the build quiet; the parts by `timed.py` on a loaded machine (inclusive CPU, inflated) |
 | a structural patch, the bench | 0.4-0.6 ms; the evaluator after it 0.036-0.05 s | (the whole text and open 0.12-0.18 s) | CPU, one thread, load 25-40 |
 | the backend after a frame change, the bench: `world` / a stored read | 0.2-0.25 / 0.4-0.5 ms | | CPU, load 30-50 |
 | the backend, the bench: a frame after a key write / after a new object | 70-87 / 100-113 ms (most of it the sampler's evaluator rebuilt) | | CPU, load 30-50 |
@@ -1228,8 +1227,12 @@ native numbers on a loaded one.
   Blender's walk (`--baker blender`) keeps its per-member partial. A real per-member native bake would be the same
   rule of live objects computed on the scene file, a scoped `mkr-rig bake --scope NAMES --from LAST_BAKE`
   (`mkr-rig time --scope` evaluates one member's objects in 3 to 10 % of a frame's cost), the clip search scoped with
-  the last `clip.reach.npz`, and the static part assembled whole. Look changes on a saved scene (`relook`) are
-  Blender's.
+  the last `clip.reach.npz`, and the static part assembled whole.
+- **The build after a camera path is not yet a short one.** The stamp a camera path writes keeps the last build's
+  bake trace as it was, with its read of `clip.json` as that file was before the path wrote it again. The next build
+  therefore runs the bake stage whole even with nothing changed (9.6 s on the bench), and a look change made then
+  builds by the stamp's rule from the shots stage on (26 s) instead of taking the look path (7.6 s). The results are
+  right, the stamp errs to the side of building. A look path leaves no such trace behind.
 - **State left after a walk**: the native frame change follows Blender's recorded rules, but some saved values differ
   after the last walk of a stage (driven slots excluded from the write-back, material node-tree driven values, an
   armature's saved box in cases not yet recorded).
