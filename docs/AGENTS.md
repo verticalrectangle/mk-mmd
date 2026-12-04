@@ -115,6 +115,12 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    beside her with a cup that `rattle`s and a `scissors` anchor): a tall window right behind her head onto a blue paper sky
    and a low skyline, pendant lamps, bunting, a shelf of cups, a chalkboard, and a border of sky over the room whose old
    taped rip over her bursts open on `cafe.hole` and is taped across on `cafe.slap` (a hand rides `obj('<set>_slap').loc`).
+   With `office` it is a little office-classroom: a plain wall behind her head, a window whose pane a `key` burns footage
+   into, bunting, a framed picture, a flip chart whose sheet goes over the top ON each `flip` (the list under it, a red
+   check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
+   line climbs to each `line` key and off the top, and a `party` lowered in; its props are `library:paper_pointer` and
+   `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat` and
+   `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, hop, wear hats).
 5. **Model what is missing** with the loop under [Modelling props](#modelling-props), and measure it with `form`.
 6. **Measure real people (optional, for performances).** `mk ref search "woman singing in car"`, `mk ref add ID...`, `mk ref track`, `mk ref measure`
    give blink, gaze, nod, sway and mouth numbers shaped like `[perform.<cast>]`, each with a confidence; `mk ref sheet` shows what was
