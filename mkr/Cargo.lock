@@ -681,6 +681,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glam",
+ "memmap2",
  "rayon",
  "serde",
  "serde_json",

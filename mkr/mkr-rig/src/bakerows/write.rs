@@ -1,0 +1,964 @@
+//! The writer: a plan's rows computed from frames, into a new bake folder.
+
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
+use std::path::Path;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
+
+use anyhow::{anyhow, bail, Context, Result};
+use rayon::prelude::*;
+
+use super::json::J;
+use super::plan::{unfed, LightKind, Plan, PointAt, ShowsList, Src};
+use super::source::Frames;
+use super::{affine, gl, gl3, held, ranges};
+use crate::frame::Frame;
+use crate::math::{DMat4, DVec4};
+use crate::scene::Scene;
+
+#[cfg(target_endian = "big")]
+compile_error!("bake.bin is little-endian float32: written by casting");
+
+/// Frames a task computes at once (its joints are written with one call per armature).
+const BLOCK: usize = 32;
+
+/// What [`write`] did.
+#[derive(Debug, Clone, Default)]
+pub struct Report {
+    /// Per family (bakediff's key prefix): how many arrays, written per frame, held once, left out (a `shown` row of
+    /// a mesh shown on every frame), copied from the source bake.
+    pub families: Vec<Family>,
+    /// Arrays copied from the source bake instead of computed, and why (a value the frames cannot feed, the by-frame
+    /// geometry another piece makes).
+    pub copied: Vec<(String, String)>,
+    /// Where the walk's result differs in kind from the source bake's records (a mesh the source baked that never
+    /// shows here, a light never shown...).
+    pub notes: Vec<String>,
+    /// `per_frame` marks written.
+    pub marks: usize,
+    /// bake.bin's size.
+    pub bytes: u64,
+    /// Computing every frame's rows (frames in parallel; the joints written as they come).
+    pub compute_s: f64,
+    /// Of which, summed over the threads: the frame source's time (the truth's copy, the property store; or the
+    /// evaluator), the rows' formulas, writing the joints.
+    pub frames_cpu_s: f64,
+    pub rows_cpu_s: f64,
+    pub joints_write_cpu_s: f64,
+    /// Laying out and writing the rest of bake.bin, and bake.json.
+    pub write_s: f64,
+    /// Copying the static files (lit.bin, scene.glb, the LUTs, images).
+    pub copy_s: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Family {
+    pub name: &'static str,
+    pub arrays: usize,
+    pub per_frame: usize,
+    pub held: usize,
+    pub omitted: usize,
+    pub copied: usize,
+}
+
+/// A segment of a path into bake.json.
+#[derive(Debug, Clone)]
+enum Seg {
+    Key(String),
+    /// The list element whose `name` is this.
+    Named(String),
+    Index(usize),
+    /// The list element whose string members are these.
+    Where(Vec<(&'static str, String)>),
+}
+
+fn key(s: &str) -> Seg {
+    Seg::Key(s.to_string())
+}
+
+fn nav<'a>(doc: &'a mut J, path: &[Seg]) -> Result<&'a mut J> {
+    let mut at = doc;
+    for s in path {
+        let here = format!("{s:?}");
+        at = match s {
+            Seg::Key(k) => at.get_mut(k),
+            Seg::Named(n) => at.as_arr_mut().and_then(|a| a.iter_mut().find(|e| e.get("name").and_then(J::as_str) == Some(n))),
+            Seg::Index(i) => at.as_arr_mut().and_then(|a| a.get_mut(*i)),
+            Seg::Where(kv) => at
+                .as_arr_mut()
+                .and_then(|a| a.iter_mut().find(|e| kv.iter().all(|(k, v)| e.get(k).and_then(J::as_str) == Some(v)))),
+        }
+        .ok_or_else(|| anyhow!("bake.json: no {here} (path {path:?})"))?;
+    }
+    Ok(at)
+}
+
+/// Where an array's offset goes in bake.json.
+#[derive(Debug, Clone)]
+enum Patch {
+    /// The record's `offset` (and `frames` when it has a count of rows).
+    Rec { path: Vec<Seg>, frames: bool },
+    /// A member of the record holding the offset alone (`clip_at`, `values`, a lit mesh's `shown`).
+    Field { path: Vec<Seg>, field: &'static str },
+    /// bake.json's `shown` list: one entry per node with a row.
+    NodeShown { node: usize },
+}
+
+/// The held-once call a family makes (specs/bake.md "Held once").
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Held {
+    /// Always a row a frame.
+    Never,
+    /// `np.allclose(m, m[:1], atol=1e-7)` on the float64 rows (matrices).
+    Atol7,
+    /// `np.allclose(v, v[:1])` on the float32 rows (lights, sockets, object attributes).
+    Float32,
+    /// Left out when 1 on every frame (a `shown` row).
+    Ones,
+}
+
+#[derive(Debug, Clone)]
+enum Fill {
+    /// From the frames: its column in a frame's scratch row.
+    Col(usize),
+    /// From the source bake (why).
+    Copy(String),
+    /// The by-frame geometry of an object of bake.bin.
+    Geometry(String),
+}
+
+#[derive(Debug, Clone)]
+struct Item {
+    key: String,
+    family: &'static str,
+    row: usize,
+    order: u64,
+    fill: Fill,
+    held: Held,
+    scope: Option<String>,
+    patch: Patch,
+    /// The frame whose row stands on frame k (a by-frame mesh's matrix on a hidden frame).
+    remap: Option<Vec<usize>>,
+}
+
+/// Columns of every computed value in a frame's scratch row, per plan record.
+#[derive(Default)]
+struct Cols {
+    nodes: Vec<(usize, usize, usize)>,
+    cameras: Vec<usize>,
+    tints: Vec<usize>,
+    shows: Vec<usize>,
+    lit: Vec<(Vec<usize>, usize, usize, usize)>,
+    points: Vec<usize>,
+    lights: Vec<usize>,
+    lit_cameras: Vec<usize>,
+    sockets: Vec<usize>,
+    lit_objects: Vec<usize>,
+}
+
+struct Ctx<'a> {
+    plan: &'a Plan,
+    arm: Vec<usize>,
+    cam: Vec<usize>,
+    focus_arm: Vec<Option<usize>>,
+    point_pos: Vec<usize>,
+    /// Per node with world-space vertices: `gl(W_0)⁻¹`.
+    w0inv: Vec<Option<DMat4>>,
+    /// Per armature: its joints' float offset in bake.bin.
+    joints_at: Vec<u64>,
+    cols: Cols,
+}
+
+fn pos(list: &[usize], object: usize, what: &str, scene: &Scene) -> Result<usize> {
+    list.iter()
+        .position(|&o| o == object)
+        .ok_or_else(|| anyhow!("frames: '{}' is not among the {what} of the frames' layout", scene.objects[object].name))
+}
+
+fn val(s: &Src, fr: &Frame) -> f64 {
+    match s {
+        Src::Const(x) => *x,
+        Src::Slot(i) => fr.slots[*i],
+        Src::Unfed(_) => f64::NAN,
+    }
+}
+
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n > 0.0 {
+        [v[0] / n, v[1] / n, v[2] / n]
+    } else {
+        v
+    }
+}
+
+/// Every computed value of frame `k` into its scratch row `out`; the joints into `jb` (per armature, frame `kk` of
+/// the block).
+fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [Vec<f32>], kk: usize) {
+    let p = c.plan;
+    let w = &fr.matrix_world;
+    let shown = |o: usize| if fr.hide_render[o] { 0.0 } else { 1.0 };
+    let mut aff = [0.0; 12];
+    for (i, a) in p.armatures.iter().enumerate() {
+        let wm = w[a.object];
+        let winv = wm.inverse();
+        let bones = &fr.bones[c.arm[i]];
+        let nb = a.bones.len();
+        let dst = &mut jb[i][kk * nb * 12..(kk + 1) * nb * 12];
+        for (j, (&b, r)) in a.bones.iter().zip(&a.rest_inv).enumerate() {
+            let t = ((wm * bones[b]) * *r) * winv;
+            affine(&gl(&t), &mut aff);
+            for (o, &x) in dst[12 * j..12 * j + 12].iter_mut().zip(&aff) {
+                *o = x as f32;
+            }
+        }
+    }
+    for (i, nd) in p.nodes.iter().enumerate() {
+        let (m, s, mo) = c.cols.nodes[i];
+        let mut g = gl(&w[nd.object]);
+        if let Some(inv) = c.w0inv[i] {
+            g = g * inv;
+        }
+        affine(&g, &mut out[m..m + 12]);
+        out[s] = shown(nd.object);
+        if let Some(mm) = &nd.morphs {
+            for (o, &v) in out[mo..mo + mm.count].iter_mut().zip(&fr.shape_keys[mm.key][1..]) {
+                *o = v;
+            }
+        }
+    }
+    for (i, cam) in p.cameras.iter().enumerate() {
+        let col = c.cols.cameras[i];
+        let f = &fr.cameras[c.cam[i]];
+        affine(&gl(&w[cam.object]), &mut out[col..col + 12]);
+        out[col + 12..col + 15].copy_from_slice(&f[0..3]);
+        out[col + 15] = f[4];
+        out[col + 16] = f[5];
+    }
+    for (i, t) in p.tints.iter().enumerate() {
+        out[c.cols.tints[i]] = val(&t.value, fr);
+    }
+    for (i, s) in p.shows.iter().enumerate() {
+        out[c.cols.shows[i]] = if s.always { 1.0 } else { shown(s.object) };
+    }
+    for (i, m) in p.lit_meshes.iter().enumerate() {
+        let (attrs, sh, mat, mo) = &c.cols.lit[i];
+        for (a, &col) in m.attrs.iter().zip(attrs) {
+            for (o, s) in out[col..col + 4].iter_mut().zip(&a.value) {
+                *o = val(s, fr);
+            }
+        }
+        out[*sh] = match &m.by_frame {
+            Some(f) => (f[k] >= 0) as u8 as f64,
+            None if m.always => 1.0,
+            None => shown(m.object),
+        };
+        affine(&gl(&w[m.object]), &mut out[*mat..*mat + 12]);
+        if let Some(mm) = &m.morphs {
+            let v = &fr.shape_keys[mm.key];
+            for (j, (&b, &mute)) in mm.blocks.iter().zip(&mm.mute).enumerate() {
+                out[mo + j] = if mute { 0.0 } else { v[b] };
+            }
+        }
+    }
+    for (i, pt) in p.points.iter().enumerate() {
+        let col = c.cols.points[i];
+        let v = if pt.runs.iter().any(|r| r[0] <= k && k < r[1]) {
+            match &pt.at {
+                PointAt::Const(v) => gl3(*v),
+                PointAt::Origin(o) => gl3(w[*o].w_axis.truncate().to_array()),
+                PointAt::Bone { object, bone, tail } => {
+                    let pb = fr.bones[c.point_pos[i]][*bone];
+                    let local = match tail {
+                        Some(len) => pb * DVec4::new(0.0, *len, 0.0, 1.0),
+                        None => pb.w_axis,
+                    };
+                    gl3((w[*object] * local).truncate().to_array())
+                }
+                PointAt::CurvePoint { object, index } => {
+                    let q = fr.curves[c.point_pos[i]][*index];
+                    gl3((w[*object] * DVec4::new(q[0], q[1], q[2], 1.0)).truncate().to_array())
+                }
+            }
+        } else {
+            [f64::NAN; 3]
+        };
+        out[col..col + 3].copy_from_slice(&v);
+    }
+    for (i, l) in p.lights.iter().enumerate() {
+        let col = c.cols.lights[i];
+        let m = &w[l.object];
+        let ax = |j: usize| gl3(m.col(j).truncate().to_array());
+        let (x, y, z) = (ax(0), ax(1), ax(2));
+        let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let (mut sx, mut sy) = (0.0, 0.0);
+        if l.kind == LightKind::Area {
+            sx = val(&l.size, fr) * norm(x);
+            sy = if l.rect { val(&l.size_y, fr) } else { val(&l.size, fr) } * norm(y);
+        }
+        let (ss, sb) = if l.kind == LightKind::Spot { (val(&l.spot_size, fr), val(&l.spot_blend, fr)) } else { (0.0, 0.0) };
+        let o = &mut out[col..col + 22];
+        o[0..3].copy_from_slice(&gl3(m.w_axis.truncate().to_array()));
+        o[3..6].copy_from_slice(&unit([-z[0], -z[1], -z[2]]));
+        o[6..9].copy_from_slice(&unit(x));
+        o[9..12].copy_from_slice(&unit(y));
+        for (d, s) in o[12..15].iter_mut().zip(&l.color) {
+            *d = val(s, fr);
+        }
+        o[15] = val(&l.energy, fr);
+        o[16] = sx;
+        o[17] = sy;
+        o[18] = ss;
+        o[19] = sb;
+        o[20] = val(&l.radius, fr);
+        o[21] = if l.always { 1.0 } else { shown(l.object) };
+    }
+    for (i, lc) in p.lit_cameras.iter().enumerate() {
+        let col = c.cols.lit_cameras[i];
+        let o = &mut out[col..col + 8];
+        for (d, s) in o[0..7].iter_mut().zip(&lc.values) {
+            *d = val(s, fr);
+        }
+        if let Some(f) = &lc.focus {
+            let tw = w[f.object];
+            let target = match (f.bone, c.focus_arm[i]) {
+                (Some(b), Some(a)) => (tw * fr.bones[a][b]).w_axis.truncate(),
+                _ => tw.w_axis.truncate(),
+            };
+            let cm = w[lc.object];
+            let z = cm.z_axis.truncate().normalize();
+            o[1] = z.dot(cm.w_axis.truncate() - target).abs();
+        }
+        o[7] = fr.cameras[c.cam[p.cameras.len() + i]][3];
+    }
+    for (i, s) in p.sockets.iter().enumerate() {
+        let col = c.cols.sockets[i];
+        for (d, v) in out[col..col + s.values.len()].iter_mut().zip(&s.values) {
+            *d = val(v, fr);
+        }
+    }
+    for (i, lo) in p.lit_objects.iter().enumerate() {
+        let col = c.cols.lit_objects[i];
+        affine(&gl(&w[lo.object]), &mut out[col..col + 12]);
+    }
+}
+
+/// The items of a plan: every array but the joints, in the plan's order, and the columns they take.
+fn items(plan: &Plan, n: usize) -> (Vec<Item>, Cols, usize) {
+    let mut cols = Cols::default();
+    let mut stride = 0;
+    let mut col = |row: usize| {
+        stride += row;
+        stride - row
+    };
+    let mut items = Vec::new();
+    let mesh = |name: &str| Some(format!("mesh:{name}"));
+    for (i, nd) in plan.nodes.iter().enumerate() {
+        let path = vec![key("nodes"), Seg::Named(nd.name.clone())];
+        let (m, s) = (col(12), col(1));
+        let mo = nd.morphs.as_ref().map_or(0, |mm| col(mm.count));
+        cols.nodes.push((m, s, mo));
+        items.push(Item {
+            key: format!("nodes/{}", nd.name),
+            family: "nodes",
+            row: 12,
+            order: nd.order,
+            fill: Fill::Col(m),
+            held: Held::Atol7,
+            scope: mesh(&nd.name),
+            patch: Patch::Rec { path, frames: true },
+            remap: None,
+        });
+        items.push(Item {
+            key: format!("shown/{}", nd.name),
+            family: "shown",
+            row: 1,
+            order: nd.order,
+            fill: Fill::Col(s),
+            held: Held::Ones,
+            scope: None,
+            patch: Patch::NodeShown { node: i },
+            remap: None,
+        });
+        if let Some(mm) = &nd.morphs {
+            items.push(Item {
+                key: format!("morphs/{}", nd.name),
+                family: "morphs",
+                row: mm.count,
+                order: nd.order,
+                fill: Fill::Col(mo),
+                held: Held::Never,
+                scope: mesh(&nd.name),
+                patch: Patch::Rec { path: vec![key("morphs"), Seg::Named(nd.name.clone())], frames: false },
+                remap: None,
+            });
+        }
+    }
+    for cam in &plan.cameras {
+        let c = col(17);
+        cols.cameras.push(c);
+        let path = vec![key("cameras"), Seg::Named(cam.name.clone())];
+        let scope = Some(format!("camera:{}", cam.name));
+        items.push(Item {
+            key: format!("cameras/{}", cam.name),
+            family: "cameras",
+            row: 15,
+            order: cam.order,
+            fill: Fill::Col(c),
+            held: Held::Never,
+            scope: scope.clone(),
+            patch: Patch::Field { path: path.clone(), field: "offset" },
+            remap: None,
+        });
+        items.push(Item {
+            key: format!("camera_clip/{}", cam.name),
+            family: "camera_clip",
+            row: 2,
+            order: cam.order,
+            fill: Fill::Col(c + 15),
+            held: Held::Never,
+            scope,
+            patch: Patch::Field { path, field: "clip_at" },
+            remap: None,
+        });
+    }
+    for b in &plan.by_frame {
+        items.push(Item {
+            key: format!("by_frame/{}", b.name),
+            family: "by_frame",
+            row: 0,
+            order: b.order,
+            fill: Fill::Geometry(b.name.clone()),
+            held: Held::Never,
+            scope: None,
+            patch: Patch::Rec { path: vec![key("by_frame"), Seg::Named(b.name.clone())], frames: false },
+            remap: None,
+        });
+    }
+    for (i, t) in plan.tints.iter().enumerate() {
+        let c = col(1);
+        cols.tints.push(c);
+        items.push(Item {
+            key: format!("tints/{}.{}", t.object, t.prop),
+            family: "tints",
+            row: 1,
+            order: t.order,
+            fill: match &t.value {
+                Src::Unfed(why) => Fill::Copy(why.clone()),
+                _ => Fill::Col(c),
+            },
+            held: Held::Never,
+            scope: None,
+            patch: Patch::Rec { path: vec![key("looks"), key("tints"), Seg::Index(i)], frames: false },
+            remap: None,
+        });
+    }
+    for _ in &plan.shows {
+        cols.shows.push(col(1));
+    }
+    for m in &plan.lit_meshes {
+        let base = vec![key("lit"), key("meshes"), Seg::Named(m.name.clone())];
+        let at = |s: &[Seg]| [base.as_slice(), s].concat();
+        let mut acols = Vec::new();
+        for a in &m.attrs {
+            let c = col(4);
+            acols.push(c);
+            items.push(Item {
+                key: format!("lit.meshes/{}/object_attrs/{}", m.name, a.key),
+                family: "lit.meshes/*/object_attrs",
+                row: 4,
+                order: m.order,
+                fill: match unfed(&a.value) {
+                    Some(why) => Fill::Copy(why.into()),
+                    None => Fill::Col(c),
+                },
+                held: Held::Float32,
+                scope: mesh(&m.name),
+                patch: Patch::Rec { path: at(&[key("object_attrs"), key(&a.key)]), frames: true },
+                remap: None,
+            });
+        }
+        let (sh, mat) = (col(1), col(12));
+        let mo = m.morphs.as_ref().map_or(0, |mm| col(mm.blocks.len()));
+        cols.lit.push((acols, sh, mat, mo));
+        items.push(Item {
+            key: format!("lit.meshes/{}/shown", m.name),
+            family: "lit.meshes/*/shown",
+            row: 1,
+            order: m.order,
+            fill: Fill::Col(sh),
+            held: Held::Ones,
+            scope: None,
+            patch: Patch::Field { path: base.clone(), field: "shown" },
+            remap: None,
+        });
+        let remap = m.by_frame.as_ref().map(|f| {
+            // bake_lit `_Flex.matrices`: a hidden frame holds the last shown one's, the first shown one's before it
+            let first = f.iter().position(|&g| g >= 0).unwrap_or(0);
+            let mut last = first;
+            (0..n)
+                .map(|k| {
+                    if f[k] >= 0 {
+                        last = k;
+                    }
+                    last
+                })
+                .collect()
+        });
+        items.push(Item {
+            key: format!("lit.meshes/{}/matrix", m.name),
+            family: "lit.meshes/*/matrix",
+            row: 12,
+            order: m.order,
+            fill: Fill::Col(mat),
+            held: Held::Atol7,
+            scope: mesh(&m.name),
+            patch: Patch::Rec { path: at(&[key("matrix")]), frames: true },
+            remap,
+        });
+        if let Some(mm) = &m.morphs {
+            items.push(Item {
+                key: format!("lit.meshes/{}/morph_values", m.name),
+                family: "lit.meshes/*/morph_values",
+                row: mm.blocks.len(),
+                order: m.order,
+                fill: Fill::Col(mo),
+                held: Held::Never,
+                scope: mesh(&m.name),
+                patch: Patch::Field { path: at(&[key("morphs")]), field: "values" },
+                remap: None,
+            });
+        }
+    }
+    for p in &plan.points {
+        let c = col(3);
+        cols.points.push(c);
+        items.push(Item {
+            key: format!("lit.points/{}", p.key),
+            family: "lit.points",
+            row: 3,
+            order: p.order,
+            fill: Fill::Col(c),
+            held: Held::Never,
+            scope: None,
+            patch: Patch::Rec { path: vec![key("lit"), key("points"), key(&p.key)], frames: false },
+            remap: None,
+        });
+    }
+    for l in &plan.lights {
+        let c = col(22);
+        cols.lights.push(c);
+        let srcs = l.color.iter().chain([&l.energy, &l.size, &l.size_y, &l.spot_size, &l.spot_blend, &l.radius]);
+        items.push(Item {
+            key: format!("lit.lights/{}", l.name),
+            family: "lit.lights",
+            row: 22,
+            order: l.order,
+            fill: match unfed(srcs) {
+                Some(why) => Fill::Copy(why.into()),
+                None => Fill::Col(c),
+            },
+            held: Held::Float32,
+            scope: None,
+            patch: Patch::Rec { path: vec![key("lit"), key("lights"), Seg::Named(l.name.clone())], frames: true },
+            remap: None,
+        });
+    }
+    for lc in &plan.lit_cameras {
+        let c = col(8);
+        cols.lit_cameras.push(c);
+        items.push(Item {
+            key: format!("lit.cameras/{}", lc.name),
+            family: "lit.cameras",
+            row: 8,
+            order: lc.order,
+            fill: match unfed(&lc.values) {
+                Some(why) => Fill::Copy(why.into()),
+                None => Fill::Col(c),
+            },
+            held: Held::Never,
+            scope: Some(format!("camera:{}", lc.name)),
+            patch: Patch::Rec { path: vec![key("lit"), key("cameras"), key(&lc.name)], frames: false },
+            remap: None,
+        });
+    }
+    for s in &plan.sockets {
+        let c = col(s.values.len());
+        cols.sockets.push(c);
+        let mut path = match s.kind.as_str() {
+            "world" => vec![key("lit"), key("world")],
+            "group" => vec![key("lit"), key("groups"), key(&s.owner)],
+            _ => vec![key("lit"), key("materials"), key(&s.owner)],
+        };
+        path.push(key("anim"));
+        path.push(Seg::Where(vec![("node", s.node.clone()), ("socket", s.socket.clone()), ("io", s.io.clone())]));
+        items.push(Item {
+            key: format!("lit.anim/{}/{}/{}/{}/{}", s.kind, s.owner, s.node, s.io, s.socket),
+            family: "lit.anim",
+            row: s.values.len(),
+            order: s.order,
+            fill: match unfed(&s.values) {
+                Some(why) => Fill::Copy(why.into()),
+                None => Fill::Col(c),
+            },
+            held: Held::Float32,
+            scope: None,
+            patch: Patch::Rec { path, frames: true },
+            remap: None,
+        });
+    }
+    for o in &plan.lit_objects {
+        let c = col(12);
+        cols.lit_objects.push(c);
+        items.push(Item {
+            key: format!("lit.objects/{}", o.name),
+            family: "lit.objects",
+            row: 12,
+            order: o.order,
+            fill: Fill::Col(c),
+            held: Held::Atol7,
+            scope: None,
+            patch: Patch::Rec { path: vec![key("lit"), key("objects"), key(&o.name)], frames: true },
+            remap: None,
+        });
+    }
+    (items, cols, stride)
+}
+
+fn f32_bytes(v: &[f32]) -> &[u8] {
+    bytemuck::cast_slice(v)
+}
+
+/// bake.bin's by-frame geometry of object `name` (`by_frame[].geoms`: per geometry its vertices `[v, 6]` and
+/// triangles `[t, 4]`, float offsets): copied from the source bake into `out` at float offset `*at`, the record's
+/// offsets rewritten. The by-frame meshes (bake.bin's `by_frame/*` and lit.bin's `lit.meshes/*/by_frame`, with
+/// their `frames` lists) are other pieces' (`curvemesh`, `meshcache`): this is where they will be called; until
+/// then the source bake's geometry and frames are kept, and lit.bin is copied whole.
+pub fn by_frame_geometry(rec: &mut J, src: &File, out: &mut impl Write, at: &mut u64) -> Result<()> {
+    let name = rec.str_at("name", "a by-frame object")?.to_string();
+    let geoms = rec.at_mut("geoms", &name)?.as_arr_mut().ok_or_else(|| anyhow!("bake.json: by_frame '{name}': geoms is not a list"))?;
+    let mut pieces: Vec<(u64, u64)> = Vec::new();
+    for g in geoms.iter() {
+        let g = g.as_arr().filter(|g| g.len() == 4).ok_or_else(|| anyhow!("bake.json: by_frame '{name}': a geometry is not [v, nv, t, nt]"))?;
+        let u = |i: usize| g[i].as_u64().ok_or_else(|| anyhow!("bake.json: by_frame '{name}': a geometry entry is not a whole number"));
+        pieces.push((u(0)?, 6 * u(1)?));
+        pieces.push((u(2)?, 4 * u(3)?));
+    }
+    pieces.sort_unstable();
+    pieces.dedup();
+    let mut moved: Vec<(u64, u64)> = Vec::with_capacity(pieces.len());
+    let mut buf = Vec::new();
+    for &(off, len) in &pieces {
+        if moved.last().is_some_and(|&(o, _)| o == off) {
+            bail!("bake.json: by_frame '{name}': two geometries of different sizes at one offset");
+        }
+        buf.resize(4 * len as usize, 0u8);
+        src.read_exact_at(&mut buf, 4 * off).with_context(|| format!("bake.bin: by_frame '{name}'"))?;
+        out.write_all(&buf)?;
+        moved.push((off, *at));
+        *at += len;
+    }
+    let new = |off: u64| moved.binary_search_by_key(&off, |m| m.0).map(|i| moved[i].1).expect("every piece moved");
+    for g in geoms.iter_mut() {
+        if let Some(g) = g.as_arr_mut() {
+            let (v, t) = (g[0].as_u64().unwrap_or(0), g[2].as_u64().unwrap_or(0));
+            g[0] = J::int(new(v));
+            g[2] = J::int(new(t));
+        }
+    }
+    Ok(())
+}
+
+/// Copies a folder's files but bake.bin and bake.json (the static files: lit.bin, scene.glb, LUTs, images).
+fn copy_static(src: &Path, dst: &Path) -> Result<()> {
+    for e in std::fs::read_dir(src).with_context(|| format!("{}", src.display()))? {
+        let e = e?;
+        let name = e.file_name();
+        if name == "bake.bin" || name == "bake.json" {
+            continue;
+        }
+        let to = dst.join(&name);
+        if e.file_type()?.is_dir() {
+            std::fs::create_dir_all(&to)?;
+            copy_static(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), &to).with_context(|| format!("copying {}", e.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes `plan`'s rows from `frames` into a new bake folder `out` (replaced when there), beside the static files
+/// of the source bake `src` (copied unchanged; its bake.json is the template of the new one: every record the walk
+/// makes is rewritten, the rest kept as it is). Every row is computed in 64-bit as bake.py and bake_lit.py compute
+/// it and stored as float32; frames are computed in parallel. Returns what was written.
+pub fn write<F: Frames>(plan: &Plan, scene: &Scene, frames: &F, src: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Report> {
+    let (src, out) = (src.as_ref(), out.as_ref());
+    let mut doc = J::read(&src.join("bake.json"))?;
+    let n = plan.frames;
+    if doc.u64_at("frames", "the bake")? as usize != n || doc.at("frame0", "the bake")?.as_f64() != Some(plan.frame0) {
+        bail!("the plan's clip ({n} frames from {}) is not the source bake's", plan.frame0);
+    }
+    let layout = frames.layout();
+    let mut report = Report::default();
+    let arm = plan.armatures.iter().map(|a| pos(&layout.armatures, a.object, "armatures", scene)).collect::<Result<Vec<_>>>()?;
+    let cam = plan
+        .cameras
+        .iter()
+        .map(|c| c.object)
+        .chain(plan.lit_cameras.iter().map(|c| c.object))
+        .map(|o| pos(&layout.cameras, o, "cameras", scene))
+        .collect::<Result<Vec<_>>>()?;
+    let focus_arm = plan
+        .lit_cameras
+        .iter()
+        .map(|c| match &c.focus {
+            Some(f) if f.bone.is_some() => pos(&layout.armatures, f.object, "armatures", scene).map(Some),
+            _ => Ok(None),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let point_pos = plan
+        .points
+        .iter()
+        .map(|p| match &p.at {
+            PointAt::Bone { object, .. } => pos(&layout.armatures, *object, "armatures", scene),
+            PointAt::CurvePoint { object, .. } => pos(&layout.curves, *object, "curves", scene),
+            _ => Ok(0),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut probe = frames.new_frame();
+    let slots = probe.slots.len();
+    let srcs = plan
+        .tints
+        .iter()
+        .map(|t| &t.value)
+        .chain(plan.lit_meshes.iter().flat_map(|m| m.attrs.iter().flat_map(|a| &a.value)))
+        .chain(plan.lights.iter().flat_map(|l| l.color.iter().chain([&l.energy, &l.size, &l.size_y, &l.spot_size, &l.spot_blend, &l.radius])))
+        .chain(plan.lit_cameras.iter().flat_map(|c| &c.values))
+        .chain(plan.sockets.iter().flat_map(|s| &s.values));
+    for s in srcs {
+        if let Src::Slot(i) = s {
+            if *i >= slots {
+                bail!("the plan reads slot {i}; the frames have {slots}");
+            }
+        }
+    }
+    // a world-space mesh moves by its motion since frame0
+    let mut st = frames.state();
+    frames.frame(&mut st, plan.frame0, &mut probe)?;
+    let w0inv = plan.nodes.iter().map(|nd| nd.world.then(|| gl(&probe.matrix_world[nd.object]).inverse())).collect();
+    drop((probe, st));
+
+    let (mut items, cols, stride) = items(plan, n);
+    let stride = stride.max(1);
+    let mut joints_at = Vec::new();
+    let mut at = 0u64;
+    for a in &plan.armatures {
+        joints_at.push(at);
+        at += (n * a.bones.len() * 12) as u64;
+    }
+    let ctx = Ctx { plan, arm, cam, focus_arm, point_pos, w0inv, joints_at, cols };
+
+    std::fs::remove_dir_all(out).ok();
+    let part = out.with_extension("bake.part");
+    std::fs::remove_dir_all(&part).ok();
+    std::fs::create_dir_all(&part)?;
+    let bin = File::create(part.join("bake.bin"))?;
+
+    // pass 1: every frame's rows; the joints straight into bake.bin, the rest into a scratch row a frame
+    let t0 = Instant::now();
+    let mut scratch = vec![0.0f64; n * stride];
+    let chunk = BLOCK * stride;
+    let (t_frames, t_rows, t_joints) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let ns = |t: Instant| t.elapsed().as_nanos() as u64;
+    scratch.par_chunks_mut(chunk).enumerate().try_for_each_init(
+        || (frames.new_frame(), frames.state(), plan.armatures.iter().map(|a| vec![0f32; BLOCK * a.bones.len() * 12]).collect::<Vec<_>>()),
+        |(fr, st, jb), (blk, rows)| -> Result<()> {
+            let k0 = blk * BLOCK;
+            let k1 = (k0 + BLOCK).min(n);
+            for k in k0..k1 {
+                let t = Instant::now();
+                frames.frame(st, plan.frame0 + k as f64, fr)?;
+                t_frames.fetch_add(ns(t), Relaxed);
+                let t = Instant::now();
+                let r = (k - k0) * stride;
+                frame_rows(&ctx, fr, k, &mut rows[r..r + stride], jb, k - k0);
+                t_rows.fetch_add(ns(t), Relaxed);
+            }
+            let t = Instant::now();
+            for (i, a) in plan.armatures.iter().enumerate() {
+                let per = a.bones.len() * 12;
+                let off = (ctx.joints_at[i] + (k0 * per) as u64) * 4;
+                bin.write_all_at(f32_bytes(&jb[i][..(k1 - k0) * per]), off)?;
+            }
+            t_joints.fetch_add(ns(t), Relaxed);
+            Ok(())
+        },
+    )?;
+    report.compute_s = t0.elapsed().as_secs_f64();
+    report.frames_cpu_s = t_frames.into_inner() as f64 * 1e-9;
+    report.rows_cpu_s = t_rows.into_inner() as f64 * 1e-9;
+    report.joints_write_cpu_s = t_joints.into_inner() as f64 * 1e-9;
+    let t1 = Instant::now();
+
+    // pass 2: the rest in the source's order after the joints, each held once or not by its own values
+    let mut marks: Vec<J> = Vec::new();
+    for (i, a) in plan.armatures.iter().enumerate() {
+        nav(&mut doc, &[key("armatures"), Seg::Named(a.name.clone())])?.set("offset", J::int(ctx.joints_at[i]));
+        marks.push(J::Arr(vec![J::int(ctx.joints_at[i]), J::int((a.bones.len() * 12) as u64), J::str(&format!("armature:{}", a.name))]));
+    }
+    fn fam(families: &mut Vec<Family>, name: &'static str) -> usize {
+        match families.iter().position(|f| f.name == name) {
+            Some(i) => i,
+            None => {
+                families.push(Family { name, ..Family::default() });
+                families.len() - 1
+            }
+        }
+    }
+    let ji = fam(&mut report.families, "joints");
+    report.families[ji].arrays = plan.armatures.len();
+    report.families[ji].per_frame = plan.armatures.len();
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| items[i].order); // stable: equal orders keep the plan's
+    let srcbin = File::open(src.join("bake.bin")).with_context(|| format!("{}", src.join("bake.bin").display()))?;
+    (&bin).seek(SeekFrom::Start(at * 4))?; // after the joints, which pass 1 wrote at their offsets
+    let mut w = BufWriter::with_capacity(1 << 22, &bin);
+    let mut rows = Vec::<f64>::new();
+    let mut f32s = Vec::<f32>::new();
+    let mut node_shown: Vec<(usize, u64)> = Vec::new();
+    for &ii in &order {
+        let it = &mut items[ii];
+        let fi = fam(&mut report.families, it.family);
+        report.families[fi].arrays += 1;
+        let (offset, frames_out, marked) = match &it.fill {
+            Fill::Geometry(name) => {
+                let rec = nav(&mut doc, &[key("by_frame"), Seg::Named(name.clone())])?;
+                by_frame_geometry(rec, &srcbin, &mut w, &mut at)?;
+                report.families[fi].copied += 1;
+                report.copied.push((it.key.clone(), "the by-frame meshes are another piece's (curvemesh, meshcache)".into()));
+                continue;
+            }
+            Fill::Copy(why) => {
+                let (off, fr) = match &it.patch {
+                    Patch::Rec { path, frames } => {
+                        let r = nav(&mut doc, path)?;
+                        (r.u64_at("offset", &it.key)?, if *frames { r.u64_at("frames", &it.key)? as usize } else { n })
+                    }
+                    _ => unreachable!("only records are copied"),
+                };
+                let mut buf = vec![0u8; 4 * fr * it.row];
+                srcbin.read_exact_at(&mut buf, 4 * off).with_context(|| format!("bake.bin: {}", it.key))?;
+                w.write_all(&buf)?;
+                report.families[fi].copied += 1;
+                report.copied.push((it.key.clone(), why.clone()));
+                (at, fr, fr == n)
+            }
+            Fill::Col(c) => {
+                rows.clear();
+                for k in 0..n {
+                    let kk = it.remap.as_ref().map_or(k, |m| m[k]);
+                    rows.extend_from_slice(&scratch[kk * stride + c..kk * stride + c + it.row]);
+                }
+                let still = match it.held {
+                    Held::Never => false,
+                    Held::Atol7 => held(&rows, it.row, 1e-5, 1e-7),
+                    Held::Float32 => {
+                        for v in rows.iter_mut() {
+                            *v = *v as f32 as f64;
+                        }
+                        held(&rows, it.row, 1e-5, 1e-8)
+                    }
+                    Held::Ones => {
+                        if rows.iter().all(|&v| v == 1.0) {
+                            report.families[fi].omitted += 1;
+                            if let Patch::Field { path, field } = &it.patch {
+                                nav(&mut doc, path)?.set(field, J::Null);
+                            }
+                            continue;
+                        }
+                        false
+                    }
+                };
+                let fr = if still { 1 } else { n };
+                f32s.clear();
+                f32s.extend(rows[..fr * it.row].iter().map(|&v| v as f32));
+                w.write_all(f32_bytes(&f32s))?;
+                (at, fr, !still)
+            }
+        };
+        if marked {
+            report.families[fi].per_frame += 1;
+        } else {
+            report.families[fi].held += 1;
+        }
+        if marked {
+            let mut m = vec![J::int(offset), J::int(it.row as u64)];
+            if let Some(s) = &it.scope {
+                m.push(J::str(s));
+            }
+            marks.push(J::Arr(m));
+        }
+        match &it.patch {
+            Patch::Rec { path, frames } => {
+                let r = nav(&mut doc, path)?;
+                r.set("offset", J::int(offset));
+                if *frames {
+                    r.set("frames", J::int(frames_out as u64));
+                }
+                if it.family == "lit.points" {
+                    r.set("errors", J::Arr(Vec::new()));
+                }
+            }
+            Patch::Field { path, field } => nav(&mut doc, path)?.set(field, J::int(offset)),
+            Patch::NodeShown { node } => node_shown.push((*node, offset)),
+        }
+        at += (frames_out * it.row) as u64;
+    }
+    w.flush()?;
+    drop(w);
+    report.bytes = at * 4;
+    node_shown.sort_unstable();
+    let shown_list = node_shown
+        .iter()
+        .map(|&(i, off)| J::Obj(vec![("name".into(), J::str(&plan.nodes[i].name)), ("offset".into(), J::int(off))]))
+        .collect();
+    doc.set("shown", J::Arr(shown_list));
+    for (i, s) in plan.shows.iter().enumerate() {
+        let c = ctx.cols.shows[i];
+        let r = ranges((0..n).map(|k| scratch[k * stride + c] != 0.0));
+        let path = match s.list {
+            ShowsList::Objects => vec![key("objects"), Seg::Named(s.name.clone())],
+            ShowsList::Blocks => vec![key("blocks"), Seg::Named(s.name.clone())],
+            ShowsList::LeftOut => vec![key("lit"), key("left_out"), Seg::Named(s.name.clone())],
+        };
+        nav(&mut doc, &path)?.set("shows", J::Arr(r.iter().map(|r| J::Arr(vec![J::int(r[0] as u64), J::int(r[1] as u64)])).collect()));
+    }
+    for (i, nd) in plan.nodes.iter().enumerate() {
+        let s = ctx.cols.nodes[i].1;
+        if (0..n).all(|k| scratch[k * stride + s] == 0.0) {
+            report.notes.push(format!("node '{}' never shows: Blender's bake would leave it out", nd.name));
+        }
+    }
+    for (i, l) in plan.lights.iter().enumerate() {
+        let c = ctx.cols.lights[i] + 21;
+        if (0..n).all(|k| scratch[k * stride + c] == 0.0) {
+            report.notes.push(format!("light '{}' never shows: Blender's bake would leave it out", l.name));
+        }
+    }
+    report.marks = marks.len();
+    doc.set("per_frame", J::Arr(marks));
+    std::fs::write(part.join("bake.json"), doc.text())?;
+    drop(bin);
+    report.write_s = t1.elapsed().as_secs_f64();
+    let t2 = Instant::now();
+    copy_static(src, &part)?;
+    std::fs::rename(&part, out)?;
+    report.copy_s = t2.elapsed().as_secs_f64();
+    Ok(report)
+}
+
+

@@ -1,0 +1,69 @@
+{
+ "version": 1,
+ "scene": "Scene",
+ "blender": "4.2.3 LTS",
+ "frames": {
+  "file": "frames.f32",
+  "shape": [
+   16
+  ]
+ },
+ "objects": {
+  "names": [
+   "Rig",
+   "Orient"
+  ],
+  "matrix_world": {
+   "file": "objects_matrix_world.f32",
+   "shape": [
+    16,
+    2,
+    16
+   ]
+  },
+  "hide_render": {
+   "file": "objects_hide_render.f32",
+   "shape": [
+    16,
+    2
+   ]
+  }
+ },
+ "armatures": [
+  {
+   "name": "Rig",
+   "bones": [
+    "b1",
+    "b2",
+    "b3",
+    "b4",
+    "ref"
+   ],
+   "file": "arm_000.f32",
+   "shape": [
+    16,
+    5,
+    16
+   ]
+  }
+ ],
+ "shape_keys": [],
+ "cameras": [],
+ "camera_fields": [
+  "lens",
+  "shift_x",
+  "shift_y",
+  "sensor_width",
+  "clip_start",
+  "clip_end"
+ ],
+ "curves": [],
+ "influences": {
+  "entries": [],
+  "file": "influences.f32",
+  "shape": [
+   16,
+   0
+  ]
+ }
+}

@@ -1,0 +1,152 @@
+{
+ "version": 1,
+ "scene": "Scene",
+ "blender": "4.2.3 LTS",
+ "frames": {
+  "file": "frames.f32",
+  "shape": [
+   20
+  ]
+ },
+ "objects": {
+  "names": [
+   "Target",
+   "RigOne",
+   "RigTwo",
+   "Blob",
+   "Cam",
+   "Wire",
+   "Arc"
+  ],
+  "matrix_world": {
+   "file": "objects_matrix_world.f32",
+   "shape": [
+    20,
+    7,
+    16
+   ]
+  },
+  "hide_render": {
+   "file": "objects_hide_render.f32",
+   "shape": [
+    20,
+    7
+   ]
+  }
+ },
+ "armatures": [
+  {
+   "name": "RigOne",
+   "bones": [
+    "root",
+    "mid",
+    "tip",
+    "loose"
+   ],
+   "file": "arm_000.f32",
+   "shape": [
+    20,
+    4,
+    16
+   ]
+  },
+  {
+   "name": "RigTwo",
+   "bones": [
+    "base",
+    "head"
+   ],
+   "file": "arm_001.f32",
+   "shape": [
+    20,
+    2,
+    16
+   ]
+  }
+ ],
+ "shape_keys": [
+  {
+   "name": "Key",
+   "user": "Blob",
+   "blocks": [
+    "Basis",
+    "Smile",
+    "Frown"
+   ],
+   "file": "key_000.f32",
+   "shape": [
+    20,
+    3
+   ]
+  }
+ ],
+ "cameras": [
+  {
+   "name": "Cam",
+   "data": "Lens",
+   "file": "cam_000.f32",
+   "shape": [
+    20,
+    6
+   ]
+  }
+ ],
+ "camera_fields": [
+  "lens",
+  "shift_x",
+  "shift_y",
+  "sensor_width",
+  "clip_start",
+  "clip_end"
+ ],
+ "curves": [
+  {
+   "name": "Wire",
+   "splines": [
+    "POLY"
+   ],
+   "file": "curve_000.f32",
+   "shape": [
+    20,
+    4,
+    4
+   ]
+  },
+  {
+   "name": "Arc",
+   "splines": [
+    "BEZIER"
+   ],
+   "file": "curve_001.f32",
+   "shape": [
+    20,
+    6,
+    4
+   ]
+  }
+ ],
+ "influences": {
+  "entries": [
+   {
+    "owner": "RigOne",
+    "bone": "tip",
+    "constraint": "IK"
+   },
+   {
+    "owner": "RigTwo",
+    "bone": "head",
+    "constraint": "Damped Track"
+   },
+   {
+    "owner": "Blob",
+    "bone": null,
+    "constraint": "Damped Track"
+   }
+  ],
+  "file": "influences.f32",
+  "shape": [
+   20,
+   3
+  ]
+ }
+}

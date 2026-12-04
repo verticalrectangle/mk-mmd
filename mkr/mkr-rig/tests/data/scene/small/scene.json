@@ -1,0 +1,6644 @@
+{
+ "format": 1,
+ "blender": "4.2.3 LTS",
+ "file": "",
+ "enums": {
+  "interpolation": {
+   "CONSTANT": 0,
+   "LINEAR": 1,
+   "BEZIER": 2,
+   "SINE": 12,
+   "QUAD": 9,
+   "CUBIC": 6,
+   "QUART": 10,
+   "QUINT": 11,
+   "EXPO": 8,
+   "CIRC": 5,
+   "BACK": 3,
+   "BOUNCE": 4,
+   "ELASTIC": 7
+  },
+  "easing": {
+   "AUTO": 0,
+   "EASE_IN": 1,
+   "EASE_OUT": 2,
+   "EASE_IN_OUT": 3
+  },
+  "handle_type": {
+   "FREE": 0,
+   "ALIGNED": 3,
+   "VECTOR": 2,
+   "AUTO": 1,
+   "AUTO_CLAMPED": 4
+  }
+ },
+ "scene": {
+  "name": "Scene",
+  "frame_start": 1,
+  "frame_end": 48,
+  "frame_step": 1,
+  "frame_current": 1,
+  "fps": 30,
+  "fps_base": 1.0,
+  "frame_map_old": 100,
+  "frame_map_new": 100,
+  "use_preview_range": false,
+  "frame_preview_start": 0,
+  "frame_preview_end": 0,
+  "camera": null,
+  "world": null,
+  "markers": [],
+  "custom": {},
+  "custom_ranges": {},
+  "custom_defaults": {},
+  "other_scenes": []
+ },
+ "collections": [
+  {
+   "name": "Scene Collection",
+   "children": [],
+   "objects": [
+    "Rig",
+    "Goal",
+    "Pole",
+    "Spinner",
+    "Holder",
+    "Cam",
+    "Face",
+    "Wire",
+    "HookHandle",
+    "Dancer",
+    "Arc",
+    "Switch"
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "hide_select": false
+  }
+ ],
+ "view_layers": [
+  {
+   "name": "ViewLayer",
+   "use": true,
+   "layer_collections": {
+    "Scene Collection": {
+     "exclude": false,
+     "hide_viewport": false,
+     "holdout": false,
+     "indirect_only": false
+    }
+   }
+  }
+ ],
+ "objects": [
+  {
+   "name": "Arc",
+   "type": "CURVE",
+   "data": "ArcData",
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Arc",
+    "is_editable": true,
+    "data": {
+     "id_type": "CURVE",
+     "name": "ArcData"
+    },
+    "type": "CURVE",
+    "mode": "OBJECT",
+    "bound_box": [
+     -1.0,
+     -1.0,
+     -1.0,
+     -1.0,
+     -1.0,
+     1.0,
+     -1.0,
+     3.0,
+     1.0,
+     -1.0,
+     3.0,
+     -1.0,
+     3.0,
+     -1.0,
+     -1.0,
+     3.0,
+     -1.0,
+     1.0,
+     3.0,
+     3.0,
+     1.0,
+     3.0,
+     3.0,
+     -1.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     4.0,
+     4.0,
+     2.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     0.0,
+     0.0
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Cam",
+   "type": "CAMERA",
+   "data": "LensData",
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    -8.0,
+    2.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Cam",
+    "is_editable": true,
+    "data": {
+     "id_type": "CAMERA",
+     "name": "LensData"
+    },
+    "type": "CAMERA",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "NEG_Z",
+    "up_axis": "Y",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     -8.0,
+     2.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     -8.0,
+     0.0,
+     0.0,
+     1.0,
+     2.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     0.0,
+     0.0
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Dancer",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Dancer",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Face",
+   "type": "MESH",
+   "data": "FaceData",
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Face",
+    "is_editable": true,
+    "data": {
+     "id_type": "MESH",
+     "name": "FaceData"
+    },
+    "type": "MESH",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     1.0,
+     1.0,
+     0.0,
+     1.0,
+     1.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     1.0,
+     1.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     0.0,
+     0.0
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Goal",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    1.0,
+    0.5,
+    2.5
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Goal",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     1.0,
+     0.5,
+     2.5
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     1.0,
+     0.0,
+     0.5,
+     0.0,
+     0.0,
+     1.0,
+     2.5,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Holder",
+   "type": "EMPTY",
+   "data": null,
+   "parent": "Rig",
+   "parent_type": "BONE",
+   "parent_bone": "side",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.10000000149011612,
+    0.20000000298023224,
+    0.30000001192092896
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    -1.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Holder",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": {
+     "id_type": "OBJECT",
+     "name": "Rig"
+    },
+    "parent_type": "BONE",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "side",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.10000000149011612,
+     0.20000000298023224,
+     0.30000001192092896
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     0.09357454627752304,
+     -0.878828227519989,
+     -0.46787264943122864,
+     0.20137830078601837,
+     0.980580747127533,
+     -2.9802322387695312e-08,
+     0.19611617922782898,
+     -1.7062104940414429,
+     -0.17235243320465088,
+     -0.47713834047317505,
+     0.8617619872093201,
+     -0.894870400428772,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.10000000149011612,
+     0.0,
+     1.0,
+     0.0,
+     0.20000000298023224,
+     0.0,
+     0.0,
+     1.0,
+     0.30000001192092896,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     -1.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "HookHandle",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    1.0,
+    0.0,
+    0.10000000149011612
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "HookHandle",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     1.0,
+     0.0,
+     0.10000000149011612
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.10000000149011612,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Pole",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    -2.0,
+    2.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Pole",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     -2.0,
+     2.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     -2.0,
+     0.0,
+     0.0,
+     1.0,
+     2.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Rig",
+   "type": "ARMATURE",
+   "data": "RigData",
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.5,
+    -0.25,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.5,
+    0.0,
+    1.0,
+    0.0,
+    -0.25,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": {
+    "ik_solver": "LEGACY",
+    "ik_param": null,
+    "bones": [
+     {
+      "name": "root",
+      "rotation_mode": "QUATERNION",
+      "location": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_quaternion": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_euler": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_axis_angle": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "lock_ik_x": false,
+      "lock_ik_y": false,
+      "lock_ik_z": false,
+      "use_ik_limit_x": false,
+      "use_ik_limit_y": false,
+      "use_ik_limit_z": false,
+      "ik_min_x": -3.1415927410125732,
+      "ik_max_x": 3.1415927410125732,
+      "ik_min_y": -3.1415927410125732,
+      "ik_max_y": 3.1415927410125732,
+      "ik_min_z": -3.1415927410125732,
+      "ik_max_z": 3.1415927410125732,
+      "ik_stiffness_x": 0.0,
+      "ik_stiffness_y": 0.0,
+      "ik_stiffness_z": 0.0,
+      "ik_stretch": 0.0,
+      "use_ik_rotation_control": false,
+      "use_ik_linear_control": false,
+      "ik_rotation_weight": 0.0,
+      "ik_linear_weight": 0.0,
+      "constraints": [],
+      "custom": {},
+      "custom_ranges": {},
+      "custom_defaults": {}
+     },
+     {
+      "name": "upper",
+      "rotation_mode": "QUATERNION",
+      "location": [
+       0.0,
+       0.10000000149011612,
+       0.0
+      ],
+      "rotation_quaternion": [
+       0.949999988079071,
+       0.31224989891052246,
+       0.0,
+       0.0
+      ],
+      "rotation_euler": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_axis_angle": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "lock_ik_x": false,
+      "lock_ik_y": false,
+      "lock_ik_z": false,
+      "use_ik_limit_x": true,
+      "use_ik_limit_y": false,
+      "use_ik_limit_z": false,
+      "ik_min_x": -0.699999988079071,
+      "ik_max_x": 3.1415927410125732,
+      "ik_min_y": -3.1415927410125732,
+      "ik_max_y": 3.1415927410125732,
+      "ik_min_z": -3.1415927410125732,
+      "ik_max_z": 3.1415927410125732,
+      "ik_stiffness_x": 0.0,
+      "ik_stiffness_y": 0.0,
+      "ik_stiffness_z": 0.0,
+      "ik_stretch": 0.0,
+      "use_ik_rotation_control": false,
+      "use_ik_linear_control": false,
+      "ik_rotation_weight": 0.0,
+      "ik_linear_weight": 0.0,
+      "constraints": [],
+      "custom": {},
+      "custom_ranges": {},
+      "custom_defaults": {}
+     },
+     {
+      "name": "lower",
+      "rotation_mode": "QUATERNION",
+      "location": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_quaternion": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_euler": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_axis_angle": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "lock_ik_x": false,
+      "lock_ik_y": true,
+      "lock_ik_z": false,
+      "use_ik_limit_x": false,
+      "use_ik_limit_y": false,
+      "use_ik_limit_z": false,
+      "ik_min_x": -3.1415927410125732,
+      "ik_max_x": 3.1415927410125732,
+      "ik_min_y": -3.1415927410125732,
+      "ik_max_y": 3.1415927410125732,
+      "ik_min_z": -3.1415927410125732,
+      "ik_max_z": 3.1415927410125732,
+      "ik_stiffness_x": 0.0,
+      "ik_stiffness_y": 0.0,
+      "ik_stiffness_z": 0.0,
+      "ik_stretch": 0.0,
+      "use_ik_rotation_control": false,
+      "use_ik_linear_control": false,
+      "ik_rotation_weight": 0.0,
+      "ik_linear_weight": 0.0,
+      "constraints": [],
+      "custom": {},
+      "custom_ranges": {},
+      "custom_defaults": {}
+     },
+     {
+      "name": "tip",
+      "rotation_mode": "QUATERNION",
+      "location": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_quaternion": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_euler": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_axis_angle": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "lock_ik_x": false,
+      "lock_ik_y": false,
+      "lock_ik_z": false,
+      "use_ik_limit_x": false,
+      "use_ik_limit_y": false,
+      "use_ik_limit_z": false,
+      "ik_min_x": -3.1415927410125732,
+      "ik_max_x": 3.1415927410125732,
+      "ik_min_y": -3.1415927410125732,
+      "ik_max_y": 3.1415927410125732,
+      "ik_min_z": -3.1415927410125732,
+      "ik_max_z": 3.1415927410125732,
+      "ik_stiffness_x": 0.0,
+      "ik_stiffness_y": 0.0,
+      "ik_stiffness_z": 0.0,
+      "ik_stretch": 0.0,
+      "use_ik_rotation_control": false,
+      "use_ik_linear_control": false,
+      "ik_rotation_weight": 0.0,
+      "ik_linear_weight": 0.0,
+      "constraints": [
+       {
+        "type": "IK",
+        "name": "IK",
+        "mute": false,
+        "influence": 0.4000000059604645,
+        "target": "Goal",
+        "subtarget": "",
+        "props": {
+         "name": "IK",
+         "type": "IK",
+         "is_override_data": false,
+         "owner_space": "WORLD",
+         "target_space": "WORLD",
+         "space_object": null,
+         "space_subtarget": "",
+         "mute": false,
+         "enabled": true,
+         "is_valid": true,
+         "active": true,
+         "influence": 0.4000000059604645,
+         "error_location": 0.0,
+         "error_rotation": 0.0,
+         "target": {
+          "id_type": "OBJECT",
+          "name": "Goal"
+         },
+         "subtarget": "",
+         "iterations": 500,
+         "pole_target": {
+          "id_type": "OBJECT",
+          "name": "Pole"
+         },
+         "pole_subtarget": "",
+         "pole_angle": 0.5,
+         "weight": 1.0,
+         "orient_weight": 1.0,
+         "chain_count": 3,
+         "use_tail": true,
+         "reference_axis": "BONE",
+         "use_location": true,
+         "lock_location_x": true,
+         "lock_location_y": true,
+         "lock_location_z": true,
+         "use_rotation": false,
+         "lock_rotation_x": true,
+         "lock_rotation_y": true,
+         "lock_rotation_z": true,
+         "use_stretch": true,
+         "ik_type": "COPY_POSE",
+         "limit_mode": "LIMITDIST_INSIDE",
+         "distance": 1.0
+        }
+       }
+      ],
+      "custom": {},
+      "custom_ranges": {},
+      "custom_defaults": {}
+     },
+     {
+      "name": "side",
+      "rotation_mode": "QUATERNION",
+      "location": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_quaternion": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_euler": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "rotation_axis_angle": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ],
+      "scale": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "lock_ik_x": false,
+      "lock_ik_y": false,
+      "lock_ik_z": false,
+      "use_ik_limit_x": false,
+      "use_ik_limit_y": false,
+      "use_ik_limit_z": false,
+      "ik_min_x": -3.1415927410125732,
+      "ik_max_x": 3.1415927410125732,
+      "ik_min_y": -3.1415927410125732,
+      "ik_max_y": 3.1415927410125732,
+      "ik_min_z": -3.1415927410125732,
+      "ik_max_z": 3.1415927410125732,
+      "ik_stiffness_x": 0.0,
+      "ik_stiffness_y": 0.0,
+      "ik_stiffness_z": 0.0,
+      "ik_stretch": 0.0,
+      "use_ik_rotation_control": false,
+      "use_ik_linear_control": false,
+      "ik_rotation_weight": 0.0,
+      "ik_linear_weight": 0.0,
+      "constraints": [
+       {
+        "type": "COPY_ROTATION",
+        "name": "Copy Rotation",
+        "mute": false,
+        "influence": 0.30000001192092896,
+        "target": "Spinner",
+        "subtarget": "",
+        "props": {
+         "name": "Copy Rotation",
+         "type": "COPY_ROTATION",
+         "is_override_data": false,
+         "owner_space": "LOCAL",
+         "target_space": "WORLD",
+         "space_object": null,
+         "space_subtarget": "",
+         "mute": false,
+         "enabled": true,
+         "is_valid": true,
+         "active": true,
+         "influence": 0.30000001192092896,
+         "error_location": 0.0,
+         "error_rotation": 0.0,
+         "target": {
+          "id_type": "OBJECT",
+          "name": "Spinner"
+         },
+         "subtarget": "",
+         "use_x": true,
+         "use_y": true,
+         "use_z": true,
+         "invert_x": false,
+         "invert_y": false,
+         "invert_z": false,
+         "euler_order": "AUTO",
+         "mix_mode": "ADD",
+         "use_offset": true
+        }
+       }
+      ],
+      "custom": {},
+      "custom_ranges": {},
+      "custom_defaults": {}
+     }
+    ]
+   },
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Rig",
+    "is_editable": true,
+    "data": {
+     "id_type": "ARMATURE",
+     "name": "RigData"
+    },
+    "type": "ARMATURE",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     -2.9802322387695312e-08,
+     0.0,
+     0.0,
+     -2.9802322387695312e-08,
+     3.5,
+     0.0,
+     0.19999998807907104,
+     3.5,
+     0.0,
+     0.19999998807907104,
+     0.0,
+     1.0,
+     -2.9802322387695312e-08,
+     0.0,
+     1.0,
+     -2.9802322387695312e-08,
+     3.5,
+     1.0,
+     0.19999998807907104,
+     3.5,
+     1.0,
+     0.19999998807907104,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.5,
+     -0.25,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     1.0,
+     0.20000001788139343,
+     3.5
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.5,
+     0.0,
+     1.0,
+     0.0,
+     -0.25,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.5,
+     0.0,
+     1.0,
+     0.0,
+     -0.25,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.5,
+     0.0,
+     1.0,
+     0.0,
+     -0.25,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     0.0,
+     0.0
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Spinner",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "QUATERNION",
+   "location": [
+    2.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    0.800000011920929,
+    0.20000000298023224,
+    0.5,
+    0.20000000298023224
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Spinner",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     2.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     0.800000011920929,
+     0.20000000298023224,
+     0.5,
+     0.20000000298023224
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "QUATERNION",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     0.4020618498325348,
+     -0.12371135503053665,
+     0.9072165489196777,
+     2.0,
+     0.5360825061798096,
+     0.8350515365600586,
+     -0.12371135503053665,
+     0.0,
+     -0.7422680854797363,
+     0.5360825061798096,
+     0.4020618498325348,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Switch",
+   "type": "EMPTY",
+   "data": null,
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    1.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [],
+   "pose": null,
+   "custom": {
+    "level": 5,
+    "gain": 1.5,
+    "tint": [
+     0.1,
+     0.2,
+     0.3
+    ],
+    "on": true,
+    "count": 0
+   },
+   "custom_ranges": {
+    "level": [
+     0,
+     5
+    ],
+    "gain": [
+     -1.0,
+     2.0
+    ],
+    "tint": [
+     -3.4028234663852886e+38,
+     3.4028234663852886e+38
+    ],
+    "count": [
+     -2147483648,
+     2147483647
+    ]
+   },
+   "custom_defaults": {
+    "level": 2,
+    "gain": 0.25,
+    "tint": [
+     1.0,
+     0.5,
+     0.0
+    ],
+    "on": false,
+    "count": 0
+   },
+   "props": {
+    "name": "Switch",
+    "is_editable": true,
+    "data": null,
+    "type": "EMPTY",
+    "mode": "OBJECT",
+    "bound_box": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     -0.5,
+     -0.5
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  },
+  {
+   "name": "Wire",
+   "type": "CURVE",
+   "data": "WireData",
+   "parent": null,
+   "parent_type": "OBJECT",
+   "parent_bone": "",
+   "parent_vertices": [
+    0,
+    0,
+    0
+   ],
+   "in_scene": true,
+   "collections": [
+    "Scene Collection"
+   ],
+   "rotation_mode": "XYZ",
+   "location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_axis_angle": [
+    0.0,
+    0.0,
+    1.0,
+    0.0
+   ],
+   "scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "delta_location": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_euler": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_rotation_quaternion": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "delta_scale": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "matrix_parent_inverse": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_world": [
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "hide_render": false,
+   "hide_viewport": false,
+   "constraints": [],
+   "modifiers": [
+    {
+     "type": "HOOK",
+     "name": "Hook",
+     "props": {
+      "name": "Hook",
+      "type": "HOOK",
+      "show_viewport": true,
+      "show_render": true,
+      "show_in_editmode": false,
+      "show_on_cage": false,
+      "is_active": true,
+      "use_pin_to_last": false,
+      "is_override_data": false,
+      "use_apply_on_spline": false,
+      "execution_time": 0.0,
+      "persistent_uid": 1366665389,
+      "strength": 1.0,
+      "falloff_type": "SMOOTH",
+      "falloff_radius": 0.0,
+      "falloff_curve": {
+       "tone": "STANDARD",
+       "use_clip": true,
+       "clip_min_x": 0.0,
+       "clip_min_y": 0.0,
+       "clip_max_x": 1.0,
+       "clip_max_y": 1.0,
+       "extend": "EXTRAPOLATED",
+       "curves": [
+        {
+         "points": [
+          {
+           "location": [
+            0.0,
+            0.0
+           ],
+           "handle_type": "AUTO",
+           "select": true
+          },
+          {
+           "location": [
+            1.0,
+            1.0
+           ],
+           "handle_type": "AUTO",
+           "select": true
+          }
+         ]
+        }
+       ],
+       "black_level": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "white_level": [
+        1.0,
+        1.0,
+        1.0
+       ]
+      },
+      "center": [
+       1.0,
+       0.0,
+       0.10000000149011612
+      ],
+      "matrix_inverse": [
+       1.0,
+       0.0,
+       0.0,
+       -1.0,
+       0.0,
+       1.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       1.0,
+       -0.10000000149011612,
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ],
+      "object": {
+       "id_type": "OBJECT",
+       "name": "HookHandle"
+      },
+      "subtarget": "",
+      "use_falloff_uniform": false,
+      "vertex_group": "",
+      "vertex_indices": [
+       1
+      ],
+      "invert_vertex_group": false
+     }
+    }
+   ],
+   "pose": null,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {},
+   "props": {
+    "name": "Wire",
+    "is_editable": true,
+    "data": {
+     "id_type": "CURVE",
+     "name": "WireData"
+    },
+    "type": "CURVE",
+    "mode": "OBJECT",
+    "bound_box": [
+     -1.0,
+     -1.0,
+     -1.0,
+     -1.0,
+     -1.0,
+     1.2999999523162842,
+     -1.0,
+     2.0,
+     1.2999999523162842,
+     -1.0,
+     2.0,
+     -1.0,
+     4.0,
+     -1.0,
+     -1.0,
+     4.0,
+     -1.0,
+     1.2999999523162842,
+     4.0,
+     2.0,
+     1.2999999523162842,
+     4.0,
+     2.0,
+     -1.0
+    ],
+    "parent": null,
+    "parent_type": "OBJECT",
+    "parent_vertices": [
+     0,
+     0,
+     0
+    ],
+    "parent_bone": "",
+    "use_camera_lock_parent": false,
+    "track_axis": "POS_Y",
+    "up_axis": "Z",
+    "active_material": null,
+    "active_material_index": 0,
+    "location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_axis_angle": [
+     0.0,
+     0.0,
+     1.0,
+     0.0
+    ],
+    "rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "rotation_mode": "XYZ",
+    "scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "dimensions": [
+     5.0,
+     3.0,
+     2.299999952316284
+    ],
+    "delta_location": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_euler": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_rotation_quaternion": [
+     1.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "delta_scale": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "lock_location": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation": [
+     false,
+     false,
+     false
+    ],
+    "lock_rotation_w": false,
+    "lock_rotations_4d": true,
+    "lock_scale": [
+     false,
+     false,
+     false
+    ],
+    "matrix_world": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_local": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_basis": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "matrix_parent_inverse": [
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "empty_display_type": "PLAIN_AXES",
+    "empty_display_size": 1.0,
+    "empty_image_offset": [
+     0.0,
+     0.0
+    ],
+    "image_user": null,
+    "empty_image_depth": "DEFAULT",
+    "show_empty_image_perspective": true,
+    "show_empty_image_orthographic": true,
+    "show_empty_image_only_axis_aligned": false,
+    "use_empty_image_alpha": false,
+    "empty_image_side": "DOUBLE_SIDED",
+    "add_rest_position_attribute": false,
+    "pass_index": 0,
+    "color": [
+     1.0,
+     1.0,
+     1.0,
+     1.0
+    ],
+    "field": null,
+    "collision": null,
+    "soft_body": null,
+    "rigid_body": null,
+    "rigid_body_constraint": null,
+    "use_simulation_cache": true,
+    "hide_viewport": false,
+    "hide_select": false,
+    "hide_render": false,
+    "hide_probe_volume": false,
+    "hide_probe_sphere": false,
+    "hide_probe_plane": false,
+    "show_instancer_for_render": true,
+    "show_instancer_for_viewport": true,
+    "visible_camera": true,
+    "visible_diffuse": true,
+    "visible_glossy": true,
+    "visible_transmission": true,
+    "visible_volume_scatter": true,
+    "visible_shadow": true,
+    "is_holdout": false,
+    "is_shadow_catcher": false,
+    "instance_type": "NONE",
+    "use_instance_vertices_rotation": false,
+    "use_instance_faces_scale": false,
+    "instance_faces_scale": 1.0,
+    "instance_collection": null,
+    "is_instancer": false,
+    "display_type": "TEXTURED",
+    "show_bounds": false,
+    "display_bounds_type": "BOX",
+    "show_name": false,
+    "show_axis": false,
+    "show_texture_space": false,
+    "show_wire": false,
+    "show_all_edges": false,
+    "use_grease_pencil_lights": false,
+    "show_transparent": false,
+    "show_in_front": false,
+    "pose": null,
+    "show_only_shape_key": false,
+    "use_shape_key_edit_mode": false,
+    "active_shape_key": null,
+    "active_shape_key_index": 0,
+    "use_dynamic_topology_sculpting": false,
+    "is_from_instancer": false,
+    "is_from_set": false,
+    "use_mesh_mirror_x": false,
+    "use_mesh_mirror_y": false,
+    "use_mesh_mirror_z": false,
+    "lightgroup": "",
+    "motion_path": null,
+    "active_selection_set": 0
+   }
+  }
+ ],
+ "armatures": [
+  {
+   "name": "RigData",
+   "pose_position": "POSE",
+   "bones": [
+    {
+     "name": "root",
+     "parent": null,
+     "head": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "tail": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "head_local": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "tail_local": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "length": 1.0,
+     "matrix": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      0.0,
+      1.0,
+      0.0
+     ],
+     "matrix_local": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "use_connect": false,
+     "use_inherit_rotation": true,
+     "inherit_scale": "FULL",
+     "use_local_location": true,
+     "use_relative_parent": false,
+     "use_deform": true,
+     "use_envelope_multiply": false,
+     "bbone_segments": 1,
+     "custom": {},
+     "custom_ranges": {},
+     "custom_defaults": {}
+    },
+    {
+     "name": "upper",
+     "parent": "root",
+     "head": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "tail": [
+      0.0,
+      1.0,
+      -0.20000000298023224
+     ],
+     "head_local": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "tail_local": [
+      0.0,
+      0.20000000298023224,
+      2.0
+     ],
+     "length": 1.0198038816452026,
+     "matrix": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.9805806875228882,
+      0.1961161345243454,
+      0.0,
+      -0.1961161345243454,
+      0.9805806875228882
+     ],
+     "matrix_local": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.1961161345243454,
+      -0.9805806875228882,
+      0.0,
+      0.0,
+      0.9805806875228882,
+      0.1961161345243454,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "use_connect": true,
+     "use_inherit_rotation": true,
+     "inherit_scale": "FULL",
+     "use_local_location": true,
+     "use_relative_parent": false,
+     "use_deform": true,
+     "use_envelope_multiply": false,
+     "bbone_segments": 1,
+     "custom": {},
+     "custom_ranges": {},
+     "custom_defaults": {}
+    },
+    {
+     "name": "lower",
+     "parent": "upper",
+     "head": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "tail": [
+      0.0,
+      0.941357433795929,
+      0.3922322690486908
+     ],
+     "head_local": [
+      0.0,
+      0.20000000298023224,
+      2.0
+     ],
+     "tail_local": [
+      0.0,
+      0.0,
+      3.0
+     ],
+     "length": 1.0198038816452026,
+     "matrix": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.9230769276618958,
+      -0.38461539149284363,
+      0.0,
+      0.38461539149284363,
+      0.9230769276618958
+     ],
+     "matrix_local": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -0.1961161494255066,
+      -0.9805806875228882,
+      0.19999998807907104,
+      0.0,
+      0.9805806875228882,
+      -0.1961161494255066,
+      2.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "use_connect": true,
+     "use_inherit_rotation": true,
+     "inherit_scale": "FULL",
+     "use_local_location": true,
+     "use_relative_parent": false,
+     "use_deform": true,
+     "use_envelope_multiply": false,
+     "bbone_segments": 1,
+     "custom": {},
+     "custom_ranges": {},
+     "custom_defaults": {}
+    },
+    {
+     "name": "tip",
+     "parent": "lower",
+     "head": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "tail": [
+      0.0,
+      0.4902903437614441,
+      -0.0980580747127533
+     ],
+     "head_local": [
+      0.0,
+      0.0,
+      3.0
+     ],
+     "tail_local": [
+      0.0,
+      0.0,
+      3.5
+     ],
+     "length": 0.5,
+     "matrix": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.9805806875228882,
+      0.1961161494255066,
+      0.0,
+      -0.1961161494255066,
+      0.9805806875228882
+     ],
+     "matrix_local": [
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -1.0,
+      -2.9802322387695312e-08,
+      0.0,
+      1.0,
+      0.0,
+      3.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "use_connect": true,
+     "use_inherit_rotation": true,
+     "inherit_scale": "FULL",
+     "use_local_location": true,
+     "use_relative_parent": false,
+     "use_deform": true,
+     "use_envelope_multiply": false,
+     "bbone_segments": 1,
+     "custom": {},
+     "custom_ranges": {},
+     "custom_defaults": {}
+    },
+    {
+     "name": "side",
+     "parent": "root",
+     "head": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "tail": [
+      1.0,
+      0.20000004768371582,
+      0.0
+     ],
+     "head_local": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "tail_local": [
+      1.0,
+      0.0,
+      1.2000000476837158
+     ],
+     "length": 1.0198038816452026,
+     "matrix": [
+      0.09357451647520065,
+      0.9805806875228882,
+      -0.17235243320465088,
+      -0.46787264943122864,
+      0.19611617922782898,
+      0.8617619872093201,
+      0.878828227519989,
+      0.0,
+      0.47713834047317505
+     ],
+     "matrix_local": [
+      0.09357451647520065,
+      0.9805806875228882,
+      -0.17235243320465088,
+      0.0,
+      -0.878828227519989,
+      0.0,
+      -0.47713834047317505,
+      0.0,
+      -0.46787264943122864,
+      0.19611617922782898,
+      0.8617619872093201,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0
+     ],
+     "use_connect": false,
+     "use_inherit_rotation": true,
+     "inherit_scale": "NONE_LEGACY",
+     "use_local_location": true,
+     "use_relative_parent": false,
+     "use_deform": true,
+     "use_envelope_multiply": false,
+     "bbone_segments": 1,
+     "custom": {},
+     "custom_ranges": {},
+     "custom_defaults": {}
+    }
+   ],
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  }
+ ],
+ "meshes": [
+  {
+   "name": "FaceData",
+   "shape_keys": "FaceKeys",
+   "vertices": 4,
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  }
+ ],
+ "shape_keys": [
+  {
+   "name": "FaceKeys",
+   "user": {
+    "id_type": "MESH",
+    "name": "FaceData"
+   },
+   "use_relative": true,
+   "reference_key": "Basis",
+   "eval_time": 0.0,
+   "blocks": [
+    {
+     "name": "Basis",
+     "value": 0.0,
+     "slider_min": 0.0,
+     "slider_max": 1.0,
+     "relative_key": "Basis",
+     "mute": false,
+     "interpolation": "KEY_LINEAR",
+     "vertex_group": "",
+     "frame": 0.0
+    },
+    {
+     "name": "Smile",
+     "value": 1.5,
+     "slider_min": 0.0,
+     "slider_max": 2.0,
+     "relative_key": "Basis",
+     "mute": false,
+     "interpolation": "KEY_LINEAR",
+     "vertex_group": "",
+     "frame": 10.0
+    },
+    {
+     "name": "Frown",
+     "value": 0.0,
+     "slider_min": 0.0,
+     "slider_max": 1.0,
+     "relative_key": "Basis",
+     "mute": false,
+     "interpolation": "KEY_LINEAR",
+     "vertex_group": "",
+     "frame": 20.0
+    }
+   ],
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  }
+ ],
+ "curves": [
+  {
+   "name": "ArcData",
+   "type": "Curve",
+   "shape_keys": null,
+   "props": {
+    "name": "ArcData",
+    "is_editable": true,
+    "shape_keys": null,
+    "path_duration": 100,
+    "use_path": false,
+    "use_path_follow": false,
+    "use_path_clamp": false,
+    "use_stretch": false,
+    "use_deform_bounds": false,
+    "use_radius": true,
+    "bevel_mode": "ROUND",
+    "bevel_profile": null,
+    "bevel_resolution": 4,
+    "offset": 0.0,
+    "extrude": 0.0,
+    "bevel_depth": 0.0,
+    "resolution_u": 12,
+    "resolution_v": 12,
+    "render_resolution_u": 0,
+    "render_resolution_v": 0,
+    "eval_time": 0.0,
+    "bevel_object": null,
+    "taper_object": null,
+    "dimensions": "3D",
+    "fill_mode": "FULL",
+    "twist_mode": "MINIMUM",
+    "taper_radius_mode": "OVERRIDE",
+    "bevel_factor_mapping_start": "RESOLUTION",
+    "bevel_factor_mapping_end": "RESOLUTION",
+    "twist_smooth": 0.0,
+    "use_fill_caps": false,
+    "use_map_taper": false,
+    "use_auto_texspace": true,
+    "texspace_location": [
+     1.0,
+     1.0,
+     0.0
+    ],
+    "texspace_size": [
+     2.0,
+     2.0,
+     1.0
+    ],
+    "bevel_factor_start": 0.0,
+    "bevel_factor_end": 1.0,
+    "is_editmode": false,
+    "cycles": {
+     "name": ""
+    }
+   },
+   "splines": [
+    {
+     "type": "BEZIER",
+     "props": {
+      "tilt_interpolation": "LINEAR",
+      "radius_interpolation": "LINEAR",
+      "type": "BEZIER",
+      "point_count_u": 3,
+      "point_count_v": 1,
+      "order_u": 4,
+      "order_v": 4,
+      "resolution_u": 12,
+      "resolution_v": 12,
+      "use_cyclic_u": false,
+      "use_cyclic_v": false,
+      "use_endpoint_u": false,
+      "use_endpoint_v": false,
+      "use_bezier_u": false,
+      "use_bezier_v": false,
+      "use_smooth": true,
+      "hide": false,
+      "material_index": 0,
+      "character_index": 0
+     },
+     "points": [],
+     "bezier_points": [
+      {
+       "co": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "handle_left": [
+        -0.39041152596473694,
+        -0.19520576298236847,
+        0.0
+       ],
+       "handle_right": [
+        0.39041152596473694,
+        0.19520576298236847,
+        0.0
+       ],
+       "handle_left_type": "AUTO",
+       "handle_right_type": "AUTO",
+       "radius": 1.0,
+       "tilt": 0.0,
+       "weight": 0.0
+      },
+      {
+       "co": [
+        1.0,
+        0.5,
+        0.0
+       ],
+       "handle_left": [
+        0.5,
+        1.0,
+        0.30000001192092896
+       ],
+       "handle_right": [
+        1.527641773223877,
+        0.9657927751541138,
+        0.0
+       ],
+       "handle_left_type": "FREE",
+       "handle_right_type": "AUTO",
+       "radius": 1.0,
+       "tilt": 0.0,
+       "weight": 0.0
+      },
+      {
+       "co": [
+        2.0,
+        2.0,
+        0.0
+       ],
+       "handle_left": [
+        1.6095885038375854,
+        1.4143826961517334,
+        0.0
+       ],
+       "handle_right": [
+        2.390411376953125,
+        2.5856173038482666,
+        0.0
+       ],
+       "handle_left_type": "AUTO",
+       "handle_right_type": "AUTO",
+       "radius": 1.0,
+       "tilt": 0.4000000059604645,
+       "weight": 0.0
+      }
+     ]
+    }
+   ],
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  },
+  {
+   "name": "WireData",
+   "type": "Curve",
+   "shape_keys": null,
+   "props": {
+    "name": "WireData",
+    "is_editable": true,
+    "shape_keys": null,
+    "path_duration": 100,
+    "use_path": false,
+    "use_path_follow": false,
+    "use_path_clamp": false,
+    "use_stretch": false,
+    "use_deform_bounds": false,
+    "use_radius": true,
+    "bevel_mode": "ROUND",
+    "bevel_profile": null,
+    "bevel_resolution": 4,
+    "offset": 0.0,
+    "extrude": 0.0,
+    "bevel_depth": 0.019999999552965164,
+    "resolution_u": 12,
+    "resolution_v": 12,
+    "render_resolution_u": 0,
+    "render_resolution_v": 0,
+    "eval_time": 0.0,
+    "bevel_object": null,
+    "taper_object": null,
+    "dimensions": "3D",
+    "fill_mode": "FULL",
+    "twist_mode": "MINIMUM",
+    "taper_radius_mode": "OVERRIDE",
+    "bevel_factor_mapping_start": "RESOLUTION",
+    "bevel_factor_mapping_end": "RESOLUTION",
+    "twist_smooth": 0.0,
+    "use_fill_caps": false,
+    "use_map_taper": false,
+    "use_auto_texspace": true,
+    "texspace_location": [
+     1.5,
+     0.5,
+     0.1499999761581421
+    ],
+    "texspace_size": [
+     2.5,
+     1.5,
+     1.149999976158142
+    ],
+    "bevel_factor_start": 0.0,
+    "bevel_factor_end": 1.0,
+    "is_editmode": false,
+    "cycles": {
+     "name": ""
+    }
+   },
+   "splines": [
+    {
+     "type": "POLY",
+     "props": {
+      "tilt_interpolation": "LINEAR",
+      "radius_interpolation": "LINEAR",
+      "type": "POLY",
+      "point_count_u": 4,
+      "point_count_v": 1,
+      "order_u": 4,
+      "order_v": 4,
+      "resolution_u": 12,
+      "resolution_v": 12,
+      "use_cyclic_u": false,
+      "use_cyclic_v": false,
+      "use_endpoint_u": false,
+      "use_endpoint_v": false,
+      "use_bezier_u": false,
+      "use_bezier_v": false,
+      "use_smooth": true,
+      "hide": false,
+      "material_index": 0,
+      "character_index": 0
+     },
+     "points": [
+      {
+       "co": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ],
+       "radius": 1.0,
+       "tilt": 0.0,
+       "weight": 0.0
+      },
+      {
+       "co": [
+        1.0,
+        0.0,
+        0.10000000149011612,
+        1.0
+       ],
+       "radius": 1.0,
+       "tilt": 0.0,
+       "weight": 0.0
+      },
+      {
+       "co": [
+        2.0,
+        1.0,
+        0.20000000298023224,
+        1.0
+       ],
+       "radius": 1.0,
+       "tilt": 0.0,
+       "weight": 0.0
+      },
+      {
+       "co": [
+        3.0,
+        0.0,
+        0.30000001192092896,
+        1.0
+       ],
+       "radius": 1.0,
+       "tilt": 0.0,
+       "weight": 0.0
+      }
+     ],
+     "bezier_points": []
+    }
+   ],
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  }
+ ],
+ "cameras": [
+  {
+   "name": "LensData",
+   "props": {
+    "name": "LensData",
+    "is_editable": true,
+    "type": "PERSP",
+    "sensor_fit": "AUTO",
+    "passepartout_alpha": 0.5,
+    "angle_x": 0.4173635244369507,
+    "angle_y": 0.2804992198944092,
+    "angle": 0.4173635244369507,
+    "clip_start": 0.10000000149011612,
+    "clip_end": 1000.0,
+    "lens": 85.0,
+    "sensor_width": 36.0,
+    "sensor_height": 24.0,
+    "ortho_scale": 6.0,
+    "display_size": 1.0,
+    "shift_x": 0.10000000149011612,
+    "shift_y": 0.0,
+    "stereo": {
+     "convergence_mode": "OFFAXIS",
+     "pivot": "LEFT",
+     "interocular_distance": 0.06499999761581421,
+     "convergence_distance": 1.9499999284744263,
+     "use_spherical_stereo": false,
+     "use_pole_merge": false,
+     "pole_merge_angle_from": 1.0471975803375244,
+     "pole_merge_angle_to": 1.3089969158172607
+    },
+    "show_limits": false,
+    "show_mist": false,
+    "show_passepartout": true,
+    "show_safe_areas": false,
+    "show_safe_center": false,
+    "show_name": false,
+    "show_sensor": false,
+    "show_background_images": false,
+    "lens_unit": "MILLIMETERS",
+    "show_composition_center": false,
+    "show_composition_center_diagonal": false,
+    "show_composition_thirds": false,
+    "show_composition_golden": false,
+    "show_composition_golden_tria_a": false,
+    "show_composition_golden_tria_b": false,
+    "show_composition_harmony_tri_a": false,
+    "show_composition_harmony_tri_b": false,
+    "panorama_type": "FISHEYE_EQUISOLID",
+    "fisheye_fov": 3.1415927410125732,
+    "fisheye_lens": 10.5,
+    "latitude_min": -1.5707963705062866,
+    "latitude_max": 1.5707963705062866,
+    "longitude_min": -3.1415927410125732,
+    "longitude_max": 3.1415927410125732,
+    "fisheye_polynomial_k0": -1.1735143743862864e-05,
+    "fisheye_polynomial_k1": -0.019988736137747765,
+    "fisheye_polynomial_k2": -3.3525323033245513e-06,
+    "fisheye_polynomial_k3": 3.0992753181635635e-06,
+    "fisheye_polynomial_k4": -2.60646473293491e-08,
+    "dof": {
+     "use_dof": true,
+     "focus_object": {
+      "id_type": "OBJECT",
+      "name": "Goal"
+     },
+     "focus_subtarget": "",
+     "focus_distance": 10.0,
+     "aperture_fstop": 2.799999952316284,
+     "aperture_blades": 0,
+     "aperture_rotation": 0.0,
+     "aperture_ratio": 1.0
+    }
+   },
+   "custom": {},
+   "custom_ranges": {},
+   "custom_defaults": {}
+  }
+ ],
+ "lights": [],
+ "actions": [
+  {
+   "name": "KeyAction",
+   "id_root": "KEY",
+   "frame_range": [
+    1.0,
+    30.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    0
+   ]
+  },
+  {
+   "name": "LensDataAction",
+   "id_root": "CAMERA",
+   "frame_range": [
+    1.0,
+    48.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    1
+   ]
+  },
+  {
+   "name": "RigAction",
+   "id_root": "OBJECT",
+   "frame_range": [
+    1.0,
+    40.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ]
+  },
+  {
+   "name": "StepA",
+   "id_root": "OBJECT",
+   "frame_range": [
+    1.0,
+    10.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    8
+   ]
+  },
+  {
+   "name": "StepB",
+   "id_root": "OBJECT",
+   "frame_range": [
+    1.0,
+    9.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    9
+   ]
+  },
+  {
+   "name": "SwitchAction",
+   "id_root": "OBJECT",
+   "frame_range": [
+    1.0,
+    10.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    10,
+    11,
+    12,
+    13,
+    14
+   ]
+  },
+  {
+   "name": "WireDataAction",
+   "id_root": "CURVE",
+   "frame_range": [
+    1.0,
+    20.0
+   ],
+   "use_frame_range": false,
+   "use_cyclic": false,
+   "fcurves": [
+    15,
+    16,
+    17,
+    18
+   ]
+  }
+ ],
+ "anim": [
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Dancer",
+    "embedded": null
+   },
+   "action": null,
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [
+    {
+     "name": "Moves",
+     "mute": false,
+     "is_solo": false,
+     "strips": [
+      {
+       "name": "StepA",
+       "type": "CLIP",
+       "frame_start": 1.0,
+       "frame_end": 10.0,
+       "action_frame_start": 1.0,
+       "action_frame_end": 10.0,
+       "scale": 1.0,
+       "repeat": 1.0,
+       "blend_type": "REPLACE",
+       "extrapolation": "HOLD",
+       "blend_in": 0.0,
+       "blend_out": 0.0,
+       "use_auto_blend": false,
+       "influence": 0.0,
+       "use_animated_influence": false,
+       "strip_time": 0.0,
+       "use_animated_time": false,
+       "use_animated_time_cyclic": false,
+       "use_reverse": false,
+       "mute": false,
+       "use_sync_length": true,
+       "action": "StepA",
+       "fcurves": [],
+       "modifiers": [],
+       "strips": [],
+       "props": {
+        "name": "StepA",
+        "type": "CLIP",
+        "extrapolation": "HOLD",
+        "blend_type": "REPLACE",
+        "frame_start": 1.0,
+        "frame_end": 10.0,
+        "frame_start_raw": 1.0,
+        "frame_end_raw": 10.0,
+        "frame_start_ui": 1.0,
+        "frame_end_ui": 10.0,
+        "blend_in": 0.0,
+        "blend_out": 0.0,
+        "use_auto_blend": false,
+        "action_frame_start": 1.0,
+        "action_frame_end": 10.0,
+        "repeat": 1.0,
+        "scale": 1.0,
+        "influence": 0.0,
+        "strip_time": 0.0,
+        "use_animated_influence": false,
+        "use_animated_time": false,
+        "use_animated_time_cyclic": false,
+        "active": false,
+        "select": true,
+        "mute": false,
+        "use_reverse": false,
+        "use_sync_length": true
+       }
+      },
+      {
+       "name": "StepB",
+       "type": "CLIP",
+       "frame_start": 20.0,
+       "frame_end": 44.0,
+       "action_frame_start": 1.0,
+       "action_frame_end": 9.0,
+       "scale": 2.0,
+       "repeat": 1.5,
+       "blend_type": "ADD",
+       "extrapolation": "HOLD_FORWARD",
+       "blend_in": 0.0,
+       "blend_out": 0.0,
+       "use_auto_blend": false,
+       "influence": 0.800000011920929,
+       "use_animated_influence": true,
+       "strip_time": 0.0,
+       "use_animated_time": false,
+       "use_animated_time_cyclic": false,
+       "use_reverse": false,
+       "mute": false,
+       "use_sync_length": true,
+       "action": "StepB",
+       "fcurves": [
+        19
+       ],
+       "modifiers": [],
+       "strips": [],
+       "props": {
+        "name": "StepB",
+        "type": "CLIP",
+        "extrapolation": "HOLD_FORWARD",
+        "blend_type": "ADD",
+        "frame_start": 20.0,
+        "frame_end": 44.0,
+        "frame_start_raw": 20.0,
+        "frame_end_raw": 44.0,
+        "frame_start_ui": 20.0,
+        "frame_end_ui": 44.0,
+        "blend_in": 0.0,
+        "blend_out": 0.0,
+        "use_auto_blend": false,
+        "action_frame_start": 1.0,
+        "action_frame_end": 9.0,
+        "repeat": 1.5,
+        "scale": 2.0,
+        "influence": 0.800000011920929,
+        "strip_time": 0.0,
+        "use_animated_influence": true,
+        "use_animated_time": false,
+        "use_animated_time_cyclic": false,
+        "active": false,
+        "select": true,
+        "mute": false,
+        "use_reverse": false,
+        "use_sync_length": true
+       }
+      }
+     ]
+    }
+   ],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "action": "RigAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Switch",
+    "embedded": null
+   },
+   "action": "SwitchAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "action": "WireDataAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "cameras",
+    "name": "LensData",
+    "embedded": null
+   },
+   "action": "LensDataAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": []
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "FaceKeys",
+    "embedded": null
+   },
+   "action": "KeyAction",
+   "action_blend_type": "REPLACE",
+   "action_extrapolation": "HOLD",
+   "action_influence": 1.0,
+   "use_nla": true,
+   "use_tweak_mode": false,
+   "nla_tracks": [],
+   "drivers": [
+    {
+     "fcurve": 20,
+     "type": "SCRIPTED",
+     "expression": "1 - v * 0.5",
+     "use_self": false,
+     "is_valid": true,
+     "is_simple_expression": true,
+     "variables": [
+      {
+       "name": "v",
+       "type": "SINGLE_PROP",
+       "targets": [
+        {
+         "id": {
+          "id_type": "KEY",
+          "name": "FaceKeys"
+         },
+         "data_path": "key_blocks[\"Smile\"].value",
+         "bone_target": "",
+         "transform_type": "LOC_X",
+         "rotation_mode": "AUTO",
+         "transform_space": "WORLD_SPACE",
+         "context_property": "ACTIVE_SCENE",
+         "use_fallback_value": false,
+         "fallback_value": 0.0,
+         "is_fallback_used": false,
+         "value": 1.5
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "fcurves": [
+  {
+   "data_path": "key_blocks[\"Smile\"].value",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    0,
+    2
+   ],
+   "ext": 0,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "lens",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    2,
+    2
+   ],
+   "ext": 2,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "pose.bones[\"upper\"].rotation_quaternion",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    4,
+    4
+   ],
+   "ext": 4,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "pose.bones[\"upper\"].rotation_quaternion",
+   "array_index": 1,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    8,
+    4
+   ],
+   "ext": 8,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "pose.bones[\"upper\"].rotation_quaternion",
+   "array_index": 2,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    12,
+    4
+   ],
+   "ext": 12,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "pose.bones[\"upper\"].rotation_quaternion",
+   "array_index": 3,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    16,
+    4
+   ],
+   "ext": 16,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "pose.bones[\"upper\"].location",
+   "array_index": 1,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    20,
+    1
+   ],
+   "ext": 20,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "pose.bones[\"tip\"].constraints[\"IK\"].influence",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    21,
+    2
+   ],
+   "ext": 21,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "location",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    23,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "location",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    25,
+    3
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "[\"level\"]",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    28,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": true
+  },
+  {
+   "data_path": "hide_render",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    30,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": true,
+   "integer": true
+  },
+  {
+   "data_path": "hide_viewport",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    32,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": null,
+   "integer": null
+  },
+  {
+   "data_path": "[\"gain\"]",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    34,
+    2
+   ],
+   "ext": 23,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "[\"count\"]",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    36,
+    2
+   ],
+   "ext": null,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "splines[0].points[2].co",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    38,
+    2
+   ],
+   "ext": 25,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "splines[0].points[2].co",
+   "array_index": 1,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    40,
+    2
+   ],
+   "ext": 27,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "splines[0].points[2].co",
+   "array_index": 2,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    42,
+    2
+   ],
+   "ext": 29,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "splines[0].points[2].co",
+   "array_index": 3,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    44,
+    2
+   ],
+   "ext": 31,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "influence",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    46,
+    2
+   ],
+   "ext": 33,
+   "modifiers": [],
+   "discrete": false,
+   "integer": false
+  },
+  {
+   "data_path": "key_blocks[\"Frown\"].value",
+   "array_index": 0,
+   "extrapolation": "CONSTANT",
+   "mute": false,
+   "group": null,
+   "auto_smoothing": "CONT_ACCEL",
+   "sampled": false,
+   "keys": [
+    48,
+    0
+   ],
+   "ext": null,
+   "modifiers": [
+    {
+     "name": "Generator",
+     "type": "GENERATOR",
+     "mute": false,
+     "is_valid": true,
+     "active": true,
+     "use_restricted_range": false,
+     "frame_start": 0.0,
+     "frame_end": 0.0,
+     "blend_in": 0.0,
+     "blend_out": 0.0,
+     "use_influence": false,
+     "influence": 1.0,
+     "use_additive": false,
+     "mode": "POLYNOMIAL",
+     "poly_order": 1,
+     "coefficients": [
+      0.0,
+      1.0
+     ]
+    }
+   ],
+   "discrete": false,
+   "integer": false
+  }
+ ],
+ "arrays": {
+  "key_frame": {
+   "file": "key_frame.f32",
+   "dtype": "float32",
+   "shape": [
+    48
+   ]
+  },
+  "key_value": {
+   "file": "key_value.f32",
+   "dtype": "float32",
+   "shape": [
+    48
+   ]
+  },
+  "key_interp": {
+   "file": "key_interp.u8",
+   "dtype": "uint8",
+   "shape": [
+    48
+   ]
+  },
+  "key_ext_f32": {
+   "file": "key_ext.f32",
+   "dtype": "float32",
+   "shape": [
+    35,
+    7
+   ],
+   "columns": [
+    "handle_left_x",
+    "handle_left_y",
+    "handle_right_x",
+    "handle_right_y",
+    "back",
+    "amplitude",
+    "period"
+   ]
+  },
+  "key_ext_u8": {
+   "file": "key_ext.u8",
+   "dtype": "uint8",
+   "shape": [
+    35,
+    3
+   ],
+   "columns": [
+    "handle_left_type",
+    "handle_right_type",
+    "easing"
+   ]
+  }
+ }
+}

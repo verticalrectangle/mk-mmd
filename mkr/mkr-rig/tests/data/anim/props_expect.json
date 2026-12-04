@@ -1,0 +1,4974 @@
+{
+ "frames": [
+  -5.0,
+  1.0,
+  2.5,
+  4.75,
+  7.0,
+  10.0,
+  12.3,
+  15.5,
+  19.999,
+  20.0,
+  24.25,
+  30.0,
+  37.6,
+  45.0
+ ],
+ "properties": [
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "location",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    2.0,
+    1.309999942779541,
+    0.3500000238418579,
+    -0.9997000694274902,
+    -1.0,
+    0.5533750653266907,
+    3.0,
+    3.0,
+    3.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "location",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    4.0,
+    2.200000047683716,
+    1.75,
+    1.0750000476837158,
+    0.3999999761581421,
+    -0.5,
+    -1.190000057220459,
+    -1.875,
+    -0.7502498626708984,
+    -0.75,
+    0.3125,
+    1.75,
+    3.6499996185302734,
+    5.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "location",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    -3.076923131942749,
+    -1.2307692766189575,
+    -0.7692307829856873,
+    -0.07692307978868484,
+    -0.23183917999267578,
+    3.3515982627868652,
+    4.125319480895996,
+    4.272489547729492,
+    3.74043869972229,
+    3.7403159141540527,
+    3.2874393463134766,
+    -0.7999997138977051,
+    -7.639997482299805,
+    -14.299997329711914
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "rotation_euler",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.12678435444831848,
+    0.6735419631004333,
+    1.419985055923462,
+    2.282118797302246,
+    2.4971158504486084,
+    2.154470920562744,
+    1.0407543182373047,
+    1.0404664278030396,
+    -0.15671348571777344,
+    -1.0,
+    -1.0,
+    -1.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "rotation_euler",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    2.8947367668151855,
+    1.4736841917037964,
+    1.1184210777282715,
+    0.5855263471603394,
+    0.05263155698776245,
+    -0.6578947305679321,
+    -1.2026317119598389,
+    -1.9605262279510498,
+    -3.026078701019287,
+    -3.026315689086914,
+    -4.032894611358643,
+    -5.3947367668151855,
+    -7.194736480712891,
+    -8.947368621826172
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "scale",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.6428570747375488,
+    1.0,
+    0.8392857313156128,
+    0.5982142686843872,
+    0.3571428656578064,
+    0.03571426868438721,
+    -0.21071434020996094,
+    -0.4976757764816284,
+    -0.28523820638656616,
+    -0.28515625,
+    0.17848390340805054,
+    1.08203125,
+    2.487499952316284,
+    3.8750007152557373
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "delta_location",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.02657093107700348,
+    0.15222927927970886,
+    0.3542790710926056,
+    0.6908441781997681,
+    0.9606072306632996,
+    1.2874325513839722,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "[\"f\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -100.0,
+    "hard_max": 100.0
+   },
+   "driver": null,
+   "values": [
+    0.20000000298023224,
+    0.20000000298023224,
+    0.26459959149360657,
+    0.5172302722930908,
+    0.7906251549720764,
+    0.874421238899231,
+    0.6591343879699707,
+    0.16893801093101501,
+    -0.3743715286254883,
+    -0.3744211196899414,
+    -0.21967953443527222,
+    0.4437500238418579,
+    0.6000000238418579,
+    0.6000000238418579
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "[\"i\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "INT",
+    "custom": true,
+    "hard_min": -2147483648,
+    "hard_max": 2147483647
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    2.0,
+    0.0,
+    -2.0,
+    1.0,
+    1.0,
+    3.0,
+    7.0,
+    7.0,
+    7.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "[\"b\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "BOOLEAN",
+    "custom": true,
+    "hard_min": null,
+    "hard_max": null
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Mover",
+    "embedded": null
+   },
+   "path": "[\"fr\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": 0.0,
+    "hard_max": 2.0
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.2413792610168457,
+    0.5586206912994385,
+    1.0,
+    1.6205518245697021,
+    1.6206896305084229,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Spinner",
+    "embedded": null
+   },
+   "path": "rotation_quaternion",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    0.9858288168907166,
+    0.9188110828399658,
+    0.8110511302947998,
+    0.6315497756004333,
+    0.4876761734485626,
+    0.3133692741394043,
+    0.19999992847442627,
+    0.20000000298023224,
+    0.24651095271110535,
+    0.40000003576278687,
+    0.5841023921966553,
+    0.6000000238418579
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Spinner",
+    "embedded": null
+   },
+   "path": "rotation_quaternion",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.012399767525494099,
+    0.0710403323173523,
+    0.16533023118972778,
+    0.3223939538002014,
+    0.4482833743095398,
+    0.6008020043373108,
+    0.7000000476837158,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Spinner",
+    "embedded": null
+   },
+   "path": "rotation_quaternion",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    -0.008856977336108685,
+    -0.05074309557676315,
+    -0.11809302866458893,
+    -0.23028138279914856,
+    -0.32020241022109985,
+    -0.4291442334651947,
+    -0.5,
+    -0.5,
+    -0.40697813034057617,
+    -0.09999994933605194,
+    0.2682046890258789,
+    0.30000001192092896
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Spinner",
+    "embedded": null
+   },
+   "path": "rotation_quaternion",
+   "index": 3,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.1293065994977951,
+    0.24822497367858887,
+    0.49994003772735596,
+    0.5,
+    0.739646852016449,
+    0.8999999761581421,
+    0.8999999761581421,
+    0.8999999761581421
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Flags",
+    "embedded": null
+   },
+   "path": "hide_render",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "BOOLEAN",
+    "custom": false
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Flags",
+    "embedded": null
+   },
+   "path": "hide_viewport",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "BOOLEAN",
+    "custom": false
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Flags",
+    "embedded": null
+   },
+   "path": "empty_display_type",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "ENUM",
+    "custom": false,
+    "items": {
+     "PLAIN_AXES": 2,
+     "ARROWS": 1,
+     "SINGLE_ARROW": 4,
+     "CIRCLE": 3,
+     "CUBE": 5,
+     "SPHERE": 6,
+     "CONE": 7,
+     "IMAGE": 8
+    }
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Flags",
+    "embedded": null
+   },
+   "path": "empty_display_size",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 9.999999747378752e-05,
+    "hard_max": 1000.0
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    0.9210605025291443,
+    0.8026512861251831,
+    0.6842421293258667,
+    0.5263631343841553,
+    0.4053226113319397,
+    0.23691844940185547,
+    0.000152587890625,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05,
+    9.999999747378752e-05
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Flags",
+    "embedded": null
+   },
+   "path": "constraints[\"Turn\"].influence",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": null,
+   "values": [
+    0.20000000298023224,
+    0.20000000298023224,
+    0.3333333432674408,
+    0.5333333611488342,
+    0.7333333492279053,
+    1.0,
+    0.8849999904632568,
+    0.7250000238418579,
+    0.5000499486923218,
+    0.5,
+    0.2875000238418579,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "[\"i\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "INT",
+    "custom": true,
+    "hard_min": -2147483648,
+    "hard_max": 2147483647
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    2.0,
+    1.0,
+    0.0,
+    -1.0,
+    -1.0,
+    -1.0,
+    -2.0,
+    -2.0,
+    -2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "[\"b\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "BOOLEAN",
+    "custom": true,
+    "hard_min": null,
+    "hard_max": null
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "hide_render",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "BOOLEAN",
+    "custom": false
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "empty_display_type",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "ENUM",
+    "custom": false,
+    "items": {
+     "PLAIN_AXES": 2,
+     "ARROWS": 1,
+     "SINGLE_ARROW": 4,
+     "CIRCLE": 3,
+     "CUBE": 5,
+     "SPHERE": 6,
+     "CONE": 7,
+     "IMAGE": 8
+    }
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    1.0,
+    3.0,
+    4.0,
+    6.0,
+    5.0,
+    4.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "location",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25,
+    0.25
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "location",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    5.0,
+    5.0,
+    5.333333492279053,
+    5.833333492279053,
+    6.333333492279053,
+    7.0,
+    7.0,
+    7.0,
+    7.0,
+    7.0,
+    7.0,
+    7.0,
+    7.0,
+    7.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "location",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5,
+    1.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "scale",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    -0.5,
+    0.10000000149011612,
+    0.25,
+    0.4749999940395355,
+    0.699999988079071,
+    1.0,
+    1.2300000190734863,
+    1.5499999523162842,
+    1.9999001026153564,
+    2.0,
+    2.424999952316284,
+    3.0,
+    3.7599997520446777,
+    4.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "rotation_euler",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    -0.6666666865348816,
+    0.0,
+    0.1666666716337204,
+    0.4166666269302368,
+    0.6666666865348816,
+    1.0,
+    1.2555556297302246,
+    1.6111111640930176,
+    2.1110000610351562,
+    2.1111111640930176,
+    2.5833334922790527,
+    3.2222225666046143,
+    4.066666603088379,
+    4.888889312744141
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Raw",
+    "embedded": null
+   },
+   "path": "delta_scale",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    1.493827223777771,
+    2.1748971939086914,
+    2.7037036418914795,
+    3.0,
+    2.5914061069488525,
+    2.3671875,
+    2.3671875,
+    2.3671875,
+    2.3671875,
+    2.3671875,
+    2.3671875,
+    2.3671875
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Face",
+    "embedded": null
+   },
+   "path": "modifiers[\"frames\"].eval_frame",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1048574.0
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    174762.328125,
+    436905.84375,
+    699049.3125,
+    1048574.0,
+    807401.9375,
+    471858.3125,
+    104.8125,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].location",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.025583092123270035,
+    0.14144496619701385,
+    0.3148687779903412,
+    0.5667638182640076,
+    0.7222116589546204,
+    0.796414852142334,
+    0.5149125456809998,
+    0.5148147940635681,
+    0.060993492603302,
+    -0.30000001192092896,
+    -0.30000001192092896,
+    -0.30000001192092896
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].rotation_quaternion",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    0.994384765625,
+    0.967193603515625,
+    0.921875,
+    0.841796875,
+    0.7718502283096313,
+    0.6730052828788757,
+    0.5560824871063232,
+    0.556061863899231,
+    0.501434326171875,
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].rotation_quaternion",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.005615234375,
+    0.032806396484375,
+    0.078125,
+    0.158203125,
+    0.22814980149269104,
+    0.32699471712112427,
+    0.44391751289367676,
+    0.44393810629844666,
+    0.498565673828125,
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].rotation_quaternion",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.011200002394616604,
+    -0.0625,
+    -0.1209683045744896,
+    -0.21498745679855347,
+    -0.33747753500938416,
+    -0.3374999761581421,
+    -0.398354709148407,
+    -0.4000000059604645,
+    -0.4000000059604645,
+    -0.4000000059604645
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].rotation_quaternion",
+   "index": 3,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0033691406715661287,
+    0.019683837890625,
+    0.046875,
+    0.09492187947034836,
+    0.13688988983631134,
+    0.19619683921337128,
+    0.26635047793388367,
+    0.26636290550231934,
+    0.2991393804550171,
+    0.30000001192092896,
+    0.30000001192092896,
+    0.30000001192092896
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].scale",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.8105263113975525,
+    1.0,
+    1.0473684072494507,
+    1.1184210777282715,
+    1.1894736289978027,
+    1.2842105627059937,
+    1.3568421602249146,
+    1.4578948020935059,
+    1.599968433380127,
+    1.600000023841858,
+    1.73421049118042,
+    1.9157894849777222,
+    2.155789375305176,
+    2.3894736766815186
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"beta\"].rotation_euler",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.1383308172225952,
+    1.1382715702056885,
+    0.6996625065803528,
+    -0.13333356380462646,
+    -0.6000000238418579,
+    -0.6000000238418579
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"beta\"].constraints[\"Follow\"].influence",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.1666666716337204,
+    0.4166666567325592,
+    0.6666666865348816,
+    1.0,
+    0.7699999809265137,
+    0.44999998807907104,
+    9.995698928833008e-05,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"ghost\"].location",
+   "index": 0,
+   "resolves": false
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Rig",
+    "embedded": null
+   },
+   "path": "pose.bones[\"alpha\"].constraints[\"missing\"].influence",
+   "index": 0,
+   "resolves": false
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "SrcKeys",
+    "embedded": null
+   },
+   "path": "key_blocks[\"s1\"].value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.04564236104488373,
+    0.24247509241104126,
+    0.5111945867538452,
+    0.821562647819519,
+    0.8989136815071106,
+    0.7749999761581421,
+    0.41495272517204285,
+    0.4148688316345215,
+    0.13437509536743164,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612
+   ]
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "FaceKeys",
+    "embedded": null
+   },
+   "path": "key_blocks[\"k1\"].value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.07407408207654953,
+    0.37615740299224854,
+    0.7407408356666565,
+    1.0,
+    0.7984508872032166,
+    0.13787499070167542,
+    -0.4999997615814209,
+    -0.5,
+    -0.30153632164001465,
+    0.2215743064880371,
+    0.4000000059604645,
+    0.4000000059604645
+   ]
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "FaceKeys",
+    "embedded": null
+   },
+   "path": "key_blocks[\"k4\"].value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": {
+    "expression": "v * 3",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.30000001192092896,
+    0.30000001192092896,
+    0.43692708015441895,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.7031252384185791,
+    0.6000000238418579,
+    0.6000000238418579,
+    0.6000000238418579
+   ]
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "FaceKeys",
+    "embedded": null
+   },
+   "path": "key_blocks[\"k3\"].value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": {
+    "expression": "v + 0.1",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.10000000149011612,
+    0.10000000149011612,
+    0.14564235508441925,
+    0.3424750864505768,
+    0.6111946105957031,
+    0.921562671661377,
+    0.9989137053489685,
+    0.875,
+    0.5149527192115784,
+    0.5148688554763794,
+    0.23437508940696716,
+    0.20000000298023224,
+    0.20000000298023224,
+    0.20000000298023224
+   ]
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "FaceKeys",
+    "embedded": null
+   },
+   "path": "key_blocks[\"k2\"].value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.04564236104488373,
+    0.24247509241104126,
+    0.5111945867538452,
+    0.821562647819519,
+    0.8989136815071106,
+    0.7749999761581421,
+    0.41495272517204285,
+    0.4148688316345215,
+    0.13437509536743164,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612
+   ]
+  },
+  {
+   "owner": {
+    "collection": "shape_keys",
+    "name": "FaceKeys",
+    "embedded": null
+   },
+   "path": "key_blocks[\"k5\"].value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": {
+    "expression": "v",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    1.1999999284744263,
+    1.1999999284744263,
+    1.3777776956558228,
+    1.7359005212783813,
+    0.9965840578079224,
+    0.20000000298023224,
+    0.829431414604187,
+    1.5308998823165894,
+    0.0,
+    0.0,
+    0.4763127863407135,
+    1.7317782640457153,
+    1.7103999853134155,
+    1.7103999853134155
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"average\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.29999998211860657,
+    0.29999998211860657,
+    0.321533203125,
+    0.40574344992637634,
+    0.4968750476837158,
+    1.1914737224578857,
+    0.8897114396095276,
+    0.4063127040863037,
+    -0.2246905416250229,
+    -0.2248070389032364,
+    0.34456515312194824,
+    1.3812499046325684,
+    1.4333332777023315,
+    1.4333332777023315
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"sum\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.8999999761581421,
+    0.8999999761581421,
+    0.964599609375,
+    1.2172303199768066,
+    1.4906251430511475,
+    3.5744211673736572,
+    2.6691343784332275,
+    1.2189381122589111,
+    -0.6740716099739075,
+    -0.6744211316108704,
+    1.0336954593658447,
+    4.143749713897705,
+    4.299999713897705,
+    4.299999713897705
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"min\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.699999988079071,
+    0.6591343879699707,
+    0.16893801093101501,
+    -0.9997000694274902,
+    -1.0,
+    -0.21967953443527222,
+    0.4437500238418579,
+    0.6000000238418579,
+    0.6000000238418579
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"max\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.7906251549720764,
+    2.0,
+    1.309999942779541,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    3.0,
+    3.0,
+    3.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_arith\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "-a * (b + 1) / 4 - -c + 2 * f",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    1.100000023841858,
+    1.100000023841858,
+    1.2291991710662842,
+    1.7344605922698975,
+    2.281250238418579,
+    2.1988425254821777,
+    2.080493688583374,
+    1.114438533782959,
+    0.013675738126039505,
+    0.013657748699188232,
+    0.07906472682952881,
+    -0.47499996423721313,
+    -1.5874996185302734,
+    -2.9749999046325684
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_minmax\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "max(a, b) - min(a, b, 0.2) + abs(a) + clamp(b) + clamp(a, -0.5, 0.5)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    5.0,
+    3.200000047683716,
+    2.75,
+    2.075000047683716,
+    0.7999999523162842,
+    5.0,
+    4.309999942779541,
+    2.9250001907348633,
+    0.749150276184082,
+    0.75,
+    1.7192500829696655,
+    7.300000190734863,
+    7.949999809265137,
+    9.800000190734863
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_lerp\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "lerp(a, b, f)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.800000011920929,
+    0.4400000274181366,
+    0.4630492925643921,
+    0.556022584438324,
+    0.3162500560283661,
+    -0.1860530972480774,
+    -0.33783602714538574,
+    -0.025887055322527885,
+    -1.093087077140808,
+    -1.0936052799224854,
+    0.6062904000282288,
+    2.4453125,
+    3.3899998664855957,
+    4.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_pow\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "pow(abs(a) + 0.5, b)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0625,
+    0.21763762831687927,
+    0.2973017692565918,
+    0.47467103600502014,
+    0.7578582763671875,
+    0.6324555277824402,
+    0.49358561635017395,
+    1.356249213218689,
+    0.7378239035606384,
+    0.7377879619598389,
+    1.0163825750350952,
+    8.956103324890137,
+    96.79393768310547,
+    982.5942993164062
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_power\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "(abs(a) + 0.5) ** b",
+    "is_valid": false,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_smoothstep\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "smoothstep(-1, 2, a)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.25925925374031067,
+    0.25925925374031067,
+    0.25925925374031067,
+    0.25925925374031067,
+    0.25925925374031067,
+    1.0,
+    0.8656339645385742,
+    0.42525002360343933,
+    2.998411829935321e-08,
+    0.0,
+    0.5266762971878052,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_smoothstep2\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "smoothstep(0.5, -0.5, b)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.028000012040138245,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    0.09228515625,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_exp\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "exp(b * 0.3)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    3.3201169967651367,
+    1.934792399406433,
+    1.69045889377594,
+    1.3805749416351318,
+    1.1274968385696411,
+    0.8607079982757568,
+    0.6997724771499634,
+    0.5697828531265259,
+    0.7984563708305359,
+    0.7985162138938904,
+    1.09828519821167,
+    1.69045889377594,
+    2.989182233810425,
+    5.206979751586914
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_log\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "log(abs(a) + 1)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0986123085021973,
+    0.8372474908828735,
+    0.30010461807250977,
+    0.6929972171783447,
+    0.6931471824645996,
+    0.44043001532554626,
+    1.3862943649291992,
+    1.3862943649291992,
+    1.3862943649291992
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_log2\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "log(abs(a) + 1, 2)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.5849624872207642,
+    1.2078927755355835,
+    0.4329594373703003,
+    0.9997836351394653,
+    1.0,
+    0.6354061961174011,
+    2.0,
+    2.0,
+    2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_sqrt\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "sqrt(abs(b))",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    2.0,
+    1.483239769935608,
+    1.3228756189346313,
+    1.0368220806121826,
+    0.6324555277824402,
+    0.7071067690849304,
+    1.0908712148666382,
+    1.3693064451217651,
+    0.8661696314811707,
+    0.8660253882408142,
+    0.55901700258255,
+    1.3228756189346313,
+    1.9104971885681152,
+    2.345207929611206
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_sin\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "sin(a * 2)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    -0.756802499294281,
+    0.4982617497444153,
+    0.6442177295684814,
+    -0.9095469117164612,
+    -0.9092974066734314,
+    0.8942488431930542,
+    -0.279415488243103,
+    -0.279415488243103,
+    -0.279415488243103
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_cos\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "cos(b)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    -0.6536436080932617,
+    -0.5885011553764343,
+    -0.17824605107307434,
+    0.4757322072982788,
+    0.9210609793663025,
+    0.8775825500488281,
+    0.3716598153114319,
+    -0.29953351616859436,
+    0.7315185070037842,
+    0.7316888570785522,
+    0.9515679478645325,
+    -0.17824605107307434,
+    -0.873521089553833,
+    0.7086697816848755
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_tan\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "tan(f)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.20271003246307373,
+    0.20271003246307373,
+    0.2709527015686035,
+    0.5688899159431458,
+    1.0105090141296387,
+    1.1960140466690063,
+    0.7747188210487366,
+    0.170563742518425,
+    -0.39290091395378113,
+    -0.3929581642150879,
+    -0.22328294813632965,
+    0.47536981105804443,
+    0.6841368675231934,
+    0.6841368675231934
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_asin\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "asin(clamp(f, -1, 1))",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.20135793089866638,
+    0.20135793089866638,
+    0.26778867840766907,
+    0.5436115264892578,
+    0.9118292927742004,
+    1.064241647720337,
+    0.7196671366691589,
+    0.1697520911693573,
+    -0.38371893763542175,
+    -0.3837724030017853,
+    -0.22148597240447998,
+    0.45977896451950073,
+    0.6435011625289917,
+    0.6435011625289917
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_acos\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "acos(clamp(b * 0.4, -1, 1))",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.49493408203125,
+    0.7953988313674927,
+    1.1263035535812378,
+    1.4101057052612305,
+    1.7721542119979858,
+    2.06689715385437,
+    2.418858289718628,
+    1.8755937814712524,
+    1.8754889965057373,
+    1.445468544960022,
+    0.7953988313674927,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_atan\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "atan(a)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.1071487665176392,
+    0.9188002347946167,
+    0.33667483925819397,
+    -0.7852481603622437,
+    -0.7853981852531433,
+    0.5054307579994202,
+    1.249045729637146,
+    1.249045729637146,
+    1.249045729637146
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_atan2\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "atan2(a, b)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.8157750368118286,
+    2.3082313537597656,
+    2.95704984664917,
+    -2.2146012783050537,
+    -2.2142975330352783,
+    1.0567247867584229,
+    1.0427218675613403,
+    0.6879633665084839,
+    0.4993467330932617
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_fmod\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "fmod(a * 3.7, 1.3)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.8999999761581421,
+    0.9469997882843018,
+    1.2950000762939453,
+    -1.0988903045654297,
+    -1.100000023841858,
+    0.7474877238273621,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_fmod_neg\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "fmod(-a * 3.7 - 0.2, 1.3)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    -0.20000000298023224,
+    -0.20000000298023224,
+    -0.20000000298023224,
+    -0.20000000298023224,
+    -0.20000000298023224,
+    -1.100000023841858,
+    -1.1469998359680176,
+    -0.1950000822544098,
+    0.8988902568817139,
+    0.8999999761581421,
+    -0.9474877715110779,
+    -0.8999999761581421,
+    -0.8999999761581421,
+    -0.8999999761581421
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_radians\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "radians(a * 90)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    3.1415927410125732,
+    2.0577430725097656,
+    0.5497787594795227,
+    -1.570325255393982,
+    -1.5707963705062866,
+    0.8692395091056824,
+    4.71238899230957,
+    4.71238899230957,
+    4.71238899230957
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_degrees\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "degrees(b)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    229.18312072753906,
+    126.05072021484375,
+    100.26761627197266,
+    61.59296417236328,
+    22.918310165405273,
+    -28.647890090942383,
+    -68.1819839477539,
+    -107.4295883178711,
+    -42.986148834228516,
+    -42.97183609008789,
+    17.904932022094727,
+    100.26761627197266,
+    209.12957763671875,
+    315.1268005371094
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_floor\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "floor(a * 2.5)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    5.0,
+    3.0,
+    0.0,
+    -3.0,
+    -3.0,
+    1.0,
+    7.0,
+    7.0,
+    7.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_ceil\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "ceil(b * 2.5)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    10.0,
+    6.0,
+    5.0,
+    3.0,
+    1.0,
+    -1.0,
+    -2.0,
+    -4.0,
+    -1.0,
+    -1.0,
+    1.0,
+    5.0,
+    10.0,
+    14.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_trunc\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "trunc(b * 2.5)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    10.0,
+    5.0,
+    4.0,
+    2.0,
+    0.0,
+    -1.0,
+    -2.0,
+    -4.0,
+    -1.0,
+    -1.0,
+    0.0,
+    4.0,
+    9.0,
+    13.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_round\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "round(a * 2.5)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    5.0,
+    3.0,
+    1.0,
+    -2.0,
+    -3.0,
+    1.0,
+    8.0,
+    8.0,
+    8.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_int\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "int(b * 2.5)",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    10.0,
+    5.0,
+    4.0,
+    2.0,
+    0.0,
+    -1.0,
+    -2.0,
+    -4.0,
+    -1.0,
+    -1.0,
+    0.0,
+    4.0,
+    9.0,
+    13.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_frame\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "frame * 0.5 + a",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    -2.5,
+    0.5,
+    1.25,
+    2.375,
+    3.5,
+    7.0,
+    7.460000038146973,
+    8.100000381469727,
+    8.999799728393555,
+    9.0,
+    12.678375244140625,
+    18.0,
+    21.799999237060547,
+    25.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_compare\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "(a > b) + (a <= 0.5) * 2 + (b == b) * 4 + (a != b) * 8",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    14.0,
+    14.0,
+    14.0,
+    14.0,
+    14.0,
+    13.0,
+    13.0,
+    15.0,
+    14.0,
+    14.0,
+    13.0,
+    13.0,
+    12.0,
+    12.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_ternary\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "a if b > 0 else c",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071,
+    0.5533750653266907,
+    3.0,
+    3.0,
+    3.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_logic\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "(a > 0 and b > 0) + (a > 0 or b > 0) * 2 + (not a > 0) * 4",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    6.0,
+    6.0,
+    6.0,
+    6.0,
+    6.0,
+    2.0,
+    2.0,
+    2.0,
+    4.0,
+    4.0,
+    3.0,
+    3.0,
+    3.0,
+    3.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_pi\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "pi * f + c",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    1.328318476676941,
+    1.328318476676941,
+    1.531264066696167,
+    2.3249268531799316,
+    3.1838221549987793,
+    3.447075366973877,
+    2.7707316875457764,
+    1.2307343482971191,
+    -0.4761228561401367,
+    -0.4762786626815796,
+    0.00985637679696083,
+    2.0940818786621094,
+    2.5849556922912598,
+    2.5849556922912598
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_div0\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "a / (f - f)",
+    "is_valid": false,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"e_domain\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "sqrt(b - 10)",
+    "is_valid": false,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"int_drv\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "INT",
+    "custom": true,
+    "hard_min": -2147483648,
+    "hard_max": 2147483647
+   },
+   "driver": {
+    "expression": "a * 2.3",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    4.0,
+    3.0,
+    0.0,
+    -2.0,
+    -2.0,
+    1.0,
+    6.0,
+    6.0,
+    6.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"bool_drv\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "BOOLEAN",
+    "custom": true,
+    "hard_min": null,
+    "hard_max": null
+   },
+   "driver": {
+    "expression": "a * 0.4",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"gen\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    4.5,
+    3.119999885559082,
+    1.2000000476837158,
+    -1.4994001388549805,
+    -1.5,
+    1.6067501306533813,
+    6.5,
+    6.5,
+    6.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"gen_add\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10000000149011612,
+    3.700000047683716,
+    2.1868300437927246,
+    0.5567500591278076,
+    -0.7998199462890625,
+    -0.7999999523162842,
+    0.8559172749519348,
+    6.400000095367432,
+    6.400000095367432,
+    6.400000095367432
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"bone\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "0.0",
+    "is_valid": true,
+    "is_simple_expression": false
+   },
+   "values": [
+    1.0,
+    1.0,
+    1.0255831480026245,
+    1.1414449214935303,
+    1.3148688077926636,
+    1.5667638778686523,
+    1.7222115993499756,
+    1.796414852142334,
+    1.5149126052856445,
+    1.514814853668213,
+    1.0609934329986572,
+    0.699999988079071,
+    0.699999988079071,
+    0.699999988079071
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"chain\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "x - 1",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    -0.10000002384185791,
+    -0.10000002384185791,
+    -0.035400390625,
+    0.21723031997680664,
+    0.49062514305114746,
+    2.5744211673736572,
+    1.6691343784332275,
+    0.21893811225891113,
+    -1.6740715503692627,
+    -1.6744210720062256,
+    0.03369545936584473,
+    3.143749713897705,
+    3.299999713897705,
+    3.299999713897705
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"xform\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "x * 2",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.05314186215400696,
+    0.3044585585594177,
+    0.7085581421852112,
+    5.381688117980957,
+    4.541214466094971,
+    3.27486515045166,
+    1.0005998611450195,
+    1.0,
+    4.106750011444092,
+    9.0,
+    9.0,
+    9.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "objects",
+    "name": "Drv",
+    "embedded": null
+   },
+   "path": "[\"after_xform\"]",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": true,
+    "hard_min": -1000000.0,
+    "hard_max": 1000000.0
+   },
+   "driver": {
+    "expression": "x + 1",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    1.0,
+    1.0,
+    1.0531418323516846,
+    1.3044586181640625,
+    1.7085580825805664,
+    6.381688117980957,
+    5.541214466094971,
+    4.27486515045166,
+    2.0005998611450195,
+    2.0,
+    5.106750011444092,
+    10.0,
+    10.0,
+    10.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "cameras",
+    "name": "CamData",
+    "embedded": null
+   },
+   "path": "lens",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 1.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    50.0,
+    50.0,
+    41.83333206176758,
+    29.58333396911621,
+    17.333332061767578,
+    1.0,
+    8.820000648498535,
+    19.700000762939453,
+    34.99660110473633,
+    35.0,
+    35.0,
+    35.0,
+    35.0,
+    35.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "cameras",
+    "name": "CamData",
+    "embedded": null
+   },
+   "path": "clip_start",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 9.999999974752427e-07,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.10000000149011612,
+    0.10000000149011612,
+    0.10708558559417725,
+    0.140594482421875,
+    0.19447442889213562,
+    0.28422510623931885,
+    0.356161892414093,
+    0.44331538677215576,
+    0.5000000596046448,
+    0.5,
+    0.5,
+    0.5,
+    0.5,
+    0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "cameras",
+    "name": "CamData",
+    "embedded": null
+   },
+   "path": "shift_x",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.9473684430122375,
+    2.3684210777282715,
+    3.78947377204895,
+    5.684210300445557,
+    7.136842250823975,
+    9.1578950881958,
+    11.999368667602539,
+    12.0,
+    12.0,
+    12.0,
+    12.0,
+    12.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "cameras",
+    "name": "CamData",
+    "embedded": null
+   },
+   "path": "sensor_width",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 1.0,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    36.0,
+    36.0,
+    33.23684310913086,
+    29.092105865478516,
+    24.947368621826172,
+    19.421052932739258,
+    15.184209823608398,
+    9.289474487304688,
+    1.0018424987792969,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[0].points[1].co",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.03197886049747467,
+    0.17680619657039642,
+    0.3935859501361847,
+    0.7084547281265259,
+    0.9027645587921143,
+    0.9951111078262329,
+    0.6112443804740906,
+    0.611111044883728,
+    -0.007736146450042725,
+    -0.5,
+    -0.5,
+    -0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[0].points[1].co",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.5,
+    0.5,
+    0.5479682683944702,
+    0.7652092576026917,
+    1.0903788805007935,
+    1.5626821517944336,
+    1.854146957397461,
+    1.991851806640625,
+    1.3520740270614624,
+    1.3518518209457397,
+    0.32043981552124023,
+    -0.5,
+    -0.5,
+    -0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[0].points[1].co",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    1.0639578104019165,
+    1.3536124229431152,
+    1.7871720790863037,
+    2.4169094562530518,
+    2.8055291175842285,
+    2.9885923862457275,
+    2.0929033756256104,
+    2.092592477798462,
+    0.6486155986785889,
+    -0.5,
+    -0.5,
+    -0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[0].points[1].co",
+   "index": 3,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.5,
+    1.5,
+    1.5799472332000732,
+    1.9420156478881836,
+    2.4839649200439453,
+    3.27113676071167,
+    3.756911277770996,
+    3.985333204269409,
+    2.833733081817627,
+    2.8333334922790527,
+    0.9767918586730957,
+    -0.5,
+    -0.5,
+    -0.5
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "bevel_depth",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.005314186681061983,
+    0.03044585883617401,
+    0.07085581868886948,
+    0.1381688416004181,
+    0.1921214461326599,
+    0.2574865221977234,
+    0.30000001192092896,
+    0.30000001192092896,
+    0.30000001192092896,
+    0.30000001192092896,
+    0.30000001192092896,
+    0.30000001192092896
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[1].bezier_points[0].handle_right",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.0,
+    0.0,
+    0.06395772099494934,
+    0.35361239314079285,
+    0.7871719002723694,
+    1.4169094562530518,
+    1.8055291175842285,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0,
+    2.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[1].bezier_points[0].handle_right",
+   "index": 1,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    0.5,
+    0.5,
+    0.5159894227981567,
+    0.5884031057357788,
+    0.6967930197715759,
+    0.8542273640632629,
+    0.9513822793960571,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "curves",
+    "name": "WireData",
+    "embedded": null
+   },
+   "path": "splines[1].bezier_points[0].handle_right",
+   "index": 2,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": -3.4028234663852886e+38,
+    "hard_max": 3.4028234663852886e+38
+   },
+   "driver": null,
+   "values": [
+    1.0,
+    1.0,
+    0.9680210947990417,
+    0.8231937885284424,
+    0.6064140796661377,
+    0.2915452718734741,
+    0.09723544120788574,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  },
+  {
+   "owner": {
+    "collection": "materials",
+    "name": "Mat",
+    "embedded": "node_tree"
+   },
+   "path": "nodes[\"Principled BSDF\"].inputs[2].default_value",
+   "index": 0,
+   "resolves": true,
+   "rna": {
+    "type": "FLOAT",
+    "custom": false,
+    "hard_min": 0.0,
+    "hard_max": 1.0
+   },
+   "driver": {
+    "expression": "v * 2",
+    "is_valid": true,
+    "is_simple_expression": true
+   },
+   "values": [
+    0.0,
+    0.0,
+    0.14814816415309906,
+    0.7523148059844971,
+    1.481481671333313,
+    2.0,
+    1.596901774406433,
+    0.27574998140335083,
+    -0.9999995231628418,
+    -1.0,
+    -0.6030726432800293,
+    0.4431486129760742,
+    0.800000011920929,
+    0.800000011920929
+   ]
+  }
+ ],
+ "mover": [
+  {
+   "matrix_world": [
+    -0.9696854948997498,
+    -0.40144258737564087,
+    0.0,
+    0.0,
+    0.24435636401176453,
+    -1.5930546522140503,
+    0.0,
+    4.0,
+    0.0,
+    0.0,
+    1.0,
+    -3.076923131942749,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    -0.9696854948997498,
+    -0.40144258737564087,
+    0.0,
+    0.0,
+    0.24435636401176453,
+    -1.5930546522140503,
+    0.0,
+    4.0,
+    0.0,
+    0.0,
+    1.0,
+    -3.076923131942749,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.0,
+    4.0,
+    -3.076923131942749
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    2.8947367668151855
+   ]
+  },
+  {
+   "matrix_world": [
+    0.09695956856012344,
+    -0.9952883124351501,
+    0.0,
+    0.0,
+    0.9952883124351501,
+    0.09695956856012344,
+    0.0,
+    2.200000047683716,
+    0.0,
+    0.0,
+    1.0,
+    -1.2307692766189575,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.09695956856012344,
+    -0.9952883124351501,
+    0.0,
+    0.0,
+    0.9952883124351501,
+    0.09695956856012344,
+    0.0,
+    2.200000047683716,
+    0.0,
+    0.0,
+    1.0,
+    -1.2307692766189575,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.0,
+    2.200000047683716,
+    -1.2307692766189575
+   ],
+   "rotation_euler": [
+    0.0,
+    0.0,
+    1.4736841917037964
+   ]
+  },
+  {
+   "matrix_world": [
+    0.4371030926704407,
+    -0.7488043904304504,
+    0.11372604221105576,
+    0.02657093107700348,
+    0.8994114398956299,
+    0.36390987038612366,
+    -0.05526948720216751,
+    1.75,
+    0.0,
+    0.10612345486879349,
+    0.9919736385345459,
+    -0.7692307829856873,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.4371030926704407,
+    -0.7488043904304504,
+    0.11372604221105576,
+    0.02657093107700348,
+    0.8994114398956299,
+    0.36390987038612366,
+    -0.05526948720216751,
+    1.75,
+    0.0,
+    0.10612345486879349,
+    0.9919736385345459,
+    -0.7692307829856873,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.0,
+    1.75,
+    -0.7692307829856873
+   ],
+   "rotation_euler": [
+    0.12678435444831848,
+    0.0,
+    1.1184210777282715
+   ]
+  },
+  {
+   "matrix_world": [
+    0.8334213495254517,
+    -0.2583995461463928,
+    0.34471264481544495,
+    0.15222927927970886,
+    0.5526381134986877,
+    0.389686644077301,
+    -0.5198535323143005,
+    1.0750000476837158,
+    0.0,
+    0.37314116954803467,
+    0.7816172242164612,
+    -0.07692307978868484,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.8334213495254517,
+    -0.2583995461463928,
+    0.34471264481544495,
+    0.15222927927970886,
+    0.5526381134986877,
+    0.389686644077301,
+    -0.5198535323143005,
+    1.0750000476837158,
+    0.0,
+    0.37314116954803467,
+    0.7816172242164612,
+    -0.07692307978868484,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.0,
+    1.0750000476837158,
+    -0.07692307978868484
+   ],
+   "rotation_euler": [
+    0.6735419631004333,
+    0.0,
+    0.5855263471603394
+   ]
+  },
+  {
+   "matrix_world": [
+    0.9986152648925781,
+    -0.0028227600269019604,
+    0.05201014503836632,
+    0.3542790710926056,
+    0.05260726064443588,
+    0.05358293280005455,
+    -0.9872804880142212,
+    0.3999999761581421,
+    0.0,
+    0.3530891239643097,
+    0.1502402424812317,
+    -0.23183917999267578,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.9986152648925781,
+    -0.0028227600269019604,
+    0.05201014503836632,
+    0.3542790710926056,
+    0.05260726064443588,
+    0.05358293280005455,
+    -0.9872804880142212,
+    0.3999999761581421,
+    0.0,
+    0.3530891239643097,
+    0.1502402424812317,
+    -0.23183917999267578,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.0,
+    0.3999999761581421,
+    -0.23183917999267578
+   ],
+   "rotation_euler": [
+    1.419985055923462,
+    0.0,
+    0.05263155698776245
+   ]
+  },
+  {
+   "matrix_world": [
+    0.7912812829017639,
+    -0.014256356284022331,
+    -0.46317464113235474,
+    2.6908440589904785,
+    -0.6114523410797119,
+    -0.018449170514941216,
+    -0.5993949174880981,
+    -0.5,
+    0.0,
+    0.027053529396653175,
+    -0.6528360843658447,
+    3.3515982627868652,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.7912812829017639,
+    -0.014256356284022331,
+    -0.46317464113235474,
+    2.6908440589904785,
+    -0.6114523410797119,
+    -0.018449170514941216,
+    -0.5993949174880981,
+    -0.5,
+    0.0,
+    0.027053529396653175,
+    -0.6528360843658447,
+    3.3515982627868652,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    2.0,
+    -0.5,
+    3.3515982627868652
+   ],
+   "rotation_euler": [
+    2.282118797302246,
+    0.0,
+    -0.6578947305679321
+   ]
+  },
+  {
+   "matrix_world": [
+    0.35990363359451294,
+    0.15716023743152618,
+    -0.56052166223526,
+    2.2706072330474854,
+    -0.9329894781112671,
+    0.06062506511807442,
+    -0.21622300148010254,
+    -1.190000057220459,
+    0.0,
+    -0.12659300863742828,
+    -0.7994142174720764,
+    4.125319480895996,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.35990363359451294,
+    0.15716023743152618,
+    -0.56052166223526,
+    2.2706072330474854,
+    -0.9329894781112671,
+    0.06062506511807442,
+    -0.21622300148010254,
+    -1.190000057220459,
+    0.0,
+    -0.12659300863742828,
+    -0.7994142174720764,
+    4.125319480895996,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    1.309999942779541,
+    -1.190000057220459,
+    4.125319480895996
+   ],
+   "rotation_euler": [
+    2.4971158504486084,
+    0.0,
+    -1.2026317119598389
+   ]
+  },
+  {
+   "matrix_world": [
+    -0.3799385726451874,
+    0.25369933247566223,
+    -0.7718697786331177,
+    1.63743257522583,
+    -0.9250116944313049,
+    -0.10420426726341248,
+    0.3170371949672699,
+    -1.875,
+    0.0,
+    -0.4152821898460388,
+    -0.5510938763618469,
+    4.272489547729492,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    -0.3799385726451874,
+    0.25369933247566223,
+    -0.7718697786331177,
+    1.63743257522583,
+    -0.9250116944313049,
+    -0.10420426726341248,
+    0.3170371949672699,
+    -1.875,
+    0.0,
+    -0.4152821898460388,
+    -0.5510938763618469,
+    4.272489547729492,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.3500000238418579,
+    -1.875,
+    4.272489547729492
+   ],
+   "rotation_euler": [
+    2.154470920562744,
+    0.0,
+    -1.9605262279510498
+   ]
+  },
+  {
+   "matrix_world": [
+    -0.9933356642723083,
+    -0.01662098802626133,
+    -0.09944230318069458,
+    0.5002999305725098,
+    -0.11525723338127136,
+    0.14324671030044556,
+    0.8570359349250793,
+    -0.7502498626708984,
+    0.0,
+    -0.24609947204589844,
+    0.505569577217102,
+    3.74043869972229,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    -0.9933356642723083,
+    -0.01662098802626133,
+    -0.09944230318069458,
+    0.5002999305725098,
+    -0.11525723338127136,
+    0.14324671030044556,
+    0.8570359349250793,
+    -0.7502498626708984,
+    0.0,
+    -0.24609947204589844,
+    0.505569577217102,
+    3.74043869972229,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    -0.9997000694274902,
+    -0.7502498626708984,
+    3.74043869972229
+   ],
+   "rotation_euler": [
+    1.0407543182373047,
+    0.0,
+    -3.026078701019287
+   ]
+  },
+  {
+   "matrix_world": [
+    -0.9933629631996155,
+    -0.0165904201567173,
+    -0.09922245144844055,
+    0.5,
+    -0.11502181738615036,
+    0.14327985048294067,
+    0.8569148778915405,
+    -0.75,
+    0.0,
+    -0.24598726630210876,
+    0.5058179497718811,
+    3.7403159141540527,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    -0.9933629631996155,
+    -0.0165904201567173,
+    -0.09922245144844055,
+    0.5,
+    -0.11502181738615036,
+    0.14327985048294067,
+    0.8569148778915405,
+    -0.75,
+    0.0,
+    -0.24598726630210876,
+    0.5058179497718811,
+    3.7403159141540527,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    -1.0,
+    -0.75,
+    3.7403159141540527
+   ],
+   "rotation_euler": [
+    1.0404664278030396,
+    0.0,
+    -3.026315689086914
+   ]
+  },
+  {
+   "matrix_world": [
+    -0.6283997893333435,
+    -0.13713952898979187,
+    -0.12140756845474243,
+    2.053375005722046,
+    0.7778905630111694,
+    -0.11078479886054993,
+    -0.09807612001895905,
+    0.3125,
+    0.0,
+    -0.027856484055519104,
+    0.9877455234527588,
+    3.2874393463134766,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    -0.6283997893333435,
+    -0.13713952898979187,
+    -0.12140756845474243,
+    2.053375005722046,
+    0.7778905630111694,
+    -0.11078479886054993,
+    -0.09807612001895905,
+    0.3125,
+    0.0,
+    -0.027856484055519104,
+    0.9877455234527588,
+    3.2874393463134766,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    0.5533750653266907,
+    0.3125,
+    3.2874393463134766
+   ],
+   "rotation_euler": [
+    -0.15671348571777344,
+    0.0,
+    -4.032894611358643
+   ]
+  },
+  {
+   "matrix_world": [
+    0.6306168437004089,
+    -0.45372334122657776,
+    -0.6530608534812927,
+    4.5,
+    0.7760943174362183,
+    0.36867374181747437,
+    0.5306457877159119,
+    1.75,
+    0.0,
+    -0.9104978442192078,
+    0.5403022766113281,
+    -0.7999997138977051,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.6306168437004089,
+    -0.45372334122657776,
+    -0.6530608534812927,
+    4.5,
+    0.7760943174362183,
+    0.36867374181747437,
+    0.5306457877159119,
+    1.75,
+    0.0,
+    -0.9104978442192078,
+    0.5403022766113281,
+    -0.7999997138977051,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    3.0,
+    1.75,
+    -0.7999997138977051
+   ],
+   "rotation_euler": [
+    -1.0,
+    0.0,
+    -5.3947367668151855
+   ]
+  },
+  {
+   "matrix_world": [
+    0.6125203371047974,
+    1.0623728036880493,
+    0.6651448011398315,
+    4.5,
+    -0.7904548048973083,
+    0.8232285380363464,
+    0.5154181122779846,
+    3.6499996185302734,
+    0.0,
+    -2.0931589603424072,
+    0.5403022766113281,
+    -7.639997482299805,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    0.6125203371047974,
+    1.0623728036880493,
+    0.6651448011398315,
+    4.5,
+    -0.7904548048973083,
+    0.8232285380363464,
+    0.5154181122779846,
+    3.6499996185302734,
+    0.0,
+    -2.0931589603424072,
+    0.5403022766113281,
+    -7.639997482299805,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    3.0,
+    3.6499996185302734,
+    -7.639997482299805
+   ],
+   "rotation_euler": [
+    -1.0,
+    0.0,
+    -7.194736480712891
+   ]
+  },
+  {
+   "matrix_world": [
+    -0.8881882429122925,
+    0.9619997143745422,
+    0.3866388499736786,
+    4.5,
+    -0.4594797194004059,
+    -1.859574794769287,
+    -0.7473846673965454,
+    5.5,
+    0.0,
+    -3.2607004642486572,
+    0.5403022766113281,
+    -14.299997329711914,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "matrix_basis": [
+    -0.8881882429122925,
+    0.9619997143745422,
+    0.3866388499736786,
+    4.5,
+    -0.4594797194004059,
+    -1.859574794769287,
+    -0.7473846673965454,
+    5.5,
+    0.0,
+    -3.2607004642486572,
+    0.5403022766113281,
+    -14.299997329711914,
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "location": [
+    3.0,
+    5.5,
+    -14.299997329711914
+   ],
+   "rotation_euler": [
+    -1.0,
+    0.0,
+    -8.947368621826172
+   ]
+  }
+ ],
+ "ranges": [
+  [
+   "objects",
+   "location",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "rotation_quaternion",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "rotation_axis_angle",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "rotation_euler",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "scale",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "dimensions",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "delta_location",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "delta_rotation_euler",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "delta_rotation_quaternion",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "delta_scale",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "matrix_world",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "matrix_local",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "matrix_basis",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "matrix_parent_inverse",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "empty_display_size",
+   9.999999747378752e-05,
+   1000.0
+  ],
+  [
+   "objects",
+   "empty_image_offset",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "color",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "objects",
+   "instance_faces_scale",
+   0.0010000000474974513,
+   10000.0
+  ],
+  [
+   "pose_bones",
+   "location",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "scale",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "rotation_quaternion",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "rotation_axis_angle",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "rotation_euler",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_rollin",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_rollout",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_curveinx",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_curveinz",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_curveoutx",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_curveoutz",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_easein",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_easeout",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_scalein",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "bbone_scaleout",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "matrix_basis",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "matrix",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "ik_min_x",
+   -3.1415927410125732,
+   0.0
+  ],
+  [
+   "pose_bones",
+   "ik_max_x",
+   0.0,
+   3.1415927410125732
+  ],
+  [
+   "pose_bones",
+   "ik_min_y",
+   -3.1415927410125732,
+   0.0
+  ],
+  [
+   "pose_bones",
+   "ik_max_y",
+   0.0,
+   3.1415927410125732
+  ],
+  [
+   "pose_bones",
+   "ik_min_z",
+   -3.1415927410125732,
+   0.0
+  ],
+  [
+   "pose_bones",
+   "ik_max_z",
+   0.0,
+   3.1415927410125732
+  ],
+  [
+   "pose_bones",
+   "ik_stiffness_x",
+   0.0,
+   0.9900000095367432
+  ],
+  [
+   "pose_bones",
+   "ik_stiffness_y",
+   0.0,
+   0.9900000095367432
+  ],
+  [
+   "pose_bones",
+   "ik_stiffness_z",
+   0.0,
+   0.9900000095367432
+  ],
+  [
+   "pose_bones",
+   "ik_stretch",
+   0.0,
+   1.0
+  ],
+  [
+   "pose_bones",
+   "ik_rotation_weight",
+   0.0,
+   1.0
+  ],
+  [
+   "pose_bones",
+   "ik_linear_weight",
+   0.0,
+   1.0
+  ],
+  [
+   "pose_bones",
+   "custom_shape_scale_xyz",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "custom_shape_translation",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "custom_shape_rotation_euler",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "pose_bones",
+   "custom_shape_wire_width",
+   1.0,
+   16.0
+  ],
+  [
+   "constraints",
+   "influence",
+   0.0,
+   1.0
+  ],
+  [
+   "modifiers",
+   "factor",
+   0.0,
+   1.0
+  ],
+  [
+   "modifiers",
+   "frame_start",
+   -1048574.0,
+   1048574.0
+  ],
+  [
+   "modifiers",
+   "frame_scale",
+   0.0,
+   100.0
+  ],
+  [
+   "modifiers",
+   "eval_frame",
+   0.0,
+   1048574.0
+  ],
+  [
+   "modifiers",
+   "eval_time",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "modifiers",
+   "eval_factor",
+   0.0,
+   1.0
+  ],
+  [
+   "cameras",
+   "passepartout_alpha",
+   0.0,
+   1.0
+  ],
+  [
+   "cameras",
+   "angle_x",
+   0.006405358202755451,
+   3.016749143600464
+  ],
+  [
+   "cameras",
+   "angle_y",
+   0.006405358202755451,
+   3.016749143600464
+  ],
+  [
+   "cameras",
+   "angle",
+   0.006405358202755451,
+   3.016749143600464
+  ],
+  [
+   "cameras",
+   "clip_start",
+   9.999999974752427e-07,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "clip_end",
+   9.999999974752427e-07,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "lens",
+   1.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "sensor_width",
+   1.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "sensor_height",
+   1.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "ortho_scale",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "display_size",
+   0.009999999776482582,
+   1000.0
+  ],
+  [
+   "cameras",
+   "shift_x",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "shift_y",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "fisheye_fov",
+   0.1745000034570694,
+   31.415925979614258
+  ],
+  [
+   "cameras",
+   "fisheye_lens",
+   0.009999999776482582,
+   100.0
+  ],
+  [
+   "cameras",
+   "latitude_min",
+   -1.5707963705062866,
+   1.5707963705062866
+  ],
+  [
+   "cameras",
+   "latitude_max",
+   -1.5707963705062866,
+   1.5707963705062866
+  ],
+  [
+   "cameras",
+   "longitude_min",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "longitude_max",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "fisheye_polynomial_k0",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "fisheye_polynomial_k1",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "fisheye_polynomial_k2",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "fisheye_polynomial_k3",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "cameras",
+   "fisheye_polynomial_k4",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "offset",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "extrude",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "bevel_depth",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "eval_time",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "twist_smooth",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "texspace_location",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "texspace_size",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "curves",
+   "bevel_factor_start",
+   0.0,
+   1.0
+  ],
+  [
+   "curves",
+   "bevel_factor_end",
+   0.0,
+   1.0
+  ],
+  [
+   "spline_points",
+   "co",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "spline_points",
+   "weight",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "spline_points",
+   "tilt",
+   -376.9911193847656,
+   376.9911193847656
+  ],
+  [
+   "spline_points",
+   "weight_softbody",
+   0.009999999776482582,
+   100.0
+  ],
+  [
+   "spline_points",
+   "radius",
+   0.0,
+   3.4028234663852886e+38
+  ],
+  [
+   "bezier_points",
+   "handle_left",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "bezier_points",
+   "co",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "bezier_points",
+   "handle_right",
+   -3.4028234663852886e+38,
+   3.4028234663852886e+38
+  ],
+  [
+   "bezier_points",
+   "tilt",
+   -376.9911193847656,
+   376.9911193847656
+  ],
+  [
+   "bezier_points",
+   "weight_softbody",
+   0.009999999776482582,
+   100.0
+  ],
+  [
+   "bezier_points",
+   "radius",
+   0.0,
+   3.4028234663852886e+38
+  ]
+ ]
+}
