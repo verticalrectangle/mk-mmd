@@ -321,6 +321,8 @@ pub struct Point {
     /// `[k0, k1)`.
     pub runs: Vec<[usize; 2]>,
     pub at: PointAt,
+    /// The `Vector` the expression adds to it (`EXPR + Vector((x, y, z))`, or `-`), in the world; zero without one.
+    pub add: [f64; 3],
     pub order: u64,
 }
 
@@ -855,7 +857,8 @@ impl Plan {
         }
         for (key, p) in lit.obj_at("points", "lit")? {
             let expr = p.str_at("expr", key)?;
-            let at = point_at(expr, scene, &index, bone_names).with_context(|| format!("lit.points '{key}': {expr}"))?;
+            let (base, add) = split_added(expr).with_context(|| format!("lit.points '{key}': {expr}"))?;
+            let at = point_at(base, scene, &index, bone_names).with_context(|| format!("lit.points '{key}': {expr}"))?;
             let runs = p
                 .arr_at("frames", key)?
                 .iter()
@@ -868,7 +871,7 @@ impl Plan {
                     }
                 })
                 .collect::<Result<_>>()?;
-            plan.points.push(Point { key: key.clone(), runs, at, order: p.u64_at("offset", key)? });
+            plan.points.push(Point { key: key.clone(), runs, at, add, order: p.u64_at("offset", key)? });
         }
         for l in lit.arr_at("lights", "lit")? {
             let name = l.str_at("name", "a light")?;
@@ -1247,6 +1250,23 @@ fn socket_path(scene: &Scene, o: &Owner, node: &str, socket: &str, index: Option
     Ok(format!("{prefix}{key}].default_value"))
 }
 
+/// `EXPR + Vector((x, y, z))` or `EXPR - Vector((x, y, z))` as (EXPR, the vector added); (the expression, zero)
+/// without such an end.
+fn split_added(expr: &str) -> Result<(&str, [f64; 3])> {
+    let e = expr.trim();
+    for (sep, sign) in [(" + Vector((", 1.0), (" - Vector((", -1.0)] {
+        let Some(i) = e.rfind(sep) else { continue };
+        let Some(r) = e[i + sep.len()..].strip_suffix("))") else { continue };
+        let v: Vec<f64> =
+            r.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>().map_err(|_| anyhow!("the added Vector is not three numbers"))?;
+        return match v.as_slice() {
+            &[x, y, z] => Ok((e[..i].trim_end(), [sign * x, sign * y, sign * z])),
+            _ => bail!("the added Vector is not three numbers"),
+        };
+    }
+    Ok((e, [0.0; 3]))
+}
+
 /// A point expression (mk's query namespace) as a [`PointAt`].
 fn point_at(
     expr: &str,
@@ -1358,5 +1378,18 @@ fn find_armature(scene: &Scene, index: &HashMap<&str, usize>, name: &str) -> Res
     match hits.as_slice() {
         &[i] => Ok(i),
         _ => bail!("armature '{name}': {} matches", hits.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_added;
+
+    #[test]
+    fn a_vector_added_to_or_taken_from_a_point_is_split_off() {
+        assert_eq!(split_added("bone('head', 'A_arm').head + Vector((0.0, -0.02, 0.09))").unwrap(), ("bone('head', 'A_arm').head", [0.0, -0.02, 0.09]));
+        assert_eq!(split_added(" obj('a').loc - Vector((1, 2, 3)) ").unwrap(), ("obj('a').loc", [-1.0, -2.0, -3.0]));
+        assert_eq!(split_added("Vector((1.07, 0.95, 1.54))").unwrap(), ("Vector((1.07, 0.95, 1.54))", [0.0; 3]));
+        assert!(split_added("obj('a').loc + Vector((1, 2))").is_err());
     }
 }

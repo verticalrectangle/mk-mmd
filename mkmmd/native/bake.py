@@ -74,6 +74,11 @@ class AssembleError(RuntimeError):
     pass
 
 
+class AssembleRefusal(AssembleError, NotImplementedError):
+    """`mkr-rig bake` says it does not implement something the scene asks of it (a point expression, a kind): a
+    refusal (`mkmmd.native.build.is_refusal`), so an auto build goes to Blender instead of failing."""
+
+
 class _Borrow:
     """The Blender bake of the same scene a native bake takes what is not native yet from (`borrow`, or None), read
     when first needed; `take(kind, what)` records each thing taken in the report, or refuses without a bake."""
@@ -2140,6 +2145,7 @@ def _rows(scene_dir, S, static, out_dir, mesh_dirs, remap, rig_bin, clip=False):
     shutil.rmtree(out_dir, ignore_errors=True)
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode:
-        raise AssembleError(f"mkr-rig bake failed: {r.stderr.strip() or r.stdout.strip()}")
+        said = r.stderr.strip() or r.stdout.strip()
+        raise (AssembleRefusal if "implemented" in said else AssembleError)(f"mkr-rig bake failed: {said}")
     shutil.rmtree(work, ignore_errors=True)
     return r.stdout

@@ -298,7 +298,7 @@ fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [Vec<f32>
     for (i, pt) in p.points.iter().enumerate() {
         let col = c.cols.points[i];
         let v = if pt.runs.iter().any(|r| r[0] <= k && k < r[1]) {
-            match &pt.at {
+            let at = match &pt.at {
                 PointAt::Const(v) => gl3(*v),
                 PointAt::Origin(o) => gl3(w[*o].w_axis.truncate().to_array()),
                 PointAt::Bone { object, bone, tail } => {
@@ -313,7 +313,9 @@ fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [Vec<f32>
                     let q = fr.curves[c.point_pos[i]][*index];
                     gl3((w[*object] * DVec4::new(q[0], q[1], q[2], 1.0)).truncate().to_array())
                 }
-            }
+            };
+            let add = gl3(pt.add);
+            [at[0] + add[0], at[1] + add[1], at[2] + add[2]]
         } else {
             [f64::NAN; 3]
         };
