@@ -456,7 +456,9 @@ fingertip bone's `.tail` and the prop.
   `mk post --gpu` alone ([The pixel style](design.md#the-pixel-style-grid)): a column of nine toy tools on the left, a tray
   with a sticker `chart` filling ON its times, a white glove carrying the tool in hand, drawn stamps (`shape`) that `double`
   ON their times until they tile the canvas, patterned fills, a `pencil` that wobbles, wacky `brush` trails on a `{point}`,
-  the firecracker (`eraser` `mode = "boom"`: set down `fuse` s before, blowing the held picture toward the lens ON `at`),
+  the firecracker (`eraser` `mode = "boom"`: set down `fuse` s before, blowing the held picture toward the lens ON `at`,
+  clear in a fifth of a second; `stays` stamps fly out and stay over the next shot, kept off her head by `clear = {point, radius}`), the `mixer` (the held picture dragged
+  into a seam, a `{point}`, in blocks of the grid), a `brush` with `sheet` riding a moved sticker,
   the `sweep`, the moving `van` and the `picture` drawn back into the canvas. Its canvas in chunky pixels is `pixels`
   ([Pixels and screens](design.md#pixels-and-screens-the-canvass-pixel-look)): the picture on a grid of `grid` px at 1080, every
   cell one flat colour, her (a sheet's live sticker, `sheet = "<name>"`) outlined in `text` with a checker shadow and landing as a

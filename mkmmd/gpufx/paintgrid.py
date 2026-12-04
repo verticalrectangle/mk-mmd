@@ -7,9 +7,9 @@ A frame's op: the picture drawn back into the canvas (`base`, the `picture` keys
 again on the grid round its seed and spread out from it, in its pattern), and five layers of shapes in order: the
 paint on the canvas (stamps, the pencil's lines, the wacky brushes' trails, the firecracker, the sweep), a held
 transition under the chrome, the chrome (the bar, the tool buttons, the tray and its sticker chart, the swatches, the
-canvas's border), a held transition over it (a firecracker or a van with `chrome = true`), and the glove. On the frame
-before a firecracker or a van the picture as it stands after the paint (or after the chrome) is held by mkr-post for
-the transition's frames."""
+canvas's border), a held transition over it (a firecracker, a van or a mixer with `chrome = true`), and the glove. On
+the frame before a firecracker, a van or a mixer the picture as it stands after the paint (or after the chrome) is
+held by mkr-post for the transition's frames; a firecracker's `stays` stamps are drawn over the incoming shot after."""
 import math
 
 import numpy as np
@@ -18,6 +18,7 @@ from ..core import paintapp as PA
 from ..core import tween as TW
 from ..core import framefx as FX
 from . import figure as GF
+from . import pixels as GPX
 
 PATTERN = {name: i for i, name in enumerate(PA.PATTERNS)}
 CHECKER, ROWS = 6, 7             # fx_paintapp.wgsl's patterns: a one-cell checker (shadows, shades), rows
@@ -28,6 +29,13 @@ CONFETTI = 90                    # the firecracker's bits of confetti
 SWEEP = 0.075                    # the sweeping eraser's rows, short sides high
 VAN_SCALE = 0.5                  # the picture's size on the van's back
 TOOL_PICK = 0.45                 # seconds before an action the glove clicks its tool's button, when there is time
+BOOM_OPEN = 0.08                 # s from a firecracker's `at` to its last block leaving (the nearest go first)
+BOOM_FLY = (0.08, 0.16)          # s a block flies out toward the lens before it is gone
+STAY = 0.085                     # a stamp a firecracker leaves (`stays`), short sides across
+STAY_FLY = 0.3                   # s it flies before it lands where it stays
+STAY_FACE = (0.27, 0.06, 0.73, 0.47)   # where her face is kept clear of what stays (frame fractions: x0, y0, x1, y1)
+MIX_SWIRL = 2.4                  # radians a mixer's block turns round its seam on its way in
+MIX_TRAIL = 2                    # the copies a mixer's block drags behind it
 
 
 # ================================================================================================= the pen
@@ -510,13 +518,15 @@ def ops(ffx, fx, frame):
     # ---- the transitions and the chrome
     held_e = None
     for e in fx["eraser"]:
-        if e["mode"] in ("boom", "van") and e["frame"] - 1 <= frame < e["frame"] + e["frames"]:
+        if e["mode"] in PA.HELD_MODES and e["frame"] - 1 <= frame < e["frame"] + e["frames"]:
             held_e = e
     under, chrome, over = [], [], []
     if held_e is not None and frame >= held_e["frame"]:
         pen.out = []
         u = (frame - held_e["frame"]) / float(held_e["frames"])
-        rest = (_boom if held_e["mode"] == "boom" else _van)(fx, pen, P, held_e, u, (w, h), ffx.fps)
+        if held_e["mode"] == "mixer":
+            held_e = {**held_e, "seam_px": _seam(ffx, fx, held_e)}
+        rest = {"boom": _boom, "van": _van, "mixer": _mixer}[held_e["mode"]](fx, pen, P, held_e, u, (w, h), ffx.fps)
         (over if held_e["chrome"] else under).extend(pen.out)
         op["held"] = {"key": f"paintapp{fx['index']}-{held_e['frame']}", "of": held_e["frame"] - 1, "hold": False,
                       "after": -2}
@@ -527,6 +537,13 @@ def ops(ffx, fx, frame):
         _chrome(fx, st, gs, pen, P, t, vin)
         chrome = pen.out
     pen.out = []
+    for j, e in enumerate(fx["eraser"]):
+        if e["stays"] and frame >= e["frame"]:
+            land = now = None
+            if e["clear"] is not None:
+                g = min(e["frame"] + int(round((0.08 + STAY_FLY) * ffx.fps)), fx["f1"] - 1)
+                land, now = _clear_at(ffx, fx, j, e, g), _clear_at(ffx, fx, j, e, frame)
+            _stays(fx, pen, P, e, (frame - e["frame"] + 1) / ffx.fps, (w, h), land, now)
     blown = vin is not None and vin <= 0.0 and any(e["chrome"] and e["mode"] in ("boom", "van") and e["at"] <= t
                                                    for e in fx["eraser"])
     if fx["cursor"] is not None and not blown:       # the glove goes with a canvas blown or driven off whole
@@ -710,6 +727,15 @@ def _firecracker(pen, P, e, t, size, frame):
     pen.box(pen.snap(tip[0]), pen.snap(tip[1]), c, c, fill=P["gold"])
 
 
+def sticker_point(ffx, fx, sheet, g, p):
+    """`p` (px on the frame of the take a sheet's live sticker shows) where that sticker shows it on frame `g`: the
+    sheet's own map of the figure (set in, moved, scaled, slapped) and its desk's drift, as `pixels` lays her."""
+    sh = GPX.sheet_of(ffx, {"sheet": sheet, "index": fx["index"], "kind": fx["kind"]})
+    M, _ = ffx._figure_map(sh, g, ffx._sheet_state(sh))
+    M = FX.compose(ffx.desk(sh, ffx._t(g)), M)
+    return (M[0][0] * p[0] + M[0][1] * p[1] + M[0][2], M[1][0] * p[0] + M[1][1] * p[1] + M[1][2])
+
+
 def _brush(ffx, fx, pen, P, j, b, frame):
     """A wacky brush's trail along its point's way over the last `life` s: stars, bubbles or drips."""
     fps = ffx.fps
@@ -731,6 +757,8 @@ def _brush(ffx, fx, pen, P, j, b, frame):
                 (x, y), _ = ffx._point_of(f"{FX.point_key(fx)}w{j}", g)
             except (KeyError, IndexError, FileNotFoundError, ValueError):
                 continue
+            if b["sheet"] is not None:
+                x, y = sticker_point(ffx, fx, b["sheet"], g, (x, y))
         else:
             x, y = b["at"]["at"][0] * w, b["at"]["at"][1] * h
         age = k / fps
@@ -748,48 +776,59 @@ def _brush(ffx, fx, pen, P, j, b, frame):
             pen.ell(x, pen.snap(y + 0.12 * short * u * u), c, 1.4 * c, fill=col)
 
 
+def _blocks(e, size, c):
+    """The held picture cut into blocks of `blocks` cells: (block px, columns, rows, the blocks' middles (n, 2))."""
+    w, h = size
+    B = e["blocks"] * c
+    cols, rows = int(math.ceil(w / B)), int(math.ceil(h / B))
+    C = np.stack(np.meshgrid((np.arange(cols) + 0.5) * B, (np.arange(rows) + 0.5) * B), -1).reshape(-1, 2)
+    return B, cols, rows, C
+
+
+def _piece(pen, C, B, x, y, k, ang, line, width):
+    """The held picture's block about `C` drawn at (x, y), `k` times its size, turned `ang`."""
+    cs, sn = math.cos(ang), math.sin(ang)
+    cx, cy = C
+    M = [[cs / k, sn / k, cx - (cs * x + sn * y) / k], [-sn / k, cs / k, cy - (-sn * x + cs * y) / k]]
+    r = 0.75 * B * k + 2 * pen.c
+    pen.mapped(5, M, (k, 0.0), 1.0, line, width, (x - r, y - r, x + r, y + r),
+               (cx - 0.5 * B, cy - 0.5 * B, cx + 0.5 * B, cy + 0.5 * B))
+
+
 def _boom(fx, pen, P, e, u, size, fps):
     """The firecracker gone off, `u` of the way through: the held picture in blocks of the grid flying out from its
     point toward the lens, tumbling and growing, bits of confetti with them; the blocks not yet gone rest where they
-    were (the incoming shot under it from the first frame on). The rest flags of the blocks."""
+    were (the incoming shot under it). Quick, so what is under it is seen ON its `at`: ON that frame the blocks round
+    the point are already off, all are by BOOM_OPEN s, and each is out of the frame or gone BOOM_FLY s after it left.
+    The rest flags of the blocks."""
     w, h = size
     short = float(min(w, h))
     c = pen.c
-    B = e["blocks"] * c
-    cols, rows = int(math.ceil(w / B)), int(math.ceil(h / B))
+    B, cols, rows, C = _blocks(e, size, c)
     P0 = np.array([e["center"][0] * w, e["center"][1] * h])
     rng = np.random.default_rng([fx["seed"], fx["index"], 71, int(e["frame"])])
     n = cols * rows
-    jit, life = rng.uniform(0.0, 0.08, n), rng.uniform(0.35, 0.75, n)
+    jit, fly = rng.uniform(0.0, 0.025, n), rng.uniform(*BOOM_FLY, n)
     spin = rng.uniform(-540.0, 540.0, n)
-    kick = rng.normal(0.0, 1.0, (n, 2)) * 0.25 * short
-    C = np.stack(np.meshgrid((np.arange(cols) + 0.5) * B, (np.arange(rows) + 0.5) * B), -1).reshape(-1, 2)
+    kick = rng.normal(0.0, 1.0, (n, 2)) * 0.4 * short
     d = np.hypot(*(C - P0).T)
-    t0 = (0.45 * d / max(d.max(), 1.0) + jit) * e["dur"]
-    a = u * e["dur"]
+    t0 = BOOM_OPEN * (d / max(d.max(), 1.0)) ** 1.5 + jit
+    a = u * e["dur"] + 1.0 / fps                  # ON `at` the frame is already a frame into it
     flags, pieces = [], []
     for i in range(n):
         if a <= t0[i]:
             flags.append(1)
             continue
         flags.append(0)
-        T = max(e["dur"] - t0[i], 1e-3)
-        s = (a - t0[i]) / T
-        if s > life[i]:
+        s = (a - t0[i]) / fly[i]
+        if s >= 1.0:
             continue
-        z = 1.0 - 0.92 * s ** 0.6
-        k = 1.0 / z
-        pos = P0 + (C[i] - P0) * k + kick[i] * (a - t0[i])
+        k = 1.0 + 0.9 * s                         # toward the lens
+        pos = P0 + (C[i] - P0) * k * (1.0 + 2.5 * s) + kick[i] * s
         pieces.append((k, i, pos, math.radians(spin[i] * (a - t0[i]))))
     pieces.sort(key=lambda p: p[0])
     for k, i, pos, ang in pieces:
-        x, y = pen.snap(pos[0]), pen.snap(pos[1])
-        cs, sn = math.cos(ang), math.sin(ang)
-        cx, cy = C[i]
-        M = [[cs / k, sn / k, cx - (cs * x + sn * y) / k], [-sn / k, cs / k, cy - (-sn * x + cs * y) / k]]
-        r = 0.75 * B * k + 2 * c
-        pen.mapped(5, M, (k, 0.0), 1.0, P["text"], 1.0, (x - r, y - r, x + r, y + r),
-                   (cx - 0.5 * B, cy - 0.5 * B, cx + 0.5 * B, cy + 0.5 * B))
+        _piece(pen, C[i], B, pen.snap(pos[0]), pen.snap(pos[1]), k, ang, P["text"], 1.0)
     crng = np.random.default_rng([fx["seed"], fx["index"], 73, int(e["frame"])])
     for q in range(CONFETTI):
         ang0 = crng.uniform(0.0, 2.0 * math.pi)
@@ -804,6 +843,158 @@ def _boom(fx, pen, P, e, u, size, fps):
         x = pen.snap(P0[0] + r * math.cos(ang0))
         y = pen.snap(P0[1] + r * math.sin(ang0) + 0.3 * short * u * u)
         pen.box(x, y, c * k, 0.5 * c * k, fill=col, ang=spin_ * u)
+    return {"block": int(e["blocks"]), "cols": cols, "flags": flags}
+
+
+def _clear_at(ffx, fx, j, e, g):
+    """A firecracker's `clear` on frame `g`: (its point (x, y) px, its radius px), or None where the point is unseen."""
+    try:
+        (x, y), _ = ffx._point_of(f"{FX.point_key(fx)}c{j}", g)
+    except (KeyError, IndexError, FileNotFoundError, ValueError):
+        return None
+    return (float(x), float(y)), e["clear"]["radius"] * ffx.size[0]
+
+
+def stay_spots(fx, e, size, clear=None):
+    """Where a firecracker's `stays` stamps land and stay: [(x, y) px, shape, colour slot, turn (radians), delay (s)],
+    spread over the safe area, apart; stars in gold and hanamaru in turn. Kept clear: with `clear` ((x, y), radius px:
+    its point where they land) no stamp reaches inside the radius, and between it and `soft` radii out they land half
+    as dense (her head framed, not walled in); without it the frame's upper middle (STAY_FACE)."""
+    w, h = size
+    short = float(min(w, h))
+    rng = np.random.default_rng([fx["seed"], fx["index"], 79, int(e["frame"])])
+    out = []
+    gap = 1.5 * STAY * short
+    reach = (0.75 * STAY + 0.01) * short          # a landed stamp's reach from its middle, its pop, shadow and snap
+    for _ in range(4000):
+        if len(out) == e["stays"]:
+            break
+        x, y = rng.uniform(0.08, 0.84), rng.uniform(0.11, 0.74)
+        keep = rng.uniform()
+        if clear is None:
+            f = STAY_FACE
+            rx, ry = reach / w, reach / h
+            if f[0] - rx < x < f[2] + rx and f[1] - ry < y < f[3] + ry:
+                continue
+        else:
+            (cx, cy), r = clear
+            d = math.hypot(x * w - cx, y * h - cy) - reach
+            if d < r or (d < r * e["clear"]["soft"] and keep < 0.5):
+                continue
+        if any(math.hypot(x * w - p[0][0], y * h - p[0][1]) < gap for p in out):
+            continue
+        k = len(out)
+        shape = "hanamaru" if k % 3 == 2 else "star"
+        out.append(((x * w, y * h), shape, "love" if shape == "hanamaru" else "gold",
+                    math.radians(rng.uniform(-20.0, 20.0)), rng.uniform(0.0, 0.08)))
+    return out
+
+
+def _round(a, b, c, r, depth=3):
+    """The way from `a` to `b` bent round the circle (`c`, `r`): [a, waypoints ..., b], each leg clear of it."""
+    a, b, c = np.asarray(a, float), np.asarray(b, float), np.asarray(c, float)
+    ab = b - a
+    u = float(np.clip(np.dot(c - a, ab) / max(np.dot(ab, ab), 1e-9), 0.0, 1.0))
+    near = a + u * ab
+    off = near - c
+    if depth == 0 or np.hypot(*off) >= r:
+        return [a, b]
+    n = off if np.hypot(*off) > 1e-6 else np.array([-ab[1], ab[0]])
+    wp = c + n / np.hypot(*n) * r * 1.15
+    return _round(a, wp, c, r, depth - 1)[:-1] + _round(wp, b, c, r, depth - 1)
+
+
+def _along(path, v):
+    """The point `v` (0..1) of the way along a polyline by length."""
+    legs = [float(np.hypot(*(q - p))) for p, q in zip(path, path[1:])]
+    s = v * sum(legs)
+    for i, L in enumerate(legs):
+        if s <= L or i == len(legs) - 1:
+            return path[i] + (path[i + 1] - path[i]) * (min(s / L, 1.0) if L > 0 else 1.0)
+        s -= L
+    return path[-1]
+
+
+def _stays(fx, pen, P, e, a, size, land=None, now=None):
+    """A firecracker's `stays` stamps `a` s after its `at`: each flies out of its point toward the lens and lands where
+    it stays (stay_spots), popping as a stamp does, and is there to the span's end: over the incoming shot. With a
+    `clear` point (`land`: where it is when they land, `now`: on this frame) a flight starts outside its radius, bends
+    round it, and a stamp in the air is never so large that it reaches in."""
+    w, h = size
+    short = float(min(w, h))
+    half = 0.6 * STAY * short                     # a stamp's reach from its middle at k = 1
+    P0 = np.array([e["center"][0] * w, e["center"][1] * h])
+    for (x, y), shape, col, ang, delay in stay_spots(fx, e, size, land):
+        s = (a - delay) / STAY_FLY
+        if s <= 0.0:
+            continue
+        if s < 1.0:
+            v = TW.ease(s, "out")
+            k = 0.35 + 0.65 * s + 1.4 * math.sin(math.pi * s)      # out toward the lens and back down onto the picture
+            turn = ang + 3.0 * (1.0 - s)
+            if now is None:
+                px, py = P0 + (np.array([x, y]) - P0) * v
+            else:
+                c, r = np.array(now[0]), now[1]
+                rr = r + half * 0.35                                # the smallest stamp still outside
+                a0 = P0 if np.hypot(*(P0 - c)) >= rr * 1.15 else c + (P0 - c) / max(np.hypot(*(P0 - c)), 1e-6) * rr * 1.15
+                px, py = _along(_round(a0, (x, y), c, rr * 1.15), v)
+                k = max(min(k, (math.hypot(px - c[0], py - c[1]) - r - 2 * pen.c) / half), 0.35)
+        else:
+            g = min((s - 1.0) * STAY_FLY / 0.15, 1.0)              # the landing's pop
+            px, py, turn = x, y, ang
+            k = 1.0 + 0.25 * (1.0 - g) * math.cos(1.5 * math.pi * g)
+            if now is not None:                   # she moved onto it: it ducks out of her way
+                (cx, cy), r = now
+                k = min(k, (math.hypot(px - cx, py - cy) - r - 2 * pen.c) / half)
+                if k < 0.35:
+                    continue
+        art_shape(Xf(pen, pen.snap(px), pen.snap(py), STAY * short * k, turn), P, shape, P[col])
+
+
+def _seam(ffx, fx, e):
+    """A mixer's seam (x, y) px: its scene point seen on the frame it holds, or its frame fractions."""
+    w, h = ffx.size
+    if e["seam"]["mode"] == "frame":
+        return e["seam"]["at"][0] * w, e["seam"]["at"][1] * h
+    j = next(q for q, x in enumerate(fx["eraser"]) if x["at"] == e["at"] and x["mode"] == "mixer")
+    (x, y), _ = ffx._point_of(f"{FX.point_key(fx)}e{j}", e["frame"] - 1)
+    return x, y
+
+
+def _mixer(fx, pen, P, e, u, size, fps):
+    """The mixer, `u` of the way through: the held picture dragged into its seam in blocks of the grid, the nearest
+    first: each block swirls round the seam and in, shrinking, its last places dragged behind it (a mosh's smear);
+    the incoming shot where they were. The rest flags of the blocks."""
+    w, h = size
+    c = pen.c
+    B, cols, rows, C = _blocks(e, size, c)
+    S = np.array(e["seam_px"], float)
+    rng = np.random.default_rng([fx["seed"], fx["index"], 83, int(e["frame"])])
+    n = cols * rows
+    rel = C - S
+    d = np.hypot(*rel.T)
+    th = np.arctan2(rel[:, 1], rel[:, 0])
+    dur = e["dur"]
+    t0 = 0.5 * dur * (d / max(d.max(), 1.0)) ** 0.8 + rng.uniform(0.0, 0.08 * dur, n)
+    go = 0.45 * dur
+    a = u * dur + 1.0 / fps
+    flags, pieces = [], []
+    for i in range(n):
+        if a <= t0[i]:
+            flags.append(1)
+            continue
+        flags.append(0)
+        for q in range(MIX_TRAIL, -1, -1):
+            s = (a - t0[i]) / go - 0.12 * q
+            if s < 0.0 or s >= 1.0:
+                continue
+            v = TW.ease(s, "out")                 # torn away at once, then slowing into the seam
+            r, ang = d[i] * (1.0 - v), th[i] + MIX_SWIRL * v
+            pieces.append((-q, i, S[0] + r * math.cos(ang), S[1] + r * math.sin(ang), 1.0 - 0.85 * v))
+    pieces.sort(key=lambda p: (p[0], -p[4]))
+    for _, i, x, y, k in pieces:
+        _piece(pen, C[i], B, pen.snap(x), pen.snap(y), k, 0.0, None, 0.0)
     return {"block": int(e["blocks"]), "cols": cols, "flags": flags}
 
 

@@ -246,14 +246,30 @@ def layout(count, rect_px):
     return cols, rows
 
 
-def tiles(count, rect_cells):
-    """The tiles (cells: x0, y0, x1, y1) of `count` sets over the rect `rect_cells` (x0, y0, x1, y1), row by row:
-    the rect cut into layout(count)'s columns and rows at whole cells, edge to edge."""
+SET_GROW = 2.0      # a set of a wall short of its full count, at most this many times a full wall's set across
+
+
+def tiles(count, rect_cells, most=None):
+    """The tiles (cells: x0, y0, x1, y1) of `count` sets over the rect `rect_cells` (x0, y0, x1, y1), row by row: the
+    rect cut into layout(count)'s columns and rows at whole cells. With `most` (the wall's full count) every set keeps
+    the shape of a full wall's set (never stretched): as large as its place allows, at most SET_GROW times that set,
+    in the middle of its place; the full wall is edge to edge."""
     x0, y0, x1, y1 = rect_cells
     cols, rows = layout(count, (x1 - x0, y1 - y0))
     xs = [x0 + (x1 - x0) * i // cols for i in range(cols + 1)]
     ys = [y0 + (y1 - y0) * j // rows for j in range(rows + 1)]
-    return [(xs[i], ys[j], xs[i + 1], ys[j + 1]) for j in range(rows) for i in range(cols)][:count]
+    out = [(xs[i], ys[j], xs[i + 1], ys[j + 1]) for j in range(rows) for i in range(cols)][:count]
+    if most is None or count >= most:
+        return out
+    fc, fr = layout(most, (x1 - x0, y1 - y0))
+    fw, fh = (x1 - x0) / fc, (y1 - y0) / fr
+    sized = []
+    for a, b, c, d in out:
+        k = min((c - a) / fw, (d - b) / fh, SET_GROW)
+        sw, sh = max(int(round(fw * k)), 1), max(int(round(fh * k)), 1)
+        sx, sy = a + (c - a - sw) // 2, b + (d - b - sh) // 2
+        sized.append((sx, sy, sx + sw, sy + sh))
+    return sized
 
 
 def count_at(fx, t):

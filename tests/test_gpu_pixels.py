@@ -117,6 +117,25 @@ def test_the_wall_doubles_and_tiles_its_rect(rect):
         assert (cover[y0:y1, x0:x1] == 1).all(), f"{count}: the tiles overlap or leave a gap"
     assert PX.layout(16, (x1 - x0, y1 - y0)) == (4, 4)
 
+@pytest.mark.parametrize("rect", [(5, 3, 260, 400), (0, 0, 300, 200)])
+def test_a_wall_short_of_its_count_keeps_its_sets_shape(rect):
+    """One and two sets are not stretched over the rect: every set has the full wall's set's shape (within a cell),
+    no larger than twice it, inside its rect, none overlapping; the full wall is edge to edge."""
+    x0, y0, x1, y1 = rect
+    full = PX.tiles(16, rect, 16)
+    fw, fh = (x1 - x0) / 4, (y1 - y0) / 4
+    for count in (1, 2, 4, 8):
+        tiles = PX.tiles(count, rect, 16)
+        cover = np.zeros((y1, x1), int)
+        for a, b, c, d in tiles:
+            assert x0 <= a < c <= x1 and y0 <= b < d <= y1
+            assert abs((c - a) / (d - b) - fw / fh) < 0.03, f"{count}: stretched"
+            assert c - a <= 2 * fw + 1
+            cover[b:d, a:c] += 1
+        assert cover.max() == 1
+    assert full == PX.tiles(16, rect)
+
+
 
 def test_the_wall_counts_on_its_times():
     pl = plan({"kind": "screens", "from": 0.0, "to": 3.0, "clips": ["a", "b"], "times": [0.5, 1.0, 1.5, 2.0, 2.5]},

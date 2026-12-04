@@ -11,6 +11,7 @@ import gpu_fixtures as GF
 from mkmmd import gpufx as GFX
 from mkmmd import mandala as MDF
 from mkmmd import postgpu as PG
+from mkmmd.gpufx import paintgrid as PGR
 from mkmmd.core import palette as PAL
 from mkmmd.core import transition as TR
 
@@ -206,18 +207,92 @@ def test_stamps_without_a_scratch_folder_stay_with_the_cpu(tmp_path):
     assert GFX.KINDS["paintapp"].ops(ffx, ffx.fxs[0], F0 + 40) is None
 
 
-def test_a_pixel_firecracker_starts_from_the_frame_before_it_held_whole(gpu, tmp_path):
-    """The pixel style (`grid`, drawn on mkr-post alone): ON a firecracker's `at` the picture held on the frame before
-    (the paint, the chrome and the firecracker on it) is all there is, whatever the incoming frame; then it blows away."""
+def _same(a, b):
+    """The share of pixels two rgb24 pictures have alike."""
+    a, b = np.frombuffer(a, np.uint8).reshape(-1, 3), np.frombuffer(b, np.uint8).reshape(-1, 3)
+    return (a == b).all(1).mean()
+
+
+def _boom(gpu, tmp_path, point_of=None, **eraser):
     spec = {"kind": "paintapp", "from": 0.0, "to": 3.0, "grid": 4, "cursor": False,
             "stamps": {"shape": "star", "times": [0.2], "at": [0.4, 0.4]},
-            "eraser": {"mode": "boom", "at": 1.5, "dur": 0.5, "fuse": 0.3, "chrome": True}}
-    ffx = runner(spec, tmp_path)
+            "eraser": {"mode": "boom", "at": 1.5, "dur": 0.5, "fuse": 0.3, "chrome": True, **eraser}}
+    ffx = runner(spec, tmp_path, point_of=point_of)
     fx = ffx.fxs[0]
     g = fx["eraser"][0]["frame"]
     ops = PG.ops(ffx, fx, g - 1)
     assert ops[0]["cell"] == 1 and ops[0]["held"]["hold"]              # 4 px at 1080 is 1 px at 180 on the short side
     before = gpu.draw(picture(g - 1), PG.hand(ffx, ops))
-    assert gpu.draw(picture(g), PG.hand(ffx, PG.ops(ffx, fx, g))) == before
-    later = np.frombuffer(gpu.draw(picture(g + 6), PG.hand(ffx, PG.ops(ffx, fx, g + 6))), np.uint8)
-    assert (later != np.frombuffer(before, np.uint8)).mean() > 0.2
+    return ffx, fx, g, before, lambda f: gpu.draw(picture(f), PG.hand(ffx, PG.ops(ffx, fx, f)))
+
+
+def test_a_pixel_firecracker_opens_on_its_word_and_clears_within_a_fifth_of_a_second(gpu, tmp_path):
+    """The pixel style (`grid`, drawn on mkr-post alone): ON a firecracker's `at` the picture held from the frame before
+    is already blowing open round its point (what comes after is seen on the word), most of it still there; a fifth of
+    a second on, all but a few flying blocks and the confetti is the incoming shot."""
+    ffx, fx, g, before, draw = _boom(gpu, tmp_path)
+    on = draw(g)
+    assert 0.6 < _same(on, before) < 0.97
+    later = draw(g + 6)
+    assert _same(later, gpu.draw(picture(g + 6), [])) > 0.85
+
+
+def test_a_firecracker_s_stays_are_stamped_over_the_incoming_shot_off_her_face(gpu, tmp_path):
+    """`stays`: after the firecracker the stamps it threw are there over the incoming shot, never where her face is;
+    without them nothing of the canvas is left."""
+    ffx, fx, g, before, draw = _boom(gpu, tmp_path, stays=10)
+    for f in range(g, g + 20):
+        draw(f)
+    after = np.frombuffer(draw(g + 20), np.uint8).reshape(SIZE[1], SIZE[0], 3)
+    raw = np.frombuffer(gpu.draw(picture(g + 20), []), np.uint8).reshape(SIZE[1], SIZE[0], 3)
+    differs = (after != raw).any(2)
+    assert differs.mean() > 0.01
+    x0, y0, x1, y1 = (int(v * s) for v, s in zip(PGR.STAY_FACE, (SIZE[0], SIZE[1], SIZE[0], SIZE[1])))
+    assert not differs[y0 + 3:y1 - 3, x0 + 3:x1 - 3].any()
+    (tmp_path / "none").mkdir()
+    ffx, fx, g, before, draw = _boom(gpu, tmp_path / "none")
+    for f in range(g, g + 20):
+        draw(f)
+    assert draw(g + 20) == gpu.draw(picture(g + 20), [])
+
+
+def test_the_mixer_drags_the_held_picture_into_its_seam_in_blocks(gpu, tmp_path):
+    """The mixer: ON its `at` the picture held from the frame before is going into its seam from there out (the far
+    corners still as they were), and by most of its time little of it is left where it was."""
+    spec = {"kind": "paintapp", "from": 0.0, "to": 3.0, "grid": 4, "cursor": False,
+            "chrome": {"in": 1.5, "enter": "cut"},
+            "eraser": {"mode": "mixer", "at": 1.5, "dur": 0.35, "center": [0.3, 0.5], "blocks": 6, "chrome": True}}
+    ffx = runner(spec, tmp_path)
+    fx = ffx.fxs[0]
+    g = fx["eraser"][0]["frame"]
+    held = PG.ops(ffx, fx, g - 1)
+    assert held[0]["held"]["hold"]
+    before = np.frombuffer(gpu.draw(picture(g - 1), PG.hand(ffx, held)), np.uint8).reshape(SIZE[1], SIZE[0], 3)
+    on = np.frombuffer(gpu.draw(picture(g), PG.hand(ffx, PG.ops(ffx, fx, g))), np.uint8).reshape(SIZE[1], SIZE[0], 3)
+    sx, sy = int(0.3 * SIZE[0]), int(0.5 * SIZE[1])
+    assert (on[sy - 20:sy + 20, sx - 20:sx + 20] != before[sy - 20:sy + 20, sx - 20:sx + 20]).any(2).mean() > 0.2
+    assert (on[:40, -60:] == before[:40, -60:]).all()
+    for f in range(g + 1, g + 8):
+        last = gpu.draw(picture(f), PG.hand(ffx, PG.ops(ffx, fx, f)))
+    assert _same(last, before.tobytes()) < 0.3
+
+
+@pytest.mark.parametrize("low", [False, True])
+def test_a_firecracker_s_stays_never_reach_into_its_clear_point_after_eight_frames(gpu, tmp_path, low):
+    """`clear = {point, radius}`: what stays never lands inside the radius round the point (her face), and from eight
+    frames after `at` no stamp in the air reaches into it either, wherever the point is in the frame and as it moves."""
+    w, h = SIZE
+    face = lambda f: (0.4 * w + 0.5 * f, (0.72 if low else 0.3) * h)      # drifting to the right
+    ffx, fx, g, before, draw = _boom(gpu, tmp_path, point_of=lambda key, f: (face(f), 1.0), stays=12,
+                                     center=[0.75, 0.6], clear={"point": "bone('head').head", "radius": 0.12})
+    r = 0.12 * w
+    yy, xx = np.mgrid[0:h, 0:w]
+    for f in range(g, g + 40):
+        got = np.frombuffer(draw(f), np.uint8).reshape(h, w, 3)
+        if f < g + 16:                        # the blocks and the confetti, the firecracker's own (+8: check_clear)
+            continue
+        raw = np.frombuffer(gpu.draw(picture(f), []), np.uint8).reshape(h, w, 3)
+        cx, cy = face(f)
+        inside = np.hypot(xx - cx, yy - cy) < r
+        assert not (got != raw).any(2)[inside].any(), f"frame +{f - g}: a stamp inside the clear radius"
+        assert (got != raw).any(2).mean() > 0.01

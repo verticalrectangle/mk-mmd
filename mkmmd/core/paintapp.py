@@ -33,8 +33,11 @@ KINDS = ("paintapp",)
 TOOLS = ("pencil", "crayon", "stamp", "bucket", "eraser", "undo")    # the toolbar, in order
 SIDES = ("left", "right", "top", "bottom")      # where the toolbar stands
 CURSORS = ("hand", "pencil")
-MODES = ("confetti", "wipe", "boom", "sweep", "van")   # how an eraser takes the picture away (the last three: `grid`)
-GRID_MODES = ("boom", "sweep", "van")
+MODES = ("confetti", "wipe", "boom", "sweep", "van", "mixer")   # how an eraser takes the picture away (the last four: `grid`)
+GRID_MODES = ("boom", "sweep", "van", "mixer")
+HELD_MODES = ("boom", "van", "mixer")             # the grid's erasers that carry the frame before them away in blocks
+MAX_STAYS = 40                                    # a firecracker's stamps that fly and stay, at most
+CLEAR = {"radius": 0.14, "soft": 2.0}             # a `clear` point's radius (frame widths) and its soft ring (radii)
 SWATCHES = ("love", "rose", "gold", "pine", "foam", "iris", "text", "base")   # the palette strip by default
 FILLS = ("gold", "love", "foam", "iris", "rose", "pine")                       # a bucket's colours, fill by fill
 ACCENTS = ("love", "gold", "rose", "pine", "foam", "iris")                     # sparkles, the backs of the confetti
@@ -48,7 +51,7 @@ STAMPS = {"sprites": None, "size": 0.16, "at": None, "angle": 12.0, "life": None
           "shadow": {"color": "text", "offset": [0.004, 0.008], "blur": 6.0, "alpha": 0.3}}
 BUCKET = {"at": None, "color": list(FILLS), "tolerance": 0.1, "grow": 0.3, "life": None, "fade": 0.3, "opacity": 1.0}
 ERASER = {"at": None, "dur": 0.5, "mode": "confetti", "center": [0.5, 0.5], "pieces": 14, "width": 0.3, "fuse": 0.32,
-          "chrome": False, "to": None, "blocks": 14, "dir": "left"}
+          "chrome": False, "to": None, "blocks": 14, "dir": "left", "stays": 0, "clear": None}
 UNDO = {"back": 0.3}
 # the pixel style (`grid`): its own keys, and those it adds to the stamps' and the bucket's
 GRID_KEYS = {"grid", "chrome", "chart", "pencil", "brush", "van", "picture"}
@@ -64,7 +67,7 @@ CHROME = {"in": None, "out": None, "enter": "pop", "leave": "cut", "move": 0.3}
 CHART = {"slots": 12, "times": [], "shape": "star", "color": "gold"}
 PENCIL = {"shape": None, "points": None, "at": [0.5, 0.5], "size": 0.3, "t": None, "dur": 0.8, "color": "text",
           "width": 1.5, "wobble": 0.04, "seed": 0, "angle": 0.0}
-BRUSH = {"at": None, "kind": "stars", "from": None, "to": None, "life": 0.6, "color": list(ACCENTS)}
+BRUSH = {"at": None, "kind": "stars", "from": None, "to": None, "life": 0.6, "color": list(ACCENTS), "sheet": None}
 VAN = {"at": None, "dur": 0.6, "dir": "left", "chrome": False}
 KEYS = {"paintapp": {"toolbar", "scale", "border", "panel", "ink", "swatches", "ui", "cursor", "stamps", "bucket",
                      "eraser", "undo", "seed"} | GRID_KEYS}
@@ -289,12 +292,21 @@ def _erasers(FX, v, fx, what):
             e["dur"] = FX._num(e["to"], f"{w} to") - FX._num(e["at"], f"{w} at")
         if e["dir"] not in DIRS:
             raise FX.FxError(f"{w}: dir {e['dir']!r} is none of {', '.join(DIRS)}")
+        c = e["center"]
+        if isinstance(c, dict) and e["mode"] != "mixer":
+            raise FX.FxError(f"{w}: center = {c!r}: a scene point is the mixer's seam alone; give [x, y]")
+        seam = FX._center(c, f"{w} center")
         n = {"at": FX._num(e["at"], f"{w} at"), "dur": FX._num(e["dur"], f"{w} dur", MIN_ERASE, 10.0),
-             "mode": e["mode"], "center": FX._pair(e["center"], f"{w} center"),
+             "mode": e["mode"], "center": seam["at"] if seam["mode"] == "frame" else [0.5, 0.5], "seam": seam,
              "pieces": FX._num(e["pieces"], f"{w} pieces", 3, 40, integer=True),
              "width": FX._num(e["width"], f"{w} width", 0.05, 1.0),
              "fuse": FX._num(e["fuse"], f"{w} fuse", 0.0, 5.0), "chrome": _bool(FX, e["chrome"], f"{w} chrome"),
-             "blocks": FX._num(e["blocks"], f"{w} blocks", 2, 64, integer=True), "dir": e["dir"]}
+             "blocks": FX._num(e["blocks"], f"{w} blocks", 2, 64, integer=True), "dir": e["dir"],
+             "stays": FX._num(e["stays"], f"{w} stays", 0, MAX_STAYS, integer=True), "clear": _clear(FX, e["clear"], w)}
+        if n["stays"] and n["mode"] != "boom":
+            raise FX.FxError(f"{w}: stays: the stamps a firecracker leaves; mode {n['mode']!r} has none")
+        if n["clear"] is not None and not n["stays"]:
+            raise FX.FxError(f"{w}: clear keeps a firecracker's `stays` off a point: give `stays`")
         if not (fx["from"] <= n["at"] and n["at"] + n["dur"] <= fx["to"] + 1e-9):
             raise FX.FxError(f"{w}: {n['at']:g} .. {n['at'] + n['dur']:g} s runs outside the span "
                              f"({fx['from']:g} .. {fx['to']:g})")
@@ -315,12 +327,22 @@ def _undo(FX, v, what):
 
 
 # ================================================================================================= what it reads
+def on_frame(t, fps, frame0):
+    """The frame an eraser at clip second `t` lands ON: the one whose time holds `t` (a moment half way through a frame
+    is that frame's, never the next), a time written truncated to four decimals (1.7166 for frame 103) its own frame."""
+    return int(math.floor(float(t) * fps + 0.01)) + int(frame0)
+
+
 def timed(fx, fps, frame0):
     """Each eraser's frames worked out at `fps` from `frame0`, in place: its first `frame` and how many, `frames` (at
     least 2). They lie inside the span, and the frame before the first, the picture it holds, inside the clip."""
     from . import framefx as FX
     for e in fx["eraser"]:
-        e["frame"] = FX.frame_of(e["at"], fps, frame0)
+        if e["mode"] in GRID_MODES:       # the pixel style's: ON the frame that holds its moment, its `at` that frame's
+            e["frame"] = on_frame(e["at"], fps, frame0)
+            e["at"] = (e["frame"] - frame0) / float(fps)
+        else:                             # the CPU style's, as finished videos have them
+            e["frame"] = FX.frame_of(e["at"], fps, frame0)
         e["frames"] = max(int(round(e["dur"] * fps)), 2)
         if e["frame"] - 1 < frame0:
             raise FX.FxError(f"fx {fx['index']} (paintapp): the eraser at {e['at']:g} s has no frame before it to hold")
@@ -328,7 +350,7 @@ def timed(fx, fps, frame0):
         if e["frame"] < fx["f0"] or last >= fx["f1"]:
             raise FX.FxError(f"fx {fx['index']} (paintapp): the eraser's frames {e['frame']}..{last} run outside the "
                              f"span ({fx['f0']}..{fx['f1'] - 1})")
-        if e["mode"] in ("boom", "van") and e["frame"] - 1 < fx["f0"]:
+        if e["mode"] in HELD_MODES and e["frame"] - 1 < fx["f0"]:
             raise FX.FxError(f"fx {fx['index']} (paintapp): the {e['mode']} at {e['at']:g} s holds the frame before it "
                              f"as the app drew it: begin the span a frame earlier at least")
 
@@ -355,12 +377,63 @@ def holds(fx):
 
 
 def points(fx, key):
-    """[(key, expression)]: the scene points it reads, its bucket's {point} seeds (`<key>b<j>`) and its wacky brushes'
-    points (`<key>w<j>`)."""
+    """[(key, expression)]: the scene points it reads through the shot in the cut, its bucket's {point} seeds
+    (`<key>b<j>`), its wacky brushes' points (`<key>w<j>`; a brush riding a sheet's sticker: own_points) and its mixers'
+    seams (`<key>e<j>`, j the eraser's place)."""
     out = [] if fx["bucket"] is None else [(f"{key}b{j}", p["expr"]) for j, p in enumerate(fx["bucket"]["at"])
                                            if p["mode"] == "point"]
+    out += [(f"{key}e{j}", e["seam"]["expr"]) for j, e in enumerate(fx.get("eraser") or [])
+            if e.get("seam", {}).get("mode") == "point"]
+    out += [(f"{key}c{j}", e["clear"]["expr"]) for j, e in enumerate(fx.get("eraser") or [])
+            if e.get("clear") is not None]
     return out + [(f"{key}w{j}", b["at"]["expr"]) for j, b in enumerate(fx.get("brush") or [])
-                  if b["at"]["mode"] == "point"]
+                  if b["at"]["mode"] == "point" and b.get("sheet") is None]
+
+def _clear(FX, v, w):
+    """An eraser's `clear`: {point = "<expression>", radius, soft} (radius a share of the frame's width, CLEAR's; soft
+    how many radii out what stays lands half as dense) or None."""
+    if v is None:
+        return None
+    if not isinstance(v, dict) or not isinstance(v.get("point"), str) or set(v) - {"point", "radius", "soft"}:
+        raise FX.FxError(f"{w}: clear = {v!r}: expected {{point = \"<expression>\", radius, soft}}")
+    return {"expr": v["point"], "radius": FX._num(v.get("radius", CLEAR["radius"]), f"{w} clear radius", 0.01, 0.5),
+            "soft": FX._num(v.get("soft", CLEAR["soft"]), f"{w} clear soft", 1.0, 4.0)}
+
+
+
+def own_points(fx, key):
+    """[(key, expression, shot)]: a wacky brush riding a sheet's live sticker (`sheet`) sees its point through the
+    camera that sticker's figure is read through (`through`, link's: the sheet's plate `shot`; None the shot in the
+    cut) on every frame of the span, `<key>w<j>`."""
+    return [(f"{key}w{j}", b["at"]["expr"], b["through"]) for j, b in enumerate(fx.get("brush") or [])
+            if b["at"]["mode"] == "point" and b.get("sheet") is not None]
+
+
+def own_frames(fx, key, fps, frame0):
+    """The frames a brush riding a sheet's sticker (own_points' `key`) reads its point on: its `from` .. `to`, inside
+    the span (its trail reads back no further than its `from`), so its plate is drawn on those frames only."""
+    j = int(key.rsplit("w", 1)[1])
+    b = fx["brush"][j]
+    a = max(int(math.floor(b["from"] * fps + 0.01)) + int(frame0), fx["f0"])
+    z = min(int(math.floor(b["to"] * fps + 0.01)) + int(frame0) + 1, fx["f1"])
+    return range(a, max(a, z))
+
+
+def link(fxs):
+    """Each wacky brush with `sheet` gets `through`: the plate `shot` of the sheet of that `name`. An FxError when no
+    sheet of that name lays a live sticker of its own."""
+    from . import framefx as FX
+    for fx in fxs:
+        if fx["kind"] not in KINDS:
+            continue
+        for b in fx.get("brush") or []:
+            if b.get("sheet") is None:
+                continue
+            sheet = next((s for s in fxs if s["kind"] == "sheet" and s.get("name") == b["sheet"]), None)
+            if sheet is None or sheet.get("objects") is None or sheet.get("clip") is not None:
+                raise FX.FxError(f"fx {fx['index']} (paintapp) brush: sheet = {b['sheet']!r}: no sheet of that `name` "
+                                 f"lays a live sticker of its own (`objects` and no `clip`) for its point to ride")
+            b["through"] = sheet.get("shot")
 
 
 def tool_times(fx, hits):
@@ -981,7 +1054,10 @@ def _brush(FX, v, fx, palette, w):
         raise FX.FxError(f"{w}: kind {b['kind']!r} is none of {', '.join(BRUSHES)}")
     a = FX._num(fx["from"] if b["from"] is None else b["from"], f"{w} from")
     z = FX._num(fx["to"] if b["to"] is None else b["to"], f"{w} to")
-    return {"at": FX._center(b["at"], f"{w} at"), "kind": b["kind"], "from": a, "to": z,
+    if b["sheet"] is not None and (not isinstance(b["sheet"], str) or b["at"] is None or not isinstance(b["at"], dict)):
+        raise FX.FxError(f"{w}: sheet = {b['sheet']!r}: the name of the sheet whose live sticker the point rides "
+                         f"(with at = {{point = ...}})")
+    return {"at": FX._center(b["at"], f"{w} at"), "kind": b["kind"], "from": a, "to": z, "sheet": b["sheet"],
             "life": FX._num(b["life"], f"{w} life", 0.05, 5.0), "color": FX._colours(b["color"], palette, w)}
 
 

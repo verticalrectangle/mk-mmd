@@ -911,6 +911,8 @@ def own_points(fx):
     the threads of a fuse in a sheet's sticker, through that camera on the frames of its span (mkmmd.core.fuse)."""
     if fx["kind"] in ST.TH.KINDS:
         return ST.TH.own_points(fx)
+    if fx["kind"] in PA.KINDS:
+        return PA.own_points(fx, point_key(fx))
     if fx["kind"] in FU.KINDS:
         return FU.own_points(fx)
     return ST.TB.own_points(fx) if fx["kind"] == "sheet" else []

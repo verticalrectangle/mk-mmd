@@ -37,7 +37,7 @@ def ops(ffx, fx, frame):
         raise FileNotFoundError(f"fx {fx['index']} (screens): no footage to read")
     count = PX.count_at(fx, t)
     cell = PX.cell(fx["grid"], ffx.size)
-    tiles = PX.tiles(count, rect_cells(fx, ffx.size, cell))
+    tiles = PX.tiles(count, rect_cells(fx, ffx.size, cell), max(fx["counts"]))
     step = math.floor((t - times[0]) * fx["fps"] + 1e-9) / fx["fps"]
     n = len(fx["clips"])
     shown, sets = {}, []

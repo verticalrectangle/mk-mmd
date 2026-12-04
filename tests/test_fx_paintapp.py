@@ -426,6 +426,9 @@ def test_a_canvas_pixel_is_grid_px_at_1080_on_the_short_side(grid, size, cell):
     app(grid=4, pencil={"shape": "star"}),
     app(grid=4, toolbar="top"),
     app(grid=4, van={"at": 1.0, "dir": "up"}),
+    app(grid=4, eraser={"mode": "boom", "at": 1.0, "center": {"point": "bone('head').head"}}),   # a seam is the mixer's
+    app(grid=4, eraser={"mode": "mixer", "at": 1.0, "stays": 4}),                               # stays: a firecracker's
+    app(grid=4, brush={"at": [0.5, 0.5], "sheet": "her"}),                    # a sticker carries a scene point only
 ])
 def test_a_bad_pixel_style_entry_is_an_error(spec):
     with pytest.raises(TR.TransitionError):
@@ -478,3 +481,18 @@ def test_a_pencil_line_wobbles_the_same_on_every_frame_and_ends_where_its_shape_
     assert np.array_equal(a, b) and not np.array_equal(a, PA.wobble(star, 0.04, 4))
     assert 0.005 < np.abs(a - star).max() < 0.1
     assert np.allclose(star[0], star[-1], atol=1e-9)                    # five points in one stroke, closed
+
+
+def test_a_brush_riding_a_sheet_reads_its_point_through_the_plate_on_its_own_frames_only():
+    """A brush with `sheet` sees its point through that sheet's plate camera, and only from its `from` to its `to`
+    (the plate is not drawn over the rest of the entry's span)."""
+    data = {"project": {"duration": 6.0}, "output": [{"name": "o", "size": [180, 320]}],
+            "shot": [{"name": "a", "from": 0.0, "to": 6.0}, {"name": "pl", "plate": True}],
+            "fx": [{"kind": "sheet", "name": "d", "from": 0.0, "to": 6.0, "objects": ["R_*"], "shot": "pl"},
+                   {"kind": "paintapp", "from": 0.0, "to": 6.0, "grid": 4,
+                    "brush": [{"at": {"point": "bone('head').head"}, "sheet": "d", "from": 2.0, "to": 3.0}]}]}
+    pl = TR.plan(data, 60, 1, PAL.get("rose-pine-moon"))
+    got = {f: [i for i in items if i.get("kind") == "point"] for f, items in TR.demands(pl).items()}
+    got = {f: v for f, v in got.items() if v}
+    assert min(got) == 121 and max(got) == 181
+    assert all(i["shot"] == "pl" for v in got.values() for i in v)
