@@ -134,6 +134,23 @@ def _picture(path):
     return px.reshape(h, w, 4)[::-1]
 
 
+@register("paper_star_sticker")
+def paper_star_sticker(name, coll, root, slots=None):
+    slots = dict(slots or {})
+    O = PO.star_options(slots)
+    roles = SK.roles(slots, PO.STAR_ROLES, "paper_star_sticker")
+    mats = _mats(name, roles, slots, "paper_star_sticker")
+    meshes = PO.star_meshes(O)
+    o = SH.exempt(_object(f"{name}_star", meshes["star"] + meshes["rim"], coll, root, mats, tuple(PO.STAR_ROLES)),
+                  "a paper sticker: flat by nature")
+    if O["on"] is not None:
+        sc = bpy.context.scene
+        f0, fps = float(sc.get("mk_frame0", sc.frame_start)), sc.render.fps / sc.render.fps_base
+        keys, times, _interp = PT.key_times(sc.frame_start, sc.frame_end, f0, fps, O["step"], O["step_from"])
+        _key_shown(o, keys, PO.hat_shown(O, times))
+    return PO.star_card(name, O, roles)
+
+
 @register("paper_doll_chain")
 def paper_doll_chain(name, coll, root, slots=None):
     from ..sets.paper_theatre import _print

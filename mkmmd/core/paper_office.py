@@ -39,6 +39,10 @@ STAMP_ROLES = {"wood": "gold:text:0.35", "rubber": "love:text:0.35", "relief": "
 HAT = {"radius": 0.065, "height": 0.16, "pompom": 0.018, "elastic": 0.2}
 HAT_ROLES = {"cone": "iris", "stripe": "gold", "pompom": "surface", "elastic": "overlay:text:0.2"}
 HAT_SLOTS = {"size": 1.0, "elastic": HAT["elastic"], "on": None, "step": 0.0, "step_from": 0.0}
+# --- the star sticker (its frame: its middle at the origin, its face to -Y, +Z up)
+STAR = {"radius": 0.028, "rim": 0.0035, "card": 0.0012}
+STAR_ROLES = {"star": "gold", "rim": "surface"}
+STAR_SLOTS = {"size": STAR["radius"], "on": None, "step": 0.0, "step_from": 0.0}
 # --- the doll chain
 CHAIN = {"picture": None, "count": 4, "height": 0.75, "middle": 0.7, "open": None, "hop": (), "hats": None,
          "step": 0.0, "step_from": 0.0, "seed": 1, "zigzag": 0.0, "jump": 0.035}
@@ -267,6 +271,44 @@ def hat_card(name, o, roles):
                                 "normal": [0.0, -1.0, 0.0]}],
                     "look": [{"name": "tip", "point": [0.0, 0.0, round(H, 4)]}]},
             "hat": {"size": o["size"], "height": round(H, 4), "radius": round(R, 4), "elastic": o["elastic"]}}
+
+
+# ===================================================================================================================
+# the star sticker
+# ===================================================================================================================
+def star_options(slots):
+    """The star sticker's slots: size (its points' radius, m), on (a clip second it is there ON, hidden before; absent:
+    all along), step, step_from (the grid `on` lands on)."""
+    o = dict(STAR_SLOTS)
+    if "size" in slots:
+        o["size"] = _num(slots["size"], "paper_star_sticker: size", 0.005, 0.5)
+    if slots.get("on") is not None:
+        o["on"] = _num(slots["on"], "paper_star_sticker: on")
+    if "step" in slots:
+        o["step"] = _num(slots["step"], "paper_star_sticker: step", 0.0, 240.0)
+    if "step_from" in slots:
+        o["step_from"] = _num(slots["step_from"], "paper_star_sticker: step_from")
+    return o
+
+
+def star_meshes(o, seed=1):
+    """{"star": [Mesh], "rim": [Mesh]}: a five-pointed star of gold paper cut by hand, its face to -Y, on a card cut
+    STAR["rim"] wider round it (the sticker's die-cut rim) just behind it; its middle at the origin."""
+    R, w, c = o["size"], STAR["rim"] * o["size"] / STAR["radius"], STAR["card"]
+    star = PT.star_outline(R, PT._rng(seed, "star sticker"))
+    rim = PT.star_outline(R + w, PT._rng(seed, "star sticker"), ratio=(0.46 * R + w) / (R + w))
+    return {"star": [_face_lens(_panel(star, c, 0), (0.0, -0.5 * c, 0.0))],
+            "rim": [_face_lens(_panel(rim, c, 1), (0.0, 0.5 * c, 0.0))]}
+
+
+def star_card(name, o, roles):
+    R = o["size"] + STAR["rim"] * o["size"] / STAR["radius"]
+    return {"size": [round(2 * R, 4), round(2 * STAR["card"], 4), round(2 * R, 4)], "origin": "keep", "front": "-Y",
+            "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": "back", "point": [0.0, round(STAR["card"], 4), 0.0], "dir": [0.0, 0.0, 1.0],
+                                "normal": [0.0, -1.0, 0.0]}],
+                    "look": [{"name": "face", "point": [0.0, round(-STAR["card"], 4), 0.0]}]},
+            "star": {"size": o["size"], "on": o["on"]}}
 
 
 # ===================================================================================================================

@@ -106,3 +106,14 @@ def test_flip_chart_cheated_on_its_cut_frame_with_its_boxes():
     assert box1["object"] == "t_easel_box1" and "t_easel_box1" in POF.objects("t", lay, office)
     with pytest.raises(PT.TheatreError):
         _opts(easel=[[19.0, 0.3, 0.6, 0.0], [18.0, 0.3, 0.6, 0.0]])
+
+
+def test_star_sticker_is_there_on_its_time_rimmed_behind():
+    """The star sticker shows ON `on` (on its steps), not a step before; its rim card is wider than the star and
+    behind it (toward +Y, away from the lens)."""
+    o = PO.star_options({"on": 4.1, "step": 12})
+    assert not PO.hat_shown(o, [_held(o, 4.1) - 1.0 / 12.0])[0] and PO.hat_shown(o, [_held(o, 4.1)])[0]
+    m = PO.star_meshes(o)
+    star, rim = m["star"][0].V, m["rim"][0].V
+    assert np.ptp(rim[:, 0]) > np.ptp(star[:, 0]) and rim[:, 1].mean() > star[:, 1].mean()
+    assert np.ptp(star[:, 2]) == pytest.approx(2 * 0.028, rel=0.15)

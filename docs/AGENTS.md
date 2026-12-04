@@ -119,7 +119,8 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    into, bunting, a framed picture, a flip chart whose sheet goes over the top ON each `flip` (the list under it, a red
    check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
    line climbs to each `line` key and off the top, and a `party` lowered in; its props are `library:paper_pointer` and
-   `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat` and
+   `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat`, `library:paper_star_sticker`
+   (a gold star stuck on from its `on` time) and
    `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, stand folded
    at `zigzag`, hop `jump` high, wear hats; the figure in the middle holds the first two at `hold_R` / `hold_L`: size the
    dolls so their hands are where hers hang, and fit `count` and `zigzag` to the curtains and the safe area).
