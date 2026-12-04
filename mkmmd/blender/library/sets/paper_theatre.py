@@ -49,6 +49,7 @@ import numpy as np
 from ....core import paper_theatre as PT
 from ....core import paper_theatre_cafe as PC
 from ....core import paper_theatre_farm as PF
+from ....core import paper_theatre_office as PO
 from ....core import paper_theatre_pond as PP
 from ....core import shell as S
 from ....core import shotstyle as SS
@@ -155,7 +156,8 @@ def paper_theatre(name, coll, root, spec, palette):
     lay, extra = PT.scene(opts)
     cafe = extra if opts["cafe"] is not None else None
     farm = extra if opts["farm"] is not None else None
-    pond = None if (cafe is not None or farm is not None) else extra
+    office = extra if opts["office"] is not None else None
+    pond = None if (cafe is not None or farm is not None or office is not None) else extra
     sc = bpy.context.scene
     f0 = float(sc.get("mk_frame0", sc.frame_start))
     fps = sc.render.fps / sc.render.fps_base
@@ -165,6 +167,8 @@ def paper_theatre(name, coll, root, spec, palette):
         made = PC.objects(name, lay, cafe)
     elif farm is not None:
         made = PF.objects(name, lay, farm)
+    elif office is not None:
+        made = PO.objects(name, lay, office)
     else:
         made = PT.objects(name, lay) if pond is None else PP.objects(name, lay, pond)
     for nm in made:                                       # a rebuild in the session
@@ -205,6 +209,9 @@ def paper_theatre(name, coll, root, spec, palette):
     elif farm is not None:
         channels, hidden, flips = PF.motion(opts, lay, farm, times)
         shapes = _farm(opts, farm, obs, sc, f0, fps)
+    elif office is not None:
+        channels, hidden, flips = PO.motion(opts, lay, office, times)
+        shapes = _office(name, coll, root, office, opts, seed, mat_of, obs, flips, colours)
     elif pond is None:
         channels, hidden = PT.motion(opts, lay, times)
         flips, shapes = {}, {}
@@ -374,6 +381,83 @@ def _print(name, rgba):
     c = np.asarray(rgba)[..., :3].reshape(-1, 3).mean(0)
     m.diffuse_color = (*(float(SS.srgb_to_linear(float(v))) for v in c), 1.0)
     return m
+
+
+def _office(name, coll, root, office, opts, seed, mat_of, obs, flips, colours):
+    """The office's moving objects (mkmmd.core.paper_theatre_office) into `obs`: the flip chart's sheets and the list's
+    check marks (flipbooks of the sheet's poses, turned with the easel), the stamped papers on the pile (each its
+    hanamaru under it, hidden until its stamp), the chart's line (a flipbook of how much is drawn) and the picture
+    printed in its frame; returns {flipbook object: shape(state) -> its positions}."""
+    from ....core import paper_theatre_stage as PS
+    shapes = {}
+    ex, ey, yaw, _lean = PO.EASEL
+    for s in office.sheets + office.ticks:
+        states, index = flips.get(s.name, ([0], np.zeros(1, int)))
+        mesh = S.Mesh(PO.sheet_positions(s, states[int(index[0])]), s.mesh.Q, s.mesh.T, s.mesh.Qm, s.mesh.Tm)
+        o = SH.exempt(SH.mesh_object(f"{name}_{s.name}", mesh, coll, root, mat_of, loc=(ex, ey, 0.0),
+                                     rot=(0.0, 0.0, yaw)), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[s.name] = o
+        shapes[s.name] = lambda pose, s=s: PO.sheet_positions(s, pose)
+    for k, p in enumerate(office.papers):
+        o = SH.exempt(SH.mesh_object(f"{name}_{p.name}", p.mesh, coll, root, mat_of, loc=p.rest), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[p.name] = o
+        obs[f"mark{k + 1}"] = SH.exempt(SH.mesh_object(f"{name}_mark{k + 1}", p.mark, coll, o, mat_of),
+                                        "red pen on paper: flat by nature")
+    keys = opts["office"]["line"]
+    if keys is not None:
+        states, index = flips["line"]
+        o = SH.exempt(SH.mesh_object(f"{name}_line", PO.line_mesh(keys, states[int(index[0])]), coll, root, mat_of),
+                      "red pen on paper: flat by nature")
+        obs["line"] = o
+        shapes["line"] = lambda p: PO.line_mesh(keys, p).V
+    if office.picture is not None:
+        import os
+        from pathlib import Path
+
+        from ...runtime import CTX
+        project = (CTX.get("project") or {}).get("root")
+        path = Path(opts["office"]["picture"]).expanduser()
+        path = path if path.is_absolute() else Path(project or os.getcwd()) / path
+        if not path.is_file():
+            raise PT.TheatreError(f"paper_theatre {name!r}: office.picture: {path} does not exist")
+        img = bpy.data.images.load(str(path), check_existing=False)
+        w, h = img.size
+        px = np.empty(w * h * 4, np.float32)
+        img.pixels.foreach_get(px)
+        bpy.data.images.remove(img)
+        rgba = px.reshape(h, w, 4)[::-1]
+        plate = office.picture
+        x0, z0 = plate.outline.min(0)
+        x1, z1 = plate.outline.max(0)
+
+        def uv(V):
+            return np.stack([np.clip((V[:, 0] - x0) / (x1 - x0), 0, 1), np.clip((V[:, 2] - z0) / (z1 - z0), 0, 1)], 1)
+        mesh = P.card_mesh(plate, P.seed_of(seed, "picture"), uv, uv)
+        art = _print(f"{name}_picture", PS.on_card(rgba, colours["pic"]))
+        own = len(PT.MATS)
+        mesh = S.Mesh(mesh.V, mesh.Q, mesh.T, mesh.Qm + own, mesh.Tm + own, UV=mesh.UV)
+        mats = [art, art, mat_of(PT.MATS.index("frame"))]
+        obs["picture"] = SH.exempt(SH.mesh_object(f"{name}_picture", mesh, coll, root, lambda i: mats[i - own]), FLAT)
+    for k, p in PO.easel_marks().items():                 # use points that go with the flip chart
+        obs[f"easel_{k}"] = _empty(f"{name}_easel_{k}", coll, obs["easel"], tuple(float(v) for v in p))
+    sc = bpy.context.scene
+    places = PO.easel_frames(opts["office"], float(sc.get("mk_frame0", sc.frame_start)),
+                             sc.render.fps / sc.render.fps_base)
+    if len(places) > 1:                                   # cheated between shots: it jumps ON each key's own frame
+        at = {float(sc.frame_start): places[0][1:]}
+        for p in places[1:]:
+            at[max(float(p[0]), float(sc.frame_start))] = p[1:]
+        frames = sorted(at)
+        places = [(f,) + tuple(at[f]) for f in frames]
+        for o in [obs["easel"]] + [obs[s.name] for s in office.sheets + office.ticks]:
+            o.rotation_mode = "XYZ"
+            for i, j in ((0, 1), (1, 2), (2, 4)):
+                K.set_fcurve(o, "location", i, frames, [p[j] for p in places], interp="CONSTANT")
+            K.set_fcurve(o, "rotation_euler", 2, frames, [float(np.radians(p[3])) for p in places],
+                         interp="CONSTANT")
+    return shapes
 
 
 def _farm(opts, farm, obs, sc, f0, fps):

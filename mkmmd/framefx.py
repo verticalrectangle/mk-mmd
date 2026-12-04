@@ -1075,6 +1075,12 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
         m = PF.rect_mask(self.size, tuple(fx["rect"]), fx["feather"] * self.px)[..., None]
         return (img + (out - img) * m).astype(np.float32)
 
+    def _pixels(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (pixels) is drawn by mkr-post alone: `mk post --gpu`")
+
+    def _screens(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (screens) is drawn by mkr-post alone: `mk post --gpu`")
+
     # ---------------------------------------------------------------- inputs
     def _get(self, f):
         if f in self._cache:

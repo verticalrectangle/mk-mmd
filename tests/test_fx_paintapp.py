@@ -401,3 +401,100 @@ def test_credits_count_the_sprites_a_paint_app_stamps(tmp_path, monkeypatch):
     Proj.data = {"fx": [{"kind": "paintapp", "stamps": {"sprites": {"tag": "clover"}},
                          "aspect": {"9x16": {"stamps": {"sprites": "fly"}}}}]}
     assert project_credits(Proj, reg) == (["leaf1", "leaf2", "fly"], [])
+
+
+# ---------------------------------------------------------------- the pixel style (`grid`: drawn by mkr-post)
+@pytest.mark.parametrize("grid, size, cell", [(4, (1080, 1920), 4), (4, (540, 960), 2), (5, (1280, 720), 3),
+                                              (6, (3840, 2160), 12), (4, (100, 100), 1),
+                                              (5, (540, 960), 3)])
+def test_a_canvas_pixel_is_grid_px_at_1080_on_the_short_side(grid, size, cell):
+    assert PA.cell_of(grid, size) == cell
+    fx = entry(app(grid=grid, chart={"slots": 4}), size)
+    lay = PA.grid_layout(fx, size)
+    edges = [*lay["canvas"], *lay["tray"], *lay["strip"]] + [v for _, b in lay["tools"] for v in b]
+    assert all(abs(e / cell - round(e / cell)) < 1e-9 for e in edges)        # every edge on the grid from the top left
+
+
+@pytest.mark.parametrize("spec", [
+    app(chart={"slots": 12}),                                            # the pixel style's keys without `grid`
+    app(stamps={"shape": "star", "times": [1.0]}),
+    app(eraser={"at": 1.0, "mode": "boom"}),
+    app(grid=4, stamps={"shape": "spiral", "times": [1.0]}),
+    app(grid=4, stamps={"shape": "star", "sprites": "a.png", "times": [1.0]}),
+    app(grid=4, chart={"slots": 2, "times": [1.0, 2.0, 3.0]}),
+    app(grid=4, bucket={"times": [1.0], "at": [0.5, 0.5], "pattern": "plaid"}),
+    app(grid=4, pencil={"shape": "star"}),
+    app(grid=4, toolbar="top"),
+    app(grid=4, van={"at": 1.0, "dir": "up"}),
+    app(grid=4, eraser={"mode": "boom", "at": 1.0, "center": {"point": "bone('head').head"}}),   # a seam is the mixer's
+    app(grid=4, eraser={"mode": "mixer", "at": 1.0, "stays": 4}),                               # stays: a firecracker's
+    app(grid=4, brush={"at": [0.5, 0.5], "sheet": "her"}),
+    app(grid=4, eraser={"mode": "boom", "at": 1.0, "grow": 0.2}),                   # grow: a mixer's
+    app(grid=4, stamps={"shape": "arrow", "times": [1.0], "turn": "sideways"}),                    # a sticker carries a scene point only
+])
+def test_a_bad_pixel_style_entry_is_an_error(spec):
+    with pytest.raises(TR.TransitionError):
+        plan([spec])
+
+
+def test_a_doubling_stamp_doubles_on_its_times_and_its_last_count_tiles_the_canvas():
+    times = [1.0, 1.2, 1.4, 1.6]
+    rect = (0.0, 0.0, 800.0, 1200.0)
+    cols, rows, order, origin = PA.doubling(times, rect, (700.0, 50.0))
+    assert cols * rows == 16 and len(order) == 16
+    assert sorted(order) == [(a, b) for a in range(cols) for b in range(rows)]     # each cell of the tiling once
+    assert (cols, rows) == (2, 8) or abs(math.log((800 / cols) / (1200 / rows))) <= math.log(2.0) + 1e-9
+    assert origin == (cols - 1, 0)                                      # the first copy in the cell its stamp is in
+    for k in range(1, 5):                                               # 2 ** k copies spread: no two in a row
+        cells = order[:1 << k]
+        if k <= 2:
+            assert all(abs(a[0] - b[0]) + abs(a[1] - b[1]) >= 2 for i, a in enumerate(cells) for b in cells[:i])
+    counts = [PA.copies_at(times, t)[0] for t in (0.5, 1.0, 1.2, 1.4, 1.6, 3.0)]
+    assert counts == [1, 2, 4, 8, 16, 16]
+    n, fly = PA.copies_at(times, 1.2 - 0.5 * PA.DOUBLE_IN)              # the new copies on their way, landing ON time
+    assert n == 4 and 0.0 < fly < 1.0
+
+
+def test_a_firecracker_or_a_van_counts_toward_flash_safety_and_needs_its_frame_before():
+    spec = app(grid=4, bucket={"times": [1.0, 1.3], "at": [0.5, 0.5]},
+               eraser={"mode": "boom", "at": 1.6, "dur": 0.4}, van={"at": 2.4, "dur": 0.4})
+    fx = entry(spec)
+    PA.flash_check(fx, PA.history(fx, tools(bucket=[1.0, 1.3])))        # two fills and a boom in a second
+    with pytest.raises(FX.FxError):                                     # a third fill makes it four
+        PA.flash_check(fx, PA.history(fx, tools(bucket=[1.0, 1.3, 1.5])))
+    assert [e["mode"] for e in fx["eraser"]] == ["boom", "van"]
+    assert PA.sources(fx, fx["eraser"][0]["frame"]) == [] and not PA.holds(fx)   # mkr-post holds it, not the CPU
+    with pytest.raises(TR.TransitionError):
+        plan([app(grid=4, eraser={"mode": "boom", "at": 0.0})])
+
+
+def test_the_chrome_pops_in_on_its_time_and_a_firecracker_with_chrome_takes_it_away():
+    fx = entry(app(grid=4, chrome={"in": 1.0, "enter": "pop"}, eraser={"mode": "boom", "at": 2.5, "chrome": True}))
+    assert PA.chrome_in(fx, 0.5) == 0.0 and PA.chrome_in(fx, 1.0) == 1.0
+    assert 0.0 < PA.chrome_in(fx, 1.0 - 0.8 * fx["chrome"]["move"]) < 1.0      # on its way in before its time
+    assert PA.chrome_in(fx, 1.0 - 0.2 * fx["chrome"]["move"]) > 1.0            # popping past its size
+    assert PA.chrome_in(fx, 2.4) == 1.0 and PA.chrome_in(fx, 2.5) == 0.0
+    assert entry(app(grid=4, ui=False))["chrome"] is None
+
+
+def test_a_pencil_line_wobbles_the_same_on_every_frame_and_ends_where_its_shape_does():
+    star = PA.stroke("star")
+    a, b = PA.wobble(star, 0.04, 3), PA.wobble(star, 0.04, 3)
+    assert np.array_equal(a, b) and not np.array_equal(a, PA.wobble(star, 0.04, 4))
+    assert 0.005 < np.abs(a - star).max() < 0.1
+    assert np.allclose(star[0], star[-1], atol=1e-9)                    # five points in one stroke, closed
+
+
+def test_a_brush_riding_a_sheet_reads_its_point_through_the_plate_on_its_own_frames_only():
+    """A brush with `sheet` sees its point through that sheet's plate camera, and only from its `from` to its `to`
+    (the plate is not drawn over the rest of the entry's span)."""
+    data = {"project": {"duration": 6.0}, "output": [{"name": "o", "size": [180, 320]}],
+            "shot": [{"name": "a", "from": 0.0, "to": 6.0}, {"name": "pl", "plate": True}],
+            "fx": [{"kind": "sheet", "name": "d", "from": 0.0, "to": 6.0, "objects": ["R_*"], "shot": "pl"},
+                   {"kind": "paintapp", "from": 0.0, "to": 6.0, "grid": 4,
+                    "brush": [{"at": {"point": "bone('head').head"}, "sheet": "d", "from": 2.0, "to": 3.0}]}]}
+    pl = TR.plan(data, 60, 1, PAL.get("rose-pine-moon"))
+    got = {f: [i for i in items if i.get("kind") == "point"] for f, items in TR.demands(pl).items()}
+    got = {f: v for f, v in got.items() if v}
+    assert min(got) == 121 and max(got) == 181
+    assert all(i["shot"] == "pl" for v in got.values() for i in v)

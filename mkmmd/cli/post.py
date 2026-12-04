@@ -411,6 +411,12 @@ def prepare(proj, t, s):
     why_cpu = None if s["gpu"] else "not asked (--gpu, [post] gpu)"
     if s["gpu"] and not still:
         why_cpu = PG.unusable(job, files=follow is None)
+    if why_cpu is not None and job.ffx is not None:     # what mkr-post alone draws, refused before a frame is made
+        alone = next((e for e in job.ffx.fxs if e["kind"] in ("pixels", "screens")
+                      or (e["kind"] == "paintapp" and e.get("grid") is not None)), None)
+        if alone is not None:
+            raise UsageError(f"{t['name']}: fx {alone['index']} ({alone['kind']}) is drawn by mkr-post alone, and "
+                             f"mkr-post is {why_cpu}: `mk post --gpu`")
     return {"size": size, "job": job, "why_cpu": why_cpu}
 
 

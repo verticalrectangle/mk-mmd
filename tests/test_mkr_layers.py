@@ -187,3 +187,19 @@ def test_a_matte_job_writes_the_back_then_the_coverage(tmp_path):
     assert (back == np.floor(np.array(spec["colors"]["background"]) * 255 + 0.5)).all()     # no figure in the back
     m = np.asarray(Image.open(tmp_path / "matte.png"))
     assert m[3, 5, 0] == 255 and m[0, 0, 0] == 0                                        # 254 is a whole pixel
+
+
+def test_a_point_seen_through_another_camera_is_drawn_again(tmp_path):
+    """A point layer on disk is the point as seen through the camera it was asked through: asked through another (a
+    brush given a sheet's plate), it is drawn again, not taken as done."""
+    (tmp_path / "point" / "x1").mkdir(parents=True)
+    (tmp_path / "point" / "x1" / "00120.json").write_text('{"p": [0.5, 0.5], "depth": 1.0, "m": 0.1}')
+    plan = {"layers": {120: [None]}}
+
+    def asked(shot):
+        return {"items": {"120": [{"kind": "point", "key": "x1", "expr": "1", "shot": shot}]}, "keep": None,
+                "screen": None}
+    assert MKR.split(asked("cut"), plan, tmp_path)[0]["items"] == {}          # on disk, as asked
+    assert MKR.split(asked("cut"), plan, tmp_path)[0]["items"] == {}
+    mine, _ = MKR.split(asked("plate"), plan, tmp_path)
+    assert mine["items"] == {"120": asked("plate")["items"]["120"]}

@@ -511,7 +511,7 @@ class PaintAppFx:
             st = {"times": times, "hist": hist, "clicks": clicks, "tools": tools, "picked": picked,
                   "lay": PA.layout(fx, self.size), "inks": None, "chrome": None, "buttons": {}, "icons": {},
                   "paths": {}, "files": [], "eye_hits": ()}
-            if fx["stamps"] is not None:
+            if fx["stamps"] is not None and fx["stamps"]["refs"] is not None:
                 st["files"] = self._sprite_of(fx["stamps"]["refs"])
                 for f in st["files"] if self._preload else ():
                     MDF._sprite(str(f))
@@ -522,6 +522,9 @@ class PaintAppFx:
 
     # ---------------------------------------------------------------- the frame
     def _paintapp(self, fx, frame, img):
+        if fx.get("grid") is not None:
+            raise FX.FxError(f"fx {fx['index']} (paintapp): the pixel style (`grid`) is drawn by mkr-post alone: "
+                             f"`mk post --gpu`")
         st = self._pa[fx["index"]]
         inks = (fx["border"], fx["panel"], fx["ink"], fx["art"], fx["swatches"])
         if st["inks"] != inks:                   # the chrome drawn again in the colours it has now (a breathing palette)

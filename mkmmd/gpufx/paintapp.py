@@ -3,7 +3,8 @@ only stamps (`ui = false`, `cursor = false`, no `bucket`, `eraser` or `undo`: it
 undo stay on the CPU). Each stamp on the canvas on the frame is a sticker laid in the order it landed
 (mkmmd.paintapp.PaintAppFx._pa_pose: its sprite tile, the affine map of its pop, turn and scroll, its pupils, its drop
 shadow), at the opacity it fades to; its sparkles' coverages (PaintAppFx._pa_sparks, drawn by OpenCV as the CPU path
-draws them) are laid over it as inks. The tiles are written once to files, as the mandala's are."""
+draws them) are laid over it as inks. The tiles are written once to files, as the mandala's are. A paint app in the
+pixel style (`grid`) is all drawn on mkr-post, its own op (mkmmd.gpufx.paintgrid)."""
 import numpy as np
 
 from .. import eyes as EYD
@@ -12,6 +13,7 @@ from .. import paintapp as PAF
 from ..core import framefx as FX
 from ..core import paintapp as PA
 from . import figure as GF
+from . import paintgrid as PG
 
 
 def stamps_only(fx):
@@ -50,6 +52,8 @@ def sparkle_inks(ffx, fx, sparks):
 
 
 def ops(ffx, fx, frame):
+    if fx.get("grid") is not None:
+        return PG.ops(ffx, fx, frame)
     if not stamps_only(fx) or ffx.paths is None or ffx.paths.scratch is None:
         return None
     t = ffx._t(frame)

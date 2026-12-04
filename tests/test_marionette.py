@@ -152,3 +152,31 @@ def test_the_cross_meshes_and_card_name_every_thread():
     assert set(card["marionette"]["anchors"]) == set(MR.PARTS)
     assert all(f"strings_thread_{p}" in card["objects"] for p in MR.PARTS)
     assert math.isclose(card["marionette"]["leg_bar"]["half"], MR.LEG_BAR["half"])
+
+
+def test_a_raised_wrist_lifts_its_end_of_the_hand_bar_and_its_thread_stays_taut():
+    rng = np.random.default_rng(7)
+    P = _plan(**{"from": 0.0})
+    ts = np.arange(0.0, 3.0, 1.0 / 60.0)
+    n = len(ts)
+    A = np.zeros((n, 2, 3))
+    A[:, 0] = (0.235, 0.0, 3.9)
+    A[:, 1] = (-0.235, 0.0, 3.9)
+    B = np.zeros((n, 2, 3))
+    B[:, 0] = (0.2, -0.15, 0.9) + rng.normal(0.0, 0.002, 3)
+    B[:, 1] = (-0.2, -0.15, 0.9)
+    L = np.linalg.norm(A[0] - B[0], axis=1)
+    up = (ts >= 1.0) & (ts < 2.0)
+    B[up, 0, 2] += 0.4                                           # the left wrist keyed 0.4 m above its hold
+    k = np.floor(ts * 12.0 + 1e-9).astype(int)                  # her steps (12 a second): the wrists held on each,
+    B[:, 0, :2] += rng.normal(0.0, 0.0005, (k.max() + 1, 2))[k]  # a little different on each step
+    rise = MR.bar_raise(ts, P, A, B, L)
+    A2 = A.copy()
+    A2[:, :, 2] += rise
+    span = np.linalg.norm(A2 - B, axis=2)
+    assert np.all(span[:, 0] > 0.99 * L[0])                     # never slack, on every frame
+    lead = (ts >= 1.0 - MR.BAR_LEAD - 1.0 / 12.0) & (ts < 1.0)    # the bar's end goes up a step ahead: the hand follows
+    assert np.all(np.abs(span[~lead, 0] - L[0]) / L[0] < 0.01)   # elsewhere taut within 1 %
+    assert rise[up, 0].min() > 0.39 and np.all(rise[:, 1] == 0.0)  # its end risen; the other hand's untouched
+    assert np.all(rise[ts < 0.85, 0] == 0.0)                     # nothing where no wrist rose (but the lead)
+    assert rise[np.searchsorted(ts, 1.0) - 3, 0] > 0.39           # risen a little ahead of the hand

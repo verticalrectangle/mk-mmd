@@ -634,6 +634,7 @@ def plan(data, fps, frame0, palette):
         FX.ZP.link(out["fx"], fps, frame0)                        # zaps: the sheets she leaves and arrives in
         EC.link(out["fx"])                                        # trails that follow a sheet's live sticker
         FX.FU.link(out["fx"])                                     # fuses in a sheet's sticker: its figure's camera
+        FX.PA.link(out["fx"])                                     # paint app brushes riding a sheet's sticker: its camera
         FX.RW.check_windows(out["fx"], windows)                   # a rewind shows rendered frames, no cut effect's
     except FX.FxError as e:
         raise TransitionError(str(e)) from None
@@ -780,12 +781,13 @@ def demands(pl, frames=None):
                 item = figure_item(pl, mf, f)
                 if item is not None:
                     add(f, item)
-        if fx["kind"] in TH.KINDS or fx["kind"] in FX.FU.KINDS:
+        if fx["kind"] in TH.KINDS or fx["kind"] in FX.FU.KINDS or fx["kind"] in FX.PA.KINDS:
             # a thread tied to a world point, on its frames and those its lag looks back over; a fuse in a sheet's
-            # sticker, its threads' points on its frames
+            # sticker, its threads' points on its frames; a paint app's brush riding a sheet's sticker, on its frames
             first = fx["at"]["first"] if fx["kind"] in TH.KINDS else fx["f0"]
             for key, expr, shot in FX.own_points(fx):
-                for f in range(first, fx["f1"]):
+                window = FX.PA.own_frames(fx, key, pl["fps"], pl["frame0"]) if fx["kind"] in FX.PA.KINDS else None
+                for f in window if window is not None else range(first, fx["f1"]):
                     s = shot or cut_shot(pl["cuts"], f)
                     if s is not None:
                         add(f, {"kind": "point", "key": key, "expr": expr, "shot": s})

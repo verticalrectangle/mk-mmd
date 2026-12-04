@@ -389,13 +389,38 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
     return out
 
 
+def _points_reseen(req, frames_dir):
+    """The point layers on disk (relative paths) that were seen through another camera or of another expression than
+    the request's now (a brush given a sheet's plate to be seen through): deleted, to be drawn again. What each point
+    layer asked for is kept in point/seen.json ({rel: "shot|expression"}), updated for every point the request names."""
+    path = Path(frames_dir) / "point" / "seen.json"
+    try:
+        seen = json.loads(path.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    gone, now = set(), {}
+    for f, items in req["items"].items():
+        for item in items:
+            if item.get("kind") != "point":
+                continue
+            rel = TR.rel_paths(item, f)[-1]
+            now[rel] = f"{item.get('shot')}|{item.get('expr')}"
+            if rel in seen and seen[rel] != now[rel]:
+                (Path(frames_dir) / rel).unlink(missing_ok=True)
+                gone.add(rel)
+    if now and any(seen.get(k) != v for k, v in now.items()):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**seen, **now}))
+    return gone
+
+
 def split(req, out_plan, frames_dir, output=None):
     """(mine, theirs) for one output: `mine` the request mkr draws (`draw`), every layer not on disk that `plan` gave it
     and, with `output`, the look jobs of its frames and layers; `theirs` what Blender's job draws: "demands" {frame:
     [items]}, "keep" and "screen" (mkr's frames whose keep mask or screen type mkr cannot draw), with "mk_keep" /
     "mk_screen" the frames whose own mkr draws. A frame's screen type is on disk with its screen layer and, where
     `plan` says it has negative type ("negative"), its negative layer."""
-    have = TR.finished_files(frames_dir)
+    have = TR.finished_files(frames_dir) - _points_reseen(req, frames_dir)
     verdicts = out_plan.get("layers") or {}
     mine = {"items": {}, "keep": None, "screen": None}
     theirs = {"demands": {}}

@@ -115,6 +115,15 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    beside her with a cup that `rattle`s and a `scissors` anchor): a tall window right behind her head onto a blue paper sky
    and a low skyline, pendant lamps, bunting, a shelf of cups, a chalkboard, and a border of sky over the room whose old
    taped rip over her bursts open on `cafe.hole` and is taped across on `cafe.slap` (a hand rides `obj('<set>_slap').loc`).
+   With `office` it is a little office-classroom: a plain wall behind her head, a window whose pane a `key` burns footage
+   into, bunting, a framed picture, a flip chart whose sheet goes over the top ON each `flip` (the list under it, a red
+   check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
+   line climbs to each `line` key and off the top, and a `party` lowered in; its props are `library:paper_pointer` and
+   `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat`, `library:paper_star_sticker`
+   (a gold star stuck on from its `on` time) and
+   `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, stand folded
+   at `zigzag`, hop `jump` high, wear hats; the figure in the middle holds the first two at `hold_R` / `hold_L`: size the
+   dolls so their hands are where hers hang, and fit `count` and `zigzag` to the curtains and the safe area).
 5. **Model what is missing** with the loop under [Modelling props](#modelling-props), and measure it with `form`.
 6. **Measure real people (optional, for performances).** `mk ref search "woman singing in car"`, `mk ref add ID...`, `mk ref track`, `mk ref measure`
    give blink, gaze, nod, sway and mouth numbers shaped like `[perform.<cast>]`, each with a confidence; `mk ref sheet` shows what was
@@ -444,7 +453,18 @@ fingertip bone's `.tail` and the prop.
   at the bottom of a 9:16 frame) and a cursor that picks its tools: `stamps` pop googly-eyed sprites on the hits, `bucket` floods a
   colour region round a point (pin it with `{point}` on the set when the camera moves), `undo` takes the last one back, and an `eraser`
   rubs out (`wipe`) or blows into confetti the outgoing picture across a cut. It is flash-safe by itself (at most three fills or
-  erasers a second); keep `ui = false` for the paint alone. The era looks ([Era looks](design.md#era-looks-digicam-chrome-gradmap-invert-test-card-cards))
+  erasers a second); keep `ui = false` for the paint alone. With `grid = 4` the app itself is pixel art on that grid, drawn by
+  `mk post --gpu` alone ([The pixel style](design.md#the-pixel-style-grid)): a column of nine toy tools on the left, a tray
+  with a sticker `chart` filling ON its times, a white glove carrying the tool in hand, drawn stamps (`shape`) that `double`
+  ON their times until they tile the canvas, patterned fills, a `pencil` that wobbles, wacky `brush` trails on a `{point}`,
+  the firecracker (`eraser` `mode = "boom"`: set down `fuse` s before, blowing the held picture toward the lens ON `at`,
+  clear in a fifth of a second; `stays` stamps fly out and stay over the next shot, kept off her head by `clear = {point, radius}`), the `mixer` (the held picture dragged
+  into a seam, a `{point}`, in blocks of the grid), a `brush` with `sheet` riding a moved sticker,
+  the `sweep`, the moving `van` and the `picture` drawn back into the canvas. Its canvas in chunky pixels is `pixels`
+  ([Pixels and screens](design.md#pixels-and-screens-the-canvass-pixel-look)): the picture on a grid of `grid` px at 1080, every
+  cell one flat colour, her (a sheet's live sticker, `sheet = "<name>"`) outlined in `text` with a checker shadow and landing as a
+  stamp ON `pop`'s times, footage behind her in the palette's dither (`ground = "dither"`); `screens` doubles a wall of toy
+  televisions ON `times`, a clip on each screen (both `mk post --gpu` only). The era looks ([Era looks](design.md#era-looks-digicam-chrome-gradmap-invert-test-card-cards))
   hop the picture through pop's eras, one key each: `film` with `era = "1967"` (a Technicolor print), `camcorder` with `era = "1985"`
   (VHS), `digicam` (2005: noise, oversharpening, JPEG blocks, purple fringes, an orange date stamp) and `chrome` (now: iridescent chrome on
   her with `mask = "figure"`, sparkles, bubbles); `gradmap` regrades through a list of maps, the next on every cut (give an odd number when

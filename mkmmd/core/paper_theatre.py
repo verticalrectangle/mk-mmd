@@ -41,6 +41,7 @@ DEFAULTS = {"arrive": None, "stagger": 0.08, "step": 0.0, "step_from": 0.0, "sun
             "day": None, "house": None,   # the pond and its machinery: mkmmd/core/paper_theatre_pond.py
             "cafe": None,                 # the café: mkmmd/core/paper_theatre_cafe.py
             "farm": None,                 # the farm: mkmmd/core/paper_theatre_farm.py
+            "office": None,               # the office: mkmmd/core/paper_theatre_office.py
             "still": None}                # windows the whole set holds still: `held`
 RANGES = {"stagger": (0.0, 1.0), "step": (0.0, 240.0), "sun_rpm": (-30.0, 30.0), "swing": (0.0, 12.0),
           "twist": (0.0, 40.0), "width": (1.8, 3.2), "height": (2.8, 3.8), "depth": (2.0, 4.0)}
@@ -203,7 +204,57 @@ STAGE_TONES = {"sky": ("text:love:0.5", "the paper sky over the stage: plum nigh
                "wall_low": ("gold:surface:0.5", "the dado under the rose window"),
                "cardboard": ("gold:text:0.3", "kraft card: the floor's edges, the stands, the battens, the shelf"),
                "bulb": ("surface", "the lamps' bulbs")}
-MATS = tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES) + tuple(STAGE_ROLES)   # index -> role
+# the office's roles (paper_theatre_office), used only by a theatre with `office`: the room, the flip chart, the desk and
+# what is on it, the wall chart, the party (a few of the theatre's and the café's names, the colours its own)
+OFFICE_ROLES = {
+    "wall": ("gold:surface:0.78", "the back wall's paper: pale butter"),
+    "wall_low": ("pine:surface:0.62", "the dado"),
+    "rail": ("surface", "the dado's rail, the window's frame, mullion and sill"),
+    "pane": ("foam:surface:0.45", "the window's opening: one flat card of one colour (a key burns footage into it)"),
+    "flag": ("love", "bunting flags"),
+    "flag2": ("surface", "bunting flags"),
+    "flag3": ("pine", "bunting flags"),
+    "frame": ("gold:text:0.45", "the picture's frame"),
+    "pic": ("rose:surface:0.6", "the card in the frame when no picture is given"),
+    "easel": ("gold:text:0.4", "the flip chart's easel and board"),
+    "sheet": ("surface", "the flip chart's sheets"),
+    "clip": ("subtle", "the pad's binding"),
+    "red": ("love", "red pen: the check marks, the hanamaru, the chart's line"),
+    "grid": ("foam:surface:0.68", "the wall chart's squares"),
+    "chart": ("surface", "the wall chart's paper"),
+    "desk": ("gold:text:0.5", "the desk's front and sides"),
+    "desk_top": ("gold:surface:0.35", "the desk's top"),
+    "paper": ("surface", "the papers on the desk"),
+    "tray": ("pine:surface:0.3", "the out-tray"),
+    "inkpad": ("pine", "the stamp pad's tin"),
+    "inkpad_ink": ("love:text:0.35", "its inked pad"),
+    "pencil_cup": ("iris", "the pencil cup"),
+    "pencil": ("gold", "yellow pencils"),
+    "ferrule": ("overlay:subtle:0.4", "the pencils' ferrules"),
+    "eraser": ("rose", "the pencils' erasers"),
+    "apple": ("love", "the apple"),
+    "stem": ("gold:text:0.6", "its stem"),
+    "leaf": ("pine", "its leaf"),
+    "book": ("text:subtle:0.25", "the composition book's cover"),
+    "book_mottle": ("overlay", "the blots of its marbled cover"),
+    "book_label": ("surface", "its label and the cover's light blots"),
+    "book_spine": ("text", "the tape down its spine"),
+    "phone": ("love", "the toy telephone"),
+    "phone2": ("surface", "its dial and prongs"),
+    "balloon": ("love", "balloons, streamers, the party's flags"),
+    "balloon2": ("gold", "balloons, streamers, the party's flags"),
+    "balloon3": ("foam", "balloons, streamers, the party's flags"),
+    "balloon4": ("iris", "balloons, streamers, the party's flags"),
+    "balloon5": ("rose", "balloons, the party's flags"),
+    "sheen": ("surface", "the balloons' sheen"),
+    "cake": ("surface", "the cake's icing"),
+    "cake2": ("rose:surface:0.45", "its pink tiers"),
+    "cake3": ("gold:surface:0.55", "its middle tier"),
+    "candle": ("foam", "the candle"),
+    "flame": ("gold", "its flame"),
+}
+MATS = (tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES) + tuple(STAGE_ROLES) +
+        tuple(OFFICE_ROLES))   # index -> role
 
 # --- the frame (fixed parts of the layout; the opening's size, the depth and the seed are options)
 YP = -0.95                              # the proscenium's face
@@ -285,7 +336,7 @@ def options(spec):
             v = {} if v is None else v
             if not isinstance(v, dict):
                 raise TheatreError(f"paper_theatre: colors = {v!r}: a table of role = colour")
-            bad = sorted(set(v) - set(ROLES) - set(POND_ROLES) - set(CAFE_ROLES) - set(FARM_ROLES) - set(STAGE_ROLES))
+            bad = sorted(set(v) - set(MATS))
             if bad:
                 raise TheatreError(f"paper_theatre: colors: unknown roles {bad} (roles: {', '.join(MATS)})")
             o[k] = dict(v)
@@ -299,6 +350,9 @@ def options(spec):
             o[k] = PC.check(v)
         elif k == "farm":
             o[k] = PF.check(v)
+        elif k == "office":
+            from . import paper_theatre_office as PO
+            o[k] = PO.check(v)
         else:
             o[k] = _number(v, k, *RANGES[k])
     if o["cafe"] is not None and PP.on(o):
@@ -307,6 +361,10 @@ def options(spec):
     if o["farm"] is not None and (o["cafe"] is not None or PP.on(o) or o["arrive"] is not None):
         raise TheatreError(f"paper_theatre {name!r}: the farm is a dressing of its own, its pieces there from the start: "
                            f"give `farm` without `cafe`, `arrive` or the pond's keys ({', '.join(PP.KEYS)})")
+    if o["office"] is not None and (o["cafe"] is not None or o["farm"] is not None or PP.on(o)
+                                    or o["arrive"] is not None):
+        raise TheatreError(f"paper_theatre {name!r}: the office is a dressing of its own, its room there from the start: "
+                           f"give `office` without `cafe`, `farm`, `arrive` or the pond's keys ({', '.join(PP.KEYS)})")
     return o
 
 
@@ -322,6 +380,8 @@ def roles(opts):
         return dict(ROLES, sky=sky, **CAFE_ROLES)
     if opts.get("farm") is not None:
         return dict(ROLES, **FARM_TONES, **FARM_ROLES)
+    if opts.get("office") is not None:
+        return dict(ROLES, **OFFICE_ROLES)
     return dict(ROLES, **POND_ROLES) if PP.on(opts) else ROLES
 
 
@@ -355,6 +415,9 @@ def scene(opts):
     if opts.get("farm") is not None:
         from . import paper_theatre_farm as PF
         return PF.scene(opts)
+    if opts.get("office") is not None:
+        from . import paper_theatre_office as PO
+        return PO.scene(opts)
     if PP.on(opts):
         return PP.scene(opts)
     return layout(opts["width"], opts["height"], opts["depth"], opts["seed"]), None
@@ -1343,6 +1406,12 @@ def card(name, opts, lay, pond=None):
         look += more
         info.update(extra)
         objs = PC.objects(name, lay, pond)
+    elif opts.get("office") is not None:
+        from . import paper_theatre_office as PO
+        more, extra = PO.card_extra(name, opts, lay, pond)
+        look += more
+        info.update(extra)
+        objs = PO.objects(name, lay, pond)
     elif opts.get("farm") is not None:
         from . import paper_theatre_farm as PF
         more, extra = PF.card_extra(name, opts, lay, pond)

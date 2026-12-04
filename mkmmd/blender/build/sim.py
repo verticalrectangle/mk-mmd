@@ -313,7 +313,9 @@ class _Pass:
                        "shapes_total": self.total, "params": spec.get("params") or {}, "wind": wind or None,
                        "use_masks": bool(spec.get("use_masks", False)),
                        "anchor_free": float(spec.get("anchor_free", geom.ANCHOR_FREE)),
-                       "window": [min(ctx.frame0, int(frames[-1]) - 2), int(frames[-1])],   # a still's frame, two before
+                       # the clip: a still's frame and the two before it; from the scene's first frame when
+                       # `[scene] start` is after frame0
+                       "window": [max(int(frames[0]), min(ctx.frame0, int(frames[-1]) - 2)), int(frames[-1])],
                        "engine": spec.get("engine", "auto")}
         loop = _loop_frame(ctx, m, spec)
         if loop is not None:
