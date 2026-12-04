@@ -825,8 +825,11 @@ def run(ctx):
     refused = None
     if ctx.baker == "native":                      # the native assembler on a capture of the scene (bake_native.py)
         from . import bake_native as BN
-        try:
-            return BN.bake(ctx, out)
+        try:                                       # a member build bakes whole: the walk's partial saves Blender's
+            rep = BN.bake(ctx, out)                # frames, and natively the frames are mkr-rig's
+            if ctx.member:                         # what the build reports as its member's (cli build: "member")
+                rep["partial"] = {"bake": "whole (native)"}
+            return rep
         except BN.Refused as e:
             refused = str(e)
             ctx.log(f"WARNING bake: the native bake refused this scene ({refused}): Blender's walk bakes it")
@@ -851,6 +854,12 @@ def recamera(ctx, out_dir, cams):
     the lit section's depth of field on every frame, read as the bake's loop reads them) and bake.json's cut and shot
     table; everything else is as it is. The bake is copied (a reflink where the file system makes them), the copy
     written and put in the bake's place."""
+    if ctx.baker == "native":                      # the clip search the whole build keys is mkr-rig's (bake_native)
+        from . import bake_native as BN
+        try:
+            return BN.recamera(ctx, out_dir, cams)
+        except BN.Refused as e:
+            ctx.log(f"WARNING bake: the native bake refused this scene ({e}): Blender's walk's rows")
     t0 = time.time()
     sc = bpy.context.scene
     with open(os.path.join(out_dir, "bake.json"), encoding="utf-8") as fh:

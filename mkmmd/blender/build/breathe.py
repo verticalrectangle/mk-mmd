@@ -63,15 +63,17 @@ def _spec(ctx):
     return sp
 
 
+def _records(ctx):
+    """Whether this backend holds material graphs as records (the native one: mkmmd/native/breathe_records.py runs the
+    probe and the breath) rather than Blender's node handles (`Breath` below)."""
+    return ctx.sc.ext("g6").graphs(ctx.sc) == "records"
+
+
 def native_refuses(ctx):
-    """Why the native build cannot build this project's breathe (from the tables alone), or None: the probe is a second
-    build with the other palette and breathe compares the two builds' material graphs, which are Blender's. A bad
-    table is the stage's own error, not a refusal."""
-    try:
-        sp = _spec(ctx)
-    except BuildError:
-        return None
-    return "[look] breathe: the probe and the material graphs are Blender's" if sp is not None else None
+    """Nothing natively from the tables alone: the probe is a second native build and the breath reads the material
+    graphs' records (mkmmd/native/breathe_records.py); what it cannot breathe natively is refused when met
+    (NotModelled, naming it)."""
+    return None
 
 
 def start(ctx):
@@ -79,13 +81,20 @@ def start(ctx):
     take the one `mk build` built before this build (`probe_ready`: when the memory would not hold both at once)."""
     sp = _spec(ctx)
     if sp is not None:
-        ctx.breath_probe = Ready(ctx.probe_ready) if ctx.probe_ready else Probe(ctx, sp)
+        if _records(ctx):
+            from ...native import breathe_records as BN
+            ctx.breath_probe = BN.NativeProbe(ctx, sp)
+        else:
+            ctx.breath_probe = Ready(ctx.probe_ready) if ctx.probe_ready else Probe(ctx, sp)
 
 
 def run(ctx):
     sp = _spec(ctx)
     if sp is None:
         return {"breathes": False}
+    if _records(ctx):
+        from ...native import breathe_records as BN
+        return BN.run(ctx, sp, getattr(ctx, "breath_probe", None) or BN.NativeProbe(ctx, sp))
     probe = getattr(ctx, "breath_probe", None) or Probe(ctx, sp)
     sc = ctx.sc.scene
     frames = [int(f) for f in ctx.frames]
@@ -200,7 +209,11 @@ def _tail(path, n=30):
 def save_probe(ctx):
     """A probe build's end (build/__init__.py): the scene saved where the build that started it reads it, and beside it
     (`<blend>.json`) the material each object's slots hold and the scene's world: an object's name is the same in both
-    builds where a material named after its colour is not."""
+    builds where a material named after its colour is not. Natively: breathe_records.save_probe (the scene file and
+    the graph records)."""
+    if _records(ctx):
+        from ...native import breathe_records as BN
+        return BN.save_probe(ctx)
     sc = ctx.sc.scene
     slots = {o.name: [s.material.name if s.material else None for s in o.material_slots]
              for o in sc.objects if len(o.material_slots)}

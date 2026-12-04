@@ -2,6 +2,8 @@
 //! Child Of, Limit Location, Limit Scale, Copy Scale and Limit Distance against Blender's numbers
 //! (`tests/data/con_more/*.json`, written by `tests/blender/con_more_cases.py`).
 
+mod common;
+
 use anyhow::{Context, Result};
 use mkr_rig::con_copy::bone_target_at;
 use mkr_rig::con_more::*;
@@ -98,7 +100,7 @@ fn evaluate(case: &Value) -> Result<(DMat4, DMat4)> {
 
 fn check(file: &str) {
     let path = format!("{}/tests/data/con_more/{file}.json", env!("CARGO_MANIFEST_DIR"));
-    let data: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let data: Value = serde_json::from_str(&common::read_to_string(&path).unwrap()).unwrap();
     let mut worst = std::collections::BTreeMap::<String, (f64, String, usize)>::new();
     let mut failed = Vec::new();
     for case in data["cases"].as_array().unwrap() {

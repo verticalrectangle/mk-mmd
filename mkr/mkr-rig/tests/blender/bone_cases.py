@@ -7,6 +7,8 @@ rests, rolled, offset from or connected to their parents; every inherit_scale mo
 location on and off) and several poses (every rotation mode, unnormalised quaternions, non-uniform and negative
 scales): per bone its rest (`bones`), and per pose its channels and the matrix_basis, matrix, head and tail Blender
 evaluates.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py bone` after it.
 """
 
 import json

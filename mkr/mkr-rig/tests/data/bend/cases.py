@@ -1,11 +1,17 @@
-"""The bend fit's cases (tests/bend.rs): mkmmd/core/bend.py's numpy on seeded synthetic meshes and on a crop of a real
-one, inputs and outputs written as `<case>.json` (arrays: {offset, dtype, shape} into `<case>.bin`).
+"""The bend fit's cases (tests/bend.rs): mkmmd/core/bend.py's numpy on seeded synthetic meshes and on a crop of the
+girl base's body (CC0) with Blender's corner normals, inputs and outputs written as `<case>.json` (arrays: {offset,
+dtype, shape} into `<case>.bin`).
 
     cd ~/mk-scratch/native/wt && PYTHONPATH=. uv run --project ~/Projects/mk-mmd --extra fast python \
-        mkr/mkr-rig/tests/data/bend/cases.py [CACHE_BEND_DIR]
+        mkr/mkr-rig/tests/data/bend/cases.py GIRL_DIR
 
-CACHE_BEND_DIR (default ~/mk-scratch/native/cache/bend/bed_a): Blender's mesh dumps and its corner normals on the fit
-frames (Cache's bend_dump.py), for the real case."""
+GIRL_DIR: tests/blender/bend_girl.py's output (Blender's dump of the body and its corner normals on eight shapes).
+
+    ... cases.py --real DUMP_DIR OUT_DIR MESH[:FACES] ...
+
+crops of a bake's bending meshes from Blender's dump of them (the bake's own dump of its bending meshes on its fit
+frames) into OUT_DIR, which tests/bend.rs reads from `$MK_TRUTHDATA/bend`: meshes of a project are not kept in the
+repository."""
 import json
 import os
 import sys
@@ -15,6 +21,7 @@ import numpy as np
 from mkmmd.core import bend as BD
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = HERE
 
 
 def write(name, arrays, meta):
@@ -24,9 +31,9 @@ def write(name, arrays, meta):
         blob += b"\0" * (-len(blob) % 16)
         spec[k] = {"offset": len(blob), "dtype": a.dtype.str, "shape": list(a.shape)}
         blob += a.tobytes()
-    with open(os.path.join(HERE, f"{name}.bin"), "wb") as fh:
+    with open(os.path.join(OUT, f"{name}.bin"), "wb") as fh:
         fh.write(blob)
-    with open(os.path.join(HERE, f"{name}.json"), "w") as fh:
+    with open(os.path.join(OUT, f"{name}.json"), "w") as fh:
         json.dump({**meta, "arrays": spec}, fh, indent=1)
     print(name, len(blob), "bytes")
 
@@ -170,9 +177,9 @@ def read_dump(d):
     return m, get
 
 
-def real(src, name, nface, seed):
-    """A crop of `nface` faces round a seeded vertex of a real mesh, with Blender's corner normals at rest and on the
-    fit frames."""
+def real(src, name, nface, seed, case_name=None):
+    """A crop of `nface` faces round a seeded vertex of a mesh Blender dumped, with Blender's corner normals at rest and
+    on the dump's frames."""
     rng = np.random.default_rng(seed)
     m, get = read_dump(os.path.join(src, f"mesh_{name}"))
     nv, nl = m["vertices"], m["corners"]
@@ -197,13 +204,17 @@ def real(src, name, nface, seed):
     tot = tot_all[faces]
     start = np.r_[0, np.cumsum(tot)[:-1]]
     sharp_face = get("attr:sharp_face").astype(bool)[faces] if "attr:sharp_face" in m["arrays"] else np.zeros(len(faces), bool)
-    case(f"real_{name}", pos[verts], get("corner_normal")[corners], cv.ravel(), ce.ravel(), start, tot,
+    case(case_name or f"real_{name}", pos[verts], get("corner_normal")[corners], cv.ravel(), ce.ravel(), start, tot,
          sharp_all[edges], ~sharp_face, [(P[i][verts], N[i][corners]) for i in range(k)], rng)
 
 
 if __name__ == "__main__":
-    for s in (1, 2, 3):
-        synthetic(s)
-    src = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/mk-scratch/native/cache/bend/bed_a")
-    real(src, "Reisen_mesh0", 300, 7)
-    real(src, "guitar_string_1", 200, 7)
+    if sys.argv[1] == "--real":
+        OUT = sys.argv[3]
+        os.makedirs(OUT, exist_ok=True)
+        for arg in sys.argv[4:]:
+            mesh, _, nface = arg.partition(":")
+            real(sys.argv[2], mesh, int(nface or 300), 7)
+    else:
+        synthetic(1)
+        real(sys.argv[1], "girl_body", 120, 7, "girl_body")

@@ -14,6 +14,8 @@ constraints on the reference scene's bones, with the matrices converted by `Obje
 Also the bit-exact files `bits_<family>_<k>.json` (Blender's float32 numbers; layout at their section below):
 `*_bench*` the reference scene's settings, `*_modes` / `cl_bones` every other option. `-- OUTDIR bits` writes those
 alone.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py con_copy` after it.
 """
 
 import json

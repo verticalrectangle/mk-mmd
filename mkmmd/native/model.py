@@ -24,7 +24,7 @@ import time
 import numpy as np
 
 from . import model_anim
-from .model_anim import Action, AnimData, FCurve, Own
+from .model_anim import Action, AnimData, FCurve, LazyOwn, Own
 from .model_base import PATH, Coll, Struct, mutating, resolve
 from .model_objects import (
     DATA_KIND, ID, Armature, Camera, Collection, Curve, Key, Light, Material, Mesh, Object, SceneID, ShapeKey, World,
@@ -44,7 +44,7 @@ ID_KIND = {"OBJECT": "objects", "MESH": "meshes", "ARMATURE": "armatures", "CURV
            "MATERIAL": "materials"}
 # datablocks the scene file names but does not hold: a pointer to one takes anything with that `id_type` and a name
 FOREIGN = {"NodeTree": "NODETREE", "Image": "IMAGE", "Texture": "TEXTURE", "VectorFont": "FONT", "Text": "TEXT"}
-model_anim.ID_CLASS.update({t: KINDS[k][0] for t, k in ID_KIND.items()})
+model_anim.ID_CLASS.update({t: KINDS[k][0] for t, k in ID_KIND.items()}, SCENE=SceneID)  # a target may be the scene
 FIXED = {"Object": Object, "Mesh": Mesh, "Armature": Armature, "Curve": Curve, "Camera": Camera, "Light": Light,
          "Action": Action, "Collection": Collection, "Key": Key, "World": World, "Material": Material}
 
@@ -152,7 +152,7 @@ class IDs:
         self._insert(rec)
         sc = self._sc
         if sc._owners is not None:  # filed first: the hook is told which datablock
-            _own(rec, (self._kind, rec["name"]), sc._owners)
+            sc._file(rec, (self._kind, rec["name"]))
         sc._changed(rec)
         return self._h(rec)
 
@@ -208,8 +208,11 @@ class Scene:
         self._removed = {}  # (kind, name) -> generation
         self._all_gen = -1  # the last change that touched records anywhere (a rename, a remove, a merge)
         self._owners = None  # id(record or list) -> (kind, name), or ("fcurves", index) inside an F-curve
+        self._topkey = {}  # id(record or list inside a datablock's record) -> the key of that record it is under
+        self._hook_seen, self._hook_two = None, False  # the hook last called and whether it takes `attr`
         self._fc_ids = None  # id(F-curve record) -> its index
         self._writers = {}  # slot -> (the datablock's record, writer): store_values
+        self._readers = {}  # slot -> (the datablock's record, reader or None): read_values
         self._unstored = set()  # slots the scene file does not keep (`storable`)
         self._lit = {}  # id(material record) -> (it, its hand-over record): Material.lit
         self._data_mats = {}  # id(mesh or curve record) -> (it, its materials): not in an older scene file
@@ -278,6 +281,10 @@ class Scene:
         for h in list(self._kept):
             h._flush()
         self._resolve_targets()
+        for an in self._doc["anim"]:  # drivers whose expression or variables changed: Blender's recorded rule
+            for d in an["drivers"]:
+                if d.get("is_simple_expression") is None:
+                    model_anim.settle_simple(d)
         doc = self._doc
         in_scene = self._scene_names()
         for r in doc["objects"]:
@@ -478,8 +485,12 @@ class Scene:
                 own = self._owner_map()
             w = own.get(id(x))
             if w is None and not rebuilt:
-                own, rebuilt = self._owner_map(True), True
+                own = self._owner_map(extend=True, scene=False)  # new datablocks filed (cheap); else a rebuild, once
                 w = own.get(id(x))
+                if w is None:
+                    own = self._owner_map(True)
+                    w = own.get(id(x))
+                rebuilt = True
             if w is None:  # a record no longer in the scene: forgotten, so it costs no rebuild again
                 self._log.pop(id(x), None)
                 continue
@@ -490,7 +501,7 @@ class Scene:
         """Logs a change of `objs` (records or lists of them); a change that is not to keys first calls
         `before_read` (the lazy frame change happens before the scene is written to, as in Blender)."""
         if not keys and self.before_read is not None:
-            self._reading(objs[0] if objs else None)
+            self._reading(objs[0] if objs else None, change=True)
         self._gen += 1
         for o in objs:
             k = id(o)
@@ -512,48 +523,110 @@ class Scene:
         if id(a) not in self._watched:
             self._watched[id(a)] = (a, a.tobytes(), rec, base)
 
-    def _reading(self, rec, who=None):
-        """Calls `before_read(who)` before a handle reads a stored value of `rec` or the scene is changed otherwise
-        than in its keys: `who` the (collection, name) of the datablock holding `rec` (given for a remove or a
-        rename: the datablock by its old name), None when it is not known cheaply (a record made outside the model). The hook stays armed (its owner disarms it);
-        reads it makes itself do not call it again."""
+    def _reading(self, rec, who=None, attr=None, change=False):
+        """Calls `before_read(who, attr)` before a handle reads a stored value of `rec` or the scene is changed
+        otherwise than in its keys: `who` the (collection, name) of the datablock holding `rec` (given for a remove
+        or a rename: the datablock by its old name), None when it is not known cheaply (a record made outside the
+        model); `attr` the top-level key of the datablock's record the read is under (a nested record's: the key
+        holding it), None for a change or when not known. A hook taking one argument gets `who` only. The hook
+        stays armed (its owner disarms it); reads it makes itself do not call it again."""
         if self._in_hook:
             return
         if rec is not None:
             w = self._owner_map().get(id(rec))
+            if w is None and isinstance(rec, dict) and isinstance(rec.get("name"), str):
+                # a datablock's own record not filed yet (put in the document outside `_add`): found by name
+                for kind, c in self._ids.items():
+                    if c._by.get(rec["name"]) is rec:
+                        w = (kind, rec["name"])
+                        self._file(rec, w)
+                        break
             if w is not None and w[0] != "fcurves":
                 who = w
+            if change:
+                attr = None
+            else:
+                k = self._topkey.get(id(rec))
+                if k is not None:
+                    # a pose bone's / rest bone's own record: "pose:" + the key read
+                    attr = k + (attr or "") if k.endswith(":") else k
+        h = self.before_read
+        f = getattr(h, "__func__", h)  # a bound method is a new object on each assignment: its function is not
+        if f is not self._hook_seen:
+            self._hook_seen, self._hook_two = f, _takes_two(h)
         self._in_hook = True
         try:
-            self.before_read(who)
+            if self._hook_two:
+                h(who, attr)
+            else:
+                h(who)
         finally:
             self._in_hook = False
 
-    def _fc_map(self):
-        if self._fc_ids is None or len(self._fc_ids) != len(self._doc["fcurves"]):
-            self._fc_ids = {id(r): i for i, r in enumerate(self._doc["fcurves"])}
-        return self._fc_ids
+    def _file(self, rec, owner, key=None):
+        """Files `rec` (a datablock's record, or with `key` a record under that key of one) in the owner map. Under
+        a pose bone (an object's `pose`) or a rest bone (an armature's `bones`) the key is "pose:<the bone record's
+        key>" / "bones:<key>"; a bone's own record "pose:" / "bones:"."""
+        if key is not None:
+            _own(rec, owner, self._owners, self._topkey, key)
+            return
+        self._owners[id(rec)] = owner
+        tk = self._topkey
+        for k, v in rec.items():
+            if isinstance(v, (dict, list)):
+                _own(v, owner, self._owners, tk, k)
+                bones = v.get("bones") if k == "pose" and isinstance(v, dict) else v if k == "bones" else None
+                if isinstance(bones, list):
+                    for b in bones:
+                        if isinstance(b, dict):
+                            tk[id(b)] = k + ":"
+                            for kk, vv in b.items():
+                                if isinstance(vv, (dict, list)):
+                                    _own(vv, owner, self._owners, tk, f"{k}:{kk}")
 
-    def _owner_map(self, rebuild=False):
-        if self._owners is not None and not rebuild:
+    def _fc_map(self):
+        """id(F-curve record) -> its index in `doc["fcurves"]`. The table only grows (a curve removed stays in it,
+        unlinked; a merge reindexes): new curves are added, the map is not rebuilt."""
+        F = self._doc["fcurves"]
+        m = self._fc_ids
+        if m is None:
+            m = self._fc_ids = {id(r): i for i, r in enumerate(F)}
+        elif len(m) < len(F):
+            for i in range(len(m), len(F)):
+                m[id(F[i])] = i
+        return m
+
+    def _owner_map(self, rebuild=False, extend=False, scene=True):
+        """id(record or list) -> its datablock (kind, name); `_topkey`: id -> the datablock record's key it is
+        under. `extend`: the map kept, datablock and animation records it does not hold yet (a merged part's) and
+        F-curves added since filed; `scene`: the scene's own records walked again too (what a merge appends to)."""
+        if self._owners is not None and not rebuild and not extend:
             return self._owners
-        m = {}
+        old = self._owners if extend and self._owners is not None else None
+        if old is None:
+            self._owners, self._topkey, self._owners_nf = {}, {}, 0
+        m = self._owners
         doc = self._doc
         for kind in KINDS:
             off = 1 if kind == "collections" else 0
             for r in doc.get(kind, ())[off:]:
-                _own(r, (kind, r["name"]), m)
-        sc = ("scenes", doc["scene"]["name"])
-        _own(doc["scene"], sc, m)
-        _own(doc["collections"][0], sc, m)
-        _own(doc["view_layers"], sc, m)
+                if old is None or id(r) not in m:
+                    self._file(r, (kind, r["name"]))
+        if old is None or scene:
+            sc = ("scenes", doc["scene"]["name"])
+            _own(doc["scene"], sc, m)
+            _own(doc["collections"][0], sc, m)
+            _own(doc["view_layers"], sc, m)
         for a in doc["anim"]:
-            _own(a, (a["owner"]["collection"], a["owner"]["name"]), m)
-        for i, f in enumerate(doc["fcurves"]):
+            if old is None or id(a) not in m:
+                self._file(a, (a["owner"]["collection"], a["owner"]["name"]), "animation_data")
+        F = doc["fcurves"]
+        for i in range(self._owners_nf, len(F)):  # the table only grows: the curves added since
+            f = F[i]
             for x in f["modifiers"]:
                 _own(x, ("fcurves", i), m)
             m[id(f["modifiers"])] = ("fcurves", i)
-        self._owners = m
+        self._owners_nf = len(F)
         return m
 
     def _adopt(self, rec, under):
@@ -561,7 +634,7 @@ class Scene:
         if self._owners is not None:
             w = self._owners.get(id(under))
             if w is not None:
-                _own(rec, w, self._owners)
+                _own(rec, w, self._owners, self._topkey, self._topkey.get(id(under)))
 
     # --- write-back ----------------------------------------------------------------------------------------------
     def store_values(self, slots, values):
@@ -609,6 +682,64 @@ class Scene:
                 bad.add(s)
                 out[j] = False
         return out
+
+    def read_values(self, slots):
+        """The stored values at `slots` (store_values' tuples) as float64, NaN where the scene file does not keep
+        one (or it is not a number); each slot resolved once, a datablock once a call; `before_read` not called."""
+        R = self._readers
+        out = np.full(len(slots), np.nan)
+        cur = {}
+        for j, s in enumerate(slots):
+            k = s[0], s[1]
+            r = cur.get(k, cur)
+            if r is cur:
+                r = cur[k] = self._coll(k[0])._by.get(k[1])
+            if r is None:
+                continue
+            f = R.get(s)
+            if f is None or f[0] is not r:
+                try:
+                    f = R[s] = (r, self._reader(*s))
+                except (NotInScene, KeyError, IndexError, AttributeError, TypeError, ValueError):
+                    f = R[s] = (r, None)
+            if f[1] is not None:
+                try:
+                    out[j] = f[1]()
+                except (TypeError, ValueError, IndexError, KeyError):
+                    pass
+        return out
+
+    def _reader(self, kind, name, path, index):
+        h0 = self._coll(kind)[name]
+        prefix, last = _split_path(path)
+        c = self._prefixes.get((kind, name, prefix))
+        if c is not None and c[0] is h0._rec:
+            h = c[1]
+        else:
+            h = h0
+            for t in PATH.finditer(prefix):
+                h = getattr(h, t[1]) if t[1] is not None else h[_key(t[2])]
+            self._prefixes[(kind, name, prefix)] = (h0._rec, h)
+        if last.startswith("["):  # an ID property
+            key = _key(last[1:-1])
+            c = h._rec["custom"]
+
+            def rd():
+                x = c[key]
+                return float(num_in(x[index] if isinstance(x, list) else x))
+            return rd
+        attr = last
+        raw, found = h._raw(attr)
+        if not found and not (h._arr is not None and attr in h._arr):
+            raise NotInScene(f"read_values: {kind} '{name}' {path}")
+
+        def rd():
+            a = h._arr.get(attr) if h._arr is not None else None
+            if a is not None:
+                return float(a.reshape(-1)[index])
+            x = h._raw(attr)[0]
+            return float(num_in(x[index] if isinstance(x, list) else x))
+        return rd
 
     def _writer(self, kind, name, path, index, h0=None):
         if h0 is None:
@@ -752,28 +883,48 @@ class Scene:
     def put_keys(self, indices, cols):
         """Replaces the keys of the F-curves at `indices` with `cols` (the layout of `key_columns`; `ext_start` -1:
         no handle rows, the handles at the keys with a new key's types). Stored as given (no `update`), one keys
-        change per curve, without `before_read`."""
+        change for all, without `before_read`. The curves' arrays are views of one set of buffers (no copy a
+        curve)."""
         F = self._doc["fcurves"]
         st = np.asarray(cols["key_start"], np.int64)
-        es = np.asarray(cols.get("ext_start", np.full(len(st) - 1, -1)), np.int64)
-        fr = np.asarray(cols["key_frame"], np.float32)
-        va = np.asarray(cols["key_value"], np.float32)
-        ip = np.asarray(cols["key_interp"], np.uint8)
-        ef = cols.get("key_ext_f32")
-        eu = cols.get("key_ext_u8")
         idx = np.asarray(indices, np.int64).reshape(-1)
         if len(st) != len(idx) + 1:
             raise ValueError(f"put_keys: {len(idx)} curves, key_start has {len(st)} entries (curves + 1)")
-        for j, i in enumerate(idx.tolist()):
-            r = F[i]
+        es = np.asarray(cols.get("ext_start", np.full(len(idx), -1)), np.int64)
+        recs = [F[i] for i in idx.tolist()]
+        for i, r in zip(idx.tolist(), recs):
             if r.get("sampled"):
                 raise NotModelled(f"put_keys: F-curve {i} ('{r['data_path']}')", "a curve of baked samples")
-            a, b = st[j], st[j + 1]
-            e = es[j]
-            o = Own.from_columns(self, fr[a:b], va[a:b], ip[a:b], ef[e:e + b - a] if e >= 0 else None,
-                                 eu[e:e + b - a] if e >= 0 else None)
+        a0, b0 = int(st[0]) if len(st) else 0, int(st[-1]) if len(st) else 0
+        N = b0 - a0
+        co = np.empty((N, 2))
+        co[:, 0] = np.asarray(cols["key_frame"], np.float32)[a0:b0]
+        co[:, 1] = np.asarray(cols["key_value"], np.float32)[a0:b0]
+        ip = np.asarray(cols["key_interp"], np.uint8)[a0:b0].copy()
+        t = table().templates["keyframe"]["record"]
+        C = self._codes
+        dflt = ((t["back"], t["amplitude"], t["period"]),
+                (C["handle_type"][t["handle_left_type"]], C["handle_type"][t["handle_right_type"]],
+                 C["easing"][t["easing"]]))
+        ext = np.flatnonzero(es >= 0)
+        rows = {}
+        if len(ext):  # the handle rows copied once (the caller's columns may change), a curve's a view of them
+            n = (st[1:] - st[:-1])[ext]
+            src = np.repeat(es[ext] - np.cumsum(n) + n, n) + np.arange(n.sum())
+            f = np.asarray(cols["key_ext_f32"], np.float32)[src]
+            u = np.asarray(cols["key_ext_u8"], np.uint8)[src]
+            at = np.zeros(len(ext) + 1, np.int64)
+            at[1:] = np.cumsum(n)
+            for c, j in enumerate(ext.tolist()):
+                rows[j] = (f[at[c]:at[c + 1]], u[at[c]:at[c + 1]])
+        self._changed(*recs, keys=True)
+        for j, r in enumerate(recs):
+            a, b = st[j] - a0, st[j + 1] - a0
+            o = LazyOwn.__new__(LazyOwn)  # the handle columns made when first used
+            o.co, o.ip = co[a:b], ip[a:b]
+            ef, eu = rows.get(j, (None, None))
+            o._src = (ef, eu) + dflt
             self._own[id(r)] = o
-            self._changed(r, keys=True)
 
     # --- merging -------------------------------------------------------------------------------------------------
     def absorb_keys(self, arrays):
@@ -786,7 +937,7 @@ class Scene:
             self._keys[k] = a
             self._doc["arrays"][k]["shape"] = list(a.shape)
         self._keys_moved = True
-        self._changed_all()
+        self._changed_all(keep_owners=True)  # keys only: no record moved
 
     def reindex(self):
         """Rebuilds what the model derives from the document after records were added to it in place (a part
@@ -794,8 +945,11 @@ class Scene:
         self._index()
         self._fc_ids = None
         self._writers = {}
+        self._readers = {}
         self._prefixes = {}
-        self._changed_all()
+        self._changed_all(keep_owners=True)
+        if self._owners is not None:
+            self._owner_map(extend=True)  # the merged records filed; the rest kept (a rebuild a merge was seconds)
 
     # --- bpy.data ------------------------------------------------------------------------------------------------
     def _coll(self, kind):
@@ -1045,15 +1199,20 @@ class Scene:
         return len(self._doc["fcurves"]) - 1
 
     def _shape_key_add(self, ob, name):
+        """`Object.shape_key_add`: a change of the object, every object of its data, the data and its key (all
+        logged); the new block filed under its key."""
         if ob.type not in ("MESH", "CURVE"):
             raise NotModelled(f"Object.shape_key_add on a {ob.type}")
+        self._changed(ob._rec)  # the hook first, as every change
         data = ob.data
         kname = data._rec.get("shape_keys")
         # with keys its active one is a struct, which the scene file does not keep on an object (as Blender's dump):
         # every object of the data loses the empty pointer
+        users = []
         for o in self._doc["objects"]:
             if o["data"] == data.name and DATA_KIND.get(o["type"]) == data.KIND:
                 o["props"].pop("active_shape_key", None)
+                users.append(o)
         if kname is None:
             rec = table().record("shape_keys")
             rec["user"] = {"id_type": data.ID_TYPE, "name": data.name}
@@ -1077,6 +1236,8 @@ class Scene:
             pos = f32(f32(num_in(blocks[-1]["frame"]) / 100.0) + f32(0.1))
             b["frame"] = f32(pos * 100.0)
         blocks.append(b)
+        self._changed(data._rec, key._rec, *users, keys=True)  # logged; the hook was called above
+        self._adopt(b, key._rec)
         return self._handle(b, ShapeKey, key)
 
     # --- renaming and removing -----------------------------------------------------------------------------------
@@ -1197,21 +1358,24 @@ class Scene:
 
     # --- animation data ------------------------------------------------------------------------------------------
     def _anim_of(self, idb):
-        a = self._anim.get((idb.KIND, idb.name, None))
+        a = self._anim.get((idb.KIND, idb.name, getattr(type(idb), "EMBEDDED", None)))
         return None if a is None else self._handle(a, AnimData, idb)
 
     def _anim_create(self, idb):
+        """`idb`'s animation data, made when it has none; an embedded owner (a material's `node_tree`) is written
+        as Blender's dump does: its datablock's collection and name, `embedded` its name."""
         h = self._anim_of(idb)
         if h is not None:
             return h
+        e = getattr(type(idb), "EMBEDDED", None)
         a = table().record("anim")
-        a["owner"] = {"collection": idb.KIND, "name": idb.name, "embedded": None}
+        a["owner"] = {"collection": idb.KIND, "name": idb.name, "embedded": e}
         self._doc["anim"].append(a)
-        self._anim[(idb.KIND, idb.name, None)] = a
+        self._anim[(idb.KIND, idb.name, e)] = a
         return self._handle(a, AnimData, idb)
 
     def _anim_clear(self, idb):
-        a = self._anim.pop((idb.KIND, idb.name, None), None)
+        a = self._anim.pop((idb.KIND, idb.name, getattr(type(idb), "EMBEDDED", None)), None)
         if a is None:
             return
         self._doc["anim"].remove(a)
@@ -1307,15 +1471,38 @@ class Scene:
         return (0.0, 0.0) if lo > hi else (lo, hi)
 
 
-def _own(x, owner, m):
-    """Files every dict and list under `x` (and `x`) under `owner`."""
+def _own(x, owner, m, keys=None, key=None):
+    """Files every dict and list under `x` (and `x`) under `owner` (and in `keys` under `key`, when given). A list
+    of numbers or strings (a matrix, a vertex column) is filed without walking its items."""
     stack = [x]
+    scalar = (int, float, str)
+    tk = keys if key is not None else None
     while stack:
         y = stack.pop()
         m[id(y)] = owner
-        for v in (y.values() if isinstance(y, dict) else y):
+        if tk is not None:
+            tk[id(y)] = key
+        if isinstance(y, dict):
+            it = y.values()
+        elif y and isinstance(y[0], scalar) and isinstance(y[-1], scalar):
+            continue
+        else:
+            it = y
+        for v in it:
             if isinstance(v, (dict, list)):
                 stack.append(v)
+
+
+def _takes_two(f):
+    """Whether the hook `f` takes a second positional argument (`attr`)."""
+    import inspect
+    try:
+        ps = list(inspect.signature(f).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind == p.VAR_POSITIONAL for p in ps):
+        return True
+    return len([p for p in ps if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]) >= 2
 
 
 @functools.lru_cache(maxsize=65536)
@@ -1422,6 +1609,6 @@ def _copy(src, dst):
 __all__ = ["Scene", "IDs", "Foreign", "Own"]
 
 
-mutating(Scene, "_reparent", "_shape_key_add", "_anim_create", "_anim_clear", "_driver_add", "_driver_remove",
+mutating(Scene, "_reparent", "_anim_create", "_anim_clear", "_driver_add", "_driver_remove",
          subject=lambda self, h, *a, **k: h._rec)
 mutating(Scene, "_driver_remove_fc", subject=lambda self, ad, fc: (ad._rec, fc._rec))

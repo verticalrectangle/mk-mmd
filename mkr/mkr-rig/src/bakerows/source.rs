@@ -8,6 +8,10 @@ use crate::anim::Animation;
 use crate::frame::{Frame, Layout};
 use crate::math::{mat4_rows, DMat4};
 use crate::scene::Scene;
+use std::sync::Arc;
+
+use super::plan::Plan;
+use super::shown::{self, ShownCuts};
 use crate::truth::Truth;
 
 /// A scene's values on any frame: what the bake's walk reads after each frame change. Shared between threads: frames
@@ -23,6 +27,14 @@ pub trait Frames: Sync {
     fn state(&self) -> Self::State;
     /// The values on Blender frame `frame` into `out`.
     fn frame(&self, state: &mut Self::State, frame: f64, out: &mut Frame) -> Result<()>;
+    /// The cuts of `plan`'s frames by what each shows ([`ShownCuts`]); `None`: every frame whole.
+    fn shown_cuts(&self, _plan: &Plan) -> Result<Option<ShownCuts>> {
+        Ok(None)
+    }
+    /// Frame `frame` evaluated as far as `cuts` says it shows (`prev`: the thread's last cut).
+    fn frame_shown(&self, _cuts: &ShownCuts, state: &mut Self::State, _prev: &mut Option<Arc<shown::Entry>>, frame: f64, out: &mut Frame) -> Result<()> {
+        self.frame(state, frame, out)
+    }
 }
 
 /// Blender's own evaluation (`truth::Truth`) as frames: matrices, bones, `hide_render`, shape keys, cameras and curve
@@ -304,5 +316,13 @@ impl Frames for crate::eval::Evaluator<'_> {
 
     fn frame(&self, state: &mut Self::State, frame: f64, out: &mut Frame) -> Result<()> {
         self.eval_with(state, frame, out)
+    }
+
+    fn shown_cuts(&self, plan: &Plan) -> Result<Option<ShownCuts>> {
+        ShownCuts::new(self, plan)
+    }
+
+    fn frame_shown(&self, cuts: &ShownCuts, state: &mut Self::State, prev: &mut Option<Arc<shown::Entry>>, frame: f64, out: &mut Frame) -> Result<()> {
+        cuts.frame(self, state, prev, frame, out)
     }
 }

@@ -22,6 +22,8 @@ Curve to Mesh (no profile: one vertex a curve point, in order) or, for the sweep
 Per case: the input points and attributes, the settings, and Blender's evaluated mesh. Numbers are float32 written
 with 9 significant digits (they read back to the same bits). One file a family, `<family>.json`; the tree's, one a
 centre line and some of its runs, `tree_<style>_<line><a|b|c|d>.json` (each under 300 KB).
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py ribbonmesh` after it.
 """
 
 import json

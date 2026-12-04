@@ -1,6 +1,8 @@
 #![cfg(feature = "curve")]
 //! Curve points with keys and hooks against Blender's (tests/blender/curve_cases.py).
 
+mod common;
+
 use mkr_rig::curve::*;
 use mkr_rig::math::{mat4_rows, DMat4, DVec3, DVec4};
 use serde_json::Value;
@@ -63,9 +65,9 @@ fn curves_agree_with_blender() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/curve");
     let mut worst = 0.0f64;
     let mut moved = 0;
-    for entry in std::fs::read_dir(dir).unwrap() {
+    for entry in common::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
-        let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let file: Value = serde_json::from_str(&common::read_to_string(&path).unwrap()).unwrap();
         for (n, c) in file["curves"].as_array().unwrap().iter().enumerate() {
             let keys: Vec<KeyedValue> = c["keys"]
                 .as_array()

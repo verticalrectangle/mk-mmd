@@ -14,6 +14,8 @@ the modifiers' settings, per armature its world matrix, `pose_position` and bone
 evaluates: `object.evaluated_get(depsgraph).to_mesh()`'s vertex positions and the evaluated object's `bound_box`.
 A configuration Blender evaluates but the module refuses carries `expect_err`. The meshes' static data are in
 `mesh_<object>/` (`mkmmd/blender/mesh_dump.py`).
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py skin` after it.
 """
 
 import json

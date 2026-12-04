@@ -58,6 +58,7 @@ _SIG = {
     "mkr_rig_sampler": [_P, _P, _SZ, C.c_bool, _P],
     "mkr_rig_scene_set_keys": [_P, _P, _P, _P, _SZ, _P, _P, _SZ, _SZ, _P, _P, _P, _P, _P, _P, _P],
     "mkr_rig_settle_info": [_P, _P],
+    "mkr_rig_settle_info_since": [_P, C.c_uint64, _P],
     "mkr_rig_scene_pin": [_P, _P],
     "mkr_rig_settle": [_P, C.c_double, _P, _SZ, _P, _SZ],
     "mkr_rig_scene_patch": [_P, _P, _SZ, _P, _P, _P, _SZ, _P, _P, _SZ, C.c_uint8, _P],
@@ -81,6 +82,7 @@ _SIG = {
     "mkr_rig_curves_bounds": [_P, _P, _SZ, _P, _SZ, C.c_uint8, _P, _SZ, _P],
     "mkr_rig_apply_world": [_P, _P, _P, _P, _P],
     "mkr_rig_inverse_f32": [_P, _SZ, _P],
+    "mkr_rig_parent_matrix_f32": [_SZ, _P, _P, _P, _P, _P, _P],
     "mkr_rig_skin_points": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _P, _SZ, _P, _SZ],
     "mkr_rig_held_counts": [_P, _P],
     "mkr_rig_hold": [_P, _P, _P],
@@ -303,9 +305,16 @@ class Scene:
         v = self.version
         info = self._infos.get(v)
         if info is None:
+            # A change from the latest earlier version known here: only what it adds crosses (whole lists otherwise).
+            base = max((k for k in self._infos if k < v), default=None)
             p = C.c_char_p()
-            _check(lib().mkr_rig_settle_info(self._h, C.byref(p)))
-            info = self._infos[v] = json.loads(p.value.decode())
+            _check(lib().mkr_rig_settle_info_since(self._h, 2**64 - 1 if base is None else base, C.byref(p)))
+            d = json.loads(p.value.decode())
+            old = self._infos.get(d["base"]) if d["base"] is not None else None
+            info = {"version": d["version"]}
+            for k in ("slots", "objects", "variables"):
+                info[k] = d[k] if old is None else old[k][:d[k + "_from"]] + d[k]
+            self._infos[v] = info
         return info
 
     def settle(self, frame: float, variables: bool = False) -> tuple:
@@ -958,3 +967,26 @@ def inverse_f32(m) -> np.ndarray:
     out = np.empty_like(a)
     _check(lib().mkr_rig_inverse_f32(a.ctypes.data, len(a), out.ctypes.data))
     return out.reshape(shape)
+
+
+def parent_matrix_f32(armature, bone_matrix, bone_length, bone_relative=False, bone_matrix_local=None) -> np.ndarray:
+    """The frame a bone puts its children in (before their `matrix_parent_inverse`), Blender's 32-bit bits: the
+    armature object's `matrix_world` · the posed bone at its tail (`pose_bone.matrix` with `translation + Y ·
+    length`), or with `use_relative_parent` · (`pose_bone.matrix` · inverse(`bone.matrix_local`)). Matrices `[4, 4]`
+    or `[n, 4, 4]` (Blender's float32 values), the rest one or per bone; returns float32 of the same shape. A
+    BONE-parented child's `matrix_local` is then `inverse_f32(P) @ matrix_world` (Blender's product)."""
+    arm = np.asarray(armature, np.float64)
+    one = arm.size == 16
+    arm = np.ascontiguousarray(arm.reshape(-1, 16))
+    n = len(arm)
+    bm = np.ascontiguousarray(np.broadcast_to(np.asarray(bone_matrix, np.float64).reshape(-1, 16), (n, 16)))
+    bl = np.ascontiguousarray(np.broadcast_to(np.asarray(bone_length, np.float64).reshape(-1), (n,)))
+    br = np.ascontiguousarray(np.broadcast_to(np.asarray(bone_relative, bool).reshape(-1), (n,)).astype(np.uint8))
+    bml = None if bone_matrix_local is None else np.ascontiguousarray(
+        np.broadcast_to(np.asarray(bone_matrix_local, np.float64).reshape(-1, 16), (n, 16)))
+    if br.any() and bml is None:
+        raise RigError("parent_matrix_f32: use_relative_parent needs bone_matrix_local")
+    out = np.empty((n, 4, 4), np.float32)
+    _check(lib().mkr_rig_parent_matrix_f32(n, arm.ctypes.data, bm.ctypes.data, bl.ctypes.data, br.ctypes.data,
+                                           None if bml is None else bml.ctypes.data, out.ctypes.data))
+    return out[0] if one else out

@@ -4,6 +4,8 @@
 //! with `--ignored --nocapture`): the bench's six straps from their PC2 files against the by-frame geometry Blender's
 //! bake holds in lit.bin, on every frame each is shown.
 
+mod common;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -43,13 +45,13 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
-    let mut names: Vec<PathBuf> = std::fs::read_dir(data())
+    let mut names: Vec<PathBuf> = common::read_dir(data())
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("case_"))
         .collect();
     names.sort();
-    names.iter().map(|p| serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()).collect()
+    names.iter().map(|p| serde_json::from_str(&common::read_to_string(p).unwrap()).unwrap()).collect()
 }
 
 fn open<'a>(case: &Case, mesh: &'a Mesh) -> anyhow::Result<MeshCache<'a>> {
@@ -153,7 +155,35 @@ fn home(p: &str) -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap()).join(p)
 }
 
-const STRAPS: [&str; 6] = ["guitar_strap", "guitar_up_strap", "sguitar_strap", "gguitar_strap", "rguitar_strap", "uguitar_strap"];
+/// The bench's strap meshes: the folders of their dumps (`~/mk-scratch/native/cache/straps/<object>`).
+fn straps() -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(home("mk-scratch/native/cache/straps"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    out.sort();
+    out
+}
+
+/// The bench build's one file with this extension (its bake folder, its wear table).
+fn bench_build(ext: &str) -> PathBuf {
+    let build = home("mk-scratch/perf/bench13/proj/build");
+    std::fs::read_dir(&build)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == ext))
+        .unwrap_or_else(|| panic!("{}: no .{ext}", build.display()))
+}
+
+/// The meshes a skin dump holds (`mesh_<object>` folders).
+fn dumped_meshes(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().to_str()?.strip_prefix("mesh_").map(str::to_string))
+        .collect();
+    out.sort();
+    out
+}
 
 /// An F-curve of constant and linear keys, constant extrapolation (what the wear stage keys `eval_frame` with).
 fn keyed(scene: &Scene, object: &str, path: &str) -> Option<(Vec<f32>, Vec<f32>, Vec<u8>)> {
@@ -189,12 +219,12 @@ struct Geom {
 #[test]
 #[ignore]
 fn bench13() {
-    let bake = home("mk-scratch/perf/bench13/proj/build/stars_calling.bake");
-    let wear = home("mk-scratch/perf/bench13/proj/build/stars_calling.wear");
+    let bake = bench_build("bake");
+    let wear = bench_build("wear");
     let dumps = home("mk-scratch/native/cache/straps");
     let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
     let fps = scene.scene.fps as f64 / scene.scene.fps_base;
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(bake.join("bake.json")).unwrap()).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&common::read(bake.join("bake.json")).unwrap()).unwrap();
     let frame0 = doc["frame0"].as_f64().unwrap();
     let lit_file = std::fs::File::open(bake.join("lit.bin")).unwrap();
     let lit = unsafe { memmap2::Mmap::map(&lit_file) }.unwrap();
@@ -207,7 +237,7 @@ fn bench13() {
     let meshes = doc["lit"]["meshes"].as_array().unwrap();
     let mut total_frames = 0usize;
     let mut time = 0.0f64;
-    for name in STRAPS {
+    for name in straps().iter().map(String::as_str) {
         let rec = meshes.iter().find(|m| m["name"] == name).unwrap();
         let geoms: Vec<Geom> = rec["by_frame"]["geoms"]
             .as_array()
@@ -318,13 +348,13 @@ fn bench13() {
 #[test]
 #[ignore]
 fn bench13_time() {
-    let wear = home("mk-scratch/perf/bench13/proj/build/stars_calling.wear");
+    let wear = bench_build("wear");
     let dumps = home("mk-scratch/native/cache/straps");
     let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
     let fps = scene.scene.fps as f64 / scene.scene.fps_base;
     let t0 = Instant::now();
     let mut setups = Vec::new();
-    for name in STRAPS {
+    for name in straps().iter().map(String::as_str) {
         let object = scene.object(name).unwrap();
         let modifier = object.modifiers.iter().find(|m| m.kind == "MESH_CACHE").unwrap();
         let mut settings = Settings::from_modifier(modifier).unwrap();
@@ -403,14 +433,14 @@ fn bench13_time() {
 /// flipped: a negative dot product), all corners of all frames counted. Ours are written beside as
 /// `ours_<obj>.normals.f32` `[1 + frames, L, 3]` (rest first) for a look.
 fn against(dir: &Path) {
-    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("frames.json")).unwrap()).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&common::read(dir.join("frames.json")).unwrap()).unwrap();
     let (mut all, mut t_all) = ([0usize; 5], 0.0);
     println!("{:28} {:>8} {:>9} {:>9} {:>9} {:>7} {:>8}", "mesh", "corners", "rest>1e-6", ">1e-4", ">1e-2", "flipped", "ms/frame");
     for name in doc["objects"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()) {
         let mesh = Mesh::read(dir.join(format!("mesh_{name}"))).unwrap();
         let (nv, nl) = (mesh.vertex_count(), mesh.corner_count());
         let read = |file: String| -> Vec<f32> {
-            std::fs::read(dir.join(file)).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            common::read(dir.join(file)).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
         };
         let pos = read(format!("blender_{name}.positions.f32"));
         let nor = read(format!("blender_{name}.normals.f32"));
@@ -489,11 +519,11 @@ fn bending() {
 #[ignore]
 fn bodies() {
     let dir = home("mk-scratch/native/skin/bench");
-    for name in ["Reisen_mesh0", "Rin_mesh0", "Patchouli_mesh0"] {
+    for name in dumped_meshes(&dir).iter().map(String::as_str) {
         let mesh = Mesh::read(dir.join(format!("mesh_{name}"))).unwrap();
         let (nv, nl) = (mesh.vertex_count(), mesh.corner_count());
         let read = |file: String| -> Vec<f32> {
-            std::fs::read(dir.join(file)).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+            common::read(dir.join(file)).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
         };
         let pos = read(format!("blender_{name}.positions.f32"));
         let nor = read(format!("blender_{name}.normals.f32"));

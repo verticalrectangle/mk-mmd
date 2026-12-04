@@ -1,6 +1,7 @@
 """Parts merged without Blender (mkmmd/native/parts.py): fragments made here, as part_dump writes them."""
 import copy
 import json
+import os
 
 import numpy as np
 import pytest
@@ -26,7 +27,7 @@ def _fcurve(path, index, start, n, ext=None):
             "discrete": False, "integer": False}
 
 
-def make_part(folder, value, materials="by_name"):
+def make_part(folder, value, materials="by_name", images=None, kind="prop", material_ids=None):
     """A prop-like part: an empty `root` and a mesh object `x` under it (data `m`, shape keys `Key` whose `up` is driven
     by root's x location, a Damped Track at root), `x` keyed by the action `x_act` (two curves, the second Bezier),
     in its own collection `p` linked into the stage's `Props`; its keys hold `value` so two parts tell apart."""
@@ -65,8 +66,10 @@ def make_part(folder, value, materials="by_name"):
               "key_ext_f32": [np.full((2, 7), value, np.float32)],
               "key_ext_u8": [np.ones((2, 3), np.uint8)]}
     NP.Scene(doc, arrays).write(folder / "scene")
-    meta = {"format": 1, "kind": "prop", "name": "root", "root": "root", "root_world": list(IDENTITY),
+    meta = {"format": 1, "kind": kind, "name": "root", "root": "root", "root_world": list(IDENTITY),
             "objects": ["root", "x"], "materials": materials}
+    if images is not None:                              # the maker's records: {name: filepath}, {material: mmd id}
+        meta["images"], meta["material_ids"] = images, material_ids or {}
     (folder / "part.json").write_text(json.dumps(meta))
     return folder
 
@@ -172,6 +175,33 @@ def test_a_models_materials_are_made_unique_a_librarys_shared(tmp_path):
     assert "materials" not in m and m["objects"]["root"] == "root.002"
 
 
+def test_a_models_image_is_the_scenes_of_its_path_or_numbered_as_the_casts_append_names_it(tmp_path):
+    sc, m = NP.merge(base(), make_part(tmp_path / "p", 1.0, "unique", {"skin.png": "/p/skin.png"}))
+    assert "images" not in m
+    member = {"hair.png": "/r/hair.png", "skin.png": "/r/skin.png"}      # its skin.png: another file of that name
+    sc, m = NP.merge(sc, make_part(tmp_path / "r1", 1.0, "unique", member))
+    assert m["images"] == {"skin.png": "skin.png.001"}
+    sc, m = NP.merge(sc, make_part(tmp_path / "r2", 1.0, "unique", member))
+    assert m["images"] == {"skin.png": "skin.png.002"}                    # hair.png: the first member's
+    sc, m = NP.merge(sc, make_part(tmp_path / "lib", 1.0, "by_name", {"skin.png": "/lib/skin.png"}))
+    assert "images" not in m                                              # a library's: shared by name
+    assert sorted(sc.doc["images"]) == ["hair.png", "skin.png", "skin.png.001", "skin.png.002"]
+    sc.write(tmp_path / "out")
+    sc, m = NP.merge(NP.Scene.read(tmp_path / "out"), make_part(tmp_path / "r3", 1.0, "unique", member))
+    assert m["images"] == {"skin.png": "skin.png.003"}                    # the paths kept by the scene file
+
+
+def test_a_models_mmd_material_ids_follow_the_scenes_highest_as_the_casts_append_numbers_them(tmp_path):
+    sc, m = NP.merge(base(), make_part(tmp_path / "a", 1.0, "unique", {}, "model", {"paint": 0}))
+    assert m["material_ids"] == {"paint": 0}
+    sc, m = NP.merge(sc, make_part(tmp_path / "b", 1.0, "unique", {}, "model", {"paint": 0}))
+    assert m["material_ids"] == {"paint.001": 1}
+    sc, m = NP.merge(sc, make_part(tmp_path / "c", 1.0, "unique", {}, "prop", {"paint": 3}))
+    assert "material_ids" not in m                                        # an import's own, not a model's
+    sc, m = NP.merge(sc, make_part(tmp_path / "d", 1.0, "unique", {}, "model", {"paint": 0}))
+    assert m["material_ids"] == {"paint.003": 4}
+
+
 def test_a_name_map_renames_first(tmp_path):
     sc, m = NP.merge(base(), make_part(tmp_path / "a", 1.0), name_map={"objects": {"root": "chair"}})
     assert m["objects"] == {"root": "chair"}
@@ -199,3 +229,24 @@ def test_a_makers_return_value_comes_back_by_the_merged_names(tmp_path):
     assert isinstance(got, tuple) and got[0]["name"] == "root.001" and got[1]["name"] == "p.001"
     assert got[2]["card"] == [1, 2] and got[2]["meshes"][0]["name"] == "x.001"
     assert NP.rename_refs(returns, {"objects": {"x": "y"}})["$tuple"][2]["meshes"] == [{"$id": ["objects", "y"]}]
+
+
+def test_the_part_caches_memo_keeps_keys_and_an_edited_maker_still_stales(tmp_path):
+    src = tmp_path / "src"
+    (src / "pkgx").mkdir(parents=True)
+    (src / "pkgx" / "__init__.py").write_text("")
+    mod = src / "pkgx" / "maker.py"
+    mod.write_text("def make(a):\n    return a + 1\n")
+    reach = [["pkgx.maker", "make"]]
+    parts = tmp_path / "parts"
+    parts.mkdir()
+    meta = {"kind": "data", "key": NP.key("data", {"t": 1}, NP.code_of(reach, root=src)), "code_reach": reach}
+    assert NP.fresh(meta, {"t": 1}, root=src, parts_dir=str(parts))
+    assert (parts / NP.MEMO_FILE).exists()
+    NP._MEMOS.clear()                                   # another build: the memo comes from the disk
+    assert NP.fresh(meta, {"t": 1}, root=src, parts_dir=str(parts))
+    st = mod.stat()
+    mod.write_text("def make(a):\n    return a + 2\n")   # the same size: the time tells the edit
+    os.utime(mod, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+    NP._MEMOS.clear()
+    assert not NP.fresh(meta, {"t": 1}, root=src, parts_dir=str(parts))

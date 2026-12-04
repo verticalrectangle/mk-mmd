@@ -70,15 +70,19 @@ def _mat(m):
 
 
 def _quats(R):
-    """(F, S, 3, 3) rotations -> (F, S, 4) unit w x y z quaternions, sign-continuous along F (each frame's turned to
-    the side of the one before: its sign flips where the dot of the two is negative, and starts again where it is
-    neither negative nor positive)."""
+    """(F, S, 3, 3) rotations -> (F, S, 4) unit w x y z quaternions, sign-continuous along F (`_continuous`)."""
     F, S = R.shape[:2]
-    q = geom.mat_to_quat(R.reshape(-1, 3, 3)).reshape(F, S, 4)
-    if F > 1:
+    return _continuous(geom.mat_to_quat(R.reshape(-1, 3, 3)).reshape(F, S, 4))
+
+
+def _continuous(q):
+    """(F, S, 4) quaternions made sign-continuous along F in place, column by column as K.continuous makes one: each
+    frame's turned to the side of the one before (its sign flips where the dot of the two is negative, and starts
+    again where it is neither negative nor positive). Returns `q`."""
+    if len(q) > 1:
         d = np.einsum("fsj,fsj->fs", q[1:], q[:-1])
-        neg = np.concatenate([np.zeros((1, S), np.int64), np.cumsum(d < 0, axis=0)])
-        reset = np.concatenate([np.ones((1, S), bool), ~((d < 0) | (d > 0))])
+        neg = np.concatenate([np.zeros((1, q.shape[1]), np.int64), np.cumsum(d < 0, axis=0)])
+        reset = np.concatenate([np.ones((1, q.shape[1]), bool), ~((d < 0) | (d > 0))])
         base = np.maximum.accumulate(np.where(reset, neg, 0), axis=0)
         q[(neg - base) % 2 == 1] *= -1.0
     return q
@@ -98,12 +102,17 @@ def sample_sources(sources, frames, memo=None):
             req.world(owner).bones(owner, [name], matrix=True)
         elif kind == "object":
             req.world(name)
-    B = np.tile(np.eye(4), (F, S, 1, 1))                  # the world's stays the identity
+    pos, rot = np.zeros((F, S, 3)), np.empty((F, S, 3, 3))
+    rot[:] = np.eye(3)                                    # the world's stays the identity
     if not req:
         if F:                                             # where a walk leaves the scene
             sc.goto(int(frames[-1]))
-        return B[..., :3, 3], B[..., :3, :3]
+        return pos, rot
     got = sc.sample(req, frames, memo=memo, then="last")      # left as the walk leaves it, on the last frame
+
+    def put(js, M):                                       # geom.unscaled's columns, the 3x3 part alone
+        R = np.asarray(M[..., :3, :3], float)
+        pos[:, js], rot[:, js] = M[..., :3, 3], R / np.maximum(np.linalg.norm(R, axis=-2, keepdims=True), 1e-12)
     cols = {}
     for j, (kind, owner, name) in enumerate(sources):
         if kind == "bone":
@@ -111,15 +120,14 @@ def sample_sources(sources, frames, memo=None):
             js.append(j)
             names.append(name)
         elif kind == "object":
-            B[:, j] = got.matrix_world(name)
+            put(j, got.matrix_world(name))
     for owner, (js, names) in cols.items():
         bs = got.bones(owner)
-        B[:, js] = xf.matmul(got.matrix_world(owner)[:, None], bs.matrix[:, [bs.index(n) for n in names]])
-    M = geom.unscaled(B)
-    return M[..., :3, 3], M[..., :3, :3]
+        put(js, xf.matmul(got.matrix_world(owner)[:, None], bs.matrix[:, [bs.index(n) for n in names]]))
+    return pos, rot
 
 
-def collider_items(ctx, spec, arm, floor):
+def collider_items(ctx, spec, arm, floor, memo=None):
     specs = []
     cs = spec.get("colliders")
     if isinstance(cs, str):
@@ -136,7 +144,7 @@ def collider_items(ctx, spec, arm, floor):
         specs += [{"type": "fingers", "armature": c.arm.name, "tag": f"hand:{c.name}"} for c in ctx.cast.values()]
     if floor is not None:
         specs.append({"type": "floor", "z": floor})
-    return [it for s in specs for it in resolve_collider(s, arm.name)]
+    return [it for s in specs for it in resolve_collider(s, arm.name, memo=memo)]
 
 
 def gravity_scale(keys, ts, where):
@@ -171,6 +179,8 @@ def _over(a, b):
 
 REACH_SLACK = 0.5            # metres a collider must stay beyond a pass's reach on every frame to be left out of it: the
 #                             substeps between frames and a particle overshooting its length within one (`_Pass.near`)
+NEAR_CHUNK = 64              # collider items whose centres `_Pass.near` takes over all frames at once
+NEAR_MARGIN = 1e-6           # m: `_Pass.near` leaves an item out on its bound alone when that clears the cut by this
 
 
 def _bounds(it):
@@ -215,7 +225,7 @@ class _Pass:
             shapes.add_item(dict(it))
         return shapes
 
-    def near(self, where, pos, rot):
+    def near(self, where, pos, rot, centres, local):
         """The collider items that come within the solver's reach of the chains on some frame (the floor always). A
         particle stays within its chain's length of the chain's root and the root within its rest distance of its
         anchor; the solver gathers a shape whose bounding sphere comes within SMOOTH log(count + 1) + REACH of a
@@ -238,38 +248,47 @@ class _Pass:
         anchors = sorted(set(ch.anchor))
         reach = np.zeros(len(anchors))
         for k, a in enumerate(anchors):
-            ap = geom.unscaled(EX.mm(A0, _mat(arm.data.bones[a].matrix_local)))[:3, 3]
+            ap = geom.unscaled(EX.mm(A0, local(arm.name, a)))[:3, 3]
             mine = [i for i in range(len(ch)) if ch.anchor[i] == a]
             reach[k] = max(np.linalg.norm(head[root[i]] - ap) + ch.arc[i] for i in mine)
         at = pos[:, [where[("bone", arm.name, a)] for a in anchors]]                  # (F, anchors, 3)
-        keep = []
-        for it in self.items:
-            if it["kind"] != "floor":
-                c, rad = _bounds(it)
-                j = where[tuple(it["source"])]
-                ctr = pos[:, j] + EX.mv(rot[:, j], np.asarray(c, float))           # (F, 3)
-                if (np.linalg.norm(ctr[:, None] - at, axis=2) - reach[None] - rad).min() > cut:
-                    continue
-            keep.append(it)
-        return keep
+        mid = at.mean(1)                                     # a sphere round every anchor's reach on each frame: an item
+        span = (np.linalg.norm(at - mid[:, None], axis=2) + reach[None]).max(1)       # farther than it is far for sure
+        solid = [k for k, it in enumerate(self.items) if it["kind"] != "floor"]
+        far = set()
+        for s in range(0, len(solid), NEAR_CHUNK):                     # the items' centres on every frame, a few at once
+            ks = solid[s:s + NEAR_CHUNK]
+            cr = [_bounds(self.items[k]) for k in ks]
+            js = [where[tuple(self.items[k]["source"])] for k in ks]
+            rad = np.array([r for _, r in cr])
+            ctr = centres(js, [c for c, _ in cr])                      # (F, k, 3)
+            d = ctr - mid[:, None]
+            low = (np.sqrt(np.einsum("fki,fki->fk", d, d)) - span[:, None]).min(0) - rad
+            sure = low > cut + NEAR_MARGIN                   # beyond the rounding of either form: the exact test agrees
+            far.update(k for k, f in zip(ks, sure) if f)
+            test = np.flatnonzero(~sure)
+            if len(test):
+                gap = np.linalg.norm(ctr[:, test, None] - at[:, None], axis=3) - reach[None, None] - rad[test][None, :, None]
+                far.update(ks[i] for i, g in zip(test, gap.min(axis=(0, 2))) if g > cut)
+        return [it for k, it in enumerate(self.items) if k not in far]
 
-    def take(self, where, pos, rot):
+    def take(self, where, pos, rot, quats, centres, local):
         """After the sampling (`where`: source -> its column of pos (F, U, 3) and rot (F, U, 3, 3)): the colliders near
         the chains and the solver's call (module, arrays, spec, tag), as this pass alone sampled it."""
         ctx, m, spec, ch, A0 = self.ctx, self.m, self.spec, self.chains, self.A0
         frames, arm = ctx.frames, m.arm
-        self.near_items = self.near(where, pos, rot)
+        self.near_items = self.near(where, pos, rot, centres, local)
         sources = [list(s) for s in self.shapes(self.near_items).sources]
-        B = arm.data.bones
         rest_R, rest_p = np.tile(np.eye(3), (len(sources), 1, 1)), np.zeros((len(sources), 3))
         for j, (kind, owner, bone) in enumerate(sources):
             if kind == "bone":
-                M = geom.unscaled(EX.mm(A0, _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local)))
+                M = geom.unscaled(EX.mm(A0, local(owner, bone)))
                 rest_R[j], rest_p[j] = M[:3, :3], M[:3, 3]
         cols = [where[tuple(s)] for s in sources]
         arrays = {"head": geom.apply(A0, ch.head), "end": geom.apply(A0, ch.end),
-                  "bone_rest_R": np.array([geom.unscaled(EX.mm(A0, _mat(B[b].matrix_local)))[:3, :3] for b in ch.bones]),
-                  "src_pos": pos[:, cols], "src_quat": _quats(rot[:, cols]), "rest_R": rest_R, "rest_p": rest_p}
+                  "bone_rest_R": np.array([geom.unscaled(EX.mm(A0, local(arm.name, b)))[:3, :3] for b in ch.bones]),
+                  "src_pos": pos[:, cols], "src_quat": quats(cols),
+                  "rest_R": rest_R, "rest_p": rest_p}
         wind = dict(spec.get("wind") or {})
         carrier = wind.pop("carrier", None)
         if carrier:
@@ -304,23 +323,25 @@ class _Pass:
         return ("mkmmd.solvers.strands_gpu" if self.gpu else "mkmmd.solvers.strands"), arrays, solver_spec, self.tag
 
     def key(self, res):
-        """Key the solved chain bones, LINEAR on every frame (in one `sc.key_many`: the curves K.key_bone_quats
-        writes, bone by bone, in its order); a twitch keyed on a chain bone rides the sim."""
+        """The writes keying the solved chain bones, LINEAR on every frame (`sc.key_many`'s: the curves
+        K.key_bone_quats writes, bone by bone, in its order); a twitch keyed on a chain bone rides the sim. A bone not
+        in QUATERNION mode is put in it (written only then: a write is a change to the scene)."""
         sc, arm, frames = self.ctx.sc, self.m.arm, self.ctx.frames
-        writes = []
+        Q = np.array(res["quats"], float)
+        pbs = arm.pose.bones
         for i, b in enumerate(self.chains.bones):
-            q = res["quats"][:, i]
             if b in self.m.twitched:
-                q = _over(q, _keyed_quats(sc, arm, b, frames))
-            arm.pose.bones[b].rotation_mode = "QUATERNION"
-            q = K.continuous(q)
-            path = f'pose.bones["{b}"].rotation_quaternion'
-            writes += [(arm, path, c, frames, q[:, c], {"interp": "LINEAR", "replace": True, "group": b})
-                       for c in range(4)]
-        sc.key_many(writes)
+                Q[:, i] = _over(Q[:, i], _keyed_quats(sc, arm, b, frames))
+            pb = pbs[b]
+            if pb.rotation_mode != "QUATERNION":
+                pb.rotation_mode = "QUATERNION"
+        _continuous(Q)
+        return [(arm, f'pose.bones["{b}"].rotation_quaternion', c, frames, Q[:, i, c],
+                 {"interp": "LINEAR", "replace": True, "group": b}) for i, b in enumerate(self.chains.bones)
+                for c in range(4)]
 
 
-def _sample(ctx, passes, before=None):
+def _sample(ctx, passes, before=None, support=None):
     """Sample the sources every pass may read in one go over the frames (each armature's world matrix on the first
     frame first, which a pass reads its rest frames in: the scene goes there) and return (each pass's solver call
     (`_Pass.take`), the samples). `before`: (the samples of the level before, the bones keyed since as (armature, bone)
@@ -332,7 +353,7 @@ def _sample(ctx, passes, before=None):
         p.A0 = geom.unscaled(_mat(ctx.sc.world(p.m.arm)))
     union = list(dict.fromkeys(s for p in passes for s in p.reads))
     old, keyed = before if before is not None else ({}, set())
-    kept = [s for s in union if s in old["where"] and not _support([s]) & keyed] if old else []
+    kept = [s for s in union if s in old["where"] and not _support([s], support) & keyed] if old else []
     again = set(union) - set(kept)
     fresh = [s for s in union if s in again]
     pos, rot = np.zeros((len(frames), len(union), 3)), np.zeros((len(frames), len(union), 3, 3))
@@ -343,13 +364,102 @@ def _sample(ctx, passes, before=None):
     if fresh:
         cols = [where[s] for s in fresh]
         pos[:, cols], rot[:, cols] = sample_sources(fresh, frames, "sim")
-    return [p.take(where, pos, rot) for p in passes], {"where": where, "pos": pos, "rot": rot}
+    got = {where[s]: old["quats"][s] for s in kept if s in old["quats"]} if kept else {}   # column -> its quaternions
+#                                                  (_quats is column by column: a source kept keeps them)
+    rest = old["rest"] if old else {}              # (armature, bone) -> its rest matrix (matrix_local)
+
+    def local(owner, bone):
+        if (owner, bone) not in rest:
+            rest[owner, bone] = _mat(ctx.sc.objects[owner].data.bones[bone].matrix_local)
+        return rest[owner, bone]
+
+    def quats(cols):
+        new = list(dict.fromkeys(c for c in cols if c not in got))
+        if new:
+            got.update(zip(new, np.moveaxis(_quats(rot[:, new]), 1, 0)))
+        return np.stack([got[c] for c in cols], 1)
+    placed = {}                                    # (column, point) -> the point on every frame (_Pass.near)
+
+    def centres(cols, points):
+        """Each point of `points` in the frame of its source column of `cols`, on every frame (F, k, 3): the rotation
+        times it, plus the position (exact.mv's sums), each source's point once for every pass."""
+        keys = [(c, np.asarray(p, float).tobytes()) for c, p in zip(cols, points)]
+        new = list(dict.fromkeys(k for k in keys if k not in placed))
+        for s in range(0, len(new), NEAR_CHUNK):
+            part = new[s:s + NEAR_CHUNK]
+            js = [c for c, _ in part]
+            P = np.array([np.frombuffer(b) for _, b in part])
+            placed.update(zip(part, np.moveaxis(pos[:, js] + EX.mv(rot[:, js], P[None]), 1, 0)))
+        return np.stack([placed[k] for k in keys], 1)
+    calls = [p.take(where, pos, rot, quats, centres, local) for p in passes]
+    return calls, {"where": where, "pos": pos, "rot": rot, "rest": rest,
+                   "quats": {s: got[j] for s, j in where.items() if j in got}}
 
 
-def _support(sources):
+class _Cycle(Exception):
+    """A bone's support reaches the bone again (constraints targeting each other): walked without the memo."""
+
+
+def _support(sources, memo=None):
     """The bones, as (armature name, bone name), whose keys move what `sources` read: each bone read and its parents,
     the bone an object hangs from (through the object's parents) and the target bones of their constraints, followed
-    through."""
+    through. `memo`: a dict kept by the caller over calls on the same scene (each source's and bone's support)."""
+    memo = {} if memo is None else memo
+    out = set()
+    for s in sources:
+        if s not in memo:
+            try:
+                memo[s] = _source_support(s, memo)
+            except _Cycle:
+                for k in [k for k, v in memo.items() if v is None]:
+                    del memo[k]
+                memo[s] = frozenset(_walk_support([s]))
+        out |= memo[s]
+    return out
+
+
+def _source_support(source, memo):
+    """`_support` of one source, from the support of each bone it reaches (kept in `memo` by ("bone", arm, name))."""
+    objects = scn.current().objects
+
+    def bone(arm_name, name):
+        key = ("bone", arm_name, name)
+        if key in memo:
+            if memo[key] is None:
+                raise _Cycle
+            return memo[key]
+        memo[key] = None
+        arm = objects.get(arm_name)
+        b = arm.data.bones.get(name) if arm is not None and arm.type == "ARMATURE" else None
+        got = set()
+        if b is not None:
+            got.add((arm_name, b.name))
+            pb = arm.pose.bones.get(b.name)
+            for c in (pb.constraints if pb is not None else ()):
+                got |= targets(c)
+            if b.parent is not None:
+                got |= bone(arm_name, b.parent.name)
+        memo[key] = frozenset(got)
+        return memo[key]
+
+    def targets(c):
+        t, sub = getattr(c, "target", None), getattr(c, "subtarget", "")
+        return bone(t.name, sub) if t is not None and t.type == "ARMATURE" and sub else frozenset()
+
+    kind, owner, name = source
+    out = set(bone(owner, name)) if kind == "bone" else set()
+    o = objects.get(name) if kind == "object" else None
+    while o is not None:
+        if o.parent is not None and o.parent_type == "BONE":
+            out |= bone(o.parent.name, o.parent_bone)
+        for c in o.constraints:
+            out |= targets(c)
+        o = o.parent
+    return frozenset(out)
+
+
+def _walk_support(sources):
+    """`_support` without a memo: the bones walked once each (constraint cycles end where a bone was seen)."""
     out = set()
     objects = scn.current().objects
 
@@ -381,13 +491,14 @@ def _support(sources):
     return out
 
 
-def _rounds(ctx, members):
+def _rounds(ctx, members, support=None):
     """The members in rounds, each sampled and solved together. Two members of which one reads what the other's sim
     keys move (`_support`) go one round apart, in the cast's order, as when members ran one after another; the others
     share round 0."""
     keyed = [{(m["m"].arm.name, b) for pieces in m["levels"].values() for c in pieces for b in c["bones"]}
              for m in members]
-    reads = [_support(dict.fromkeys(s for lv in m["levels"] for s in _Pass(ctx, m, lv).reads)) for m in members]
+    reads = [_support(dict.fromkeys(s for lv in m["levels"] for s in _Pass(ctx, m, lv).reads), support)
+             for m in members]
     rnd = []
     for i in range(len(members)):
         rnd.append(max([rnd[j] + 1 for j in range(i) if reads[i] & keyed[j] or reads[j] & keyed[i]], default=0))
@@ -429,7 +540,7 @@ def families(ctx, name, m):
 
 def run(ctx):
     ctx.check_tables("sim")
-    out, members = {}, []
+    out, members, seen = {}, [], {}             # seen: the colliders' objects read where the scene stands (resolve_collider)
     for name, m in ctx.cast.items():
         spec = ctx.section("sim", name)
         if not spec:
@@ -458,33 +569,41 @@ def run(ctx):
             raise BuildError(str(e)) from None
         if len(members) == 1:            # the members after the first resolved their colliders (an object's scale and
             ctx.sc.goto(int(ctx.frames[-1]))                # bounds) on the last frame, where sampling left the scene
-        items = collider_items(ctx, spec, m.arm, floor)
+            seen = {}
+        items = collider_items(ctx, spec, m.arm, floor, seen)
         out[name] = info = {"families": fams, "colliders": len(items), "floor_z": floor, "passes": [], "bones": 0}
         members.append({"name": name, "m": m, "spec": spec, "fams": fams, "levels": levels, "bodies": bodies,
                         "items": items, "info": info, "pen": 0.0})
     cords = cable_jobs(ctx)
     solving = _cables_beside_hair(ctx, cords, members)
     k0 = ctx.frame0 - int(ctx.frames[0])
-    for group in _rounds(ctx, members):
+    support, solves = {}, []                       # _support's memo: the scene's parents and constraints stay as they are
+    for group in _rounds(ctx, members, support):
         samples, keyed = None, set()                    # a later level samples again only what the keys since moved
         for lv in sorted({lv for mem in group for lv in mem["levels"]}):
             passes = [_Pass(ctx, mem, lv) for mem in group if lv in mem["levels"]]
-            calls, samples = _sample(ctx, passes, None if samples is None else (samples, keyed))
+            calls, samples = _sample(ctx, passes, None if samples is None else (samples, keyed), support)
+            writes = []                                 # every pass's keys in one write (the passes key apart bones)
             for p, (res, rep) in zip(passes, ctx.solve_all(calls)):
                 if p.gpu and rep.get("engine") != "gpu":
                     most = ", ".join(f"{n} {what}" for what, n in GPU.LIMITS.items())
                     ctx.log(f"sim {p.tag}: past the GPU solver's limits ({most} a solve), solved on the CPU "
                             f"({rep.get('engine')})")
-                p.key(res)
+                writes += p.key(res)
                 keyed.update((p.m.arm.name, b) for b in p.chains.bones)
                 mem = p.mem
                 mem["pen"] = max(mem["pen"], float(res["pen"][k0:, 0].max()))
                 mem["info"]["passes"].append({"level": lv, "chains": len(mem["levels"][lv]), "bones": len(p.chains),
                                               "near": len(p.near_items), "engine": rep.get("engine"),
                                               "seconds": (rep.get("seconds") or {}).get("total"),
-                                              "report": rep.get("report"),
+                                              "timing": rep.get("seconds"), "report": rep.get("report"),
                                               **({"loop": rep["loop"]} if rep.get("loop") else {})})
+                solves.append({"tag": p.tag, "kind": "strands", **rep["cache"], "armature": p.m.arm.name,
+                               "bones": list(p.chains.bones), "frame0": ctx.frame0})
                 mem["info"]["bones"] += len(p.chains)
+            ctx.sc.key_many(writes)
+    for s in solves:                                    # the action the keys went into (made by the first key)
+        s["action"] = ctx.sc.objects[s["armature"]].animation_data.action.name
     for mem in members:
         info = mem["info"]
         info["penetration_mm_max"] = round(mem["pen"] * 1000, 2)
@@ -495,8 +614,14 @@ def run(ctx):
     straps = simulate_straps(ctx)
     if cords:
         out["cables"] = simulate_cables(ctx, cords, solving)
+        solves += [{"tag": f"cable-{pname}", "kind": "cable", **out["cables"][pname]["cache"], "object": obj.name}
+                   for pname, obj, *_ in cords]
     if straps:
         out["straps"] = straps
+        solves += [{"tag": f"strap-{pname}", "kind": "strap", **rep["cache"],
+                    "object": ctx.props[pname].worn["strap"]["object"]} for pname, rep in straps.items()]
+    if solves:
+        out["solves"] = solves
     return out
 
 
@@ -583,7 +708,7 @@ def simulate_cables(ctx, jobs, solving):
     wearer's root at the settled base pose: keys may lift her off it). The curve gets a control point every few
     centimetres, keyed on every frame (LINEAR), in place of the hook that only dragged its top. Every cord's sources are
     sampled in one pass over the frames and the cords are solved side by side."""
-    out = {}
+    out, writes = {}, []                               # every cord's keys in one write
     results = solving.result()
     gpu = gpu_solver()
     for (pname, obj, *_), (res, rep) in zip(jobs, results):
@@ -598,14 +723,14 @@ def simulate_cables(ctx, jobs, solving):
         sp.order_u, sp.use_endpoint_u = 4, True
         cu.resolution_u = CABLE_STEPS
         k0 = ctx.frame0 - int(ctx.frames[0])
-        for pt, p in zip(sp.points, x[k0]):
-            pt.co = (float(p[0]), float(p[1]), float(p[2]), 1.0)
+        sp.points.foreach_set("co", np.c_[x[k0], np.ones(len(x[k0]))].ravel())
         for md in [md for md in obj.modifiers if md.type == "HOOK"]:
             obj.modifiers.remove(md)
-        ctx.sc.key_many([(cu, f"splines[0].points[{i}].co", k, ctx.frames, x[:, i, k], {"interp": "LINEAR"})
-                         for i in range(x.shape[1]) for k in range(3)])
+        writes += [(cu, f"splines[0].points[{i}].co", k, ctx.frames, x[:, i, k], {"interp": "LINEAR"})
+                   for i in range(x.shape[1]) for k in range(3)]
         out[pname] = rep
         ctx.log("cable", pname, json.dumps(rep))
+    ctx.sc.key_many(writes)
     return out
 
 
@@ -647,6 +772,7 @@ def simulate_straps(ctx):
         j["skinned"], j["W"] = s, got.matrix_world(j["obj"]).astype(np.float64)
     unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)   # noqa: E731
     gpu = gpu_solver()
+    band_code = CA.code(WEAR, "band_mesh")                       # the band's code, in every strap's point cache key
     module, calls = "mkmmd.solvers.strap_gpu" if gpu else "mkmmd.solvers.strap", []
     for j in jobs:
         st, n, W, skinned = j["st"], j["n"], j["W"], j["skinned"]
@@ -675,9 +801,9 @@ def simulate_straps(ctx):
         os.makedirs(side, exist_ok=True)
         pc2 = os.path.join(side, f"{obj.name}.pc2")
         key = hashlib.sha256(np.ascontiguousarray(x).tobytes() + np.ascontiguousarray(nr).tobytes() + json.dumps(
-            [st["width"], st["thick"], nv, CA.code(WEAR, "band_mesh")]).encode()).hexdigest()
+            [st["width"], st["thick"], nv, band_code]).encode()).hexdigest()
         if not _band_kept(pc2, key, F, nv):
-            X = np.stack([WEAR.band_mesh(x[i], nr[i], st["width"], st["thick"]).V for i in range(F)])
+            X = band_frames(x, nr, st["width"], st["thick"])
             if X.shape[1] != nv:
                 raise BuildError(f"prop {j['pname']!r}: the strap's mesh has {nv} points, its "
                                  f"frames {X.shape[1]}")
@@ -703,3 +829,56 @@ def _band_kept(pc2, key, frames, points):
         return kept == key and os.path.getsize(pc2) == 32 + 12 * frames * points
     except OSError:
         return False
+
+
+def band_frames(x, nr, width, thick):
+    """The strap's band mesh points on every frame (F, V, 3): `wear.band_mesh(x[i], nr[i], width, thick).V` for each
+    frame i, to the bit, in one pass of array operations over the frames (its `_tabs`, `_rings` and `shell.cage`'s
+    fan caps, every operation the one they make per frame, the frames a leading axis). Only the norms of one vector
+    (`np.linalg.norm` of a 1-D array is a dot product) are taken frame by frame."""
+    from . import wear as WEAR
+    from ...core import shell as SHL
+    P, N = np.asarray(x, float), np.asarray(nr, float)
+    F = len(P)
+    share, taper = WEAR.STRAP_TAB                                # _tabs
+    d = np.concatenate([np.zeros((F, 1)), np.cumsum(np.linalg.norm(np.diff(P, axis=1), axis=2), axis=1)], 1)
+    w = np.full(P.shape[:2], float(width))
+    for along in (d, d[:, -1:] - d):
+        s = np.clip(along / taper, 0.0, 1.0)
+        w = np.minimum(w, width * (share + (1.0 - share) * s * s * (3.0 - 2.0 * s)))
+    rho = 0.5 * share * width
+    turn = np.radians([8.0, 22.0, 40.0, 60.0, 80.0])
+    k = len(turn)
+
+    def tip(p, q):
+        u = (p - q) / np.array([max(float(np.linalg.norm(v)), 1e-9) for v in p - q])[:, None]
+        return p[:, None] + rho * np.cos(turn)[None, :, None] * u[:, None]
+
+    band = np.concatenate([tip(P[:, 0], P[:, 1]), P, tip(P[:, -1], P[:, -2])[:, ::-1]], 1)
+    faces = np.concatenate([np.repeat(N[:, :1], k, 1), N, np.repeat(N[:, -1:], k, 1)], 1)
+    tw = 2.0 * rho * np.sin(turn)
+    widths = np.concatenate([np.broadcast_to(tw, (F, k)), w, np.broadcast_to(tw[::-1], (F, k))], 1)
+    r = 0.0016                                                   # _rings
+    T = np.gradient(band, axis=1)
+    T /= np.maximum(np.linalg.norm(T, axis=2), 1e-9)[..., None]
+    Nn = faces - np.einsum("fij,fij->fi", faces, T)[..., None] * T
+    Nn /= np.maximum(np.linalg.norm(Nn, axis=2), 1e-9)[..., None]
+    for _ in range(3):
+        Nn[:, 1:-1] = 0.25 * Nn[:, :-2] + 0.5 * Nn[:, 1:-1] + 0.25 * Nn[:, 2:]
+        Nn -= np.einsum("fij,fij->fi", Nn, T)[..., None] * T
+        Nn /= np.maximum(np.linalg.norm(Nn, axis=2), 1e-9)[..., None]
+    B = np.cross(T, Nn)
+    sec = SHL.rrect(width, thick, r, 3)
+    across = widths / width
+    G = band[:, :, None, :] + (across[:, :, None, None] * sec[None, None, :, 0:1]) * B[:, :, None, :] \
+        + (sec[None, None, :, 1:2] + thick / 2.0) * Nn[:, :, None, :]
+    out = [G.reshape(F, -1, 3)]                                  # cage(closed, caps=("fan", "fan")): two rings and a centre
+    for ring, d in ((G[:, 0], G[:, 0].mean(1) - G[:, 1].mean(1)), (G[:, -1], G[:, -1].mean(1) - G[:, -2].mean(1))):
+        axis = d / np.array([max(np.linalg.norm(v), SHL.EPS) for v in d])[:, None]
+        c = ring.mean(1)[:, None]
+        bulge = 0.0
+        for kk in (1, 2):
+            t = 1.0 - kk / 3.0
+            out.append(c + (ring - c) * t + axis[:, None] * (bulge * (1 - t * t)))
+        out.append(c + axis[:, None] * bulge)
+    return np.concatenate(out, 1)

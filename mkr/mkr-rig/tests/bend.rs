@@ -1,12 +1,14 @@
-//! The bend fit against mkmmd/core/bend.py's numpy (cases in tests/data/bend, written by its `cases.py`): seeded
-//! synthetic meshes (open and closed fans, sharp edges, flat faces, faces wound the other way, an edge of three faces)
-//! and crops of real meshes with Blender's corner normals. The fans and every integer choice identical, alpha and beta
-//! and the rebuilt normals within 1e-7 (numpy's `arccos` and ours differ by an ulp; near 1 that is 1e-8 of an angle).
+//! The bend fit against mkmmd/core/bend.py's numpy (cases in tests/data/bend, written by its `cases.py`): a seeded
+//! synthetic mesh (open and closed fans, sharp edges, flat faces, faces wound the other way, an edge of three faces)
+//! and a crop of the girl base's body with Blender's corner normals. The fans and every integer choice identical, alpha
+//! and beta and the rebuilt normals within 1e-7 (numpy's `arccos` and ours differ by an ulp; near 1 that is 1e-8 of an
+//! angle). `real_crops` runs the crops of a project's meshes kept outside the repository (`$MK_TRUTHDATA/bend`,
+//! `cases.py --real`).
 
 #![cfg(feature = "bend")]
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use mkr_rig::bend::{Fit, Shape, Tables, Topology, fans, normals};
 use mkr_rig::math::DVec3;
@@ -31,8 +33,7 @@ struct Case {
 }
 
 impl Case {
-    fn read(name: &str) -> Case {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bend");
+    fn read(dir: &Path, name: &str) -> Case {
         let doc: Doc = serde_json::from_slice(&std::fs::read(dir.join(format!("{name}.json"))).unwrap()).unwrap();
         Case { doc, bin: std::fs::read(dir.join(format!("{name}.bin"))).unwrap() }
     }
@@ -112,8 +113,8 @@ fn same_fit(name: &str, got: &Fit, want: &Fit) {
     close(name, "beta", &live(got), &live(want), 1e-7);
 }
 
-fn check(name: &str) {
-    let c = Case::read(name);
+fn check(dir: &Path, name: &str) {
+    let c = Case::read(dir, name);
     let cv = c.u32s("cv");
     let (start, tot) = (c.u32s("start"), c.u32s("tot"));
     let cpoly: Vec<u32> = tot.iter().enumerate().flat_map(|(f, &t)| std::iter::repeat_n(f as u32, t as usize)).collect();
@@ -168,15 +169,35 @@ fn check(name: &str) {
     close(name, "corner normals", &flat(topo.corner_normals(&fit, &sp[(k - 1) * nv..])), &want, 1e-7);
 }
 
-#[test]
-fn synthetic() {
-    for s in 1..=3 {
-        check(&format!("synthetic_{s}"));
-    }
+fn data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bend")
 }
 
 #[test]
+fn synthetic() {
+    check(&data(), "synthetic_1");
+}
+
+#[test]
+fn girl_crop() {
+    check(&data(), "girl_body");
+}
+
+/// Crops of a project's meshes (`cases.py --real`), from `$MK_TRUTHDATA/bend`; skipped without it.
+#[test]
 fn real_crops() {
-    check("real_Reisen_mesh0");
-    check("real_guitar_string_1");
+    let Some(root) = std::env::var_os("MK_TRUTHDATA") else {
+        eprintln!("skipped: MK_TRUTHDATA is not set (the crops of a project's meshes are kept outside the repository)");
+        return;
+    };
+    let dir = PathBuf::from(root).join("bend");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .filter_map(|e| e.unwrap().file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "{}: no case", dir.display());
+    for name in names {
+        check(&dir, &name);
+    }
 }

@@ -1,7 +1,8 @@
 """`mkmmd.scn.xf` outside Blender against Blender's own mathutils: every case tests/blender_scn_xf_cases.py recorded
-(tests/data/scn_xf.json) replayed with mkmmd.scn._xf. Floats agree within 1e-6 of the value's scale (the largest
+(tests/data/scn_xf.json.gz) replayed with mkmmd.scn._xf. Floats agree within 1e-6 of the value's scale (the largest
 magnitude of Blender's answer, at least 1); integers, booleans, types and exceptions exactly; the batched 32-bit
 forms bit for bit."""
+import gzip
 import json
 import math
 import pathlib
@@ -11,7 +12,7 @@ import pytest
 
 from mkmmd.scn import _xf, _xf_bvh, xf
 
-DATA = json.loads((pathlib.Path(__file__).parent / "data" / "scn_xf.json").read_text())
+DATA = json.loads(gzip.decompress((pathlib.Path(__file__).parent / "data" / "scn_xf.json.gz").read_bytes()))
 NS = {"V": _xf.Vector, "M": _xf.Matrix, "Q": _xf.Quaternion, "E": _xf.Euler, "BVHTree": _xf_bvh.BVHTree,
       "KDTree": _xf_bvh.KDTree, "math": math, "np": np, **DATA["ns"]}
 exec(DATA["prelude"], NS)                                   # helpers the snippets share (tie-aware NEAR)

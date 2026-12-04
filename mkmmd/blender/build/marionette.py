@@ -18,7 +18,7 @@ import math
 import numpy as np
 
 from ... import scn
-from ...scn import Request, xf
+from ...scn import Request, _xf32, xf
 from ...scn.xf import Euler, Matrix, Quaternion, Vector
 
 from ...core import armtwist as AT
@@ -206,15 +206,7 @@ def prepare(ctx, name, m, ts, frames):
     Mp = _m(got.matrix_world(prop.root)[r])
     Ri = Mp.inverted()
     Rrot_i = Mp.to_quaternion().inverted()
-    locs, rots, llocs, lrots = [], [], [], []
-    for i in range(len(ts)):
-        q = Quaternion((0, 0, 1), float(cross["turn"][i])) @ Quaternion((0, 1, 0), float(cross["tilt"][i])) \
-            @ Quaternion((1, 0, 0), float(cross["rock"][i]))
-        locs.append(tuple(Ri @ (F @ (home + Vector(cross["pos"][i])))))
-        rots.append(tuple(Rrot_i @ Frot @ q))
-        ql = Quaternion((0, 0, 1), 0.5 * float(cross["turn"][i])) @ Quaternion((0, 1, 0), -float(cross["leg_roll"][i]))
-        llocs.append(tuple(Ri @ (F @ (leg_home + Vector(cross["leg_pos"][i])))))
-        lrots.append(tuple(Rrot_i @ Frot @ ql))
+    locs, rots, llocs, lrots = _bar_keys(cross, home, leg_home, F, Ri, Rrot_i, Frot)
     for ob, L, Q in ((bars["cross"], locs, rots), (bars["leg"], llocs, lrots)):
         ob.rotation_mode = "QUATERNION"
         K.key_vec(ob, "location", frames, L, interp="LINEAR")
@@ -508,6 +500,69 @@ def _prepare_world(ctx, name, m, P, prop, card, ts, frames, cross, legs, ends, F
     return world
 
 
+# ---- the per-frame quaternion and matrix maths as xf many-forms (each row the bits of mathutils' one-at-a-time form)
+
+_F32 = np.float32
+
+
+def _rows(v, n):
+    """`v` (a Vector, Quaternion or sequence) as float32 repeated over `n` rows."""
+    return np.broadcast_to(np.array(v, _F32), (n, len(v)))
+
+
+def _turns(axis, a):
+    """Quaternion(axis, a) of every angle of `a` (float64, taken as float32 as mathutils takes them)."""
+    a = np.asarray(a, float)
+    return xf.axis_angle_quat(_rows(axis, len(a)), a)
+
+
+def _bar_keys(cross, home, leg_home, F, Ri, Rrot_i, Frot):
+    """The cross bar's and the leg bar's keys in the prop root's frame: locations Ri @ (F @ (home + pos)) and
+    rotations (Rrot_i @ Frot) @ turn @ tilt @ rock (the leg bar: half the turn, then its roll)."""
+    n = len(cross["turn"])
+    FR = _rows(Rrot_i @ Frot, n)
+    Ri, F = np.array(Ri, _F32), np.array(F, _F32)
+
+    def place(base, pos):
+        return xf.matvec(Ri, xf.matvec(F, np.array(base, _F32) + np.asarray(pos, _F32)))
+
+    q = xf.quat_mul(xf.quat_mul(_turns((0, 0, 1), cross["turn"]), _turns((0, 1, 0), cross["tilt"])),
+                    _turns((1, 0, 0), cross["rock"]))
+    ql = xf.quat_mul(_turns((0, 0, 1), 0.5 * np.asarray(cross["turn"], float)),
+                     _turns((0, 1, 0), -np.asarray(cross["leg_roll"], float)))
+    return place(home, cross["pos"]), xf.quat_mul(FR, q), place(leg_home, cross["leg_pos"]), xf.quat_mul(FR, ql)
+
+
+def _guitar_keys(q0, l0, nl, ang, pivot, scale):
+    """The guitar root's keys turned by `ang` about the normal `nl` through `pivot`: rotations qb @ qn and locations
+    l0 + qb.to_matrix() @ (Diagonal(scale) @ (pivot - qn @ pivot)), qb each frame's own rotation normalised."""
+    n = len(ang)
+    qb = xf.quat_normalized(np.asarray(q0, _F32))
+    qn = _turns(nl, ang)
+    pv = _rows(pivot, n)
+    v = _xf32.matvec(np.diag(np.array(scale, _F32)), pv - xf.quat_vec(qn, pv))           # 3x3 @ vector
+    return xf.quat_mul(qb, qn), np.asarray(l0, _F32) + _xf32.matvec(xf.quat_to_mat3(qb), v)
+
+
+def _hang_quats(rot, w, r0, d, i0):
+    """The goal's rotations of a swung hand: each frame's own normalised, slerped by `w` toward the cut frame's turned
+    by the arm's swing (r0's rotation difference to `d`, where the hand is from the shoulder)."""
+    q = xf.quat_normalized(np.asarray(rot, _F32))
+    on = np.flatnonzero(np.asarray(w) > 0.0)
+    if len(on):
+        dd = np.asarray(d[on], _F32)
+        swung = xf.quat_mul(xf.rotation_difference(_rows(r0, len(on)), dd), _rows(q[i0], len(on)))
+        q[on] = xf.quat_slerp(q[on], swung, np.asarray(w, float)[on])
+    return q
+
+
+def _hand_bar_keys(ang, at, pivot):
+    """The hand bar's rotations Quaternion(y, -ang) and locations at + pivot - q @ pivot."""
+    qs = _turns((0, 1, 0), -np.asarray(ang, float))
+    pv = _rows(pivot, len(qs))
+    return qs, (np.array(at, _F32) + pv) - xf.quat_vec(qs, pv)
+
+
 def _grip(m, side):
     """The grip of a hand's pose table ("guitar:strum", ...), "" without one."""
     rig = m.hands.get(side)
@@ -557,13 +612,7 @@ def _guitar(ctx, m, mp, frames, gname):
     q0 = _keyed(root, "rotation_quaternion", 4, frames, tuple(root.rotation_quaternion))
     l0 = _keyed(root, "location", 3, frames, tuple(root.location))
     scale = _basis(ctx.sc, root).to_scale()
-    S3 = Matrix.Diagonal(scale)
-    rots, locs = [], []
-    for i in range(len(frames)):
-        qb = Quaternion(q0[i]).normalized()
-        qn = Quaternion(nl, sign * float(ang[i]))
-        rots.append(tuple(qb @ qn))
-        locs.append(tuple(Vector(l0[i]) + qb.to_matrix() @ (S3 @ (pivot - qn @ pivot))))
+    rots, locs = _guitar_keys(q0, l0, nl, sign * np.asarray(ang, float), pivot, scale)
     K.key_vec(root, "rotation_quaternion", frames, K.continuous(rots), interp="LINEAR")
     K.key_vec(root, "location", frames, locs, interp="LINEAR")
     return {"deg": round(float(np.degrees(np.abs(ang).max())), 1)}
@@ -589,15 +638,7 @@ def _hang(ctx, m, mp, ts, frames, side, cut):
     if "back" in cut:
         w = w * (1.0 - PF.smooth((ts - cut["back"][0]) / (cut["back"][1] - cut["back"][0])))
     new = loc + w[:, None] * (path - loc)
-    r0 = Vector(start - shoulder)
-    q_cut = Quaternion(rot[i0]).normalized()
-    quats = []
-    for i in range(len(ts)):
-        q = Quaternion(rot[i]).normalized()
-        if w[i] > 0.0:
-            swung = r0.rotation_difference(Vector(path[i] - shoulder)) @ q_cut
-            q = q.slerp(swung, float(w[i]))
-        quats.append(tuple(q))
+    quats = _hang_quats(rot, w, start - shoulder, path - shoulder, i0)
     K.key_vec(goal, "location", frames, [tuple(v) for v in new], interp="LINEAR")
     K.key_vec(goal, "rotation_quaternion", frames, K.continuous(quats), interp="LINEAR")
     return {"t": cut["t"], "drop_mm": round(float(np.linalg.norm(hang - start)) * 1000, 1)}
@@ -620,16 +661,15 @@ def _hand_bar(ctx, m, mp, ts, frames, gname):
     lever = x_hand - pivot.x
     goal = m.ik[side][0]
     loc = _keyed(goal, "location", 3, frames, tuple(goal.location))
-    Rw = ctx.sc.world(g.root).to_3x3()
-    dz = np.array([(Rw @ Vector(v)).z for v in loc - loc[0]])
+    dz = _xf32.matvec(np.array(ctx.sc.world(g.root).to_3x3(), _F32), np.asarray(loc - loc[0], _F32))[:, 2].astype(float)
     dz = dz - PF.lowpass(dz, 30)                                 # the strokes, not where the hand rests
     held = MR.held(ts, mp["P"], f"wrist_{side}") * (1.0 - MR.slack_curve(ts, mp["P"], f"wrist_{side}"))
     ang = np.arcsin(np.clip(dz * held / abs(lever), -0.3, 0.3)) * (-1.0 if lever < 0 else 1.0)
     at = Vector(mp["card"]["hand_bar"]["at"])
-    qs = [Quaternion((0, 1, 0), -float(a)) for a in ang]
+    qs, bar_locs = _hand_bar_keys(ang, at, pivot)
     bar.rotation_mode = "QUATERNION"
-    K.key_vec(bar, "rotation_quaternion", frames, [tuple(q) for q in qs], interp="LINEAR")
-    K.key_vec(bar, "location", frames, [tuple(at + pivot - q @ pivot) for q in qs], interp="LINEAR")
+    K.key_vec(bar, "rotation_quaternion", frames, qs, interp="LINEAR")
+    K.key_vec(bar, "location", frames, bar_locs, interp="LINEAR")
     return {"side": side, "deg": round(float(np.degrees(np.abs(ang).max())), 1)}
 
 

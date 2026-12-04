@@ -4,6 +4,8 @@
 //!
 //! Each family prints its largest difference from Blender and the evaluations past 2e-5 (`--nocapture`).
 
+mod common;
+
 use anyhow::{Context, Result};
 use mkr_rig::follow_path::*;
 use mkr_rig::math::{mat4_rows, DMat4, DVec3};
@@ -115,7 +117,7 @@ fn check_tess(case: &Value, path: Option<&Path>) -> f64 {
 
 fn run(file: &str) -> Result<(f64, f64, usize, usize)> {
     let path = format!("{}/tests/data/follow_path/{file}.json", env!("CARGO_MANIFEST_DIR"));
-    let data: Value = serde_json::from_str(&std::fs::read_to_string(&path).context(path.clone())?)?;
+    let data: Value = serde_json::from_str(&common::read_to_string(&path).context(path.clone())?)?;
     let (mut worst, mut worst_tess, mut cases, mut evals, mut over) = (0.0f64, 0.0f64, 0, 0, vec![]);
     let mut fails = vec![];
     for case in data["cases"].as_array().unwrap() {

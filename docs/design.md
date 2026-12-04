@@ -51,7 +51,9 @@ paper-dawn look. Times in this document are clip seconds, lengths metres, angles
 |---|---|---|---|
 | core | `mkmmd.core` | the CLI and Blender | stdlib, numpy |
 | solvers | `mkmmd.solvers` | the CLI only (`solvers.geom` is numpy only and also runs in Blender's sim stage) | numpy, scipy, numba (optional) |
-| blender | `mkmmd.blender` (`ops_*.py`, `build/`, `library/`, `model/`) | Blender only | bpy, mathutils, `mkmmd.core`, `mkmmd.solvers.geom` |
+| blender | `mkmmd.blender` (`ops_*.py`, `build/`, `library/`, `model/`) | Blender; the stage modules of `build/` and `ops_core.py`, `ops_sample.py` also in the CLI on the native backend | bpy, mathutils, `mkmmd.core`, `mkmmd.solvers.geom` (a stage module: none of bpy, bmesh, mathutils; `mkmmd.scn` instead) |
+| scn | `mkmmd.scn` (the scene interface `ctx.sc`, `xf`) | the CLI and Blender | numpy; mathutils in Blender |
+| native | `mkmmd.native` (the native backend, `mk build --native`, the parts, the native bake) | the CLI only | numpy, `mkr-rig` in-process (`libmkr_rig.so` through ctypes), `mkmmd.core`, `mkmmd.scn`, the stage modules; Blender only as the part maker's subprocess |
 | cli | `mkmmd.cli`, `mkmmd.checks`, `mkmmd.bridge`, `mkmmd.project`, `mkmmd.assets`, `mkmmd.cache`, `mkmmd.config` | the CLI only | everything except bpy |
 | model | `mkmmd.model` (`mk model`) | the CLI only | numpy, scipy, Pillow, `mkmmd.core` |
 | ref | `mkmmd.ref` (`mk ref`) | the CLI only | numpy, opencv, Pillow; MediaPipe with the `ref` extra |
@@ -72,6 +74,9 @@ Rules:
   `index2.L`) resolved through the model's map; props through their cards; projects pass their own numbers in.
 - Everything a command produces is reproducible from its inputs; slow results are cached by a hash of their inputs
   (see [Cache](#cache)).
+- A build stage reaches the scene only through `ctx.sc` ([native_build.md](native_build.md): the scene interface), so
+  it runs on both backends: Blender's (`mkmmd/blender/scn_bpy.py`, the reference) and the native one
+  (`mkmmd/native/scn_native.py`, no Blender).
 
 ## The bridge
 
@@ -738,6 +743,18 @@ the cloth's motion key) evaluates only what it reads and what that depends on (`
 and driver targets, the objects modifiers name), every other object left out of the view layer's evaluation for the pass
 and put back after: on a set dressed with a thousand animated props a frame change went from 13 to 4 ms, the samples the
 same.
+
+**Two backends.** The stages run either in Blender or in mk's own process on the native backend, with no Blender
+([native_build.md](native_build.md)): `mk build --native` builds natively (a stage the native side refuses fails the
+build), `--blender` in Blender; without either the build follows `BACKEND` in `mkmmd/cli/build.py` (Blender now; at
+the cutover, native unless a stage's `native_refuses` answers from the tables, which `mk build` reports in one line
+before building in Blender). A native build saves a scene file, `<[project] blend minus .blend>.scene/`, instead of the
+.blend, takes sets, props, cast models, motions and type from the part cache (`<project>/.mk/cache/parts/`, or
+`$MK_PARTS`; one Blender makes what is missing), and writes the same bake folder. `mk check`, `mk q` and `mk build
+--bake` read whichever of the two the last build saved (`mkmmd.native.build.last_build`). The bake of either backend
+is written by the native assembler and `mkr-rig bake` (`--baker native`, the default); `--baker blender` keeps
+Blender's own frame walk, the reference, which a scene the native bake refuses falls back to. No `mk.toml` key
+selects the backend: it is the CLI's.
 
 A build with nothing changed is not run again: a build that succeeds leaves a stamp in `<project>/.mk/cache/build/`
 (`mkmmd/core/buildstamp.py`) and the next `mk build` of the same `.blend` answers its report (with `unchanged`) without

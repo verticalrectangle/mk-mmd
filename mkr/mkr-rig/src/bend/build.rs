@@ -460,17 +460,16 @@ pub fn write(out: &Path, job: &Job, results: &[Result<Done>]) -> Result<serde_js
 
 // ============================================================================================================== cli
 
-/// The identity of this executable (its size and modification time) for the store's keys: a rebuilt fit or
-/// normals is another code.
+/// The version of what a stored fit and self-check depend on besides their keyed inputs: the fit
+/// ([`Topology::fit`], `fans`), the corner normals (`meshcache::Normals`), the skin (`skin::Skin::deform`) and the
+/// evaluator's rows they read. Whoever changes what any of these computes BUMPS this (notes/bendfit_doc.md): the
+/// store's keys hold it, not the executable, so a rebuild that changes nothing of them reuses every fit.
+pub const FIT_CODE: &str = "bend code 1";
+
+/// The code's identity in the store's keys ([`FIT_CODE`]).
 #[cfg(feature = "eval")]
 fn code_identity() -> String {
-    std::env::current_exe()
-        .and_then(std::fs::metadata)
-        .map(|m| {
-            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).unwrap_or_default();
-            format!("{} {}.{:09}", m.len(), t.as_secs(), t.subsec_nanos())
-        })
-        .unwrap_or_default()
+    FIT_CODE.to_string()
 }
 
 pub const USAGE: &str = "usage: mkr-rig bend SCENE JOB.json OUT [--shapes DIR] [--threads N]

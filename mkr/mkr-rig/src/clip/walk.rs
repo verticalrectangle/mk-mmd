@@ -132,6 +132,13 @@ pub trait Scene {
     /// Object `name`'s vertices on `frame`, in its own frame (`mesh.vertices`' `co`), into `out` (cleared).
     fn vertices(&self, frame: i64, name: usize, out: &mut Vec<DVec3>) -> Result<()>;
 
+    /// [`Scene::vertices`] with a version: `out` already holding the vertices of version `have`, they are left
+    /// there when they are the same. The version given (none: unknown) names the vertices now in `out`.
+    fn vertices_again(&self, frame: i64, name: usize, out: &mut Vec<DVec3>, _have: Option<u64>) -> Result<Option<u64>> {
+        self.vertices(frame, name, out)?;
+        Ok(None)
+    }
+
     /// Its triangles on `frame` (`mesh.loop_triangles`' vertices), into `out` (cleared).
     fn triangles(&self, frame: i64, name: usize, out: &mut Vec<[u32; 3]>) -> Result<()>;
 
@@ -307,6 +314,9 @@ struct Slot {
     tris: Vec<[u32; 3]>,
     boxes: Vec<[DVec3; 2]>,
     held: Held,
+    /// The thing it held last and its vertices' version ([`Scene::vertices_again`]): the same, its chunk boxes too.
+    name: Option<usize>,
+    version: Option<u64>,
 }
 
 /// A thread's buffers for [`Stage::frame`], kept from frame to frame.
@@ -317,6 +327,9 @@ pub struct Work {
     scratch: Scratch,
     slots: Vec<Slot>,
     at: HashMap<usize, usize>,
+    /// Per thing the slot it was read into last (kept from frame to frame), and per slot whether this frame took it.
+    home: HashMap<usize, usize>,
+    taken: Vec<bool>,
 }
 
 struct FramePieces<'a, S: Scene> {
@@ -326,6 +339,8 @@ struct FramePieces<'a, S: Scene> {
     drawn: &'a [Drawn],
     slots: &'a mut Vec<Slot>,
     at: &'a mut HashMap<usize, usize>,
+    home: &'a mut HashMap<usize, usize>,
+    taken: &'a mut Vec<bool>,
 }
 
 /// The piece a slot holds.
@@ -351,14 +366,39 @@ impl<S: Scene> Pieces for FramePieces<'_, S> {
         let s = match self.at.get(&d.name) {
             Some(&s) => s,
             None => {
-                let s = self.at.len();
-                if s == self.slots.len() {
-                    self.slots.push(Slot::default());
-                }
                 let (scene, frame, name) = (self.scene, self.frame, d.name);
+                // the slot it had (its vertices and boxes there still, when no other thing took it since), else a
+                // free one, one that never held a thing first
+                let s = match self.home.get(&name) {
+                    Some(&s) if !self.taken[s] && self.slots[s].name == Some(name) => s,
+                    _ => match (0..self.slots.len()).filter(|&s| !self.taken[s]).min_by_key(|&s| self.slots[s].name.is_some()) {
+                        Some(s) => s,
+                        None => {
+                            self.slots.push(Slot::default());
+                            self.taken.push(false);
+                            self.slots.len() - 1
+                        }
+                    },
+                };
+                self.taken[s] = true;
+                self.home.insert(name, s);
                 let slot = &mut self.slots[s];
-                scene.vertices(frame, name, &mut slot.verts)?;
-                slot.held = match scene.chunks(name) {
+                if slot.name != Some(name) {
+                    slot.name = Some(name);
+                    slot.version = None;
+                }
+                let have = slot.version.take();
+                let version = scene.vertices_again(frame, name, &mut slot.verts, have)?;
+                let chunks = scene.chunks(name);
+                if version.is_some() && version == have && !matches!(chunks, Chunks::Runs) {
+                    // the same vertices: the same piece and chunk boxes
+                    slot.version = version;
+                    self.at.insert(name, s);
+                    let slot = &self.slots[s];
+                    let piece = held(slot, self.store, self.scene, d.name, self.frame, counts)?;
+                    return Ok(Some(Mesh { piece, verts: &slot.verts, boxes: &slot.boxes }));
+                }
+                slot.held = match chunks {
                     Chunks::Runs => Held::Run,
                     Chunks::Fixed(from) => {
                         let cell = self.store.fixed(name, from);
@@ -375,6 +415,7 @@ impl<S: Scene> Pieces for FramePieces<'_, S> {
                 let ok = held(slot, self.store, scene, name, frame, counts).and_then(|p| p.boxes(&slot.verts, &mut boxes));
                 slot.boxes = boxes;
                 ok?;
+                slot.version = version;
                 self.at.insert(name, s);
                 s
             }
@@ -393,7 +434,7 @@ pub struct FrameOut {
 }
 
 fn frame<S: Scene>(scene: &S, store: &Store, f: i64, cams: &[Live], w: &mut Work) -> Result<FrameOut> {
-    let Work { drawn, items, scratch, slots, at } = w;
+    let Work { drawn, items, scratch, slots, at, home, taken } = w;
     scene.drawn(f, drawn)?;
     let boxes = drawn
         .iter()
@@ -410,13 +451,15 @@ fn frame<S: Scene>(scene: &S, store: &Store, f: i64, cams: &[Live], w: &mut Work
         })
         .collect();
     at.clear();
+    taken.clear();
+    taken.resize(slots.len(), false);
     let mut seen = Vec::with_capacity(cams.len());
     for live in cams {
         let cam = scene.camera(f, &live.camera)?;
         let to_cam = to_camera(&cam.world);
         items.clear();
         items.extend(drawn.iter().map(|d| Item { lo: d.lo, hi: d.hi, m: to_cam * d.world }));
-        let mut pieces = FramePieces { scene, store, frame: f, drawn, slots, at };
+        let mut pieces = FramePieces { scene, store, frame: f, drawn, slots, at, home, taken };
         let got = least(items, &mut pieces, &cam, live.size, scratch)?;
         let depth = got.map(|g| g.0);
         seen.push(Seen { depth, who: got.and_then(|g| g.1).map(|i| drawn[i].name), near: near_of(depth, cam.clip_end) });

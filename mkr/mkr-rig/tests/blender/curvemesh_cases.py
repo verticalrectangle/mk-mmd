@@ -10,6 +10,8 @@ frame's control points (`points`, spline after spline, `(x, y, z, w)`), `bevel_d
 mesh (`object.evaluated_get(depsgraph).to_mesh()`): vertex positions, vertex normals (its normals domain is
 POINT), loop triangles (their vertices) and each triangle's material index. One file a family,
 `<family>.json`.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py curvemesh` after it.
 """
 
 import json

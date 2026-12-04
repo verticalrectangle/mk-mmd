@@ -111,14 +111,14 @@ def test_a_bone_moved_on_one_frame_is_found_there(tmp_path, capsys):
     rows = _rows()
     a = write_bake(tmp_path / "a.bake", rows)
     moved = dict(rows, joints=rows["joints"].copy())
-    moved["joints"][2, 1, 10] += 1e-3                 # frame k 2, bone arm.L, its translation's y
+    moved["joints"][3, 1, 10] += 1e-3                 # frame k 3 (body drawn), bone arm.L, its translation's y
     b = write_bake(tmp_path / "b.bake", moved)
     rep = D.diff(str(a), str(b))
     assert not rep["ok"]
     worst = rep["arrays"][0]
     assert worst["key"] == "joints/rig" and worst["status"] == "over" and worst["over"] == 1
     assert abs(worst["max"] - 1e-3) < 1e-6
-    assert worst["where"] == f"frame {FRAME0 + 2} (k 2), 'arm.L', m[1][3]"
+    assert worst["where"] == f"frame {FRAME0 + 3} (k 3), 'arm.L', m[1][3]"
     assert all(e["status"] == "equal" for e in rep["arrays"][1:])
     assert D.main([str(a), str(b), "--tol", "1e-2"]) == 0
     assert D.main([str(a), str(b)]) == 1
@@ -211,3 +211,98 @@ def test_a_flat_polygon_triangulated_otherwise_is_the_same(tmp_path):
     c = write_bake(tmp_path / "c.bake", dict(rows, curve_tris=np.array([[0, 1, 4, 0], [1, 2, 3, 0]], np.float32)))
     bad = [e for e in D.diff(str(a), str(c))["arrays"] if e["status"] == "over"]
     assert [e["key"] for e in bad] == ["by_frame/cable/triangles"]
+
+
+def test_a_matrix_differing_only_where_both_bakes_hide_the_object_is_its_own_class(tmp_path):
+    """The director's ruling: a viewport-disabled object's matrix on frames both bakes hide it is "hidden" (counted,
+    not failing); the same difference on a frame shown stays "over"."""
+    rows = _rows()                                    # shown [1, 1, 0, 1]: frame k 2 hidden
+
+    def bake(name, frame):
+        r = dict(rows, lit_matrix=rows["lit_matrix"].copy())
+        if frame is not None:
+            r["lit_matrix"][frame, 9] += 0.5          # the translation's x
+        folder = write_bake(tmp_path / name, r)
+        doc = json.loads((folder / "bake.json").read_text())
+        doc["lit"]["meshes"][0]["shown"] = doc["shown"][0]["offset"]   # the lit mesh's visibility: the node's row
+        (folder / "bake.json").write_text(json.dumps(doc))
+        return folder
+    a = bake("a.bake", None)
+    rep = D.diff(str(a), str(bake("hidden.bake", 2)))
+    e = next(e for e in rep["arrays"] if e["key"] == "lit.meshes/body/matrix")
+    assert (e["status"], rep["ok"], rep["counts"].get("hidden")) == ("hidden", True, 1)
+    rep = D.diff(str(a), str(bake("shown.bake", 1)))
+    e = next(e for e in rep["arrays"] if e["key"] == "lit.meshes/body/matrix")
+    assert (e["status"], rep["ok"]) == ("over", False)
+
+
+def test_an_armatures_joints_differing_only_where_nothing_it_deforms_is_drawn_are_hidden(tmp_path):
+    """joints/ARM: "hidden" when every node of that armature is hidden in both bakes on the differing frames."""
+    rows = _rows()                                    # node body (armature rig) shown [1, 1, 0, 1]
+    a = write_bake(tmp_path / "a.bake", rows)
+
+    def moved(name, frame):
+        r = dict(rows, joints=rows["joints"].copy())
+        r["joints"][frame, 0, 9] += 0.5
+        return write_bake(tmp_path / name, r)
+    e = next(e for e in D.diff(str(a), str(moved("h.bake", 2)))["arrays"] if e["key"] == "joints/rig")
+    assert e["status"] == "hidden"
+    e = next(e for e in D.diff(str(a), str(moved("s.bake", 3)))["arrays"] if e["key"] == "joints/rig")
+    assert e["status"] == "over"
+
+
+def test_a_ribbons_normals_are_their_own_class_only_where_its_positions_agree():
+    """The ribbon maker's normals within 6e-4 where positions are within 2.4e-7 and counts agree: "ribbon normals";
+    the same numbers on a mesh that is no ribbon, or with its positions further apart, stay "over"."""
+    from types import SimpleNamespace
+    doc = {"objects": [{"name": "r", "collections": ["Ribbons"], "text": False},
+                       {"name": "w", "collections": ["Props"], "text": False}],
+           "lit": {"meshes": [{"name": n, "why": "modifiers: nodes"} for n in ("r", "w")]}}
+    X = SimpleNamespace(doc=doc)
+
+    def entries(pos):
+        out = []
+        for n in ("r", "w"):
+            out += [D._entry(f"lit.meshes/{n}/by_frame/attributes/normal", "over", max=5e-4),
+                    D._entry(f"lit.meshes/{n}/by_frame/attributes/position", "within", max=pos),
+                    D._entry(f"lit.meshes/{n}/by_frame/triangles", "equal", max=0.0)]
+        return {e["key"]: e["status"] for e in D.ribbon_normals(X, X, out)}
+    got = entries(1e-7)
+    assert got["lit.meshes/r/by_frame/attributes/normal"] == "ribbon normals"
+    assert got["lit.meshes/w/by_frame/attributes/normal"] == "over"
+    assert entries(1.79e-7)["lit.meshes/r/by_frame/attributes/normal"] == "ribbon normals"   # bed_c's neon1_glow
+    assert entries(3e-7)["lit.meshes/r/by_frame/attributes/normal"] == "over"
+
+
+def test_a_difference_on_drawn_frames_is_measured_there_only(tmp_path):
+    """joints/ARM over on a drawn frame and far more on a hidden one: still "over", its max and count from the drawn
+    frame, the hidden one named in the note."""
+    rows = _rows()                                    # node body (armature rig) shown [1, 1, 0, 1]
+    a = write_bake(tmp_path / "a.bake", rows)
+    r = dict(rows, joints=rows["joints"].copy())
+    r["joints"][2, 0, 9] += 0.5                       # hidden frame
+    r["joints"][3, 1, 10] += 1e-3                     # drawn frame
+    e = next(e for e in D.diff(str(a), str(write_bake(tmp_path / "b.bake", r)))["arrays"] if e["key"] == "joints/rig")
+    assert (e["status"], e["over"]) == ("over", 1)
+    assert abs(e["max"] - 1e-3) < 1e-6 and e["where"].startswith(f"frame {FRAME0 + 3} (k 3)")
+    assert e["note"].startswith("+1 frames")
+
+
+def test_an_image_with_the_same_pixels_in_another_encoding_is_its_own_class(tmp_path):
+    """A copied RGB PNG against Blender's RGBA re-pack (alpha 255 everywhere): "image: same pixels, other encoding",
+    not failing; one pixel changed is a difference again."""
+    from PIL import Image
+    rows = _rows()
+    a = write_bake(tmp_path / "a.bake", rows)
+    b = write_bake(tmp_path / "b.bake", rows)
+    px = np.random.default_rng(3).integers(0, 256, (5, 4, 3), np.uint8)
+    for d in (a, b):
+        (d / "images").mkdir(exist_ok=True)
+    Image.fromarray(px, "RGB").save(a / "images" / "000_film.png")
+    Image.fromarray(np.dstack([px, np.full((5, 4), 255, np.uint8)]), "RGBA").save(b / "images" / "000_film.png")
+    rep = D.diff(str(a), str(b))
+    assert rep["ok"] and rep["counts"].get(D.IMAGE_SAME) == 1
+    px[2, 1, 0] ^= 1
+    Image.fromarray(px, "RGB").save(a / "images" / "000_film.png")
+    rep = D.diff(str(a), str(b))
+    assert not rep["ok"] and any(e["key"] == "images/000_film.png" and e["status"] == "over" for e in rep["arrays"])

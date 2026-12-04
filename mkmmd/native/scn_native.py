@@ -62,8 +62,9 @@ class Made:
         loops = np.concatenate([Q.ravel(), T.ravel()])
         roles = np.concatenate([mesh.Qm, mesh.Tm]).astype(np.int64)
         uv = {} if mesh.UV is None else {"UVMap": np.asarray(mesh.UV, np.float32)[loops]}
-        return cls(mesh.V, np.concatenate([np.full(len(Q), 4), np.full(len(T), 3)]), loops,
-                   np.searchsorted(np.unique(roles), roles), uv)
+        vn = mesh.vertex_normals() if len(mesh.V) else np.zeros((0, 3))   # Blender's backend sets them as custom
+        return cls(mesh.V, np.concatenate([np.full(len(Q), 4), np.full(len(T), 3)]), loops,   # split normals
+                   np.searchsorted(np.unique(roles), roles), uv, normals=vn[loops])
 
 
 class NodeGroup:
@@ -155,11 +156,11 @@ class Scene(scn.Scene):
         self.sync.texspace = self._texspace
         self.sync.dimensions = _dimensions
         self.sync.matrix_local = _matrix_local       # OBJECT children's stored matrix_local: Blender's bits
+        self.sync.node_tree_values = self._node_tree_values   # driven/animated node inputs into `mat.lit`
         model.placer = self.place                   # `ob.matrix_world = M` through the model: Blender's bits
         self.armature_boxes_follow = True           # `_armature_boxes`: visible bones (files with bone visibility)
         self.node_groups = Store()
         model.foreign["NODETREE"] = self.node_groups.get   # `md.node_group` reads give the NodeGroup handles
-        self.principled = {}       # material name -> the Principled values `make` set (no node tree in the file)
         self.mesh_dirs = dict(mesh_dirs or {})
         self._made = {}            # mesh datablock name -> the core.shell.Mesh it was made of
         self._geo_cache = {}       # geometry read before (`geometry(cache=True)`)
@@ -171,6 +172,12 @@ class Scene(scn.Scene):
         self._written_attrs = {}   # part mesh name -> {name: (domain, array, kind)} attributes written here
         self._handed = set()       # ("meshes"|"materials", datablock name) a stage made or changed: handed over
         self._true_flags = {}      # F-curve record id -> (discrete, integer) as Blender set them (key_insert)
+        self._keyed_dumps = {}     # part mesh name -> (its written blocks' identity, a dump folder with them): `skin`
+        self._boxes_owed = {}      # id(object record) -> (record, frame, scene version, dump): `_box_of`'s skinned boxes
+        self._part_inputs = {}     # id(mesh object record) -> its skin inputs when its part was merged (`_skin_inputs`)
+        self._tmp = None           # the folder of those dumps (made on first need, removed at exit)
+        ho = os.path.join(model.path, "handover", "meshes") if model.path else None
+        self._read_meshes = ho if ho and os.path.isdir(ho) else None   # the read scene's hand-over: key blocks
         self.times = {"sample": 0.0, "samples": 0, "settle": 0.0}
 
     @classmethod
@@ -296,14 +303,17 @@ class Scene(scn.Scene):
         out = scn.Sample(fr, world, bones, shapes, hidden, pvals, basis_out, meshes)
         self.times["sample"] += time.perf_counter() - t0
         self.times["samples"] += 1
+        walk = None
+        if F:                                      # the walk's objects and frames (SpeedKeep's held debts: an object
+            walk = (keep_in if scoped else None, fr)   # a keyed hide_viewport hides keeps its last shown frame)
         if then == "last":                         # the walk ended on its last frame inside Blender's scope.only:
             if F:                                  # what it evaluated took that frame's values; leaving the scope,
                 self._stand_on(fr[-1])             # the objects outside it changed since their last evaluation are
-                self._owe(("exit", SY.depends(self.m, req.objects())))   # evaluated there, the rest keep all
+                self._owe(("exit", SY.depends(self.m, req.objects())), walk)   # evaluated there, the rest keep all
                 #                                    (recorded: ~/mk-scratch/native/nativekeep/cases/scope.json)
             return out
         self._stand_on(keep if then is None else then)
-        self._owe()                                # stored values follow lazily (`stand`)
+        self._owe(walk=walk)                       # stored values follow lazily (`stand`)
         return out
 
     def _stand_on(self, frame):
@@ -319,10 +329,11 @@ class Scene(scn.Scene):
         if cam is not None:
             doc["camera"] = cam[1]
 
-    def _owe(self, scope=None):
+    def _owe(self, scope=None, walk=None):
         """A frame change happened: owed (scn_sync.Sync.owe: pinned, paid lazily per datablock read). `scope`: None
-        (every object), names (a walk that ended inside scope.only), ("update", names) (matrices and bounds)."""
-        self.sync.owe(self.frame_current, scope)
+        (every object), names (a walk that ended inside scope.only), ("update", names) (matrices and bounds);
+        `walk`: a sample's (object names or None, frames in order)."""
+        self.sync.owe(self.frame_current, scope, walk=walk)
 
     @staticmethod
     def _check_unsupported(s, req):
@@ -395,28 +406,69 @@ class Scene(scn.Scene):
     def _box_of(self, r, f, rs):
         """The bound box [8, 3] float32 Blender saves for object record `r` evaluated on frame `f` by the rig scene
         `rs`, or None when its saved box stands (unchanged data, an empty, a curve: `_curve_boxes`): a mesh made here
-        (its vertices' box: no modifier, no key), a part mesh deformed by an armature or shape keys (`rig.Scene.skin`).
-        A refusal is recorded in `sync.unsettled` and the saved box stands."""
+        and not deformed (its vertices' box), a mesh deformed by an armature, a Mesh Cache or shape keys
+        (`rig.Scene.skin`: OWED, `_skinned_boxes` at the save pays the last evaluation's: a stage reads boxes through
+        `bounds`). A refusal is recorded in `sync.unsettled` and the saved box stands."""
         if r["type"] == "ARMATURE":
             return self._armature_boxes([r["name"]], f, rs).get(r["name"])
         if r["type"] != "MESH":
             return None
+        deformed = any(md["type"] in _DEFORMS for md in r["modifiers"]) or \
+            self.m.meshes[r["data"]]._rec.get("shape_keys")
         made = self._made.get(r["data"])
-        if made is None:
-            d = self.mesh_dirs.get(r["name"])
-            deformed = any(md["type"] == "ARMATURE" for md in r["modifiers"]) or \
-                self.m.meshes[r["data"]]._rec.get("shape_keys")
-            if d is None or not deformed:
-                return None                       # unchanged data: its saved bounds stand
-            try:
-                return rs.skin(r["name"], d).bound_box(np.array([float(f)]))[0]
-            except rig.RigError as e:
-                self.sync.unsettled[("objects", r["name"], "bound_box")] = str(e)
-                return None
+        if deformed or made is None:
+            d = self._dump_dir(r["name"], r["data"]) if deformed else None
+            if d is not None:
+                if self._as_merged(r):            # nothing it deforms by changed since its part: the part's box
+                    self._boxes_owed.pop(id(r), None)
+                    return None
+                self._boxes_owed[id(r)] = (r, f, rs, d)
+            return None                           # unchanged data: its saved bounds stand
         V = made.V
         lo, hi = (V.min(0), V.max(0)) if len(V) else (np.zeros(3, np.float32),) * 2
         x, y, z = zip(lo, hi)
         return np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32)
+
+    def _skin_inputs(self, r):
+        """What a deformed mesh object's evaluated box depends on, as stored: its world matrix, its Armature
+        modifiers' armatures (world matrix, pose channels), its shape key blocks (values, settings)."""
+        recs = {x["name"]: x for x in self.m._doc["objects"]}
+        arms = [recs.get((md["props"].get("object") or {}).get("name")) for md in r["modifiers"]
+                if md["type"] == "ARMATURE"]
+        key = self.m.meshes[r["data"]]._rec.get("shape_keys")
+        keys = [k for k in self.m._doc["shape_keys"] if k["name"] == key] if key else []
+        return json.dumps([r["matrix_world"], [(a["matrix_world"], a.get("pose")) for a in arms if a], keys],
+                          sort_keys=True)
+
+    def _as_merged(self, r):
+        """Whether mesh object `r` (of a merged part) deforms by what it did when its part was made: Blender's saved
+        box is then the part's to the bit (bed_a/b/d cast's update after a model's merge, StagesEarly's C7b). The
+        first change drops it for good."""
+        was = self._part_inputs.get(id(r))
+        if was is None:
+            return False
+        if was == self._skin_inputs(r):
+            return True
+        del self._part_inputs[id(r)]
+        return False
+
+    def _skinned_boxes(self):
+        """The skinned boxes owed by `_box_of` (each object's last evaluation: its frame, its scene version), written
+        with their dimensions (the stored world matrix, `_dimensions`)."""
+        live = {id(r) for r in self.m._doc["objects"]}
+        owed, self._boxes_owed = self._boxes_owed, {}
+        for k, (r, f, rs, d) in owed.items():
+            if k not in live:
+                continue
+            try:
+                box = rs.skin(r["name"], d).bound_box(np.array([float(f)]))[0]
+            except rig.RigError as e:
+                self.sync.unsettled[("objects", r["name"], "bound_box")] = str(e)
+                continue
+            p = r["props"]
+            p["bound_box"] = [float(c) for c in np.asarray(box).ravel()]
+            if "dimensions" in p:
+                p["dimensions"] = _dimensions(p["bound_box"], r["matrix_world"])
 
     def _curve_boxes(self, names, f, rs):
         """Curve objects' saved bound boxes on frame `f` (their bevel meshes', one `rig.Scene.curves_bounds`):
@@ -432,16 +484,19 @@ class Scene(scn.Scene):
 
     @staticmethod
     def _texspace(cu):
+        """A curve's auto texture space (recorded, ~/mk-scratch/native/nativekeep2/texspace.json, 14/14 cases, and
+        690/698 golden curves: the 8 left are a stale golden texspace before an evaluation): its control points'
+        float32 box widened by 1 on each side, then centre and half extent in float32."""
         p = cu._rec["props"]
         if not p.get("use_auto_texspace", True) or "texspace_location" not in p:
             return
-        P = [pt["co"][:3] for s in cu._rec["splines"] for pt in s["points"]]
+        P = [pt["co"][:3] for s in cu._rec["splines"] for pt in (s.get("points") or s.get("bezier_points") or ())]
         if not P:
             return
         P = np.asarray(P, np.float32)
-        lo, hi = P.min(0), P.max(0)
+        lo, hi = P.min(0) - np.float32(1), P.max(0) + np.float32(1)
         p["texspace_location"] = [float(v) for v in ((lo + hi) * np.float32(0.5)).astype(np.float32)]
-        p["texspace_size"] = [float(v) for v in ((hi - lo) * np.float32(0.5) + np.float32(1)).astype(np.float32)]
+        p["texspace_size"] = [float(v) for v in ((hi - lo) * np.float32(0.5)).astype(np.float32)]
 
     def update(self):
         """Blender's `view_layer.update()`: no frame change, but the objects whose animation got keys or curves since
@@ -544,11 +599,11 @@ class Scene(scn.Scene):
     def _mesh_frames(self, ob, fr):
         """`ob`'s evaluated vertices [F, V, 3] float32 on frames `fr` (object space)."""
         r = ob._rec
-        made = self._made.get(r["data"]) if r["type"] == "MESH" else None
-        if made is not None and not r["modifiers"] and self.m.meshes[r["data"]]._rec.get("shape_keys") is None:
-            V = self._made_geometry(r["data"]).vertices
-            return np.broadcast_to(V, (len(fr), len(V), 3)).copy()
-        d = self.mesh_dirs.get(ob.name)
+        if r["type"] == "MESH" and not r["modifiers"] and self.m.meshes[r["data"]]._rec.get("shape_keys") is None \
+                and (r["data"] in self._made or self._dump_dir(ob.name, r["data"])):   # nothing deforms it: rest mesh
+            V = self.geometry(ob, cache=True).vertices
+            return np.broadcast_to(np.asarray(V, np.float32), (len(fr), len(V), 3)).copy()
+        d = self._dump_dir(ob.name, r["data"])
         if d is None:
             raise NotModelled(f"the evaluated mesh of {ob.name!r}", "no mesh dump for it (Scene(mesh_dirs=...))")
         return self.sync.scene().skin(ob.name, d).positions(np.asarray(fr, np.float64))
@@ -560,7 +615,7 @@ class Scene(scn.Scene):
         name = ob._rec["data"]
         if name in self._made:
             return self._made_geometry(name)
-        d = self.mesh_dirs.get(ob.name)
+        d = self.mesh_dirs.get(ob.name) or self._handover_dump(ob.name, name)   # a mesh a stage before made
         if d is None:
             raise NotModelled(f"sc.geometry({ob.name!r})", "no mesh dump for it (Scene(mesh_dirs=...))")
         key = (ob.name, name, d)
@@ -569,6 +624,8 @@ class Scene(scn.Scene):
             g = _geometry_from_dump(d)
             if name in self._written_keys:
                 g.shape_keys = {**(g.shape_keys or {"Basis": g.vertices}), **self._written_keys[name]}
+            elif not g.shape_keys and self._handover_dump(ob.name, name):    # blocks a stage before wrote
+                g.shape_keys = _geometry_from_dump(self._handover_dump(ob.name, name)).shape_keys
             g.attributes = {**g.attributes, **{k: (dm, a) for k, (dm, a, _) in self._written_attrs.get(name, {}).items()}}
             self._geo_cache[key] = g
         return g
@@ -594,6 +651,37 @@ class Scene(scn.Scene):
                          materials=[getattr(x, "name", None) for x in self.m.meshes[name].materials])
         self._geo_cache[("made", name)] = g
         return g
+
+    def _handover_dump(self, ob_name, data):
+        """The read scene's hand-over dump of a mesh object a stage before made (no part dump) or wrote key blocks
+        to (the part's dump has none of them), or None."""
+        if self._read_meshes is None or (ob_name in self.mesh_dirs and not self.m.meshes[data]._rec.get("shape_keys")):
+            return None
+        d = os.path.join(self._read_meshes, ob_name)
+        return d if os.path.isfile(os.path.join(d, "mesh.json")) else None
+
+    def _dump_dir(self, ob_name, data):
+        """The mesh dump `rig.Scene.skin` reads for a mesh object: a mesh made here or a part's with key blocks
+        written here (a dump written once per mesh and set of blocks, scn_handover's form), or the read scene's
+        hand-over when a stage before made it or wrote its blocks, else its part's (`mesh_dirs`); None without one."""
+        made = self._made.get(data)
+        keys = made.keys if made is not None else self._written_keys.get(data)
+        if made is not None or (keys and ob_name in self.mesh_dirs):
+            tag = (id(made), tuple(sorted((k, id(v)) for k, v in (keys or {}).items())))
+            got = self._keyed_dumps.get(data)
+            if got is None or got[0] != tag:
+                if self._tmp is None:
+                    import atexit
+                    import shutil
+                    import tempfile
+                    self._tmp = tempfile.mkdtemp(prefix="mk-native-keys-")
+                    atexit.register(shutil.rmtree, self._tmp, True)
+                from . import scn_handover
+                folder = os.path.join(self._tmp, str(len(os.listdir(self._tmp))))
+                scn_handover._mesh(self, self.m.objects[ob_name], folder)
+                self._keyed_dumps[data] = got = (tag, folder)
+            return got[1]
+        return self._handover_dump(ob_name, data) or self.mesh_dirs.get(ob_name)
 
     def shape_key(self, ob, name, co, slider_max=1.0):
         """Key block `name` of `ob`'s mesh at positions `co` [V, 3] (stored float32): "Basis" from the mesh's
@@ -975,11 +1063,10 @@ class Scene(scn.Scene):
             self._handed.add(("meshes", me.name))
             return me
         if kind == "material":
-            from ..core import palette as PAL
             mat = m.materials.get(name) or m.materials.new(name)
-            self.principled[mat.name] = {"base_color": (*PAL.linear(kw["color"]), 1.0), "roughness": kw.get("rough", 0.5),
-                                         "metallic": kw.get("metal", 0.0), "emission": kw.get("emission"),
-                                         "emission_strength": kw.get("strength", 0.0)}
+            mat.use_nodes = True
+            mat.lit = _made_material(mat.lit, kw["color"], kw.get("rough", 0.5), kw.get("metal", 0.0),
+                                     kw.get("emission"), kw.get("strength", 0.0))
             return mat
         if kind == "marker":
             mk = m.scene.timeline_markers.new(name, frame=int(kw["frame"]))
@@ -1079,18 +1166,24 @@ class Scene(scn.Scene):
         clock = {"frame_start": s.frame_start, "frame_end": s.frame_end, "fps": s.render.fps,
                  "fps_base": s.render.fps_base, "frame0": float(s["mk_frame0"]) if "mk_frame0" in s else None,
                  "frame": self.frame_current}
-        meta, why = None, None
-        meta_path = os.path.join(folder, "part.json")
-        if not os.path.exists(meta_path):
-            why = f"no part at {folder}"
-        else:
+        def stale(folder):
+            """(the part's meta or None, why it cannot be used as is or None)."""
+            meta_path = os.path.join(folder, "part.json")
+            if not os.path.exists(meta_path):
+                return None, f"no part at {folder}"
             with open(meta_path, encoding="utf-8") as f:
                 meta = json.load(f)
             if "returns" not in meta:
-                why = "the part has no `returns` (made before part_dump.make)"
-            elif not P.fresh(meta, table or {}, files, palette, clock, meta.get("versions"), memo=self._code_memo,
-                             parts_dir=os.path.dirname(folder)):
-                why = "the part is stale"
+                return meta, "the part has no `returns` (made before part_dump.make)"
+            if not P.fresh(meta, table or {}, files, palette, clock, meta.get("versions"), memo=self._code_memo,
+                           parts_dir=os.path.dirname(folder)):
+                return meta, "the part is stale"
+            return meta, None
+
+        meta, why = stale(folder)
+        if why is not None and getattr(self.ctx, "probe", None):   # the breathe probe (the other palette): its own
+            folder = folder + "~breathe"                            # parts beside the build's, so neither remakes
+            meta, why = stale(folder)                               # the other's; a fresh shared one is used as is
         if why is not None:
             maker = getattr(self.ctx, "part_maker", None)
             if maker is None:
@@ -1110,6 +1203,7 @@ class Scene(scn.Scene):
                          "parent": table.get("parent")}
         m = self.m
         self.sync._doc()                                  # the model's pending writes into its doc
+        before = {id(r) for r in m._doc["objects"]}
         scene = P.Scene(m._doc, {k: [m._keys[k]] for k in P.ARRAYS})
         scene, names = P.merge(scene, folder, placement=placement)
         self.merged.append((folder, names))
@@ -1121,18 +1215,22 @@ class Scene(scn.Scene):
         if matn and os.path.exists(lit_path):     # each material's capture record: `mat.lit` (a stage edits it in
             with open(lit_path, encoding="utf-8") as f:   # place); the hand-over writes the ones that changed
                 caps = json.load(f).get("materials") or {}
+            ids = names.get("material_ids", {})   # mmd_tools' material_id renumbered by the merge (cast's append)
             for pn, sn in matn.items():
                 if pn in caps and sn in m.materials:
+                    if sn in ids and "mmd_material" in caps[pn].get("settings", {}):
+                        caps[pn]["settings"]["mmd_material"]["material_id"] = ids[sn]
                     m.materials[sn].lit = caps[pn]
                     self._lit_parts[sn] = json.dumps(caps[pn], sort_keys=True)
         for obj, rel in (meta.get("meshes") or {}).items():
             self.mesh_dirs[obn.get(obj, obj)] = os.path.join(folder, rel)
-        if kind == "model":                       # Blender's import of a model updates the scene on its frame: the
-            self._owe(("exit", set(obn.values())))  # model's objects and those changed since the last evaluation (the
-            #                                         bed_b truck keyed by vehicles); the rest keep (bed_c's car)
         m.absorb_keys({k: scene.array(k) for k in P.ARRAYS})
         m.reindex()
         self._effects(meta.get("effects") or (), names)   # after the merged records are indexed (their actions)
+        for r in m._doc["objects"]:              # its deformed meshes: their inputs as merged (`_as_merged`)
+            if id(r) not in before and r["type"] == "MESH" and (
+                    any(md["type"] in _DEFORMS for md in r["modifiers"]) or m.meshes[r["data"]]._rec.get("shape_keys")):
+                self._part_inputs[id(r)] = self._skin_inputs(r)
         return P.decode(meta["returns"], lambda coll, n: self._datablock(coll, n), names)
 
     def _part_folder(self, kind, name):
@@ -1212,23 +1310,27 @@ class Scene(scn.Scene):
                 m.actions.remove(a)
         for mat in list(m.materials):             # (no object is left to use one)
             m.materials.remove(mat)
-        self.principled = {}
 
     def bounds(self, ob):
-        """`ob`'s evaluated bound box (object space, [8, 3] float32, Blender's corner order) where the scene stands."""
-        self.sync.stand(("objects", ob.name))
+        """`ob`'s evaluated bound box (object space, [8, 3] float32, Blender's corner order) where the scene stands.
+        A mesh nothing deforms (no modifier, no key) is its rest mesh's box: no frame change paid."""
         r = ob._rec
+        static = r["type"] == "MESH" and not r["modifiers"] and not self.m.meshes[r["data"]]._rec.get("shape_keys")
+        if not static:
+            self.sync.stand(("objects", ob.name))
         f = float(self.frame_current)
         if r["type"] == "CURVE":
             box, refused = self.sync.scene().curves_bounds([ob.name], f)
             if ob.name in refused:
                 raise NotModelled(f"sc.bounds({ob.name!r})", refused[ob.name])
             return box[0]
-        if r["type"] == "MESH" and (r["data"] in self._made or ob.name in self.mesh_dirs):
-            V = self.mesh(ob).vertices
-            lo, hi = V.min(0), V.max(0)
+        if r["type"] == "MESH" and (r["data"] in self._made or self._dump_dir(ob.name, r["data"])):
+            V = self._mesh_frames(ob, np.array([f]))[0]
+            lo, hi = (V.min(0), V.max(0)) if len(V) else (np.zeros(3, np.float32),) * 2
             x, y, z = zip(lo, hi)
             return np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32)
+        if static:
+            self.sync.stand(("objects", ob.name))
         return np.asarray(r["props"]["bound_box"], np.float32).reshape(8, 3)   # as saved (empties, unchanged data)
 
     def ext(self, name):
@@ -1245,12 +1347,18 @@ class Scene(scn.Scene):
         if frame is not None:
             self.goto(frame)
         self.stand()
+        self._skinned_boxes()
         # an OBJECT child's matrix_local as the dump reads it: Blender's getter on the stored world matrices then
-        # (Object's rule; every golden dump bit for bit: bed_b 04/09/10/20, bed_a 05/10)
+        # (Object's rule; every golden dump bit for bit: bed_b 04/09/10/20, bed_a 05/10); a parentless object's is its
+        # stored matrix_world whatever its channels (1086/1086 in the five beds' goldens: flight's `parent = None`)
         recs = {r["name"]: r for r in self.m._doc["objects"]}
         for r in self.m._doc["objects"]:
             p = r.get("props", {})
-            if r["parent"] and r["parent_type"] == "OBJECT" and "matrix_local" in p:
+            if "matrix_local" not in p:
+                continue
+            if not r["parent"]:
+                p["matrix_local"] = list(r["matrix_world"])
+            elif r["parent_type"] == "OBJECT":
                 p["matrix_local"] = SY._f32list(_matrix_local(recs[r["parent"]]["matrix_world"], r["matrix_world"]))
         # a curve made here: its DISCRETE/INT flags as the dump measures them (null where no segment shows them)
         F = self.m._doc["fcurves"]
@@ -1263,14 +1371,61 @@ class Scene(scn.Scene):
                     if not seg.any():
                         kept.append((r, r["discrete"], r["integer"]))
                         r["discrete"] = r["integer"] = None
+        settings = self._material_settings()
+        prev = self.m.path                         # the scene file this was read from: its hand-over carries over
         try:
             self.m.write(path, indent=1)
             from . import scn_handover
-            scn_handover.write(self, path)
+            scn_handover.write(self, path, prev=prev)
         finally:
             for r, d, i in kept:
                 r["discrete"], r["integer"] = d, i
+            for r, s in settings:
+                r.update(s)
         self.m.path = None
+
+    def _material_settings(self):
+        """A material's settings written here (`mat.diffuse_color = ...`) belong to its lit record, not the scene
+        file (Blender's dump keeps a material's name, `use_nodes` and ID properties only): moved from the record
+        into `mat.lit["settings"]` for the save; returns [(record, moved)] to put back after it. A material with no
+        lit record keeps them in the file."""
+        mats = {id(mat._rec) for mat in self.m.materials}
+        for h in list(self.m._kept):              # in-place array writes into the record, then the record only
+            if id(h._rec) in mats and h._arr:
+                h._flush()
+                object.__setattr__(h, "_arr", None)
+        moved = []
+        for mat in self.m.materials:
+            r, rec = mat._rec, mat.lit
+            s = {k: r[k] for k in r if k not in _MATERIAL_FILE}
+            if not s or rec is None:
+                continue
+            mat.lit = dict(rec, settings={**rec["settings"], **{k: v for k, v in s.items() if k in rec["settings"]}})
+            for k in s:
+                del r[k]
+            moved.append((r, s))
+        return moved
+
+    def _node_tree_values(self, values):
+        """Frame-change values of materials' node inputs, [(material name, node name, input index, value)] (a
+        float or a sequence), written into `mat.lit["tree"]` (the record's `nodes[...]["inputs"][index]["value"]`,
+        float32 as Blender keeps them). A material with no lit record, or no such node or input, is refused."""
+        f32 = lambda x: float(np.float32(x))  # noqa: E731
+        done = {}
+        for name, node, i, v in values:
+            rec = done.get(name)
+            if rec is None:
+                mat = self.m.materials.get(name)
+                if mat is None or mat.lit is None or not mat.lit.get("tree"):
+                    raise NotModelled(f"node tree value of material {name!r}", "the material has no lit record")
+                done[name] = rec = dict(mat.lit, tree=dict(mat.lit["tree"], nodes=list(mat.lit["tree"]["nodes"])))
+                mat.lit = rec
+            nodes = rec["tree"]["nodes"]
+            k = next((j for j, n in enumerate(nodes) if n["name"] == node), None)
+            if k is None or not 0 <= i < len(nodes[k]["inputs"]):
+                raise NotModelled(f"node tree value {name!r} nodes[{node!r}].inputs[{i}]", "no such node or input")
+            n = nodes[k] = dict(nodes[k], inputs=list(nodes[k]["inputs"]))
+            n["inputs"][i] = dict(n["inputs"][i], value=[f32(x) for x in v] if hasattr(v, "__len__") else f32(v))
 
 
 # ------------------------------------------------------------------------------------------------------ helpers
@@ -1373,6 +1528,39 @@ def _mul_f32(A, B):
     B = np.asarray(B, np.float32)
     t = [A[..., :, k:k + 1] * B[..., k:k + 1, :] for k in range(4)]
     return (t[0] + t[1]) + (t[2] + t[3])
+
+
+_DEFORMS = frozenset({"ARMATURE", "MESH_CACHE"})   # modifiers a saved mesh box follows (`rig.Scene.skin`)
+_MATERIAL_FILE = frozenset({"name", "use_nodes", "custom", "custom_ranges", "custom_defaults"})
+_MADE_MATERIAL = None
+
+
+def _made_material(rec, colour, rough, metal, emission, strength):
+    """`make("material")`'s lit record, as Blender's `library.mesh.material`: a new material's record (`rec` None:
+    `scn_material.json`, Blender's capture of a new node material, from the bed_a golden bake's `red_yarn` with the
+    new material's `diffuse_color`) or the material's own, its Principled BSDF's Base Color, Roughness, Metallic
+    (and Emission Color, Emission Strength with an emission) set as float32."""
+    global _MADE_MATERIAL
+    import copy
+    from ..core import palette as PAL
+    if rec is None:
+        if _MADE_MATERIAL is None:
+            with open(os.path.join(os.path.dirname(__file__), "scn_material.json"), encoding="utf-8") as f:
+                _MADE_MATERIAL = json.load(f)
+        rec = _MADE_MATERIAL
+    rec = copy.deepcopy(rec)
+    bsdf = next((n for n in (rec.get("tree") or {}).get("nodes", ()) if n["name"] == "Principled BSDF"), None)
+    if bsdf is None:
+        raise NotModelled("sc.make('material') on a material with no 'Principled BSDF' node", "Blender fails there too")
+    f32 = lambda x: float(np.float32(x))  # noqa: E731
+    vals = {"Base Color": [*(f32(c) for c in PAL.linear(colour)), 1.0], "Roughness": f32(rough), "Metallic": f32(metal)}
+    if emission:
+        vals.update({"Emission Color": [*(f32(c) for c in PAL.linear(emission)), 1.0],
+                     "Emission Strength": f32(strength)})
+    for s in bsdf["inputs"]:
+        if s["name"] in vals:
+            s["value"] = vals[s["name"]]
+    return rec
 
 
 def _matrix_local(parent_world, matrix_world):

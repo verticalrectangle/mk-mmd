@@ -202,13 +202,14 @@ class Ctx:
         editing a solver invalidates its results, and only its) in <cache>/<solver>/<tag>-<key>.npz. Those not cached
         run side by side (a BATCHED solver's all in one process), as many at once as the cores and the memory hold, the
         biggest first. Returns [(output arrays, report dict)] in the order of `calls`, report being the solver's
-        `report` JSON text when it writes one."""
+        `report` JSON text when it writes one, with `cache`: {key, hit} (hit: the result was in the cache, not solved
+        by this call)."""
         jobs, todo = [], {}
         for module, arrays, spec, tag in calls:
             arrays = dict(arrays, spec=np.array(json.dumps(spec, sort_keys=True, default=str)))
             h = hashlib.sha256()
             h.update(module.encode())
-            h.update(solver_code(module).encode())
+            h.update(solver_code(module, os.path.join(self.cache, "solver_code.json")).encode())
             for k in sorted(arrays):
                 a = np.ascontiguousarray(arrays[k])
                 h.update(k.encode())
@@ -233,6 +234,7 @@ class Ctx:
             with np.load(j["out"], allow_pickle=False) as z:
                 res = {k: z[k] for k in z.files}
             report = json.loads(str(res.pop("report"))) if "report" in res else {}
+            report["cache"] = {"key": j["key"], "hit": j["out"] not in todo}
             out.append((res, report))
         return out
 
@@ -308,10 +310,28 @@ def room_for(size, running):
 _FILES, _CODE = {}, {}           # solver module -> the files it runs; their stamps -> their hash
 
 
-def solver_code(module):
+def _stamps(paths):
+    """[(path, mtime ns, size)] of `paths` and of their folders (a module added to a package changes its folder)."""
+    out = []
+    for p in sorted(set(paths) | {os.path.dirname(p) for p in paths}):
+        st = os.stat(p)
+        out.append([p, st.st_mtime_ns, st.st_size])
+    return out
+
+
+def solver_code(module, memo=None):
     """A hash of the code a solver runs: its module's source and the sources of the mkmmd modules it imports (at any
     depth of the file, relative or absolute), followed through. Editing a solver, or what it imports, invalidates its
-    results; editing another solver does not."""
+    results; editing another solver does not. `memo`: a JSON file keeping each module's files and hash by their
+    (path, mtime, size) and their folders' (a build's cache): while none of them changed, nothing is parsed or read."""
+    if module not in _FILES and memo:
+        try:
+            with open(memo, encoding="utf-8") as fh:
+                kept = json.load(fh).get(module)
+            if kept and _stamps(kept["files"]) == kept["stamps"]:
+                return kept["hash"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     if module not in _FILES:
         files, todo = set(), [_module_file(module)]
         while todo:
@@ -338,6 +358,20 @@ def solver_code(module):
             with open(p, "rb") as fh:
                 h.update(os.path.relpath(p, PKG).encode() + fh.read())
         _CODE[stamp] = h.hexdigest()
+        if memo:
+            try:
+                with open(memo, encoding="utf-8") as fh:
+                    got = json.load(fh)
+            except (OSError, ValueError):
+                got = {}
+            got[module] = {"files": _FILES[module], "stamps": _stamps(_FILES[module]), "hash": _CODE[stamp]}
+            tmp = f"{memo}.{os.getpid()}"
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(got, fh)
+                os.replace(tmp, memo)
+            except OSError:                              # a cache that cannot be written: hashed again next time
+                pass
     return _CODE[stamp]
 
 

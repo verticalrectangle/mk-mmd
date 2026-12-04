@@ -137,10 +137,7 @@ def work_dir(out_dir):
 # ================================================================================================= in Blender
 def refusals(sc):
     """What the native bake does not write (the assembler's refusals that are cheap to see before the capture)."""
-    from .. import freeze as FRZ
     out = []
-    if FRZ.windows(sc):
-        out.append("freezes")
     if any("mk_screen" in o.keys() for o in sc.objects):
         out.append("screen type")
     rings = (json.loads(sc.get("mk_rings") or "{}") or {}).get("rings") or []
@@ -410,6 +407,22 @@ def bake(ctx, out_dir):
         report["clip"] = clip_rep
     ctx.log("bake", report)
     return report
+
+def recamera(ctx, out_dir, cams):
+    """bake.recamera's work through the native bake: the cameras `cams` made again on the built scene (recamera.py).
+    A whole build's clip ranges are mkr-rig's search (`bake --clip`, on the native evaluator's meshes), not Blender's
+    (to a float32 step apart), so the bake is written again by `bake` with that search in it, which keys every shot
+    camera's clip_start from it and saves the .blend: the folder and the keys are the whole build's, to the bit.
+    Refused as `bake`."""
+    import bpy
+    from . import clip as CL
+    clip = CL.Clip(ctx, bpy.context.scene) if "clip" in ctx.stages else None
+    ctx.clip = clip if clip is not None and clip.live else None   # as the clip stage leaves it to the bake
+    try:
+        return bake(ctx, out_dir)
+    finally:
+        ctx.clip = None
+
 
 
 def write_glb(bake_dir, out):

@@ -33,6 +33,8 @@ Writes OUTDIR/<case>/scene/ and OUTDIR/<case>/truth/ for each case (the scenes a
   Limit Location in its local space;
 - fuse: a spark following a Bezier cord of auto handles at a driven fixed position (no follow), with a Copy Scale by
   offset from the prop's root beside it and driven scale and rotation, the root keyed.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py eval` after it.
 """
 
 import json

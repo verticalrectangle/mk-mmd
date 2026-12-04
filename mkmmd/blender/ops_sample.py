@@ -40,7 +40,8 @@ How the values are read: bones, objects, cameras, the skins' evaluated vertices 
 bone's world matrix is mathutils' `matrix_world @ pose_bone.matrix` (xf.matmul), the skins' and bounds' float64
 arithmetic Blender's numpy's (mkmmd.core.exact); a camera's lens, sensor, shift and clip its data's F-curves
 (`sc.curve`) or stored values; the active camera the timeline markers' (ops_core.active_cameras); the evaluated bounds
-of geometry objects (`obj_bbox`) are read with the scene on each frame."""
+of geometry objects (`obj_bbox`) with the scene on each frame in Blender, natively on all the frames at once
+(mkmmd.native.checks.bounds_over)."""
 import json
 from fnmatch import fnmatchcase
 
@@ -238,12 +239,10 @@ class _Skin:
                 "objects": self.objects, "bones": self.bones, "skipped": self.skipped}
 
 
-def _box(sc, ob):
-    """An object's evaluated bound box corners (8, 3) where the scene stands."""
-    if _blender(sc):
-        import bpy
-        return np.array([list(c) for c in ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).bound_box])
-    return np.asarray(sc.bounds(ob), float)
+def _box(ob):
+    """An object's evaluated bound box corners (8, 3) where Blender's scene stands."""
+    import bpy
+    return np.array([list(c) for c in ob.evaluated_get(bpy.context.evaluated_depsgraph_get()).bound_box])
 
 
 @op("sample")
@@ -346,16 +345,24 @@ def sample(args, sc=None, project=None):
     out["obj_bbox"] = np.zeros((F, len(objects), 2, 3))      # world bounds of the evaluated geometry (0, 0: none)
     geo = [(j, sc.objects[n]) for j, n in enumerate(objects) if sc.objects[n].type in GEOMETRY]
     if geo:
-        keep = sc.frame_current
-        for i, f in enumerate(frames):                      # bounds where the scene stands: on each frame
-            sc.goto(f)
-            for j, ob in geo:
-                corners = _box(sc, ob)
-                if len(corners) and np.ptp(corners, axis=0).max() > 1e-9:
+        if _blender(sc):                                    # bounds where the scene stands: on each frame
+            keep = sc.frame_current
+            boxes = np.zeros((F, len(geo), 8, 3))
+            for i, f in enumerate(frames):
+                sc.goto(f)
+                for k, (j, ob) in enumerate(geo):
+                    boxes[i, k] = _box(ob)
+            sc.goto(keep)
+        else:                                               # natively the same boxes on all the frames at once
+            from ..native.checks import bounds_over
+            boxes = bounds_over(sc, [ob for _, ob in geo], frames).astype(float)
+        for i in range(F):
+            for k, (j, ob) in enumerate(geo):
+                corners = boxes[i, k]
+                if np.ptp(corners, axis=0).max() > 1e-9:
                     W = out["obj_world"][i, j]
                     w = exact.mm(corners, W[:3, :3].T) + W[:3, 3]
                     out["obj_bbox"][i, j] = (w.min(0), w.max(0))
-        sc.goto(keep)
     for sk in skins:
         sk.fill(got, F)
     for e, expr in enumerate(exprs):
@@ -395,7 +402,6 @@ def sample(args, sc=None, project=None):
 
 # ---------------------------------------------------------------- rays from the camera
 DIRS = ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))
-CHUNK = 32                     # frames whose evaluated meshes are held at once (natively)
 
 
 @op("visibility")
@@ -405,7 +411,7 @@ def visibility(args, sc=None, project=None):
     is blocked and by what; and whether the camera sits inside a closed mesh (rays in 6 directions all hit back
     faces). The points are evaluated over all the frames at once (ops_core.Space); the rays are Blender's
     `scene.ray_cast` in Blender, natively `mkr-rig`'s BVH over the evaluated world triangles of every geometry object
-    a ray may stop at (`_NativeRays`)."""
+    a ray may stop at (`mkmmd.native.checks.Rays`)."""
     sc = sc or scn.current()
     frames = list(args["frames"])
     space = Space(sc, frames, args.get("armature"), project)
@@ -418,7 +424,8 @@ def visibility(args, sc=None, project=None):
         ignore |= {o.name for o in S.model_meshes(_arm(arm_name))}
     if _blender(sc):
         return _blender_rays(frames, pts, ignore)
-    return _NativeRays(sc, frames, ignore).rows(pts)
+    from ..native.checks import Rays
+    return Rays(sc, frames, ignore).rows(pts)
 
 
 def _blender_rays(frames, pts, ignore):
@@ -475,197 +482,3 @@ def _blender_rays(frames, pts, ignore):
         rows.append({"frame": f, "points": len(pts[i]), "blocked": blocked, "by": by, "camera": cam.name,
                      "inside": inside_by})
     return rows
-
-
-class _NativeRays:
-    """The rays natively, against the evaluated world triangles of every geometry object a ray stops at (in the scene's
-    view layer, not hidden from renders or the camera, not ignored: what Blender's walk passes through is left out),
-    with `mkr-rig`'s BVH (`mkmmd.native.rig.Bvh`): the objects that stand still (world matrix the same on every frame,
-    no modifier, no shape keys: their evaluated mesh is their mesh) in one world-space tree built once; a rigid object
-    that moves (no modifier, no shape keys) in a tree of its own space built once, the rays carried into it; a deformed
-    one (a modifier, shape keys: its mesh evaluated on each frame) in a tree of that frame's mesh, built only on the
-    frames a ray crosses its world bounds. A ray's hit is the nearest over them. Normals stay outward through a mirroring
-    world matrix (the inverse transpose), as Blender's do. An object whose evaluated mesh the native scene does not give
-    (a curve's: no mesh dump; a mesh a stage changed whose hand-over the scene file lacks) cannot stop a ray: each row
-    names them (`left_out`)."""
-
-    def __init__(self, sc, frames, ignore):
-        from ..native.model_rna import NotModelled
-        from ..native.rig import RigError
-        self.sc, self.frames = sc, frames
-        obs = [o for o in sc.scene.objects if o.type in GEOMETRY and o.name not in ignore
-               and not o.hide_render and o.visible_camera and not o.hide_viewport]
-        self.tris, self.left_out, kept = {}, [], []
-        for o in obs:
-            try:
-                self.tris[o.name] = np.asarray(sc.geometry(o, cache=True).triangles, np.int64).reshape(-1, 3)
-            except NotModelled:
-                self.left_out.append(o.name)
-                continue
-            kept.append(o)
-        req = scn.Request()
-        for o in kept:
-            req.mesh(o)
-        try:
-            sc.sample(req, frames[:1])
-        except RigError:                                 # find the meshes the evaluator refuses
-            for o in list(kept):
-                try:
-                    sc.sample(scn.Request().mesh(o), frames[:1])
-                except RigError:
-                    kept.remove(o)
-                    self.left_out.append(o.name)
-        req = scn.Request()
-        for o in kept:
-            req.world(o)
-        got = sc.sample(req, frames)
-        self.W = {o.name: got.matrix_world(o) for o in kept}
-        rigid = [o for o in kept if not len(o.modifiers) and o.data.shape_keys is None]   # its mesh is its mesh
-        self.still = [o for o in rigid if (self.W[o.name] == self.W[o.name][:1]).all()]
-        still = set(o.name for o in self.still)
-        self.rigid = [o for o in rigid if o.name not in still]
-        rigid = set(o.name for o in rigid)
-        self.moving = [o for o in kept if o.name not in rigid]         # deformed: its mesh evaluated on each frame
-        self.bvh0, self.own0, self.local = None, None, {}
-        req = scn.Request()
-        for o in self.still + self.rigid:
-            req.mesh(o)
-        m = sc.sample(req, frames[:1]) if req else None
-        if self.still:
-            self.bvh0, self.own0 = self._tree(self.still, [m.mesh(o)[0] for o in self.still],
-                                              [self.W[o.name][0] for o in self.still])
-        from ..native import rig
-        for o in self.rigid:                              # a tree in the object's own space, the rays carried in
-            v = m.mesh(o)[0].astype(float)
-            if len(v) and len(self.tris[o.name]):
-                self.local[o.name] = (rig.Bvh(v, None, self.tris[o.name]), v.min(0), v.max(0))
-
-    def _tree(self, obs, verts, worlds):
-        """A BVH over objects' world triangles, and each triangle's object (an index into `obs`)."""
-        from ..native import rig
-        V, T, own, base = [], [], [], 0
-        for j, (o, v, W) in enumerate(zip(obs, verts, worlds)):
-            t = self.tris[o.name]
-            if np.linalg.det(W[:3, :3].astype(float)) < 0:
-                t = t[:, ::-1]
-            V.append(xf.matvec(W, v).astype(float))
-            T.append(t + base)
-            own.append(np.full(len(t), j))
-            base += len(v)
-        if not base or not sum(len(t) for t in T):
-            return None, None
-        return rig.Bvh(np.concatenate(V), None, np.concatenate(T)), np.concatenate(own)
-
-    @staticmethod
-    def _crossed(lo, hi, c, dirs, dist):
-        """[objects] whose world box (lo, hi [M, 3]) one of the rays from `c` along `dirs` (unit) within `dist` crosses."""
-        with np.errstate(divide="ignore", invalid="ignore"):
-            inv = 1.0 / dirs                                                    # [R, 3]
-            t1 = (lo[None] - c) * inv[:, None]
-            t2 = (hi[None] - c) * inv[:, None]
-        t1 = np.where(np.isnan(t1), -np.inf, t1)
-        t2 = np.where(np.isnan(t2), np.inf, t2)
-        near = np.minimum(t1, t2).max(2)
-        far = np.maximum(t1, t2).min(2)
-        return ((near <= far) & (far >= 0) & (near <= dist[:, None])).any(0)
-
-    @staticmethod
-    def _corners(box, W, corners):
-        """The world places of a box's (lo, hi) eight corners carried by world matrix W."""
-        W = np.asarray(W, float)
-        return (box[0] + corners * (box[1] - box[0])) @ W[:3, :3].T + W[:3, 3]
-
-    @staticmethod
-    def _carried(bvh, W, c, dirs, lim):
-        """Rays from world point `c` along `dirs` within `lim` cast in an object's space (its tree `bvh`, world matrix
-        W): (world distance [R] (inf: no hit), world normal [R, 3] (outward also when W mirrors))."""
-        W = np.asarray(W, float)
-        Wi = np.linalg.inv(W)
-        o = Wi[:3, :3] @ c + Wi[:3, 3]
-        d = dirs @ Wi[:3, :3].T
-        s = np.linalg.norm(d, axis=1)
-        r = bvh.ray_cast_many(np.broadcast_to(o, (len(d), 3)).copy(), d / s[:, None], lim * s)
-        got = r["index"] >= 0
-        dist = np.where(got, r["distance"] / s, np.inf)
-        n = np.where(got[:, None], r["normal"], 0.0) @ Wi[:3, :3]                 # the inverse transpose
-        with np.errstate(divide="ignore", invalid="ignore"):
-            n = n / np.linalg.norm(n, axis=1, keepdims=True)
-        return dist, n
-
-    def rows(self, pts):
-        from ..native import rig
-        sc = self.sc
-        cams = active_cameras(sc, self.frames)
-        names = sorted({c.name for c in cams if c is not None})
-        req = scn.Request()
-        for n in names:
-            req.world(n)
-        camw = sc.sample(req, self.frames)
-        D = np.array(DIRS, float)
-        corners = np.array([[i, j, k] for i in (0, 1) for j in (0, 1) for k in (0, 1)], float)
-        rows = []
-        for c0 in range(0, len(self.frames), CHUNK):
-            fr = self.frames[c0:c0 + CHUNK]
-            got, box = None, {}
-            if self.moving:
-                req = scn.Request()
-                for o in self.moving:
-                    req.mesh(o)
-                got = sc.sample(req, fr)
-                for o in self.moving:                       # object-space bounds on each frame of the chunk
-                    m = got.mesh(o)
-                    box[o.name] = (m.min(1), m.max(1)) if m.shape[1] else None
-            for k, f in enumerate(fr):
-                i = c0 + k
-                cam = cams[i]
-                c = camw.matrix_world(cam.name)[i][:3, 3].astype(float)
-                P = np.asarray(pts[i], float).reshape(-1, 3)
-                d = P - c
-                dist = np.linalg.norm(d, axis=1)
-                live = dist >= 1e-6
-                dirs = np.concatenate([d[live] / dist[live, None], D])
-                lim = np.concatenate([dist[live], np.full(6, np.inf)])
-                R = len(dirs)
-                name, nrm, best = [None] * R, np.zeros((R, 3)), np.full(R, np.inf)
-                if self.bvh0 is not None:
-                    r = self.bvh0.ray_cast_many(np.broadcast_to(c, (R, 3)).copy(), dirs, lim)
-                    for m in np.flatnonzero(r["index"] >= 0):
-                        best[m], name[m] = r["distance"][m], self.still[self.own0[r["index"][m]]].name
-                        nrm[m] = r["normal"][m]
-                obs = [o for o in self.moving if box[o.name] is not None]
-                hit = []                                    # (object, its tree in its own space, world matrix)
-                if obs:
-                    lo, hi = [], []
-                    for o in obs:                           # world bounds: the object-space box's corners carried
-                        b = box[o.name][0][k].astype(float), box[o.name][1][k].astype(float)
-                        w = self._corners(b, self.W[o.name][i], corners)
-                        lo.append(w.min(0))
-                        hi.append(w.max(0))
-                    for j in np.flatnonzero(self._crossed(np.array(lo), np.array(hi), c, dirs, lim)):
-                        o = obs[j]
-                        hit.append((o, rig.Bvh(got.mesh(o)[k].astype(float), None, self.tris[o.name]),
-                                    self.W[o.name][i]))
-                if self.local:
-                    rl = [o for o in self.rigid if o.name in self.local]
-                    ws = [self._corners(self.local[o.name][1:], self.W[o.name][i], corners) for o in rl]
-                    near = self._crossed(np.array([w.min(0) for w in ws]), np.array([w.max(0) for w in ws]), c,
-                                         dirs, lim)
-                    hit += [(rl[j], self.local[rl[j].name][0], self.W[rl[j].name][i]) for j in np.flatnonzero(near)]
-                for o, bvh, W in hit:
-                    dt, nt = self._carried(bvh, W, c, dirs, lim)
-                    for m in np.flatnonzero(dt < best):
-                        best[m], name[m], nrm[m] = dt[m], o.name, nt[m]
-                n = int(live.sum())
-                blocked, by = 0, {}
-                for h in name[:n]:
-                    if h is not None:
-                        blocked += 1
-                        by[h] = by.get(h, 0) + 1
-                hits = [(h is not None, h, h is not None and float(nrm[n + m] @ D[m]) > 0)
-                        for m, h in enumerate(name[n:])]
-                inside_by = None
-                if all(h[0] and h[2] for h in hits) and len({h[1] for h in hits}) == 1:
-                    inside_by = hits[0][1]
-                rows.append({"frame": f, "points": len(pts[i]), "blocked": blocked, "by": by,
-                             "camera": cam.name, "inside": inside_by, "left_out": self.left_out})
-        return rows

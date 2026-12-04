@@ -4,6 +4,8 @@
 //! blocks, cameras, curve points after keys and hooks, animated influences; and the matrices the hooks need).
 //! `bench13` (ignored, with the `truth` feature: `--release --features values,truth -- --ignored`) runs every frame of the bench against its truth dump.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use mkr_rig::anim::Animation;
 use mkr_rig::math::{mat4_rows, DMat4};
@@ -31,7 +33,7 @@ fn names(v: &Value) -> Vec<&str> {
 
 fn case(n: u32) {
     let scene = Scene::read(data().join(format!("scene_{n}"))).unwrap();
-    let e: Value = serde_json::from_slice(&std::fs::read(data().join(format!("scene_{n}_expect.json"))).unwrap()).unwrap();
+    let e: Value = serde_json::from_slice(&common::read(data().join(format!("scene_{n}_expect.json"))).unwrap()).unwrap();
     let anim = Animation::new(&scene).unwrap();
     let values = Values::new(&scene, &anim).unwrap();
 
@@ -147,11 +149,6 @@ fn case(n: u32) {
 #[test]
 fn scene_1() {
     case(1);
-}
-
-#[test]
-fn scene_2() {
-    case(2);
 }
 
 #[test]

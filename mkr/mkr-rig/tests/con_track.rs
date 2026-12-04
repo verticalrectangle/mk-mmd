@@ -2,6 +2,8 @@
 //! Limit Rotation, Damped Track, Locked Track and Track To against Blender's numbers
 //! (`tests/data/con_track/*.json`, written by `tests/blender/con_track_cases.py`).
 
+mod common;
+
 use mkr_rig::con_track::*;
 use mkr_rig::math::{mat4_rows, DMat4, EulerOrder};
 use serde_json::Value;
@@ -15,7 +17,7 @@ fn mat(v: &Value) -> DMat4 {
 
 fn cases(group: &str) -> Vec<Value> {
     let path = format!("{}/tests/data/con_track/{group}.json", env!("CARGO_MANIFEST_DIR"));
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let v: Value = serde_json::from_str(&common::read_to_string(&path).unwrap()).unwrap();
     v["cases"].as_array().unwrap().clone()
 }
 
@@ -178,10 +180,10 @@ mod bits {
         let mut out = Vec::new();
         for k in 0.. {
             let path = dir.join(format!("bits_{family}_{k}.json"));
-            if !path.exists() {
+            if !common::exists(&path) {
                 break;
             }
-            let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let v: Value = serde_json::from_slice(&common::read(&path).unwrap()).unwrap();
             out.push(File {
                 nint: v["nint"].as_u64().unwrap() as usize,
                 nfloat: v["nfloat"].as_u64().unwrap() as usize,

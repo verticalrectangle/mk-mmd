@@ -15,6 +15,8 @@ reads of its target:
   local-space matrices from `Object.convert_space`; Locked Track and Damped Track in WORLD space on a bone, the
   matrices being the armature's world matrix times the bone's pose matrix.
 "owner_rotation_mode" is the owner's rotation mode (Limit Rotation's AUTO order).
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py con_track` after it.
 """
 
 import json

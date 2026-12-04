@@ -177,3 +177,68 @@ def test_the_scene_is_the_native_build_s_when_it_is_newer(tmp_path):
     os.utime(blend, (time.time() + 10, time.time() + 10))
     assert NC.scene_for(None, proj) == blend                          # a Blender build after it
     assert NC.scene_for(str(scene), proj) == scene                    # named: taken as given
+
+
+# ---------------------------------------------------------------- the rays' culls
+def _rot(rng, n):
+    q = rng.normal(size=(n, 4))
+    w, x, y, z = (q / np.linalg.norm(q, axis=1, keepdims=True)).T
+    return np.stack([np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], -1),
+                     np.stack([2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], -1),
+                     np.stack([2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)], -1)], 1)
+
+
+def test_a_ray_enters_a_box_from_outside_at_its_face_from_inside_at_once_and_never_past_its_reach():
+    lo, hi = np.array([[0.0, 0, 0]] * 4), np.array([[1.0, 1, 1]] * 4)
+    O = np.array([[-1.0, 0.5, 0.5], [0.5, 0.5, 0.5], [-1.0, 0.5, 0.5], [-1.0, 2.0, 0.5]])
+    D = np.array([[1.0, 0, 0], [0, 0, 1.0], [1.0, 0, 0], [1.0, 0, 0]])
+    got = NC._entry(lo, hi, O, D, np.array([5.0, 5.0, 0.5, 5.0]))
+    assert got.tolist() == [1.0, 0.0, np.inf, np.inf]
+
+
+def test_the_bones_bound_holds_a_linear_blend_skin_on_every_frame():
+    """`_Ob.bone_bounds`: each bone's box of its vertices (in its rest space, keys' reach added) carried by its posed
+    matrix holds every vertex the weights blend from those bones, and the union holds the mesh."""
+    rng = np.random.default_rng(3)
+    F, B, V = 20, 4, 300
+    rest = np.tile(np.eye(4), (B, 1, 1))
+    rest[:, :3, :3], rest[:, :3, 3] = _rot(rng, B), rng.normal(size=(B, 3))
+    co = rng.normal(size=(V, 3)).astype(np.float32)
+    w = rng.uniform(size=(V, B)) * (rng.uniform(size=(V, B)) < 0.5)
+    w[:5] = 0.0                                                       # five vertices no bone moves
+    ob = NC._Ob.__new__(NC._Ob)
+    ob.V, ob.bone_names, ob.rest_inv = co, [f"b{k}" for k in range(B)], np.linalg.inv(rest)
+    ob.vid, ob.col = np.nonzero(w)
+    ob.free = ~(w > 0).any(1)
+    A = np.tile(np.eye(4), (F, 1, 1))
+    A[:, :3, 3] = rng.normal(size=(F, 3))
+    P = np.tile(np.eye(4), (F, B, 1, 1))
+    P[..., :3, :3], P[..., :3, 3] = _rot(rng, F * B).reshape(F, B, 3, 3), rng.normal(size=(F, B, 3))
+    reach = np.zeros(V)
+    bb, parts = ob.bone_bounds(A, A, P, reach)                         # the object at the armature's place
+    M = A[:, None] @ P @ ob.rest_inv[None]                             # rest to posed world, per bone
+    each = np.einsum("fbij,vj->fbvi", M[..., :3, :3], co.astype(float)) + M[..., None, :3, 3]
+    n = w / np.where(w.sum(1, keepdims=True) > 0, w.sum(1, keepdims=True), 1.0)
+    posed = np.einsum("vb,fbvi->fvi", n, each)
+    posed[:, ob.free] = (A[:, None, :3, :3] @ co[ob.free].astype(float)[None, :, :, None])[..., 0] + A[:, None, :3, 3]
+    assert (posed >= bb[:, None, 0] - 1e-9).all() and (posed <= bb[:, None, 1] + 1e-9).all()
+    for v in range(5, V):                                              # inside the hull of its own bones' boxes
+        mine = np.flatnonzero(w[v] > 0)
+        if len(mine):
+            lo, hi = parts[:, mine, 0].min(1), parts[:, mine, 1].max(1)
+            assert ((posed[:, v] >= lo - 1e-9) & (posed[:, v] <= hi + 1e-9)).all()
+
+
+def test_the_clearance_of_many_frames_at_once_is_frame_by_frame_s_to_the_bit():
+    from mkmmd.checks import motion
+    rng = np.random.default_rng(1)
+    Fk, K, m = 12, 5, 90
+    Ws = [{"sphere": (rng.normal(size=(K, 3)), rng.uniform(0.01, 0.2, K)),
+           "capsule": (rng.normal(size=(K, 3)), rng.normal(size=(K, 3)), rng.uniform(0.01, 0.2, K)),
+           "box": (rng.normal(size=(K, 3)), _rot(rng, K), rng.uniform(0.05, 0.5, (K, 3)), rng.uniform(0, 0.03, K))}
+          for _ in range(Fk)]
+    fr = np.sort(rng.integers(0, Fk, m))
+    lo = rng.normal(size=(m, 3))
+    hi = lo + rng.uniform(0.01, 1.0, (m, 3))
+    want = np.concatenate([motion.body_gaps(Ws[k], lo[fr == k], hi[fr == k]) for k in np.unique(fr)])
+    assert np.array_equal(motion.body_gaps_rows(Ws, fr, lo, hi), want)

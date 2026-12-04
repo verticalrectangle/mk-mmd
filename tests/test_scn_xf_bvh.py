@@ -1,5 +1,6 @@
 """The native BVHTree / KDTree (mkmmd/scn/_xf_bvh.py on mkr-rig's xfbvh) against mathutils' recorded answers
 (tests/blender_scn_xf_bvh_cases.py): the same index on every query, location, normal and distance bit for bit."""
+import gzip
 import json
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from mkmmd.scn._xf_bvh import BVHTree, KDTree, find_n_many, find_nearest_many, r
 
 
 def _load(name):
-    return json.loads((DATA / f"scn_xf_bvh_{name}.json").read_text())
+    return json.loads(gzip.decompress((DATA / f"scn_xf_bvh_{name}.json.gz").read_bytes()))
 
 
 def _tree(m):

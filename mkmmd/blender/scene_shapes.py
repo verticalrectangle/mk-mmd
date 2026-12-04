@@ -24,15 +24,28 @@ def _arm(name):
 
 
 # ---------------------------------------------------------------- colliders
-def resolve_collider(spec, default_arm, sc=None):
+def resolve_collider(spec, default_arm, sc=None, memo=None):
     """One collider spec -> list of items {kind, source, tag, geometry...} (geometry in the source frame). A spec's
     `families` (the chain families it acts on; default all) goes with each of its items. An object's scale and bounds
-    are read where the scene stands."""
-    items = _collider_items(spec, default_arm, sc or scn.current())
+    are read where the scene stands. `memo`: a dict kept by a caller that resolves many specs while the scene stands
+    still (the sim's members over the same props' colliders and fingers): a spec resolved again on the same armature
+    gives copies of the items it gave."""
+    if memo is None:
+        return _resolved(spec, default_arm, sc or scn.current(), None)
+    rides = spec["type"] == "prop" or spec["type"] in ("capsule", "fingers") and "object" not in spec
+    arm = (spec.get("armature") or default_arm) if rides else None       # what the items read of the armature
+    key = (json.dumps(spec, sort_keys=True, default=str), arm)
+    if key not in memo:
+        memo[key] = _resolved(spec, default_arm, sc or scn.current(), memo)
+    return [dict(it) for it in memo[key]]
+
+
+def _resolved(spec, default_arm, sc, memo):
+    items = _collider_items(spec, default_arm, sc, memo)
     return [dict(it, families=list(spec["families"])) for it in items] if spec.get("families") else items
 
 
-def _collider_items(spec, default_arm, sc):
+def _collider_items(spec, default_arm, sc, memo):
     t = spec["type"]
     tag = spec.get("tag") or spec.get("object") or spec.get("bone") or t
     rnd = float(spec.get("rnd", 0.0))
@@ -43,7 +56,7 @@ def _collider_items(spec, default_arm, sc):
         if root is None or "mk_colliders" not in root.keys():
             raise ValueError(f"collider spec {spec!r}: no prop {spec.get('prop')!r} with stored colliders (rebuild)")
         arm = spec.get("armature") or default_arm
-        return [it for s in json.loads(root["mk_colliders"]) for it in resolve_collider(s, arm, sc)]
+        return [it for s in json.loads(root["mk_colliders"]) for it in resolve_collider(s, arm, sc, memo)]
     if "object" in spec:
         ob = sc.objects[spec["object"]]
         src = ["object", "", ob.name]

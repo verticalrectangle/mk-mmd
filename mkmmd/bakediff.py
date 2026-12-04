@@ -24,6 +24,22 @@ put its arrays elsewhere in bake.bin or lit.bin is the same bake):
   FILE.bin (the LUTs)        [n, n, n, 3]                         glb/...             scene.glb's accessors
   images/FILE, other files   their bytes
 
+Rows that differ only on frames where neither bake draws what they move (a lit mesh's matrix or a node's rows with its
+`shown` row 0 in both; an armature's joints with every node and lit mesh it deforms hidden in both: a hidden thing's
+rows are unspecified, Blender keeps whatever it last held) are their own class, "hidden": counted and printed apart,
+not a failure. A difference on a frame either bake draws stays one.
+So are a ribbon's normals ("ribbon normals": a by-frame mesh of the "Ribbons" collection drawn by its geometry nodes)
+within 6e-4 where its positions are within 2.4e-7 (two float32 steps) and its counts, triangles and slots equal: the
+ribbon maker's vertex normals on rings under a millimetre apart amplify the positions' last bits (`ribbon_normals`).
+So are a layer point's positions within 1e-3 ("points": `lit.points`, world positions hundreds of metres out, where
+the walk's last float32 steps are 1e-4), and an image file whose bytes differ but whose decoded pixels are the same
+("image: same pixels, other encoding": Blender re-packs a copied RGB PNG as RGBA; the native bake copies it as is).
+So is a screen word's frame whose vertex counts differ where its triangles are the same ("outline weld": per slot every
+triangle of each bake matched to the other's closest by its corners, those corners' positions, normals and attributes
+within the tolerance; the counts may differ by near-duplicate triangles): Blender welds an outline's corner discs on
+their letters within 1e-5 em (and their rims onto the bands when a wobbling letter's turn is a multiple of 360/32
+degrees, and drops a polygon whose vertices weld onto another's); the native bake holds each disc apart
+(mkmmd/native/screentype.py), so the same picture comes with more vertices (`welded_gap`).
 An array held once in one bake and per frame in the other (a matrix that does not move: `frames` 1) is compared
 frame by frame. A by-frame geometry is compared on every frame through the geometry each bake shows there, however
 each bake shared its geometries between frames. The rest of bake.json (names, records, ranges, the shot table) is
@@ -492,6 +508,78 @@ def compare_array(A, B, xa, xb, tol):
     return _result(key, best, tol, where, shape, note)
 
 
+def _rows_of(X, a):
+    n = int(np.prod(a.shape))
+    return np.asarray(X.view(a.file, a.dtype)[a.offset // a.dtype.itemsize:][:n], np.float64).reshape(a.shape)
+
+
+def _drawn(X, key, n):
+    """(n,) bool: the frames on which bake X draws what the rows of `key` move, or None when it cannot tell: a
+    lit mesh's `.../matrix` by its `.../shown`; `nodes/NAME` by `shown/NAME`; `joints/ARM` by every node and lit mesh
+    of that armature (one without a `shown` row drawn on every frame)."""
+    def row(k):
+        if k not in X.arrays:
+            return np.ones(n, bool)
+        r = _rows_of(X, X.arrays[k]).ravel()
+        return r > 0 if len(r) == n else None
+    kind, _, name = key.partition("/")
+    if key.endswith("/matrix"):
+        sib = key[:-len("matrix")] + "shown"
+        return row(sib) if sib in X.arrays else None
+    if kind == "nodes":
+        return row(f"shown/{name}") if f"shown/{name}" in X.arrays else None
+    if kind == "joints":
+        users = [f"shown/{e['name']}" for e in X.doc.get("nodes") or [] if e.get("armature") == name]
+        users += [f"lit.meshes/{e['name']}/shown" for e in (X.doc.get("lit") or {}).get("meshes") or []
+                  if e.get("armature") == name]
+        if not users:
+            return None
+        drawn = np.zeros(n, bool)
+        for k in users:
+            r = row(k)
+            if r is None:
+                return None
+            drawn |= r
+        return drawn
+    return None
+
+
+def hidden_only(A, B, e, tol):
+    """An entry over the tolerance whose differing frames all draw nothing it moves in either bake (a lit mesh's
+    matrix or a node's rows with the object hidden, an armature's joints with every mesh it deforms hidden: `_drawn`):
+    the entry as class "hidden". One that also differs on drawn frames stays "over", measured on those frames only
+    (its max, where and count; the hidden frames named in its note). Else the entry as it was."""
+    key = e["key"]
+    if e["status"] != "over" or not (key.endswith("/matrix") or key.startswith(("nodes/", "joints/"))):
+        return e
+    ma, mb = _rows_of(A, A.arrays[key]), _rows_of(B, B.arrays[key])
+    n = max(len(ma), len(mb))
+    da, db = _drawn(A, key, n), _drawn(B, key, n)
+    if da is None or db is None:
+        return e
+    va = np.broadcast_to(ma, (n,) + ma.shape[1:]).reshape(n, -1)
+    vb = np.broadcast_to(mb, (n,) + mb.shape[1:]).reshape(n, -1)
+    nan_a, nan_b = np.isnan(va), np.isnan(vb)
+    d = np.where(nan_a | nan_b, np.where(nan_a & nan_b, 0.0, np.inf), np.abs(va - vb))
+    off = (d > tol).any(1)
+    drawn = da | db
+    if not off.any():
+        return e
+    if not (off & drawn).any():
+        return dict(e, status="hidden", note=f"only on {int(off.sum())} frames both bakes draw nothing it moves")
+    hid = int((off & ~drawn).sum())
+    if not hid:
+        return e
+    dd = np.where(drawn[:, None], d, 0.0)
+    k, j = np.unravel_index(int(np.argmax(dd)), dd.shape)
+    axes = A.arrays[key].axes
+    shape = A.arrays[key].shape
+    idx = np.unravel_index(int(j), shape[1:]) if len(shape) > 1 else ()
+    where = ", ".join([A.label(int(k), "frame")] + [A.label(int(i), ax) for i, ax in zip(idx, axes[1:])])
+    return dict(e, max=float(dd[k, j]), where=where, a=float(va[k, j]), b=float(vb[k, j]),
+                over=int((dd > tol).sum()), note=f"+{hid} frames both bakes draw nothing it moves (not counted)")
+
+
 def compare_geoms(A, B, ga, gb, tol_of):
     """Each part of a frame-by-frame object on every frame, through the geometry each bake shows there."""
     out = []
@@ -602,13 +690,18 @@ def compare_screen(A, B, key, ra, rb, tol_of):
     fa, fb = np.asarray(ra["frames"]), np.asarray(rb["frames"])
     if len(fa) != len(fb):
         return [_entry(key, "shape", note=f"frames {len(fa)} against {len(fb)}")]
-    worst, out = {}, []
+    worst, out, welded = {}, [], {}
     for k in np.flatnonzero((fa >= 0) | (fb >= 0)):                # a word's frames: tens to hundreds
         da, db = FG.decode(la, ra, int(k)), FG.decode(lb, rb, int(k))
         if (da is None) != (db is None):
             worst.setdefault("shown", (float("inf"), int(k), "shown in one bake only"))
             continue
         if da is None:
+            continue
+        if da["position"].shape != db["position"].shape:            # one bake welds what the other does not
+            for part, mx in welded_gap(da, db, tol_of(f"{key}/position")).items():
+                if mx > welded.get(part, (-1.0,))[0]:
+                    welded[part] = (mx, int(k))
             continue
         arrays = {"position": (da["position"], db["position"]), "normal": (da["normal"], db["normal"]),
                   "triangles": (da["tris"], db["tris"])}
@@ -629,7 +722,69 @@ def compare_screen(A, B, key, ra, rb, tol_of):
         if mx > 0:
             e["where"] = f"{A.label(k, 'frame')}, {what}"
         out.append(e)
+    for part, (mx, k) in sorted(welded.items()):
+        tol = tol_of(f"{key}/{part}")
+        out.append(_entry(f"{key}/{part}", OUTLINE_WELD if mx <= tol else "over", max=mx, tol=tol,
+                          where=f"{A.label(k, 'frame')}", note="vertex counts differ: the same triangles, matched "
+                          "by their corners (an outline welded in one bake only)"))
     return out
+
+
+def _cyclic_gap(x, y):
+    """(t, 3, c) corners of matched triangles: per pair the largest corner difference under the cyclic turn of y's
+    corners that fits best, and that turn."""
+    g = np.stack([np.abs(x - np.roll(y, -r, axis=1)).max(axis=(1, 2)) for r in range(3)], 1)
+    return g.min(1), g.argmin(1)
+
+
+def welded_gap(da, db, tol):
+    """Two decoded frames of a screen word with other vertex counts (Blender's bake welds an outline's discs on their
+    letters, the native one holds them apart: mkmmd/native/screentype.py): {part: the largest difference} of their
+    triangles, per slot each matched to the other bake's triangle closest by its corners under a cyclic turn (both ways,
+    within `tol`): the positions' largest difference, then the normals and attributes at those corners; inf where
+    the slots differ or a triangle has no match. The counts may differ by triangles twice over: Blender's weld drops a
+    polygon on the same vertices as an earlier one, and on a wobbling letter whether two band quads under 1e-5 em apart
+    weld into one changes with its turn's last float32 bits."""
+    inf = {"position": float("inf")}
+    if [s[0] for s in da["slots"]] != [s[0] for s in db["slots"]]:
+        return inf
+    keys = [a for a in da["attrs"] if a in db["attrs"]]
+    out = {"position": 0.0, "normal": 0.0, **{f"attributes/{a}": 0.0 for a in keys}}
+    for (_, fa, na), (_, fb, nb) in zip(da["slots"], db["slots"]):
+        ta, tb = da["tris"][fa:fa + na].astype(np.int64), db["tris"][fb:fb + nb].astype(np.int64)
+        pa, pb = da["position"].astype(np.float64)[ta], db["position"].astype(np.float64)[tb]
+        for x, y, tx, ty, dx, dy in ((pa, pb, ta, tb, da, db), (pb, pa, tb, ta, db, da)):
+            m, gap, turn = _match(x, y, tol)
+            if (m < 0).any():
+                return inf
+            out["position"] = max(out["position"], float(gap.max(initial=0.0)))
+            corner = ty[m][np.arange(len(m))[:, None], (np.arange(3)[None] + turn[:, None]) % 3]
+            for part, u, v in [("normal", dx["normal"], dy["normal"])] + \
+                    [(f"attributes/{a}", dx["attrs"][a], dy["attrs"][a]) for a in keys]:
+                d = np.abs(np.asarray(u, np.float64)[tx] - np.asarray(v, np.float64)[corner])
+                out[part] = max(out[part], float(d.max(initial=0.0)))
+    return out
+
+
+def _match(x, y, r):
+    """Each triangle of `x` (m, 3, 3: corners) to the triangle of `y` (n, 3, 3) whose corners are closest under a
+    cyclic turn, among those whose centroid's x is within `r` (a sweep along x): (its index or -1 past `r`, the
+    largest corner difference, the turn)."""
+    a, b = x.mean(1), y.mean(1)
+    order = np.argsort(b[:, 0], kind="stable")
+    xs = b[order, 0]
+    lo, hi = np.searchsorted(xs, a[:, 0] - r), np.searchsorted(xs, a[:, 0] + r, side="right")
+    best, arg, turn = np.full(len(a), np.inf), np.full(len(a), -1, np.int64), np.zeros(len(a), np.int64)
+    for off in range(int((hi - lo).max(initial=0))):
+        i = lo + off
+        ok = i < hi
+        j = order[np.minimum(i, len(xs) - 1)]
+        g, t = _cyclic_gap(x, y[j])
+        g = np.where(ok, g, np.inf)
+        better = g < best
+        best[better], arg[better], turn[better] = g[better], j[better], t[better]
+    arg[best > r] = -1
+    return arg, best, turn
 
 
 def _skipper(globs):
@@ -704,6 +859,78 @@ def _bytes_equal(pa, pb):
     return True, None
 
 
+RIBBON_NORMALS, RIBBON_POSITIONS = 6e-4, 2.4e-7         # the director's ruling (two float32 steps at these coordinates)
+POINTS = 1e-3                    # the director's ruling: lit.points (world positions far from the origin: float32 steps)
+IMAGE_SAME = "image: same pixels, other encoding"
+OUTLINE_WELD = "outline weld"
+CLASSES = ("hidden", "ribbon normals", "points", IMAGE_SAME, OUTLINE_WELD)   # named classes: counted apart, not failing
+
+
+def point_positions(entries):
+    """A layer point's positions (`lit.points/KEY`) over the tolerance but within POINTS: class "points"."""
+    return [dict(e, status="points", note=f"within {POINTS:g}") if e["status"] == "over" and
+            e["key"].startswith("lit.points/") and (e.get("max") or 0.0) <= POINTS else e for e in entries]
+
+
+def _same_pixels(pa, pb):
+    """Whether two image files decode to the same pixels (RGB against RGBA with alpha 255 everywhere: the same);
+    False when either is no image PIL reads."""
+    try:
+        from PIL import Image
+        with Image.open(pa) as ia, Image.open(pb) as ib:
+            if ia.size != ib.size:
+                return False
+            a, b = np.asarray(ia.convert("RGBA")), np.asarray(ib.convert("RGBA"))
+    except Exception:  # noqa: BLE001 - not an image: its bytes are the comparison
+        return False
+    return bool(np.array_equal(a, b))
+
+
+
+def _ribbons(X):
+    """The by-frame meshes of bake X made by the ribbon maker, from its own records: a mesh of the ribbons stage's
+    collection "Ribbons", not a text, drawn per frame because of its geometry nodes (`why` "modifiers: nodes")."""
+    objs = {o["name"]: o for o in X.doc.get("objects") or []}
+    return {m["name"] for m in (X.doc.get("lit") or {}).get("meshes") or []
+            if m.get("why") == "modifiers: nodes" and m["name"] in objs and not objs[m["name"]].get("text")
+            and "Ribbons" in (objs[m["name"]].get("collections") or [])}
+
+
+def ribbon_normals(A, B, entries):
+    """A ribbon's normals over the tolerance but within RIBBON_NORMALS where the same mesh's positions are within
+    RIBBON_POSITIONS and its counts, triangles and slots equal (the ribbon maker's vertex normals on rings under a
+    millimetre apart: Blender's positions through it give its normals within 7e-7, notes/walkkinds_doc.md): the
+    entries as class "ribbon normals"; a ribbon's world vertices (`by_frame/NAME/vertices`) the same when its matrix
+    rows agree too."""
+    by_key, rib = {e["key"]: e for e in entries}, _ribbons(A) & _ribbons(B)
+    ok = ("equal", "within")
+    out = []
+    for e in entries:
+        name = None
+        if e["status"] == "over" and (e.get("max") or 0.0) <= RIBBON_NORMALS:
+            if e["key"].startswith("lit.meshes/") and e["key"].endswith("/by_frame/attributes/normal"):
+                name = e["key"][len("lit.meshes/"):-len("/by_frame/attributes/normal")]
+            elif e["key"].startswith("by_frame/") and e["key"].endswith("/vertices"):
+                name = e["key"][len("by_frame/"):-len("/vertices")]
+        if name is None or name not in rib:
+            out.append(e)
+            continue
+        lit = f"lit.meshes/{name}"
+        pos = by_key.get(f"{lit}/by_frame/attributes/position")
+        same = (pos is not None and pos["status"] in ok and (pos.get("max") or 0.0) <= RIBBON_POSITIONS
+                and all(by_key[k]["status"] in ok for k in (f"{lit}/by_frame/triangles", f"by_frame/{name}/triangles")
+                        if k in by_key)
+                and not any(x["key"].startswith((f"{lit}/", f"by_frame/{name}/")) and x["status"] in ("shape",)
+                            or x["key"] in (f"{lit}/by_frame/slots", f"{lit}/by_frame/shown",
+                                            f"by_frame/{name}/shown") for x in entries))
+        if same and e["key"].startswith("by_frame/"):
+            m = by_key.get(f"{lit}/matrix")
+            same = m is None or m["status"] in ok
+        out.append(dict(e, status="ribbon normals", note=f"within {RIBBON_NORMALS:g}, positions within "
+                                                            f"{RIBBON_POSITIONS:g}") if same else e)
+    return out
+
+
 def diff(a_dir, b_dir, tols=None):
     """The report of two bakes (module docstring): {"ok", "arrays": [entry, worst first], "json": [...], ...}."""
     t0 = time.time()
@@ -722,7 +949,8 @@ def diff(a_dir, b_dir, tols=None):
         elif key not in A.arrays:
             entries.append(_entry(key, "missing_in_a", shape_b=list(B.arrays[key].shape)))
         else:
-            entries.append(compare_array(A, B, A.arrays[key], B.arrays[key], tol_of(key)))
+            entries.append(hidden_only(A, B, compare_array(A, B, A.arrays[key], B.arrays[key], tol_of(key)),
+                                       tol_of(key)))
     for key in sorted(set(A.geoms) | set(B.geoms)):
         if key not in B.geoms or key not in A.geoms:
             entries.append(_entry(key, "missing_in_b" if key in A.geoms else "missing_in_a"))
@@ -741,8 +969,12 @@ def diff(a_dir, b_dir, tols=None):
             entries.append(_entry(f, "missing_in_b" if f in A.files() else "missing_in_a"))
             continue
         same, at = _bytes_equal(os.path.join(a_dir, f), os.path.join(b_dir, f))
-        entries.append(_entry(f, "equal", max=0.0) if same else
-                       _entry(f, "over", max=float("inf"), where=f"byte {at}", note="bytes differ"))
+        if same:
+            entries.append(_entry(f, "equal", max=0.0))
+        elif _same_pixels(os.path.join(a_dir, f), os.path.join(b_dir, f)):
+            entries.append(_entry(f, IMAGE_SAME, note=f"bytes differ from byte {at}, decoded pixels the same"))
+        else:
+            entries.append(_entry(f, "over", max=float("inf"), where=f"byte {at}", note="bytes differ"))
     for f in sorted(covered - {"bake.json"} - glb_file):
         gone = [side for side, X in (("a", A), ("b", B)) if not os.path.exists(os.path.join(X.folder, f))]
         if len(gone) == 2:
@@ -766,9 +998,10 @@ def diff(a_dir, b_dir, tols=None):
     for side, X in (("A", A), ("B", B)):
         for p in X.problems:
             entries.append(_entry(f"layout:{side}", "problem", note=p))
+    entries = point_positions(ribbon_normals(A, B, entries))
     rank = {"missing_in_a": 0, "missing_in_b": 0, "shape": 0, "marks": 1, "json": 1, "problem": 1}
     entries.sort(key=lambda e: (rank.get(e["status"], 2), -(e.get("max") or 0.0), e["key"]))
-    bad = [e for e in entries if e["status"] not in ("equal", "within")]
+    bad = [e for e in entries if e["status"] not in ("equal", "within") + CLASSES]
     check = {side: ((X.doc.get("lit") or {}).get("check") or {}).get("worst_mm") for side, X in (("a", A), ("b", B))}
     return {"a": a_dir, "b": b_dir, "tol": tol_of.default, "ok": not bad, "arrays": entries,
             "json_differences": count[0], "check_worst_mm": check, "seconds": round(time.time() - t0, 2),

@@ -10,6 +10,8 @@ for three render sizes and two pixel aspects). Each object holds its channels, i
 `parent_bone`, `matrix_parent_inverse`, and Blender's `matrix_basis` and `matrix_world` after `view_layer.update()`;
 objects come parents first. Then the bit-exact files (`bits_*`: forward, float32 bits) and the place files
 (`place_*`: what `matrix_world = M` stores). Families after OUTDIR (`forward`, `place`) write only those.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py object` after it.
 """
 
 import json

@@ -2,7 +2,9 @@
 and bakes with only what she reaches evaluated on the frames, the rest of the bake's readings kept from the last one
 (mkmmd.blender.build.partial): what comes out is what a whole build of the same mk.toml makes, to the bit. The other
 member is held on twos too and a camera looks at her, so a reading kept that should not have been shows. A change to
-two members' tables is a whole build. Real builds of a tiny project; skipped without Blender."""
+two members' tables is a whole build. Real builds of a tiny project; skipped without Blender. Blender's walk
+(`--baker blender`) is the bake that has a partial; under the native bake join a member build bakes whole
+(test_bake_join)."""
 import shutil
 
 import pytest
@@ -79,7 +81,7 @@ def test_a_change_to_one_members_tables_bakes_what_she_reaches_as_a_whole_build_
     root = tmp_path / "p"
     root.mkdir()
     toml, bake = root / "mk.toml", root / "build" / "t.bake"
-    argv = ["build", "--project", str(root)]
+    argv = ["build", "--project", str(root), "--baker", "blender"]
 
     def build(force=False, lean=3, lean_r=2, fps=6):
         toml.write_text(TOML.format(pmx=pmx, rig=rig, lean=lean, lean_r=lean_r, fps=fps), encoding="utf-8")

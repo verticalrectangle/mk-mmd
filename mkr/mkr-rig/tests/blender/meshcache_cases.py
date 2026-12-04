@@ -10,6 +10,8 @@ the cache file and the base mesh's folder (`mesh_<mesh>/`, written by `mkmmd/ble
 scene frame (fractional frames through `frame_set`'s subframe), the animated `eval_*` value set before it, and what
 Blender evaluates: the mesh's vertex positions, corner normals and `loop_triangles` corners, from
 `object.evaluated_get(depsgraph).to_mesh()`.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py meshcache` after it.
 """
 
 import json

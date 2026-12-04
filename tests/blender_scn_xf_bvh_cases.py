@@ -2,13 +2,14 @@
 
     bl -b --factory-startup --python tests/blender_scn_xf_bvh_cases.py -- tests/data
 
-writes `scn_xf_bvh_ray.json`, `scn_xf_bvh_near.json` (per mesh: vertices, polygons, all_triangles, and per query
-the answer `[location, normal, index, distance]` or null) and `scn_xf_bvh_kd.json` (per tree: points, indices, and
+writes `scn_xf_bvh_ray.json.gz`, `scn_xf_bvh_near.json.gz` (per mesh: vertices, polygons, all_triangles, and per query
+the answer `[location, normal, index, distance]` or null) and `scn_xf_bvh_kd.json.gz` (per tree: points, indices, and
 per query `find`, `find_n`, `find_range`). The meshes: single random triangles (the arithmetic), grids of quads and
 of triangles with rays and points aimed at their vertices, edges and centres (the ties), a grid turned in space, a
 doubled grid (equal faces), an ellipsoid of quads and triangle fans (rays from inside), lattice triangle soups
 (shared coordinates: equal keys in the tree), a non-planar n-gon fan; limits exactly at the hit, rays starting on
 the surface."""
+import gzip
 import json
 import math
 import os
@@ -181,9 +182,8 @@ def main():
     rays, near = record_bvh(rng)
     kd = record_kd(rng)
     for name, data in (("ray", rays), ("near", near), ("kd", kd)):
-        with open(os.path.join(OUT, f"scn_xf_bvh_{name}.json"), "w") as fh:
+        with gzip.open(os.path.join(OUT, f"scn_xf_bvh_{name}.json.gz"), "wt") as fh:
             json.dump(data, fh, separators=(",", ":"))
-        assert os.path.getsize(fh.name) < 300_000, (name, os.path.getsize(fh.name))
 
 
 main()

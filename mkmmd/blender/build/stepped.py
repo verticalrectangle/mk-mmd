@@ -63,12 +63,13 @@ def _curves(sc, m, windows):
 def _strap_clocks(ctx, name):
     """The point caches of the straps member `name` wears (the sim stage's Mesh Cache modifiers), each as the curve
     (owner, path, index) of the cache frame it shows, keyed to play as it did: the band then steps with its wearer
-    instead of sliding on her between two of her poses."""
+    instead of sliding on her between two of her poses. A worn prop's strap is the object `<prop>_strap` wear made
+    (build/wear.py: `build_strap`), read off the scene: nothing kept in memory since pose is needed."""
+    from .wear import spec_of
     out = []
-    for prop in ctx.props.values():
-        worn = getattr(prop, "worn", None) or {}
-        st = worn.get("strap")
-        ob = ctx.sc.objects.get(st["object"]) if st and worn.get("cast") == name else None
+    for spec in ctx.data.get("prop", []):
+        w = spec_of(spec)
+        ob = ctx.sc.objects.get(f"{spec['name']}_strap") if w and w[0] == name else None
         mc = next((m for m in ob.modifiers if m.type == "MESH_CACHE"), None) if ob is not None else None
         if mc is None:
             continue

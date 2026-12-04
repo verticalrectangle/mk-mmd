@@ -34,21 +34,58 @@
 
 mod byframe;
 pub mod clipwalk;
+mod freeze;
 mod json;
 mod plan;
+pub mod shown;
 mod source;
 mod write;
 
-pub use byframe::{ByFrame, Make, BAKE_BIN_CAP, CACHE_VALUES, LIT_CAP};
+pub use byframe::{ByFrame, Make, RibbonAttr, BAKE_BIN_CAP, CACHE_VALUES, LIT_CAP, RIBBON_INPUTS};
 pub use json::J;
 pub use plan::{
     Attr, Camera, Focus, Joints, Light, LightKind, LitCamera, LitMesh, LitMorphs, LitObject, Morphs, Node,
-    Inputs, Plan, Point, PointAt, Shows, ShowsList, Socket, Src, Tint,
+    Inputs, Plan, Point, PointAt, RibbonTree, Shows, ShowsList, Socket, Src, Tint, read_members_in,
 };
+pub use freeze::Frozen;
 pub use source::{Frames, TruthFrames};
 pub use write::{write, write_with, Family, Report};
 
 use crate::math::DMat4;
+
+/// This thread's CPU time (`CLOCK_THREAD_CPUTIME_ID`): what the walk's per-part times sum over the threads, so that
+/// they measure work, not the waits a loaded machine adds.
+#[derive(Clone, Copy)]
+pub(crate) struct ThreadClock(u64);
+
+#[repr(C)]
+struct Timespec {
+    sec: i64,
+    nsec: i64,
+}
+
+unsafe extern "C" {
+    fn clock_gettime(clock: i32, tp: *mut Timespec) -> i32;
+}
+
+impl ThreadClock {
+    fn read() -> u64 {
+        const CLOCK_THREAD_CPUTIME_ID: i32 = 3;
+        let mut t = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: a valid out pointer; the clock exists on every Linux.
+        unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut t) };
+        t.sec as u64 * 1_000_000_000 + t.nsec as u64
+    }
+
+    pub(crate) fn now() -> ThreadClock {
+        ThreadClock(Self::read())
+    }
+
+    /// CPU nanoseconds this thread spent since `now()`.
+    pub(crate) fn ns(self) -> u64 {
+        Self::read().saturating_sub(self.0)
+    }
+}
 
 /// Blender's `(x, y, z)` in glTF's axes `(x, z, -y)`: `gl(M) = A M Aᵀ` (bake.py `gl`). Exact: a permutation and a sign.
 pub fn gl(m: &DMat4) -> DMat4 {
@@ -108,4 +145,22 @@ pub fn ranges(flags: impl IntoIterator<Item = bool>) -> Vec<[usize; 2]> {
         out.push([s, n]);
     }
     out
+}
+
+/// glibc's allocator kept from giving memory back to the system and taking it again: the walk's buffers come and
+/// go per frame and thread, and each fresh page is a page fault (~600k on a large bake, seconds of system time).
+/// Large blocks (up to 32 MiB) come from the heap, the heap grows 256 MiB at a time and is never trimmed.
+pub fn keep_memory() {
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    const M_TRIM_THRESHOLD: i32 = -1;
+    const M_TOP_PAD: i32 = -2;
+    const M_MMAP_THRESHOLD: i32 = -3;
+    // SAFETY: glibc's mallopt with its documented parameters; called before the walk's threads allocate
+    unsafe {
+        mallopt(M_MMAP_THRESHOLD, 32 << 20);
+        mallopt(M_TRIM_THRESHOLD, i32::MAX);
+        mallopt(M_TOP_PAD, 256 << 20);
+    }
 }

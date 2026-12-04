@@ -462,6 +462,24 @@ def clamp_look(f, u, d, share, limits=None):
     return tuple(out / np.linalg.norm(out))
 
 
+def look_may_clamp(f, u, d, share, limits=None, margin=1e-6):
+    """Over frames (f, u, d (F, 3), share (F,)): False where `clamp_look` surely returns None (the look inside the
+    head's range by more than `margin` rad), so only the other frames need it (its exact per-frame answer)."""
+    f, u, d, share = (np.asarray(v, float) for v in (f, u, d, share))
+    lim = dict(HEAD_LIMITS, **(limits or {}))
+    d = d / (np.sqrt((d * d).sum(-1)) + 1e-12)[:, None]
+    du = (d * u).sum(-1)
+    dh = d - du[:, None] * u
+    yaw = np.arctan2((np.cross(f, dh) * u).sum(-1), (f * dh).sum(-1))
+    pole = np.sqrt((dh * dh).sum(-1)) < 1e-3                     # straight along u: left to clamp_look itself
+    elev = np.arcsin(np.clip(du, -1.0, 1.0))
+    s = np.where(share > 0, share, 1.0)
+    y_max = math.radians(lim["yaw"]) / s
+    e_lo, e_hi = -math.radians(lim["down"]) / s, math.radians(lim["up"]) / s
+    inside = (np.abs(yaw) <= y_max - margin) & (elev >= e_lo + margin) & (elev <= e_hi - margin) & ~pole
+    return (share > 0) & ~inside
+
+
 # ------------------------------------------------------------------------------ the whole body: turning round, airborne
 TURN_LEAD = 0.05                 # s: the chest turns this far ahead of the hips, and unwinds as they arrive ...
 CHEST_MAX = math.radians(30.0)   # ... by at most about this much (the spine's twist)

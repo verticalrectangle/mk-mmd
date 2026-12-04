@@ -270,7 +270,7 @@ class Vector(_Base):
             raise ValueError("Vector.length = value: cannot set a vectors length to a negative value")
         n = math.sqrt(self._a @ self._a)
         if n != 0.0:
-            self._a *= v / n
+            self._a[:] = _r32(self._a * (v / n))      # a 32-bit result (the value's form itself: not recorded)
 
     magnitude = length
 
@@ -490,13 +490,13 @@ class Vector(_Base):
     def __iadd__(self, o):
         b = self._other(o, "addition", "+=")
         self._w()
-        self._a += b
+        self._a[:] = _r32(self._a + b)                   # 32-bit result also on wrapped/owned storage
         return self
 
     def __isub__(self, o):
         b = self._other(o, "subtraction", "-=")
         self._w()
-        self._a -= b
+        self._a[:] = _r32(self._a - b)
         return self
 
     def __mul__(self, o):
@@ -522,7 +522,7 @@ class Vector(_Base):
             if len(o._a) != len(self._a):
                 raise ValueError("Vector multiplication: vectors must have the same dimensions for this operation")
             self._w()
-            self._a *= o._a
+            self._a[:] = _r32(self._a * o._a)
             return self
         f = _scalar(o)
         if f is None:
@@ -1728,6 +1728,10 @@ def _track_quat(v, track, up):
     ln = math.sqrt(v @ v)
     if ln == 0.0:
         return np.array([1.0, 0.0, 0.0, 0.0])
+    q = _xf32.track_quat_s(v.astype(np.float32).tolist(), track, up, exact_only=True)   # mathutils' 32-bit bits
+    if q is not None:
+        return np.array(q)
+    # an exact half-turn twist or |v| < 1e-4: Blender's numbers as found in 64 bits (values, not bits)
     d = v * (ts / ln)
     t_axis = np.zeros(3)
     t_axis[ti] = 1.0

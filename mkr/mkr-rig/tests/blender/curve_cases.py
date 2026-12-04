@@ -9,6 +9,8 @@ uniform or not). Per curve and frame (`curves_<seed>_<frame>.json`): the stored 
 the frame, the object's and the hooks' targets' matrices, and the points Blender evaluates: read from
 `object.evaluated_get(depsgraph).to_curve(depsgraph, apply_modifiers=True)` (the evaluated object's `data` holds the
 points before its modifiers; `to_curve` with modifiers gives them after the hooks, before tessellation).
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py curve` after it.
 """
 
 import json

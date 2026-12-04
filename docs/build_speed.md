@@ -138,9 +138,32 @@ keying, perform, pose, stepped, yarn, sets. Step 6 below is the way to make a ch
    a bone), a full build where a rule cannot tell.
 7. **Bake and render together.** mkr draws the frames the bake has written, as `mk post --follow` finishes the video
    while the render draws. Worth it once the bake is the slowest part of a run. Status: later.
-8. **No Blender in the build for MMD models.** The rig, the physics and the shape keys evaluated in Rust from the PMX and
-   VMD files, with parity tests against Blender's evaluation as mkr has against its frames. The largest gain and the
-   largest job. Status: later.
+8. **No Blender in the build.** The stages on a scene held in mk's process, evaluated by `mkr/mkr-rig` as Blender
+   evaluates it, the bake written by the native assembler and one walk of `mkr-rig bake`, every piece proved against
+   Blender ([native_build.md](native_build.md)). Status: `mk build --native` builds a project end to end with no
+   Blender process, the bench included (below); the cutover (`BACKEND`) is open.
+
+## The native build (2026-12-04; measured on a LOADED machine)
+
+These rows were measured with the machine shared at a load average of 30 to 50 (wall seconds are noise there; the
+report's `cpu` is the figure to read) and stand until quiet numbers replace them. Every other native time, with its
+condition: [native_build.md: Measured speeds](native_build.md#measured-speeds).
+
+| | native (`mk build --native`, parts warm, no Blender process) | Blender (the bench's whole build, quiet) |
+|---|---|---|
+| the bench, whole build | 676 s wall, ≈376 CPU s | 591 s wall |
+| sets / props / cast | 0.4 / 2.2 / 4.4 CPU s | 23 / 4 / 8 |
+| pose | 29.8 CPU s | 30 |
+| perform | 91.4 CPU s | 46 |
+| shots | 3.1 CPU s | |
+| sim (every solve cached) | 121.5 CPU s | 140 |
+| stepped | 17.3 CPU s | 46 |
+| marionette | 7.2 CPU s | 13 |
+| yarn | 10.3 CPU s | 52 |
+| save | 5.3 CPU s | |
+| bake (with the clip search) | 82.2 CPU s | 225 |
+| one camera's clip search (600 objects) | 0.6-1.2 ms | 5.6-21 ms (`mkmmd.core.clip`) |
+| the evaluator, 3101 frames | 1.5 s wall on 12 cores | 69 s (the bake's walk of frame changes) |
 
 ## One cast member changed: the design (2026-12-02; the bake for her alone landed, FastBuild7)
 

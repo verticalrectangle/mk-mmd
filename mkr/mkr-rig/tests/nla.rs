@@ -2,6 +2,8 @@
 //! `nla` against Blender's evaluated datablocks: the cases `tests/blender/nla_cases.py` wrote (objects, pose bones
 //! and shape keys animated through NLA strips, read frame by frame).
 
+mod common;
+
 use std::collections::HashMap;
 
 use mkr_rig::nla::{
@@ -100,12 +102,12 @@ struct File {
 
 fn groups() -> Vec<(String, Vec<Case>)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/nla");
-    let mut out: Vec<(String, Vec<Case>)> = std::fs::read_dir(&dir)
+    let mut out: Vec<(String, Vec<Case>)> = common::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .map(|p| {
-            let f: File = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            let f: File = serde_json::from_str(&common::read_to_string(&p).unwrap()).unwrap();
             (p.file_stem().unwrap().to_string_lossy().into_owned(), f.cases)
         })
         .collect();

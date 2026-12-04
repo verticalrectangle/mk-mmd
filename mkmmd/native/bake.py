@@ -28,6 +28,7 @@ or per-vertex Python loop.
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -115,10 +116,12 @@ class _Scene:
     """What the assembler reads of a scene file's `scene.json`: objects by name in the scene's order, collections,
     animation (which properties are keyed or driven)."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, doc=None):
         self.folder = Path(folder)
-        with open(self.folder / "scene.json", encoding="utf-8") as fh:
-            self.doc = d = json.load(fh)
+        if doc is None:
+            with open(self.folder / "scene.json", encoding="utf-8") as fh:
+                doc = json.load(fh)
+        self.doc = d = doc                # read, never written (the build's model may hand its own)
         self.objects = {o["name"]: o for o in d["objects"]}
         self.colls = {c["name"]: c for c in d["collections"]}
         self.master = d["collections"][0]["name"]
@@ -357,8 +360,13 @@ class _Part:
             r = dict(r, name=self.ob(r["name"]), materials=[self.mt(m) for m in r["materials"]],
                      armature=self.ob(r["armature"]) if r["armature"] else None)
             self.meshes[r["name"]] = r
-        self.materials = {self.mt(k): _rename_doc(v, ob) for k, v in self.lit["materials"].items()}
-        self.groups = {k: _rename_doc(v, ob) for k, v in self.lit["groups"].items()}
+        im = mapping.get("images", {})                   # a part's images renamed by the merge (Blender: per part)
+        self.materials = {self.mt(k): _rename_doc(v, ob, im) for k, v in self.lit["materials"].items()}
+        for n, i in mapping.get("material_ids", {}).items():     # mmd_tools' ids renumbered as cast._append does
+            if n in self.materials:
+                self.materials[n]["settings"]["mmd_material"]["material_id"] = i
+        self.groups = {k: _rename_doc(v, ob, im) for k, v in self.lit["groups"].items()}
+        self.images = {im.get(k, k): v for k, v in self.lit["images"].items()}
         self.objects = [self.ob(n) for n in self.meta["objects"]]
         self.mesh_dirs = {self.ob(k): self.folder / v for k, v in (self.meta.get("meshes") or {}).items()}
         self.objects_rec = {self.ob(k): dict(v, materials=[self.mt(m) for m in v.get("materials", [])])
@@ -396,16 +404,20 @@ class _Part:
         return self._fragment()[1]
 
 
-def _rename_doc(doc, ob):
-    """A material or group record with the part's object names made the scene's (an Object pointer in a node's
-    props: a Texture Coordinate node's object)."""
-    if not ob:
+def _rename_doc(doc, ob, im=None):
+    """A material or group record with the part's object and image names made the scene's (an Object pointer in a
+    node's props: a Texture Coordinate node's object; an image node's image)."""
+    if not ob and not im:
         return doc
     tree = doc.get("tree")
     for n in (tree or {}).get("nodes", []):
         o = n["props"].get("object")
         if isinstance(o, dict) and o.get("name") in ob:
             n["props"]["object"] = dict(o, name=ob[o["name"]])
+        if im and n.get("image") in im:
+            n["image"] = im[n["image"]]
+        if im and isinstance(n["props"].get("image"), str) and n["props"]["image"] in im:
+            n["props"]["image"] = im[n["props"]["image"]]
     return doc
 
 
@@ -413,8 +425,8 @@ def _rename_doc(doc, ob):
 class _Blob:
     """lit.bin being written (bake_lit._Blob): arrays appended 16-byte aligned; a copy is a slice of a mapped blob."""
 
-    def __init__(self, path):
-        self.fh = open(path, "wb")
+    def __init__(self, path=None):
+        self.fh = open(path, "wb") if path is not None else io.BytesIO()   # None: in memory (fh.getvalue())
         self.size = 0
 
     def put_bytes(self, b):
@@ -614,11 +626,10 @@ def _channels(S, kind, owner, doc):
 
 
 # ================================================================================================= values
-def _values(scene_dir, S, frames, hide, keys, objects, slots):
-    """The evaluator's values the static part depends on: `hide_render` [F, N] of `hide`, the shape key values of the
-    datablocks `keys` [F, K] each, `objects`' world matrices on the first frame, `slots` on the first frame."""
-    from . import rig
-    sc = rig.open(scene_dir)
+def _values(sc, S, frames, hide, keys, objects, slots):
+    """The evaluator's values the static part depends on (`sc`: an open `mkmmd.native.rig` scene): `hide_render`
+    [F, N] of `hide`, the shape key values of the datablocks `keys` [F, K] each, `objects`' world matrices on the
+    first frame, `slots` on the first frame."""
     out = {"hide_render": np.zeros((len(frames), 0), bool), "shape_keys": {}, "objects": None, "slots": None}
     if hide or keys:
         s = sc.sampler(hide_render=list(hide), shape_keys=list(keys))
@@ -962,16 +973,19 @@ def _bend_frames(n):
     return check, sorted({int(round(x)) for x in np.linspace(0, n - 1, 10)[1:-1]} - set(check))
 
 
-def _bend_fits(rig_bin, scene_dir, frame0, n, want, store, work):
+def _bend_fits(rig_bin, scene_dir, frame0, n, freezes, want, store, work):
     """`mkr-rig bend` (notes: bendfit_doc) over `want` [(object, mesh dump, part key or None)]: ({object: its fit
-    {fans, check, arrays...} or {error}}, check frames, fit frames)."""
+    {fans, check, arrays...} or {error}}, check frames, fit frames). A fit or check frame inside a freeze reads the
+    held world's frame (`freezes`: bake.json's), as Blender's bake captures them in its loop."""
+    from ..core import freeze as FZ
     check, fit = _bend_frames(n)
     if not want:
         return {}, check, fit
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     store.mkdir(parents=True, exist_ok=True)
-    job = {"fit_frames": [frame0 + k for k in fit], "check_frames": [frame0 + k for k in check], "store": str(store),
+    job = {"fit_frames": [FZ.source(freezes, frame0 + k) for k in fit],
+           "check_frames": [FZ.source(freezes, frame0 + k) for k in check], "store": str(store),
            "meshes": [{"name": nm, "mesh": str(Path(d).resolve()), "key": key} for nm, d, key in want]}
     with open(work / "job.json", "w", encoding="utf-8") as fh:
         json.dump(job, fh, ensure_ascii=False)
@@ -1031,7 +1045,7 @@ def _put_bend(blob, f, src, corner, tri_loops, d, attrs):
 # ================================================================================================= the assembler
 def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, luts=None, base=None, maps=None,
              handed=None, meshes=None, rig_bin=None, bend=True, bend_store=None, remap=(), rows=True, clip=False,
-             log=None):
+             log=None, doc=None, rig_scene=None):
     """Write the bake folder `out_dir` (module docstring). `parts`: part folders in the build's order; `base`: the scene
     file the parts were merged into (the scene stage's), for their names; `maps`: instead, each part's names in the
     scene ({kind: {part name: scene name}}, what `parts.merge` answered when the build merged it); `project`: a
@@ -1046,6 +1060,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     `rows`: run `mkr-rig bake` (else only the static folder `<out_dir>.static` is written); `clip`: with it, the clip
     stage's search (`mkr-rig bake --clip`: `clip.json` and `clip.reach.npz` beside `out_dir`, report["clip"]).
     Returns the report (`borrowed`: {kind: [what]} taken from `borrow`)."""
+    # `doc`: the scene file's scene.json as the build holds it (else read from `scene_dir`); `rig_scene`: an open
+    # `mkmmd.native.rig` scene of the same state (else opened on `scene_dir`): what the build has in memory.
     from ..project import Project
     t_all = time.perf_counter()
     times = {}
@@ -1053,7 +1069,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     proj = project if isinstance(project, Project) else Project.load(project)
     out_dir = Path(out_dir)
     t = time.perf_counter()
-    S = _Scene(scene_dir)
+    S = _Scene(scene_dir, doc)
     times["scene"] = time.perf_counter() - t
 
     # ---------------------------------------------------------------- the parts, under the scene's names (ii)
@@ -1071,7 +1087,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             mat_src[k] = (c, v)
         for k, v in c.groups.items():
             group_src.setdefault(k, (c, v))
-        for k, v in c.lit["images"].items():
+        for k, v in c.images.items():
             image_src.setdefault(k, (c, v))
         mesh_dirs.update(c.mesh_dirs)
         eval_dirs.update(c.eval_dirs)
@@ -1089,8 +1105,11 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             hand_mats = json.load(fh)
         hand_dumps = {nm: hand / "meshes" / nm for nm in ho["meshes"] if (hand / "meshes" / nm / "mesh.json").is_file()}
         mesh_dirs.update(hand_dumps)
-        for k, v in hand_mats.items():
-            mat_src[k] = (None, dict(v, anim=[]))
+        for k, v in hand_mats.items():                  # a record may carry images no part holds (breathe's films)
+            v = dict(v, anim=[])
+            for n, r in (v.pop("images", None) or {}).items():
+                image_src.setdefault(n, (None, r))
+            mat_src[k] = (None, v)
         if handed is None:
             handed = {"meshes": list(ho["meshes"]), "materials": list(ho["materials"])}
     handed = handed if handed is not None else stage_work(S, caps)
@@ -1140,8 +1159,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     enabled = S.enabled()
     watch = [o for o in scene_objs if o["name"] in enabled and "mk_screen" not in (o.get("custom") or {})
              and (S.renders(o) or "mk_aspect" in (o.get("custom") or {}))]
-    if any("mk_screen" in (o.get("custom") or {}) for o in scene_objs):
-        raise AssembleError("screen type is not implemented natively (lit.screen)")
+    screen_objs = [o for o in scene_objs if "mk_screen" in (o.get("custom") or {})]
     always = {o["name"]: "mk_aspect" in (o.get("custom") or {}) and not S.keyed_hide(o["name"]) for o in watch}
     lights, tracks, lflex, left = [], [], [], {}
     for o in watch:
@@ -1196,12 +1214,14 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
         add_slots("worlds", world["name"], path, s, True)
     for g, node, s, io, path in gchans:                 # a shader node group's (lit.groups[].anim)
         add_slots("node_groups", g, path, s, False)
+    from . import rig
+    rsc = rig_scene if rig_scene is not None else rig.open(scene_dir)
     if rows:                        # which records exist comes from mkr-rig bake's walk (members.json): candidates now
-        vals = _values(scene_dir, S, frames, [], [], [o["name"] for o in meshes], slots)
+        vals = _values(rsc, S, frames, [], [], [o["name"] for o in meshes], slots)
         shows = {nm: np.ones(n, bool) for nm in hide_names}
         live_blocks = None
     else:                           # no walk: the evaluator's pass over the clip
-        vals = _values(scene_dir, S, frames, hide_names, sk_names, [o["name"] for o in meshes], slots)
+        vals = _values(rsc, S, frames, hide_names, sk_names, [o["name"] for o in meshes], slots)
         hpos = {nm: i for i, nm in enumerate(hide_names)}
         shows = {nm: ~vals["hide_render"][:, hpos[nm]] for nm in hide_names}
         live_blocks = {k: set(np.flatnonzero((v != 0.0).any(0)).tolist()) for k, v in vals["shape_keys"].items()}
@@ -1314,6 +1334,27 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
         for m in names:
             if m is not None and m not in lit_mats:
                 lit_mats.append(m)
+    screen_recs, screen_left, screen_bytes = [], [], b""
+    if screen_objs:                 # screen type (ScreenType's words): its arrays first in lit.bin, in both passes
+        from . import screentype as ST
+        mem = _Blob()
+        try:
+            screen_recs, screen_left = ST.words(rsc, S, list(zip(parts, maps)), frame0, n, mem.put)
+        except ST.ScreenTypeError as e:
+            raise AssembleError(str(e)) from None
+        pos = {nm: i for i, nm in enumerate(S.order)}
+        screen_recs.sort(key=lambda r: pos[r["name"]])     # bake_lit's: the scene's order
+        for r in screen_recs:                           # bake_lit._geom: the slots that hold triangles, renumbered
+            used = sorted({s[0] for g in r["by_frame"]["geoms"] for s in g["slots"]})
+            new = {i: j for j, i in enumerate(used)}
+            for g in r["by_frame"]["geoms"]:
+                g["slots"] = [[new[s[0]], *s[1:]] for s in g["slots"]]
+            r["materials"] = [r["materials"][i] for i in used]
+        screen_bytes = mem.fh.getvalue()
+        blob.put_bytes(screen_bytes)                    # at 0: the offsets the words hold
+        for r in screen_recs:
+            add_mats(r["materials"])
+        report["native"]["screen type"] = [r["name"] for r in screen_recs]
     shown_tracks = [(o, kind, arm, why) for o, kind, arm, why in tracks if always[o["name"]] or shows[o["name"]].any()]
     fits, check_k, fit_k = {}, None, None
     if bend:                                            # the bend fit (v): `mkr-rig bend` over every bending mesh
@@ -1323,7 +1364,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                 for o, kind, *_ in shown_tracks if (kind == "skinned" or S.shape_keys_of(o) is not None)
                 and o["name"] in mesh_dirs and (o["name"] in hand_dumps or o["name"] not in handed["meshes"])]
         store = Path(bend_store) if bend_store is not None else out_dir.with_name(out_dir.name + ".bendfit")
-        fits, check_k, fit_k = _bend_fits(_rig_bin(rig_bin), scene_dir, frame0, n, want, store,
+        fits, check_k, fit_k = _bend_fits(_rig_bin(rig_bin), scene_dir, frame0, n, freezes, want, store,
                                           out_dir.with_name(out_dir.name + ".bend"))
         times["bend fit"] = time.perf_counter() - tb
         report["bend"] = {nm: {k: f.get(k) for k in ("reused", "seconds", "error") if k in f} for nm, f in fits.items()}
@@ -1344,9 +1385,68 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     for o, *_ in shown_tracks:
         add_mats(slots_of(o))
     flex_shown = [(o, why) for o, kind, arm, why in lflex if always[o["name"]] or shows[o["name"]].any()]
+    wt_recs, wt_bytes = {}, b""
+    wt_objs = [o for o, _ in flex_shown if S.is_type(o)]
+    if wt_objs:                     # world type (worldtype.texts): a text's per-frame words, made here; the walk copies
+        from . import worldtype as WT
+        wmem = _Blob()
+        def rd(mats):
+            return _reads([d for d in (_doc_of(m, {}, mat_src, brw) for m in dict.fromkeys(mats) if m is not None) if d],
+                          gcand)
+        recs, wt_left = WT.texts(rsc, S, list(zip(parts, maps)), frame0, n, wmem.put, rd,
+                                 WT.clip_extra(S, frame0, n) if clip else ())   # frames the clip search reaches
+        if wt_left:
+            raise AssembleError("; ".join(f"text {r['name']!r}: {r['why']}" for r in wt_left))
+        wt_recs, wt_bytes = {r["name"]: r for r in recs}, wmem.fh.getvalue()
+        wt_base = 0 if rows else blob.put_bytes(wt_bytes)
+        for r in recs:
+            for gm in r["by_frame"]["geoms"]:
+                gm["triangles"]["offset"] += wt_base
+                for a in gm["attributes"].values():
+                    a["offset"] += wt_base
+        if rows:
+            with open(blob_dir / "lit.bin", "wb") as fh:    # the walk copies each record's part (Make::Copy)
+                fh.write(wt_bytes)
+        report["native"]["world type"] = {r["name"]: r["stats"] for r in recs}
+        eval_slots.update({nm: list(r["materials"]) for nm, r in wt_recs.items()})    # what its Set Material gives
     for o, _ in flex_shown:
         add_mats(slots_of(o))
     t = time.perf_counter()
+
+    def _added_points(nm):
+        """A part's mesh a stage handed over with its geometry unchanged (breathe adds `spill~breathe`): {attr key:
+        values per captured vertex} of the point attributes the materials read that the capture lacks (none: {}), the
+        part's capture kept. Each captured vertex is the dump's point at its position's float32 bits (points at one
+        place must agree on those values). None when the stage changed more: `_geom` on the dump."""
+        if nm not in hand_dumps or nm not in cap_mesh or cap_mesh[nm][1]["geom"] is None:
+            return None
+        c, r = cap_mesh[nm]
+        g = r["geom"]
+        d = _Dump(hand_dumps[nm])
+        if d.meta.get("shape_keys"):                   # the stage keyed shapes (the strings): `_geom` on the dump
+            return None
+        gdocs = {**{k: v for k, (_, v) in group_src.items()}, **B["lit"]["groups"]}
+        docs = [_doc_of(m, {}, mat_src, brw) for m in dict.fromkeys(r["materials"]) if m is not None]
+        if _object_reads(docs, gdocs):                 # object attributes a stage writes: the hand-over branch's
+            return None
+        vals = {k: d.attr(k[5:]) for k in sorted(_reads(docs, gdocs))
+                if k.startswith("attr:") and k not in g["attributes"]}
+        vals = {k: v for k, v in vals.items() if v is not None}       # one the mesh lacks: Blender captures none
+        if any(v[0] != "POINT" for v in vals.values()):
+            return None
+        nv, pos = g["vertices"], g["attributes"]["position"]
+        P = np.frombuffer(_slice(c.bin, pos["offset"], nv * 12), np.float32).reshape(nv, 3)
+        Q = np.ascontiguousarray(d["position"].astype(float) @ AXES3.T, np.float32)     # a permutation and a sign
+        _, first, inv = np.unique(Q.view(np.dtype((np.void, 12))).reshape(-1), return_index=True, return_inverse=True)
+        inv = inv.reshape(-1)
+        for _, a in vals.values():                     # points at one place, told apart by nothing: one value
+            if (a != a[first[inv]]).any():
+                return None
+        at = {Q[i].tobytes(): i for i in first}
+        idx = [at.get(p.tobytes()) for p in P]
+        if None in idx or len(set(idx)) != len(first):  # a point moved, added or gone: the geometry changed
+            return None
+        return {k: a[idx] for k, (_, a) in vals.items()}
 
     def write_track(o, kind, arm, why):
         """A shown static or skinned lit mesh's record, its arrays put into `blob` (None: nothing to draw)."""
@@ -1355,7 +1455,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                     "aspect": (o.get("custom") or {}).get("mk_aspect"), "object": _object_rec(o),
                     "object_attrs": {}, "instance": None, "shown": None, "matrix": None, "armature": None,
                     "dqs": False}
-        if nm in hand_dumps and kind == "static":                   # (iii): the stage's, from its hand-over
+        added = _added_points(nm) if kind == "static" else None
+        if nm in hand_dumps and kind == "static" and added is None:  # (iii): the stage's, from its hand-over
             d = _Dump(hand_dumps[nm])
             mats = slots_of(o)
             gdocs = {**{k: v for k, (c, v) in group_src.items()}, **B["lit"]["groups"]}
@@ -1380,7 +1481,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                 rec["bend"] = bend_of(nm, nv, attrs, lambda: (g["src"], g["corner"], g["tri_loops"], d))
             rec["object_attrs"] = {k: {"offset": 0, "frames": n} for k in _object_reads(docs, gdocs)}
             report["native"].setdefault("stage meshes (iii)", []).append(nm)
-        elif nm in handed["meshes"]:                                 # (iii): the stage's, borrowed
+        elif nm in handed["meshes"] and added is None:               # (iii): the stage's, borrowed
             brw.take("(iii) lit meshes", nm)
             r = _copy_record(blob, brw.mm, b_lit[nm])
             rec = dict(r, shown=None, **{k: base_rec[k] for k in ("visible", "object", "aspect")})
@@ -1397,6 +1498,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             mm = c.bin
             nv = g["vertices"]
             attrs, tris = _copy_geom(blob, mm, g["attributes"], g["triangles"], nv)
+            for k, a in (added or {}).items():                       # a hand-over's new point attribute (breathe)
+                attrs[k] = {"offset": blob.put(a, "f32"), "comp": int(a.shape[1]), "type": "f32"}
             rec = dict(base_rec, materials=r["materials"], vertices=nv, attributes=attrs, triangles=tris,
                        slots=g["slots"], morphs=None, bend=None, by_frame=None)
             if kind == "skinned":
@@ -1431,13 +1534,15 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     for o, why in flex_shown:
         nm = o["name"]
         mats = slots_of(o)
-        lit_meshes.append({"name": nm, "kind": "by_frame", "materials": [m for i, m in enumerate(mats)
-                                                                          if m not in mats[:i]] or [None],
+        wr = wt_recs.get(nm)
+        lit_meshes.append({"name": nm, "kind": "by_frame",
+                           "materials": wr["materials"] if wr else [m for i, m in enumerate(mats)
+                                                                     if m not in mats[:i]] or [None],
                            "visible": _visible(o), "aspect": (o.get("custom") or {}).get("mk_aspect"),
                            "object": _object_rec(o), "object_attrs": {}, "instance": None, "shown": None,
                            "matrix": None, "armature": None, "dqs": False, "why": why, "vertices": None,
                            "attributes": None, "triangles": None, "slots": None, "morphs": None, "bend": None,
-                           "by_frame": {"geoms": [], "frames": [-1] * n}, "record": nm})
+                           "by_frame": wr["by_frame"] if wr else {"geoms": [], "frames": [-1] * n}, "record": nm})
     blob.close()
     times["lit.bin"] = time.perf_counter() - t
 
@@ -1468,6 +1573,8 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                         sock["value"] = v if isinstance(sock["value"], list) else v[0]
         mat_docs[m]["anim"].append({"node": node, "socket": s["identifier"], "io": io, "size": len(v), "offset": 0,
                                     "frames": n})
+    if wchans:                                          # the frame0 values go into a copy, not the scene's world
+        world = dict(world, tree=json.loads(json.dumps(world["tree"])))
     for node, s, io, path in wchans:                    # the world's the same (lit.world.anim)
         v = socket_value(world["name"], path, s)
         for nd in world["tree"]["nodes"]:
@@ -1509,16 +1616,17 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
         for i, name in enumerate(sorted(names)):
             if name in image_src:
                 c, r = image_src[name]
-                folder = c.folder
+                folder = c.folder if c is not None else None     # None: a hand-over's, its file at `src`
             else:
                 brw.take("(iii) images", name)
                 r, folder = B["lit"]["images"][name], brw.folder
             r = dict(r)
+            src = r.pop("src", None)
             f = r["file"]
             if f and f.startswith("images/"):           # packed or generated: a file of the part's, renumbered
                 safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._") or "image"
                 r["file"] = f"images/{i:03d}_{os.path.splitext(safe)[0]}{os.path.splitext(f)[1]}"
-                _clone(folder / f, dest / r["file"])
+                _clone(Path(src) if src else folder / f, dest / r["file"])
             elif r.get("project_file"):                 # a file inside the project the part was made in: this one's
                 r["file"] = os.path.normpath(str(proj.root / r["project_file"]))
             r.pop("project_file", None)
@@ -1588,7 +1696,9 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
         if rec.get("morphs"):
             rec["morphs"]["values"] = at()
     points = {}
-    table, points_error = _points(proj, fps, frame0, n, out_dir.with_name(out_dir.name + ".points.json"))
+    table, points_error = _points(proj, fps, frame0, n,      # the build's cache (beside the bend store), else the bake's
+                                  Path(bend_store).parent / "points" if bend_store is not None
+                                  else out_dir.with_name(out_dir.name + ".points"))
     for key, expr, runs in table:
         points[key] = {"expr": expr, "offset": at(), "frames": runs, "errors": []}
     lit_lights = []
@@ -1630,12 +1740,37 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     left_out = [{"name": nm, "why": why, "shows": []} for nm, (why, of) in sorted(left.items())]
     records = {}
     look_names = {o["name"] for o in looks}
-    for rec in lit_meshes:
+    for rec in lit_meshes + [{"record": r["name"]} for r in screen_recs]:
         if rec["record"] not in look_names and rec["record"] not in records:
             colls, props = _record(S, ob[rec["record"]])
             records[rec["record"]] = {"collections": colls, "props": props}
 
     lut_files, view_lut, looks_lut = _luts(S, sett["view"], maker, luts, brw, report)
+    screen_doc = None
+    if screen_objs:                 # bake_lit._screen_doc: the screen pass (its LUT: the looks' Standard view)
+        from ..core import screentype as SR
+        lut_files["screen_lut.bin"] = lut_files["looks_lut.bin"]
+        screen_doc = {"lut": {"file": "screen_lut.bin", **{k: looks_lut[k] for k in ("n", "lo", "hi")}},
+                      "zero": looks_lut["zero"], "floor": looks_lut["floor"],
+                      "view": {"transform": "Standard", "look": "None", "exposure": 0.0, "gamma": 1.0, "curve": False,
+                               "display": sett["view"]["display"]},
+                      "cameras": {o["name"]: {"type": "ORTHO", "ortho_scale": SR.ortho_scale(tuple(o["size"])),
+                                              "sensor_fit": "AUTO", "clip": [0.1, 100.0], "size": list(o["size"]),
+                                              "matrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0]}
+                                  for o in outputs},     # at z = 10 looking down -z (glTF axes: y = 10)
+                      "pass": {"engine": "BLENDER_EEVEE_NEXT", "film_transparent": True, "lights": False,
+                               "world": "black", "motion_blur": False, "dither": 0.0, "compositing": False,
+                               "use_raytracing": False, "samples": {"default": 16, "looks": _look_samples(S)}},
+                      "format": {"file_format": "PNG", "color_mode": "RGBA", "color_depth": 8, "alpha": "STRAIGHT"},
+                      "meshes": [{"name": r["name"], "kind": "by_frame", "materials": r["materials"] or [None],
+                                  "visible": _visible(ob[r["name"]]), "aspect": r["aspect"],
+                                  "object": _object_rec(ob[r["name"]]), "instance": None, "shown": 0,
+                                  "matrix": {"offset": 0, "frames": 1}, "armature": None, "dqs": False,
+                                  "why": "screen type", "vertices": None, "attributes": None, "triangles": None,
+                                  "slots": None, "morphs": None, "bend": None, "by_frame": r["by_frame"],
+                                  "show": r["show"], "knockout": r["knockout"], "negative": r["negative"],
+                                  "record": r["name"]} for r in screen_recs],
+                      "left_out": screen_left}
     lit_doc = {"file": "lit.bin", "view": {**sett["view"], **view_lut}, "film": sett["film"], "render": sett["render"],
                "eevee": sett["eevee"], "world": world,
                "lights": lit_lights, "materials": mat_docs, "groups": groups, "images": images, "cameras": lit_cams,
@@ -1654,17 +1789,27 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
            "objects": objects,
            "blocks": [{"name": b["name"], "why": why, "shows": _ranges(shows[b["name"]])} for b, why in blocks],
            "materials": wb_mats, "rings": {"table": ring_tab or None, "points": {}, "errors": {}},
-           "workbench": sett["workbench"], "screen": 0, "medium": S.scene_json("mk_medium", "[]"),
+           "workbench": sett["workbench"], "screen": len(screen_objs), "medium": S.scene_json("mk_medium", "[]"),
            "looks": {"tints": tint_recs, "lut": looks_lut}, "lit": lit_doc, "per_frame": []}
     times["records"] = time.perf_counter() - t
     t = time.perf_counter()
     with open(blob_dir / "bake.json", "w", encoding="utf-8") as fh:
         fh.write(json.dumps(doc, ensure_ascii=False))   # one shot: C's encoder (json.dump streams in Python)
     open(blob_dir / "bake.bin", "wb").close()
+    if screen_doc is not None and not rows:             # no walk: the screen rows into the static bake.bin
+        doc["per_frame"] += _screen_rows(blob_dir / "bake.bin", screen_doc, n)
+        doc["lit"]["screen"] = screen_doc
+        with open(blob_dir / "bake.json", "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, ensure_ascii=False))
     if rows:                                            # the walk decides which of these show and which blocks move
         rib = {o["name"]: _ribbon(o, group_src) for o, _ in flex_shown if _ribbon_group(o)}
+        gdocs = {**{k: v for k, (c, v) in group_src.items()}, **B["lit"]["groups"]}
+        reads = {o["name"]: sorted(_reads([d for d in (_doc_of(m, mat_docs, mat_src, brw) for m in
+                                                       dict.fromkeys(slots_of(o)) if m is not None) if d], gdocs))
+                 for o, _ in flex_shown}            # what its materials read off the mesh (bake_lit._reads)
         with open(blob_dir / "members_in.json", "w", encoding="utf-8") as fh:
-            json.dump({"objects": hide_names, "shape_keys": sk_names, "ribbons": rib}, fh, ensure_ascii=False)
+            json.dump({"objects": hide_names, "shape_keys": sk_names, "ribbons": rib, "reads": reads,
+                       "clip_frames": {nm: r["clip_frames"] for nm, r in wt_recs.items()}}, fh, ensure_ascii=False)
     for f, src in lut_files.items():
         _clone(src, blob_dir / f)
     times["write"] = time.perf_counter() - t
@@ -1678,7 +1823,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
     # ---------------------------------------------------------------- the rows: mkr-rig bake
     if rows:
         t = time.perf_counter()
-        walk_dirs = {**mesh_dirs, **eval_dirs}
+        walk_dirs = {k: v for k, v in {**mesh_dirs, **eval_dirs}.items() if k not in wt_recs}  # world type: copied
         report["rows"] = _rows(scene_dir, S, blob_dir, out_dir, walk_dirs, remap, rig_bin, clip)
         if clip:
             report["clip"] = str(out_dir.parent / "clip.json")
@@ -1709,6 +1854,7 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
             report["native"].pop(k, None)
         by_name = {tr[0]["name"]: tr for tr in shown_tracks}
         blob = _Blob(out_dir / "lit.static.bin")     # the members' static part, the live morph rows only
+        blob.put_bytes(screen_bytes)                 # the screen words' arrays first, at 0 (their offsets)
         for rec in D["lit"]["meshes"]:
             if rec["kind"] == "by_frame":
                 continue
@@ -1719,18 +1865,23 @@ def assemble(scene_dir, parts, out_dir, *, project, borrow=None, maker=None, lut
                 raise AssembleError(f"lit mesh {rec['name']!r}: the walk's live morphs are not the assembler's")
             if rec.get("morphs"):
                 rec["morphs"]["deltas"] = r2["morphs"]["deltas"]
-        base = blob.put_bytes(b"")                   # 16-aligned: where the walk's by-frame part starts
+        blob.fh.write(b"\0" * (-blob.size % 4096))   # page-aligned: the walk's by-frame part is shared, not copied
+        base = blob.size = blob.size + (-blob.size % 4096)
+        blob.fh.flush()
         with open(out_dir / "lit.bin", "rb") as src:  # the walk's by-frame part, from 0
-            shutil.copyfileobj(src, blob.fh, 1 << 24)
+            _append_clone(src, blob.fh, base)
         blob.close()
         os.replace(out_dir / "lit.static.bin", out_dir / "lit.bin")
         for rec in D["lit"]["meshes"]:
             for gm in ((rec.get("by_frame") or {}).get("geoms") or []) if rec["kind"] == "by_frame" else []:
-                for k in ("position", "normal"):
-                    gm["attributes"][k]["offset"] += base
+                for a in gm["attributes"].values():  # position, normal and what the materials read (mk_pv, mk_s)
+                    a["offset"] += base
                 gm["triangles"]["offset"] += base
+        if screen_doc is not None:                   # the screen layer: the walk plans no lit.screen; its rows after
+            D["per_frame"] += _screen_rows(out_dir / "bake.bin", screen_doc, n)
+            D["lit"]["screen"] = screen_doc
         mats2 = []
-        for rec in D["lit"]["meshes"]:
+        for rec in D["lit"]["meshes"] + ((D["lit"].get("screen") or {}).get("meshes") or []):
             mats2 += [m for m in rec["materials"] or [] if m is not None and m not in mats2]
         L = D["lit"]
         L["materials"] = {m: v for m, v in L["materials"].items() if m in mats2}
@@ -1761,6 +1912,23 @@ def _doc_of(m, mat_docs, mat_src, brw):
     return brw.doc["lit"]["materials"].get(m)
 
 
+FICLONERANGE = 0x4020940D                       # linux/fs.h: _IOW(0x94, 13, struct file_clone_range)
+
+
+def _append_clone(src, dst, at):
+    """The whole of file `src` into file `dst` at the page-aligned offset `at`: its extents shared (FICLONERANGE: btrfs,
+    XFS) where the filesystem can, else copied."""
+    import fcntl
+    import struct
+    try:
+        fcntl.ioctl(dst.fileno(), FICLONERANGE, struct.pack("qQQQ", src.fileno(), 0, 0, at))
+        return
+    except OSError:                              # another filesystem, or one that cannot share these extents
+        pass
+    dst.seek(at)
+    shutil.copyfileobj(src, dst, 1 << 24)
+
+
 def _clone(src, dst):
     """A reflink copy where the filesystem has them, else a copy."""
     Path(dst).parent.mkdir(parents=True, exist_ok=True)
@@ -1769,19 +1937,20 @@ def _clone(src, dst):
         shutil.copyfile(src, dst)
 
 
-def _points(proj, fps, frame0, n, cache_file):
+def _points(proj, fps, frame0, n, store):
     """The layers' points (`core.transition.demands` on the project's tables): ([(key, expression, [[k0, k1, shot],
-    ...])], error or None), kept in `cache_file` under a key of the tables, fps and frame0 (seconds of Python on a
-    long project; the tables rarely change between builds)."""
+    ...])], error or None), kept in the folder `store` as `<key>.json`, the key a hash of the tables, fps, frame0 and
+    the frame count (seconds of Python on a long project: a build of the same tables never pays them twice, whatever
+    its output folder)."""
     import hashlib
     from ..core import palette as PAL
     from ..core import transition as TR
     key = hashlib.sha256(json.dumps([proj.data, fps, frame0, n], sort_keys=True, default=str).encode()).hexdigest()
+    cache_file = Path(store) / f"{key}.json"
     try:
         with open(cache_file, encoding="utf-8") as fh:
             got = json.load(fh)
-        if got.get("key") == key:
-            return [tuple(x) for x in got["points"]], got["error"]
+        return [tuple(x) for x in got["points"]], got["error"]
     except (OSError, ValueError):
         pass
     look = proj.data.get("look", {})
@@ -1806,8 +1975,11 @@ def _points(proj, fps, frame0, n, cache_file):
             else:
                 runs.append([f, f + 1, sh[f]])
         out.append((k, expr, runs))
-    with open(cache_file, "w", encoding="utf-8") as fh:
-        json.dump({"key": key, "points": out, "error": error}, fh, ensure_ascii=False)
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cache_file.with_name(f"{key}.{os.getpid()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"points": out, "error": error}, fh, ensure_ascii=False)
+    os.replace(tmp, cache_file)
     return out, error
 
 
@@ -1815,33 +1987,16 @@ def native_refuses(ctx):
     """What the native bake refuses that the project's tables already tell (`ctx.data`), before any stage runs
     (mkmmd.native.build.refusal): a sentence, or None."""
     from ..core import rings as RG
-    from ..core import screentype as SR
     data = ctx.data
-    if data.get("freeze"):
-        return "[[freeze]] windows are not baked natively (their held rows)"
     try:
         rings = RG.normalize(data.get("ring", []), getattr(ctx, "palette", None))
     except Exception:  # noqa: BLE001 - a bad table is the shots stage's to report
         rings = []
     if any(r["center"]["mode"] != "frame" for r in rings):
         return "a [[ring]] centred on a point is not baked natively (point rings)"
-    for spec in data.get("text", []) or []:
-        try:
-            screen = SR.screen_spec(spec)
-        except Exception:  # noqa: BLE001 - a bad table is the text stage's to report
-            screen = None
-        if screen is not None:
-            return f"text {spec.get('name', '?')!r} is screen type, which the native bake does not draw yet"
-        name = spec.get("name", "?")
-        if spec.get("value") is not None and spec.get("reveal") is not None:
-            return f"text {name!r}: value and reveal together (their states are captured apart, not as a product)"
-        kinetic = [k for k in ("kinetic", "lyrics", "calls", "outline", "backing") if spec.get(k)]
-        if kinetic or spec.get("value") is not None or spec.get("reveal") is not None:
-            what = kinetic[0] if kinetic else "value" if spec.get("value") is not None else "reveal"
-            return f"text {name!r} ({what}): its per-frame words are not drawn by mkr-rig bake's walk yet"
-    if data.get("ribbon"):
-        return "[[ribbon]]s' by-frame meshes are not made natively yet"
-    return None
+    from ..blender.build import text as TX
+    from . import worldtype as WT
+    return WT.refusal(data, TX._outputs(ctx))  # extends resolved, per output: screen type, block type, states, words
 
 
 def stage_work(S, caps):
@@ -1911,6 +2066,37 @@ def _ribbon(o, group_src):
     ins = {name: ident for io, name, ident, *_ in rec["interface"] if io == "INPUT" and name in ("Grow", "Tail", "Thick")}
     return {"resolution": res, "half": tab["half"], "aspect": tab["aspect"], "spacing": tab["spacing"], "cap": cap,
             "cap_cuts": int(cuts), "materials": len(tab["materials"]), "inputs": ins, "modifier": md["name"]}
+
+
+def _screen_rows(bin_path, screen_doc, n):
+    """bake_lit's rows of the screen words, appended to bake.bin: `shown` (1 where the word has a geometry, n floats)
+    and one identity `matrix` (the rest mesh is in the world), their float offsets into the records; returns the
+    per_frame marks of the shown rows."""
+    marks = []
+    with open(bin_path, "ab") as fh:
+        at = fh.tell() // 4
+        for rec in screen_doc["meshes"]:
+            sh = (np.asarray(rec["by_frame"]["frames"]) >= 0).astype("<f4")
+            fh.write(sh.tobytes())
+            fh.write(np.array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], "<f4").tobytes())
+            rec["shown"], rec["matrix"] = at, {"offset": at + n, "frames": 1}
+            marks.append([at, 1])                   # bake.json's per_frame: the shown row, one float a frame
+            at += n + 12
+    return marks
+
+
+def _look_samples(S):
+    """bake_lit.look_samples: {shot name or "medium <i>": {output: n}}, the samples each look of the shot table and of
+    the [[medium]] windows asks of the screen pass (a spec's `samples`)."""
+    samples = {}
+    for key, tab in (("name", "mk_shots"), ("index", "mk_medium")):
+        for e in S.scene_json(tab, "[]"):
+            for out, look in (e.get("styles") or {}).items():
+                for spec in (look or {}).values():
+                    if isinstance(spec, dict) and spec.get("samples"):
+                        name = e["name"] if key == "name" else f"medium {e['index']}"
+                        samples.setdefault(name, {})[out] = int(spec["samples"])
+    return samples
 
 
 def _rows(scene_dir, S, static, out_dir, mesh_dirs, remap, rig_bin, clip=False):

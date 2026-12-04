@@ -1,5 +1,7 @@
 # Records the channels after a change of rotation_mode for tests/data/native_model_rotation_mode.json.
 #   bl -b --factory-startup --python tests/data/native_model_rotation_mode.py -- OUT.json
+# It records 384 cases (k, from, to, where in that order); the json keeps 88 (compact): every (from, to) pair once
+# from k=0 (object and bone alternating), 8 pairs (every 8th) from k=1, 16 (every 4th) half turns from k=2.
 import bpy, json, sys, random
 from mathutils import Quaternion
 D = bpy.data

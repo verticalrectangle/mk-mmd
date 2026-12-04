@@ -2,8 +2,9 @@
 moved here as it was (docs/native_build.md, "Layer 3"; the porting guide's "When a verb is missing"). A stage calls
 them as `ctx.sc.ext("g6").fn(ctx.sc, ...)`; each docstring is the contract. Kinds (wave 4C):
   computes on the scene (a native twin in mkmmd/native/scn_ext_g6.py): animated, driver, extend_driver,
-    escape_identifier; attribute, set_attribute (refused natively: mesh attributes are not in the native model);
-  Blender only (serve `breathe`, refused natively): probe_argv, linked, node_settings, same_image, copy_image.
+    escape_identifier, attribute, set_attribute, graphs;
+  Blender only (serve `breathe`; natively mkmmd/native/breathe_records.py breathes on graph records): probe_argv,
+    linked, node_settings, same_image, copy_image.
 The ribbons' centre-line mesh is the core `sc.make("mesh_data", ..., edges=)`; their materials and node groups are
 parts (`sc.part("material" | "node_group", ...)`, made by build/ribbon_nodes.py)."""
 import os
@@ -19,6 +20,12 @@ ATTR_KEY = {"FLOAT": ("value", 1), "INT": ("value", 1), "INT8": ("value", 1), "B
             "FLOAT2": ("vector", 2), "INT32_2D": ("value", 2), "FLOAT_VECTOR": ("vector", 3), "FLOAT_COLOR": ("color", 4),
             "BYTE_COLOR": ("color", 4), "QUATERNION": ("value", 4)}
 LINKED = ("materials", "node_groups", "lights", "worlds", "meshes")      # what `linked` links, in this order
+
+
+def graphs(sc):
+    """How this backend holds material, world and node-group graphs: "handles" (Blender's nodes, breathe's `Breath`);
+    the native twin answers "records" (bake_lit's graph records: mkmmd/native/breathe_records.py)."""
+    return "handles"
 
 
 # ------------------------------------------------------------------------------------------------------ breathe

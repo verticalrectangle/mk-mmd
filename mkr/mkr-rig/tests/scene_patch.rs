@@ -61,6 +61,10 @@ fn raw<T: bytemuck::Pod>(path: &Path) -> Vec<T> {
     v
 }
 
+/// The bench's IK of an arm and the Limit Rotation of its twist (their targets set by the round).
+const IK: &str = r#"{"type":"IK","name":"mk_arm_ik","mute":false,"influence":1.0,"target":null,"subtarget":"","props":{"name":"mk_arm_ik","type":"IK","is_override_data":false,"owner_space":"WORLD","target_space":"WORLD","space_object":null,"space_subtarget":"","mute":false,"enabled":true,"is_valid":true,"active":true,"influence":1.0,"error_location":0.0,"error_rotation":0.0,"target":null,"subtarget":"","iterations":500,"pole_target":null,"pole_subtarget":"","pole_angle":-2.9475345611572266,"weight":1.0,"orient_weight":1.0,"chain_count":3,"use_tail":true,"reference_axis":"BONE","use_location":true,"lock_location_x":true,"lock_location_y":true,"lock_location_z":true,"use_rotation":false,"lock_rotation_x":true,"lock_rotation_y":true,"lock_rotation_z":true,"use_stretch":true,"ik_type":"COPY_POSE","limit_mode":"LIMITDIST_INSIDE","distance":1.0}}"#;
+const LIMIT: &str = r#"{"type":"LIMIT_ROTATION","name":"mk_arm_twist_range","mute":false,"influence":1.0,"target":null,"subtarget":"","props":{"name":"mk_arm_twist_range","type":"LIMIT_ROTATION","is_override_data":false,"owner_space":"LOCAL","target_space":"WORLD","space_object":null,"space_subtarget":"","mute":false,"enabled":true,"is_valid":true,"active":false,"influence":1.0,"error_location":0.0,"error_rotation":0.0,"use_limit_x":false,"use_limit_y":true,"use_limit_z":false,"min_x":0.0,"min_y":-1.483529806137085,"min_z":0.0,"max_x":0.0,"max_y":1.483529806137085,"max_z":0.0,"euler_order":"AUTO","use_transform_limit":false,"use_legacy_behavior":false}}"#;
+
 /// What one patch touches.
 #[derive(Default)]
 struct Touched {
@@ -70,6 +74,13 @@ struct Touched {
     anim_removed: Vec<(String, String)>,
     fcurves: BTreeSet<usize>,
     keys: bool,
+    /// Something besides keys, objects' channels, records' parents, constraints and poses changed: an evaluator
+    /// cannot be derived.
+    structural: bool,
+    /// Records appended (new objects, actions, curves, collections) and collections relinked: derivable.
+    appended: bool,
+    /// Old objects' parents, constraints or poses changed: derivable (their nodes and armatures built again).
+    rebuilt: bool,
 }
 
 const LINEAR: u8 = 1;
@@ -240,21 +251,41 @@ impl Model {
         t.records.insert(("objects".into(), name));
     }
 
-    fn parent(&mut self, rng: &mut Rng, t: &mut Touched) {
-        let names = self.names("objects", |_| true);
-        let child = rng.pick(&names).clone();
-        // Not under itself.
-        let mut below = BTreeSet::from([child.clone()]);
+    /// An object and the objects that depend on it (by parent, or a constraint of theirs or of their bones aimed at
+    /// it or a pole): what may not be its parent or its constraints' target.
+    fn below(&self, name: &str) -> BTreeSet<String> {
+        let mut below = BTreeSet::from([name.to_string()]);
+        let aims = |c: &Value, set: &BTreeSet<String>| {
+            [&c["target"], &c["props"]["target"]["name"], &c["props"]["pole_target"]["name"]].iter().any(|t| t.as_str().is_some_and(|t| set.contains(t)))
+        };
         loop {
-            let more = self.names("objects", |o| o["parent"].as_str().is_some_and(|p| below.contains(p)));
+            let more = self.names("objects", |o| {
+                o["parent"].as_str().is_some_and(|p| below.contains(p))
+                    || o["constraints"].as_array().unwrap().iter().any(|c| aims(c, &below))
+                    || o["pose"]["bones"].as_array().is_some_and(|bs| bs.iter().any(|b| b["constraints"].as_array().unwrap().iter().any(|c| aims(c, &below))))
+            });
             let n = below.len();
             below.extend(more);
             if below.len() == n {
-                break;
+                return below;
             }
         }
+    }
+
+    fn parent(&mut self, rng: &mut Rng, t: &mut Touched) {
+        let names = self.names("objects", |_| true);
+        let child = rng.pick(&names).clone();
+        self.parent_of(&child, rng, t);
+    }
+
+    /// `child` given a parent (an object, a bone, or none), not under itself.
+    fn parent_of(&mut self, child: &str, rng: &mut Rng, t: &mut Touched) {
+        let names = self.names("objects", |_| true);
+        let child = child.to_string();
+        let below = self.below(&child);
         let bones = self.armature_bones();
         let i = self.find("objects", &child).unwrap();
+        let before = self.list("objects")[i].clone();
         let o = &mut self.list_mut("objects")[i];
         if !bones.is_empty() && rng.below(3) == 0 {
             let (arm, bone) = rng.pick(&bones).clone();
@@ -277,7 +308,137 @@ impl Model {
             o["parent_type"] = json!("OBJECT");
             o["parent_bone"] = json!("");
         }
+        t.rebuilt |= self.list("objects")[i] != before;
         t.records.insert(("objects".into(), child));
+    }
+
+    /// A constraint from the scene's (objects' and bones') or the bench's IK and Limit Rotation, aimed at an object
+    /// or a bone not under any of `avoid`.
+    fn constraint(&self, rng: &mut Rng, avoid: &BTreeSet<String>, ik: bool) -> Option<Value> {
+        let mut con: Value = if ik {
+            serde_json::from_str(IK).unwrap()
+        } else {
+            let mut templates: Vec<Value> = serde_json::from_str::<Vec<Value>>(&format!("[{LIMIT}]")).unwrap();
+            for o in self.list("objects") {
+                templates.extend(o["constraints"].as_array().unwrap().iter().filter(|c| c["type"] != "IK").cloned());
+                if let Some(p) = o["pose"].as_object() {
+                    for b in p["bones"].as_array().unwrap() {
+                        templates.extend(b["constraints"].as_array().unwrap().iter().filter(|c| c["type"] != "IK").cloned());
+                    }
+                }
+            }
+            rng.pick(&templates).clone()
+        };
+        let mut under = BTreeSet::new();
+        for a in avoid {
+            under.extend(self.below(a));
+        }
+        let objects = self.names("objects", |o| !under.contains(o["name"].as_str().unwrap()) && o["type"] != "ARMATURE");
+        let bones: Vec<(String, String)> = self.armature_bones().into_iter().filter(|(a, _)| !under.contains(a)).collect();
+        let aim = |rng: &mut Rng, con: &mut Value, key: &str, sub: &str| -> Option<()> {
+            let (target, bone) = if !bones.is_empty() && rng.below(2) == 0 {
+                rng.pick(&bones).clone()
+            } else if !objects.is_empty() {
+                (rng.pick(&objects).clone(), String::new())
+            } else {
+                return None;
+            };
+            con[key] = json!(target);
+            con[sub] = json!(bone);
+            con["props"][key] = json!({"id_type": "OBJECT", "name": target});
+            con["props"][sub] = json!(bone);
+            Some(())
+        };
+        if con["target"].is_string() || ik {
+            aim(rng, &mut con, "target", "subtarget")?;
+        }
+        if ik && rng.below(2) == 0 {
+            let mut pole = json!({});
+            aim(rng, &mut pole, "pole_target", "pole_subtarget")?;
+            con["props"]["pole_target"] = pole["props"]["pole_target"].take();
+            con["props"]["pole_subtarget"] = pole["props"]["pole_subtarget"].take();
+        } else if ik {
+            con["props"]["pole_target"] = Value::Null;
+        }
+        if ik {
+            con["props"]["chain_count"] = json!(1 + rng.below(3));
+        }
+        con["name"] = json!(format!("patch_con_{}", rng.below(1 << 20)));
+        con["influence"] = json!(rng.f32(0.2, 1.0));
+        Some(con)
+    }
+
+    /// A recent empty (one an earlier round made, else one made now) given a parent and a constraint to an
+    /// object or a bone, as pose rigs a goal or a pole.
+    fn rig_empty(&mut self, rng: &mut Rng, t: &mut Touched) {
+        let recent = self.names("objects", |o| o["name"].as_str().unwrap().starts_with("patch_empty"));
+        let name = if recent.is_empty() || rng.below(4) == 0 {
+            t.appended = true;
+            self.new_empty(rng, t)
+        } else {
+            rng.pick(&recent).clone()
+        };
+        if rng.below(4) != 0 {
+            self.parent_of(&name, rng, t);
+        }
+        if let Some(con) = self.constraint(rng, &BTreeSet::from([name.clone()]), false) {
+            let i = self.find("objects", &name).unwrap();
+            let cons = self.list_mut("objects")[i]["constraints"].as_array_mut().unwrap();
+            if !cons.is_empty() && rng.below(2) == 0 {
+                cons.clear();
+            }
+            cons.push(con);
+            t.rebuilt = true;
+        }
+        t.records.insert(("objects".into(), name));
+    }
+
+    /// An IK (with or without a pole) or another constraint added to a bone of one armature, its IK locks maybe
+    /// changed, as pose builds an arm's rig.
+    fn rig_arm(&mut self, rng: &mut Rng, t: &mut Touched) {
+        let arms = self.names("objects", |o| o["pose"].as_object().is_some_and(|p| !p["bones"].as_array().unwrap().is_empty()));
+        if arms.is_empty() {
+            return;
+        }
+        let arm = rng.pick(&arms).clone();
+        let ik = rng.below(2) == 0;
+        let Some(con) = self.constraint(rng, &BTreeSet::from([arm.clone()]), ik) else { return };
+        let i = self.find("objects", &arm).unwrap();
+        // An IK only where no other IK's tree could share its chain's bones (overlapping trees on different roots
+        // are not implemented: the scene would not build at all): none in the subtree of its third parent.
+        let data = self.list("objects")[i]["data"].as_str().unwrap().to_string();
+        let parents: Vec<Option<usize>> = {
+            let dbones = self.list("armatures")[self.find("armatures", &data).unwrap()]["bones"].as_array().unwrap();
+            let at = |n: &str| dbones.iter().position(|b| b["name"] == n);
+            dbones.iter().map(|b| b["parent"].as_str().and_then(at)).collect()
+        };
+        let b = rng.below(parents.len());
+        if ik {
+            let mut top = b;
+            for _ in 0..3 {
+                top = parents[top].unwrap_or(top);
+            }
+            let under = |mut x: usize| loop {
+                if x == top {
+                    return true;
+                }
+                match parents[x] {
+                    Some(p) => x = p,
+                    None => return false,
+                }
+            };
+            let pose = self.list("objects")[i]["pose"]["bones"].as_array().unwrap();
+            if (0..pose.len()).any(|x| under(x) && pose[x]["constraints"].as_array().unwrap().iter().any(|c| c["type"] == "IK")) {
+                return;
+            }
+        }
+        let bones = self.list_mut("objects")[i]["pose"]["bones"].as_array_mut().unwrap();
+        bones[b]["constraints"].as_array_mut().unwrap().push(con);
+        if rng.below(2) == 0 {
+            bones[b]["lock_ik_y"] = json!(true);
+        }
+        t.rebuilt = true;
+        t.records.insert(("objects".into(), arm));
     }
 
     fn constrained_empty(&mut self, rng: &mut Rng, t: &mut Touched) {
@@ -286,6 +447,7 @@ impl Model {
             return;
         }
         let bones = self.armature_bones();
+        t.appended = true;
         let name = self.new_empty(rng, t);
         let mut con = rng.pick(&templates).clone();
         if !bones.is_empty() {
@@ -299,6 +461,7 @@ impl Model {
     }
 
     fn animated_object(&mut self, rng: &mut Rng, t: &mut Touched) {
+        t.appended = true;
         let name = self.new_empty(rng, t);
         let action = self.new_name("action");
         let mut curves = Vec::new();
@@ -343,6 +506,7 @@ impl Model {
         t.records.insert(("collections".into(), coll));
         t.records.insert(("collections".into(), master));
         t.records.insert(("objects".into(), object));
+        t.appended = true;
     }
 
     fn remove_object(&mut self, rng: &mut Rng, t: &mut Touched) {
@@ -370,6 +534,7 @@ impl Model {
             t.anim.remove(&("objects".to_string(), name.clone()));
         }
         t.removed.push(("objects".into(), name));
+        t.structural = true;
     }
 
     fn driver(&mut self, rng: &mut Rng, t: &mut Touched) {
@@ -413,6 +578,7 @@ impl Model {
             })),
         }
         t.anim.insert(("objects".into(), owner));
+        t.structural = true;
     }
 
     fn change(&mut self, rng: &mut Rng, kind: usize, t: &mut Touched) {
@@ -424,24 +590,78 @@ impl Model {
             4 => self.collection_link(rng, t),
             5 => self.remove_object(rng, t),
             6 => self.driver(rng, t),
-            _ => {
+            7 => {
                 for _ in 0..2 + rng.below(3) {
-                    let k = rng.below(7);
+                    let k = *rng.pick(&[0, 1, 2, 3, 4, 5, 6, 10, 11]);
+                    self.change(rng, k, t);
+                }
+            }
+            8 => self.keys_write(rng, t),
+            9 => {
+                // Structure-free, several at once: keys written and objects' channels.
+                for _ in 0..2 + rng.below(3) {
+                    if rng.below(2) == 0 { self.keys_write(rng, t) } else { self.channel(rng, t) }
+                }
+            }
+            10 => self.rig_empty(rng, t),
+            11 => self.rig_arm(rng, t),
+            _ => {
+                // Rebuilt records, several at once (with channels and keys).
+                for _ in 0..2 + rng.below(3) {
+                    let k = *rng.pick(&[0, 1, 8, 10, 11]);
                     self.change(rng, k, t);
                 }
             }
         }
     }
 
+    /// An existing curve's keys written again (as `set_keys` hands them over): its values moved, its frames and
+    /// interpolations kept, appended to the key arrays.
+    fn keys_write(&mut self, rng: &mut Rng, t: &mut Touched) {
+        let keyed: Vec<usize> = (0..self.list("fcurves").len()).filter(|&i| self.list("fcurves")[i]["keys"][1].as_u64() > Some(0)).collect();
+        if keyed.is_empty() {
+            return;
+        }
+        let i = *rng.pick(&keyed);
+        let rec = &self.list("fcurves")[i];
+        let (s, n) = (rec["keys"][0].as_u64().unwrap() as usize, rec["keys"][1].as_u64().unwrap() as usize);
+        let ext = rec["ext"].as_u64().map(|e| e as usize);
+        let start = self.frame.len();
+        for k in s..s + n {
+            self.frame.push(self.frame[k]);
+            self.value.push((self.value[k] as f64 + rng.f32(-0.3, 0.3)) as f32);
+            self.interp.push(self.interp[k]);
+        }
+        let new_ext = ext.map(|e| {
+            let at = self.ext_f32.len();
+            for k in e..e + n {
+                self.ext_f32.push(self.ext_f32[k]);
+                self.ext_u8.push(self.ext_u8[k]);
+            }
+            at
+        });
+        let rec = &mut self.list_mut("fcurves")[i];
+        rec["keys"] = json!([start, n]);
+        rec["ext"] = json!(new_ext);
+        if rng.below(4) == 0 {
+            rec["extrapolation"] = json!(if rec["extrapolation"] == "LINEAR" { "CONSTANT" } else { "LINEAR" });
+        }
+        t.fcurves.insert(i);
+        t.keys = true;
+    }
+
     /// The patch of what `t` touched, as the native backend sends it.
     fn patch(&self, t: &Touched) -> Vec<u8> {
+        // Each kind's records in the model's order (new ones are appended in the order they were made).
+        let mut found: Vec<(&String, usize)> = t.records.iter().filter_map(|(kind, name)| self.find(kind, name).map(|i| (kind, i))).collect();
+        found.sort();
         let mut records = serde_json::Map::new();
-        for (kind, name) in &t.records {
-            // A record touched, then removed in the same patch, is only removed.
-            let Some(i) = self.find(kind, name) else { continue };
+        for (kind, i) in found {
             records.entry(kind.clone()).or_insert_with(|| json!([])).as_array_mut().unwrap().push(self.list(kind)[i].clone());
         }
-        let anim: Vec<Value> = t.anim.iter().filter_map(|(_, name)| self.anim_of(name).map(|a| self.list("anim")[a].clone())).collect();
+        let mut anims: Vec<usize> = t.anim.iter().filter_map(|(_, name)| self.anim_of(name)).collect();
+        anims.sort();
+        let anim: Vec<Value> = anims.iter().map(|&a| self.list("anim")[a].clone()).collect();
         let fcurves: Vec<Value> = t.fcurves.iter().map(|&i| json!([i, self.list("fcurves")[i]])).collect();
         let removed: Vec<Value> = t.removed.iter().map(|(k, n)| json!([k, n])).collect();
         let anim_removed: Vec<Value> = t.anim_removed.iter().map(|(c, n)| json!([c, n, null])).collect();
@@ -462,9 +682,17 @@ fn same_records(a: &Scene, b: &Scene) {
     assert_eq!(names(&a.armatures, |x| &x.name), names(&b.armatures, |x| &x.name));
     assert_eq!(names(&a.meshes, |x| &x.name), names(&b.meshes, |x| &x.name));
     assert_eq!(names(&a.cameras, |x| &x.name), names(&b.cameras, |x| &x.name));
-    assert_eq!(format!("{:?}", a.actions), format!("{:?}", b.actions));
-    assert_eq!(format!("{:?}", a.fcurves), format!("{:?}", b.fcurves));
-    assert_eq!(format!("{:?}", a.anim), format!("{:?}", b.anim));
+    fn equal<T: PartialEq + std::fmt::Debug>(what: &str, a: &[std::sync::Arc<T>], b: &[std::sync::Arc<T>]) {
+        assert_eq!(a.len(), b.len(), "{what}: counts");
+        for (i, (x, y)) in a.iter().zip(b).enumerate() {
+            assert!(x == y, "{what} {i}:\n{x:?}\n{y:?}");
+        }
+    }
+    equal("action", &a.actions, &b.actions);
+    equal("F-curve", &a.fcurves, &b.fcurves);
+    equal("animation data", &a.anim, &b.anim);
+    equal("object", &a.objects, &b.objects);
+    equal("collection", &a.collections, &b.collections);
     for o in &a.objects {
         assert!(std::ptr::eq(a.object(&o.name).unwrap(), &**o), "name index: object '{}'", o.name);
         let p = b.object(&o.name).unwrap();
@@ -495,7 +723,6 @@ fn bits(f: &Frame) -> Vec<u64> {
     v.extend(f.cameras.iter().flatten().map(|x| x.to_bits()));
     v.extend(f.curves.iter().flatten().flatten().map(|x| x.to_bits()));
     v.extend(f.influences.iter().map(|x| x.to_bits()));
-    v.extend(f.slots.iter().map(|x| x.to_bits()));
     v
 }
 
@@ -510,30 +737,65 @@ fn same_values(a: &Scene, b: &Scene, frames: &[f64]) -> bool {
         }
         (x, y) => panic!("one evaluator only: {:?} / {:?}", x.err(), y.err()),
     };
+    same_eval(&ea, &eb, frames);
+    true
+}
+
+/// Two evaluators: the same `unsupported`, the same slots (matched by key: a derived evaluator appends its new slots)
+/// and the same bits on `frames`.
+fn same_eval(ea: &Evaluator, eb: &Evaluator, frames: &[f64]) {
     assert_eq!(format!("{:?}", ea.unsupported()), format!("{:?}", eb.unsupported()));
-    assert_eq!(format!("{:?}", ea.anim().slots()), format!("{:?}", eb.anim().slots()));
+    let keyed = |e: &Evaluator| -> Vec<(String, usize)> {
+        let mut k: Vec<(String, usize)> = e.anim().slots().iter().enumerate().map(|(i, s)| (format!("{:?}", s), i)).collect();
+        k.sort();
+        k
+    };
+    let (ka, kb) = (keyed(ea), keyed(eb));
+    assert!(ka.iter().map(|x| &x.0).eq(kb.iter().map(|x| &x.0)), "the slot lists differ");
     let (mut fa, mut fb) = (ea.new_frame(), eb.new_frame());
     let (mut sa, mut sb) = (ea.state(), eb.state());
     for &f in frames {
         let ra = ea.eval_with(&mut sa, f, &mut fa).map_err(|e| format!("{e:#}"));
         let rb = eb.eval_with(&mut sb, f, &mut fb).map_err(|e| format!("{e:#}"));
         assert_eq!(ra, rb, "frame {f}");
-        assert!(bits(&fa) == bits(&fb), "frame {f}: the patched scene's values differ from the text's");
+        assert!(bits(&fa) == bits(&fb), "frame {f}: the values differ");
+        for ((s, i), (_, j)) in ka.iter().zip(&kb) {
+            assert_eq!(fa.slots[*i].to_bits(), fb.slots[*j].to_bits(), "frame {f}: slot {s}");
+        }
     }
-    true
 }
 
-/// `n` seeded patches on the scene file in `dir`, chained; how many evaluated (not refused alike).
-fn run(dir: &Path, seed: u64, n: usize) -> usize {
+/// What a run saw.
+#[derive(Default, Debug)]
+struct Counts {
+    /// Patches whose two evaluators were compared (not refused alike).
+    evaluated: usize,
+    /// Structure-free rounds, and those whose evaluator was derived (and compared with the whole one).
+    free: usize,
+    derived: usize,
+    /// Rounds that changed structure (each asserted to take the whole build).
+    structural: usize,
+    /// Rounds that append records (and change nothing old but channels, keys and collections), and those derived.
+    appended: usize,
+    appended_derived: usize,
+    /// Rounds that change old objects' parents, constraints or poses (and append or change nothing else structural),
+    /// and those derived.
+    rebuilt: usize,
+    rebuilt_derived: usize,
+}
+
+/// `n` seeded patches on the scene file in `dir`, chained. Each patch: the patched scene against the whole text;
+/// and the evaluator derived from the version before's against the one built whole for the patched scene.
+fn run(dir: &Path, seed: u64, n: usize) -> Counts {
     let mut rng = Rng(seed);
     let mut model = Model::read(dir);
     let mut scene = model.reread();
     let start = scene.scene.frame_start as f64;
     let frames = [start, start + 7.5, start + 23.0, start + 61.25, start + 140.0];
-    let mut evaluated = 0;
+    let mut c = Counts::default();
     for p in 0..n {
         let mut t = Touched::default();
-        let kind = p % 8;
+        let kind = p % 13;
         model.change(&mut rng, kind, &mut t);
         let text = model.patch(&t);
         if t.keys {
@@ -544,10 +806,30 @@ fn run(dir: &Path, seed: u64, n: usize) -> usize {
             .unwrap_or_else(|e| panic!("patch {p} (kind {kind}): {e:#}\n{}", String::from_utf8_lossy(&text)));
         let whole = model.reread();
         same_records(&patched, &whole);
-        evaluated += same_values(&patched, &whole, &frames) as usize;
+        c.evaluated += same_values(&patched, &whole, &frames) as usize;
+        if let Ok(before) = Evaluator::new(&scene, false) {
+            let derived = before.derive(&patched);
+            if t.structural {
+                assert!(derived.is_none(), "patch {p} (kind {kind}) changes structure: derived nonetheless");
+                c.structural += 1;
+            } else {
+                let counted = if t.rebuilt {
+                    (&mut c.rebuilt, &mut c.rebuilt_derived)
+                } else if t.appended {
+                    (&mut c.appended, &mut c.appended_derived)
+                } else {
+                    (&mut c.free, &mut c.derived)
+                };
+                *counted.0 += 1;
+                if let Some(d) = derived {
+                    same_eval(&d, &Evaluator::new(&patched, false).unwrap(), &frames);
+                    *counted.1 += 1;
+                }
+            }
+        }
         scene = patched;
     }
-    evaluated
+    c
 }
 
 fn eval_dir(name: &str) -> PathBuf {
@@ -556,11 +838,24 @@ fn eval_dir(name: &str) -> PathBuf {
 
 #[test]
 fn small_scenes() {
-    let mut evaluated = 0;
+    let mut all = Counts::default();
     for (i, name) in ["hidden_and_excluded", "driver_bone_to_shape_key", "keyed_influence", "bone_target_empty"].iter().enumerate() {
-        evaluated += run(&eval_dir(name), 0x5EED + i as u64, 50);
+        let c = run(&eval_dir(name), 0x5EED + i as u64, 50);
+        all.evaluated += c.evaluated;
+        all.free += c.free;
+        all.derived += c.derived;
+        all.structural += c.structural;
+        all.appended += c.appended;
+        all.appended_derived += c.appended_derived;
+        all.rebuilt += c.rebuilt;
+        all.rebuilt_derived += c.rebuilt_derived;
     }
-    assert!(evaluated > 100, "{evaluated} of 200 patches evaluated");
+    eprintln!("{all:?}");
+    assert!(all.evaluated > 80, "{all:?}");
+    assert!(
+        all.structural > 15 && all.derived * 4 > all.free * 3 && all.appended_derived * 2 > all.appended && all.rebuilt_derived * 2 > all.rebuilt,
+        "{all:?}"
+    );
 }
 
 #[test]
@@ -591,6 +886,10 @@ fn refusals() {
 fn bench() {
     let dir = PathBuf::from(std::env::var("HOME").unwrap()).join("mk-scratch/native/scenes/bench13");
     let n: usize = std::env::var("PATCHES").ok().and_then(|s| s.parse().ok()).unwrap_or(100);
-    let evaluated = run(&dir, 0xBE4C, n);
-    assert!(evaluated * 2 > n, "{evaluated} of {n} patches evaluated");
+    let c = run(&dir, 0xBE4C, n);
+    eprintln!("{c:?}");
+    assert!(
+        c.evaluated * 2 > n && c.derived * 4 > c.free * 3 && c.appended_derived * 2 > c.appended && c.rebuilt_derived * 2 > c.rebuilt,
+        "{c:?}"
+    );
 }

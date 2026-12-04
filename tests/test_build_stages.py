@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from mkmmd import config as CFG
+from mkmmd import scene_glb as SG
 from mkmmd.cli import main as MAIN
 from mkmmd.model import pmx_io as X
 
@@ -1580,7 +1581,7 @@ def posed(bake_dir, name, frame):
     """The mesh `name` on Blender frame `frame` from scene.glb and the bake alone, as mkmmd/blender/build/bake.py says a
     viewer places it (morphs, node matrix, skin), in the world in glTF's axes."""
     import numpy as np
-    doc, acc = read_glb(bake_dir / "scene.glb")
+    doc, acc = read_glb(SG.scene_glb(bake_dir))        # written from the .blend when the bake has none (native join)
     bake = json.loads((bake_dir / "bake.json").read_text(encoding="utf-8"))
     blob = np.fromfile(bake_dir / "bake.bin", "<f4")
     k = frame - bake["frame0"]

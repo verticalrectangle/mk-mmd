@@ -1,6 +1,8 @@
 #![cfg(feature = "skin")]
 //! `skin` against Blender's evaluated meshes (tests/blender/skin_cases.py writes tests/data/skin/).
 
+mod common;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -163,7 +165,7 @@ fn spec(c: &Case) -> (Spec, Vec<(DMat4, Vec<DMat4>)>) {
 
 #[test]
 fn cases() {
-    let mut files: Vec<_> = std::fs::read_dir(data())
+    let mut files: Vec<_> = common::read_dir(data())
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("case_"))
@@ -173,7 +175,7 @@ fn cases() {
     let mut meshes: HashMap<String, Mesh> = HashMap::new();
     let (mut count, mut refused, mut vertices) = (0, 0, 0usize);
     for file in &files {
-        let cases: Vec<Case> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let cases: Vec<Case> = serde_json::from_str(&common::read_to_string(file).unwrap()).unwrap();
         for c in &cases {
             let label = format!("{} {}", c.config, c.pose);
             let mesh = meshes.entry(c.mesh.clone()).or_insert_with(|| Mesh::read(data().join(&c.mesh)).unwrap());
@@ -276,7 +278,7 @@ fn hit_diff(ours: Option<Hit>, want: &Option<BvhHit>) -> Result<f64, String> {
 
 #[test]
 fn bvh_cases() {
-    let mut files: Vec<_> = std::fs::read_dir(data())
+    let mut files: Vec<_> = common::read_dir(data())
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("bvh_"))
@@ -285,7 +287,7 @@ fn bvh_cases() {
     assert!(!files.is_empty());
     for file in &files {
         let name = file.file_stem().unwrap().to_str().unwrap().to_string();
-        let c: BvhCase = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        let c: BvhCase = serde_json::from_str(&common::read_to_string(file).unwrap()).unwrap();
         let verts: Vec<DVec3> = c.vertices.chunks_exact(3).map(|p| DVec3::new(p[0], p[1], p[2])).collect();
         let tree = if c.all_triangles {
             let tris: Vec<[u32; 3]> = c.polygons.iter().map(|p| [p[0], p[1], p[2]]).collect();
@@ -391,7 +393,7 @@ fn bench() {
     let scene = Scene::read(root.join("scenes/bench13")).unwrap();
     let truth = Truth::read(root.join("truth/bench13")).unwrap();
     eprintln!("scene and truth read in {:.2} s", t.elapsed().as_secs_f64());
-    let fr: Frames = serde_json::from_str(&std::fs::read_to_string(bench.join("frames.json")).unwrap()).unwrap();
+    let fr: Frames = serde_json::from_str(&common::read_to_string(bench.join("frames.json")).unwrap()).unwrap();
     // the dozen frames as the evaluator's `Frame`s, from the truth dump (for `SceneSkin`)
     let m4 = |a: &[f32]| mat4_rows(&std::array::from_fn(|i| a[i] as f64));
     let layout = mkr_rig::frame::Layout {
@@ -437,7 +439,7 @@ fn bench() {
         })
         .collect();
     let f32s = |path: PathBuf| -> Vec<f32> {
-        std::fs::read(&path).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+        common::read(&path).unwrap().chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
     };
     for name in &fr.objects {
         let t = Instant::now();
@@ -602,7 +604,13 @@ fn bench() {
 fn bench_bvh() {
     use std::time::Instant;
     let root = PathBuf::from(std::env::var("HOME").unwrap()).join("mk-scratch/native/skin/bench");
-    let mesh = Mesh::read(root.join("mesh_Patchouli_mesh0")).unwrap();
+    let largest = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("mesh_"))
+        .max_by_key(|p| std::fs::metadata(p.join("mesh.bin")).unwrap().len())
+        .unwrap();
+    let mesh = Mesh::read(largest).unwrap();
     let verts: Vec<DVec3> = mesh.positions.iter().map(|p| DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64)).collect();
     let t = Instant::now();
     let tree = Bvh::from_polygons(&verts, &mesh.face_offsets, &mesh.corner_verts).unwrap();
@@ -658,7 +666,7 @@ fn bend_bits() {
         let (name, bend, scene, truth) = (p[0], PathBuf::from(p[1]), p[2], p[3]);
         let scene = Scene::read(scene).unwrap();
         let truth = Truth::read(truth).unwrap();
-        let fr: Frames = serde_json::from_str(&std::fs::read_to_string(bend.join("frames.json")).unwrap()).unwrap();
+        let fr: Frames = serde_json::from_str(&common::read_to_string(bend.join("frames.json")).unwrap()).unwrap();
         let m = |a: &[f32]| mat4_rows(&std::array::from_fn(|i| a[i] as f64));
         let (mut all_v, mut all_eq, mut cpu, mut worst) = (0usize, 0usize, 0.0f64, 0.0f64);
         eprintln!("{name}: {} meshes x {} frames", fr.objects.len(), fr.frames.len());
@@ -666,7 +674,7 @@ fn bend_bits() {
             let mesh = Mesh::read(bend.join(format!("mesh_{obj}"))).unwrap();
             let spec = Spec::from_scene(&scene, obj).unwrap();
             let skin = Skin::new(&mesh, &spec).unwrap();
-            let pos: Vec<f32> = std::fs::read(bend.join(format!("blender_{obj}.positions.f32")))
+            let pos: Vec<f32> = common::read(bend.join(format!("blender_{obj}.positions.f32")))
                 .unwrap()
                 .chunks_exact(4)
                 .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))

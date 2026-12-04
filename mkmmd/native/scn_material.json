@@ -1,0 +1,500 @@
+{
+ "settings": {
+  "surface_render_method": "DITHERED",
+  "displacement_method": "BUMP",
+  "blend_method": "HASHED",
+  "shadow_method": "OPAQUE",
+  "alpha_threshold": 0.5,
+  "use_transparency_overlap": true,
+  "show_transparent_back": true,
+  "use_backface_culling": false,
+  "use_backface_culling_shadow": false,
+  "use_backface_culling_lightprobe_volume": true,
+  "use_transparent_shadow": true,
+  "use_raytrace_refraction": false,
+  "use_screen_refraction": false,
+  "use_sss_translucency": false,
+  "refraction_depth": 0.0,
+  "thickness_mode": "SPHERE",
+  "use_thickness_from_shadow": false,
+  "volume_intersection_method": "FAST",
+  "max_vertex_displacement": 0.0,
+  "preview_render_type": "SPHERE",
+  "use_preview_world": false,
+  "pass_index": 0,
+  "use_nodes": true,
+  "paint_active_slot": 0,
+  "paint_clone_slot": 0,
+  "diffuse_color": [
+   0.800000011920929,
+   0.800000011920929,
+   0.800000011920929,
+   1.0
+  ],
+  "specular_color": [
+   1.0,
+   1.0,
+   1.0
+  ],
+  "roughness": 0.4000000059604645,
+  "specular_intensity": 0.5,
+  "metallic": 0.0,
+  "line_color": [
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "line_priority": 0,
+  "is_grease_pencil": false,
+  "lineart": {
+   "use_material_mask": false,
+   "use_material_mask_bits": [
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false
+   ],
+   "mat_occlusion": 1,
+   "intersection_priority": 0,
+   "use_intersection_priority_override": false
+  },
+  "cycles": {
+   "name": "",
+   "emission_sampling": "AUTO",
+   "use_bump_map_correction": true,
+   "homogeneous_volume": false,
+   "volume_sampling": "MULTIPLE_IMPORTANCE",
+   "volume_interpolation": "LINEAR",
+   "volume_step_rate": 1.0
+  },
+  "mmd_material": {
+   "name": "",
+   "name_j": "",
+   "name_e": "",
+   "material_id": -1,
+   "ambient_color": [
+    0.4000000059604645,
+    0.4000000059604645,
+    0.4000000059604645
+   ],
+   "diffuse_color": [
+    0.800000011920929,
+    0.800000011920929,
+    0.800000011920929
+   ],
+   "alpha": 1.0,
+   "specular_color": [
+    0.625,
+    0.625,
+    0.625
+   ],
+   "shininess": 50.0,
+   "is_double_sided": false,
+   "enabled_drop_shadow": true,
+   "enabled_self_shadow_map": true,
+   "enabled_self_shadow": true,
+   "enabled_toon_edge": false,
+   "edge_color": [
+    0.0,
+    0.0,
+    0.0,
+    1.0
+   ],
+   "edge_weight": 1.0,
+   "sphere_texture_type": "0",
+   "is_shared_toon_texture": false,
+   "toon_texture": "",
+   "shared_toon_texture": 0,
+   "texture_rel_path": "",
+   "sphere_texture_rel_path": "",
+   "toon_texture_rel_path": "",
+   "comment": ""
+  }
+ },
+ "tree": {
+  "nodes": [
+   {
+    "name": "Principled BSDF",
+    "type": "BSDF_PRINCIPLED",
+    "bl_idname": "ShaderNodeBsdfPrincipled",
+    "label": "",
+    "mute": false,
+    "parent": null,
+    "group": null,
+    "image": null,
+    "props": {
+     "distribution": "MULTI_GGX",
+     "subsurface_method": "RANDOM_WALK"
+    },
+    "ramp": null,
+    "curves": null,
+    "inputs": [
+     {
+      "identifier": "Base Color",
+      "name": "Base Color",
+      "type": "RGBA",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       0.4564110338687897,
+       0.12477181851863861,
+       0.1946178376674652,
+       1.0
+      ]
+     },
+     {
+      "identifier": "Metallic",
+      "name": "Metallic",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Roughness",
+      "name": "Roughness",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.8999999761581421
+     },
+     {
+      "identifier": "IOR",
+      "name": "IOR",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 1.5
+     },
+     {
+      "identifier": "Alpha",
+      "name": "Alpha",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 1.0
+     },
+     {
+      "identifier": "Normal",
+      "name": "Normal",
+      "type": "VECTOR",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     {
+      "identifier": "Weight",
+      "name": "Weight",
+      "type": "VALUE",
+      "enabled": false,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Subsurface Weight",
+      "name": "Subsurface Weight",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Subsurface Radius",
+      "name": "Subsurface Radius",
+      "type": "VECTOR",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       1.0,
+       0.20000000298023224,
+       0.10000000149011612
+      ]
+     },
+     {
+      "identifier": "Subsurface Scale",
+      "name": "Subsurface Scale",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.05000000074505806
+     },
+     {
+      "identifier": "Subsurface IOR",
+      "name": "Subsurface IOR",
+      "type": "VALUE",
+      "enabled": false,
+      "linked": false,
+      "value": 1.399999976158142
+     },
+     {
+      "identifier": "Subsurface Anisotropy",
+      "name": "Subsurface Anisotropy",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Specular IOR Level",
+      "name": "Specular IOR Level",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.5
+     },
+     {
+      "identifier": "Specular Tint",
+      "name": "Specular Tint",
+      "type": "RGBA",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "identifier": "Anisotropic",
+      "name": "Anisotropic",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Anisotropic Rotation",
+      "name": "Anisotropic Rotation",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Tangent",
+      "name": "Tangent",
+      "type": "VECTOR",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     {
+      "identifier": "Transmission Weight",
+      "name": "Transmission Weight",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Coat Weight",
+      "name": "Coat Weight",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Coat Roughness",
+      "name": "Coat Roughness",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.029999999329447746
+     },
+     {
+      "identifier": "Coat IOR",
+      "name": "Coat IOR",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 1.5
+     },
+     {
+      "identifier": "Coat Tint",
+      "name": "Coat Tint",
+      "type": "RGBA",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "identifier": "Coat Normal",
+      "name": "Coat Normal",
+      "type": "VECTOR",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     {
+      "identifier": "Sheen Weight",
+      "name": "Sheen Weight",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Sheen Roughness",
+      "name": "Sheen Roughness",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.5
+     },
+     {
+      "identifier": "Sheen Tint",
+      "name": "Sheen Tint",
+      "type": "RGBA",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "identifier": "Emission Color",
+      "name": "Emission Color",
+      "type": "RGBA",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       1.0,
+       1.0,
+       1.0,
+       1.0
+      ]
+     },
+     {
+      "identifier": "Emission Strength",
+      "name": "Emission Strength",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Thin Film Thickness",
+      "name": "Thin Film Thickness",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     },
+     {
+      "identifier": "Thin Film IOR",
+      "name": "Thin Film IOR",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 1.3300000429153442
+     }
+    ],
+    "outputs": [
+     {
+      "identifier": "BSDF",
+      "name": "BSDF",
+      "type": "SHADER",
+      "enabled": true,
+      "linked": true,
+      "value": null
+     }
+    ],
+    "internal_links": []
+   },
+   {
+    "name": "Material Output",
+    "type": "OUTPUT_MATERIAL",
+    "bl_idname": "ShaderNodeOutputMaterial",
+    "label": "",
+    "mute": false,
+    "parent": null,
+    "group": null,
+    "image": null,
+    "props": {
+     "is_active_output": true,
+     "target": "ALL"
+    },
+    "ramp": null,
+    "curves": null,
+    "inputs": [
+     {
+      "identifier": "Surface",
+      "name": "Surface",
+      "type": "SHADER",
+      "enabled": true,
+      "linked": true,
+      "value": null
+     },
+     {
+      "identifier": "Volume",
+      "name": "Volume",
+      "type": "SHADER",
+      "enabled": true,
+      "linked": false,
+      "value": null
+     },
+     {
+      "identifier": "Displacement",
+      "name": "Displacement",
+      "type": "VECTOR",
+      "enabled": true,
+      "linked": false,
+      "value": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     {
+      "identifier": "Thickness",
+      "name": "Thickness",
+      "type": "VALUE",
+      "enabled": true,
+      "linked": false,
+      "value": 0.0
+     }
+    ],
+    "outputs": [],
+    "internal_links": []
+   }
+  ],
+  "links": [
+   [
+    "Principled BSDF",
+    "BSDF",
+    "Material Output",
+    "Surface"
+   ]
+  ]
+ },
+ "anim": [],
+ "keyed": [],
+ "receives_shadow": true
+}

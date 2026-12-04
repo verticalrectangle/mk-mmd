@@ -1,901 +1,1147 @@
 # The native build: `mk build` without Blender
 
-`mk build` runs its stages inside Blender and then walks every frame to bake what mkr draws. After the solvers moved to
-the card (docs/build_speed.md) all that is left of a build's time is Blender's Python posing and keying the cast and
-Blender's dependency graph evaluating the scene frame by frame (15 to 23 ms a frame change, several walks a build): a
-change to one cast member is 438 s on the bench. This is the plan to take Blender out of that, layer by layer, each
-layer proved against Blender before anything switches to it. Update the status of each layer as it lands.
+`mk build` used to run every stage inside Blender and then walk every frame in Blender to bake what mkr draws. After
+the solvers moved to the card ([build_speed.md](build_speed.md)) most of a build's time was Blender's Python posing and
+keying the cast and Blender's dependency graph evaluating the scene frame by frame: 15 to 31 ms a frame change, tens of
+thousands of frame changes a build. The native build takes Blender out of that. The stages run in mk's own process on
+a scene held as plain data; a Rust crate, `mkr/mkr-rig`, evaluates it (bones, objects, constraints, IK, drivers, shape
+keys, curves, skinned and cached meshes) the way Blender 4.2 does; the bake folder is written from that scene by
+`mkmmd/native/bake.py` and `mkr-rig bake`. Blender stays for modelling, done once and kept as PARTS, and as the
+reference every native result is compared with.
 
-## What stays in Blender
+This document is for whoever builds with it, writes a stage for it or changes it: when `mk build` uses it, how a
+stage is written so that it runs on both backends, what each native piece does and how close it is to Blender, how a
+change is proved, what it costs and what it cannot do yet.
 
-Modelling: sets, props, text geometry and the import of a model are made with Blender's tools, once, and kept as
-PARTS (the registry already owns the word asset). Blender's own cloth simulation (`[cloth.<cast>]`). Everything else
-of a build is to run without it.
+**Measurements.** Every time below was measured between 2026-12-02 and 2026-12-04 on one 12-core machine shared with
+other jobs. Each says its load average where it was recorded, and whether it is wall-clock or CPU seconds (on a loaded
+machine CPU seconds are the figure to read). [Measured speeds](#measured-speeds) gathers them in one table.
 
-## The layers
+**The test scenes.** *The bench* is a whole production build: 624 objects, 19 armatures with 4,893 bones, 31 million
+keys, 25 cameras, frames 1 to 3101 at 60 fps; Blender builds it in 591 s (wall, quiet machine). *The small test
+projects* (A to E, [The bed](#the-bed-every-stage-against-blenders-golden)) are cut from real projects to run every
+stage in a minute or two.
 
-| Layer | What | Proof | Status |
+## Contents
+
+- [When `mk build` builds natively](#when-mk-build-builds-natively)
+- [The layers and their state](#the-layers-and-their-state)
+- [Writing a stage: the scene interface](#writing-a-stage-the-scene-interface)
+- [The native backend](#the-native-backend)
+- [Parts and the part maker](#parts-and-the-part-maker)
+- [The evaluator](#the-evaluator)
+- [The bake](#the-bake)
+- [The stages natively](#the-stages-natively)
+- [Exactness: what is Blender's to the bit, and what is not](#exactness-what-is-blenders-to-the-bit-and-what-is-not)
+- [The transform maths natively (`mkmmd.scn.xf`)](#the-transform-maths-natively-mkmmdscnxf)
+- [`mk check` and `mk q` natively](#mk-check-and-mk-q-natively)
+- [How a change is proved](#how-a-change-is-proved)
+- [Measured speeds](#measured-speeds)
+- [Known limits](#known-limits)
+
+## When `mk build` builds natively
+
+- `mk build --native` builds in mk's process with no Blender (`mkmmd/native/build.py`). A stage the native side
+  refuses fails the build.
+- `mk build --blender` builds in Blender, as before: the reference.
+- Without either, the backend is `BACKEND` in `mkmmd/cli/build.py`: `"blender"` today, `"auto"` at the cutover. In
+  auto, before anything is built, `mkmmd.native.build.refusal(job)` asks every stage the job runs for
+  `native_refuses(ctx) -> str | None` (a function of the stage's module; `mkmmd.native.bake`'s for the bake) on the
+  build's context over the empty start scene: tables only, about a second for a small project. An answer makes `mk
+  build` print one line (`mk build: Blender builds this project: native refuses <stage>: <why>`) and build in Blender.
+  A refusal no table foretold (the native model's `ModelError`, a stage that reaches `bpy`, `NotImplementedError`)
+  makes it print the stage and why and build in Blender from the start. A table's or a solver's error is not a
+  refusal: it fails on both backends.
+
+What is refused today, each from its module's `native_refuses`:
+
+| Stage | Refused when | Why |
+|---|---|---|
+| breathe | the project has `[look] breathe` | the probe is a second build with the other palette, and breathe compares the two builds' material, world and node-group graphs, which only Blender holds |
+| cloth | a cast member has a `[cloth.<cast>]` table switched on | Blender's cloth simulation, and the garment bound to the cloth by Surface Deform, which only Blender evaluates |
+| text | a word drips (`kinetic.drip`, or `leave = "drip"` on lyrics or calls) | its letters fall by Blender's Random Value numbers, which nothing records |
+| bake | `[[freeze]]` windows | their held rows are not baked natively |
+| bake | a `[[ring]]` centred on a point | point rings are not baked natively |
+| bake | screen type | the native maps exist ([Screen type](#screen-type)) but the walk does not plan their rows yet |
+| bake | a `[[text]]` with per-frame words (kinetic, lyrics, calls, outline, backing, `value`, `reveal`) | `mkr-rig bake`'s walk does not draw them yet |
+| bake | `[[ribbon]]`s | their by-frame meshes are not made in the walk yet |
+
+Falling back costs a project that refuses nothing it did not cost before: the dry check is a second. A refusal that
+only shows while building costs the native stages already run, then a whole Blender build.
+
+**What a native build writes.** The stages run in `mkmmd.blender.build.STAGES`' order, each
+`mkmmd.blender.build.<stage>.run(ctx)` with Blender's `Ctx` on the native scene, from the job Blender's build would be
+given (`--until`, `--skip` alike). The report is Blender's (`stages` with seconds, `log`, `frames`, `frame0`) plus
+`native`, `cpu` (CPU seconds per stage, children included) and `parts` (the part maker's record). A stage that raises
+stops the build: `failed: {stage, error}`, the traceback on stderr, exit 1. Instead of the .blend the build saves a
+scene file, `<[project] blend minus .blend>.scene/`, with `build.json` beside it (`native`, `saved`, `blend`, the
+parts merged with their names, the mesh dumps). `mkmmd.native.build.last_build(out)` is the one rule for whatever
+reads a built scene (`mk check`, `mk q`, `mk render`, `mk build --bake`): the scene file when its record is newer than
+the .blend or there is no .blend, else the .blend. `mk build --native --bake` bakes the saved scene file again.
+
+**What still needs Blender after a native build.** Modelling a part that is missing or stale (one Blender for the
+whole build, [the part maker](#the-part-maker)); frames or layers mkr does not draw (`mk render` hands those to
+Blender, which draws from a .blend: after a native build it says so and asks for `mk build --blender`). A native
+build has no build stamp yet: it always builds.
+
+**Blender's backend bakes through the same assembler.** `mk build` in Blender writes its bake with the native bake
+too (`mkmmd/blender/build/bake_native.py`, `--baker native`, the CLI's default): Blender captures the built scene as
+one whole-scene part, then `mkmmd.native.bake.assemble` and `mkr-rig bake --clip` write the folder in a subprocess on
+mk's Python, and the clip search's keys are put on the cameras before the .blend is saved. `--baker blender` keeps
+Blender's own frame walk (`bake.py`): the reference, and what the stage falls back to, saying why, when the native bake
+refuses the scene (freezes, screen type, point rings, `[[look.span]]`s, a world graph using groups or images no material
+uses, and every `AssembleError`). A job that does not say gets Blender's walk.
+
+### Environment
+
+| Variable | What |
+|---|---|
+| `MK_RIG_LIB` | the `libmkr_rig.so` `mkmmd.native.rig` loads (else the repository's `mkr/target/release/`); the `mkr-rig` binary beside it is the one the bake runs: one build of both |
+| `MK_PARTS` | the part cache (else the project's `.mk/cache/parts/`) |
+| `MK_PART_TIMEOUT` | the part maker's wait for one part |
+| `MK_NATIVE_BORROW` | a Blender bake of the same scene to borrow from for what the native bake does not make yet ([The assembler](#the-assembler)) |
+| `MK_STAGE_DUMPS=DIR` | the scene file after every stage into `DIR/<NN>_<stage>/`, a line a stage into `DIR/stages.jsonl` (both backends); `MK_STAGE_DUMPS_SCENES=0` the lines only; `MK_STAGE_DUMPER=FILE` dumps with that `scene_dump.py` |
+| `MK_STAGE_PROFILE=DIR` | each native stage under cProfile on the CPU clock: `<stage>.prof` and its top 25 in `<stage>.txt` |
+
+## The layers and their state
+
+| Layer | What | Proof | State |
 |---|---|---|---|
-| 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench scene on every frame against Blender's own evaluation (the truth dump) | on the bench: everything IK does not move within 2e-5 on all 3101 frames (bones 8.2e-6, objects 9.7e-6; 2e-4 beyond 50 m, Blender's own 32-bit steps there); IK bones within 5.4e-4 near the origin; 1.5 s on 12 cores where Blender walks them in 69 s ("The evaluator" below). Other scenes: in work |
-| 2 | **The walks**: the bake's per-frame rows and by-frame meshes, the sim's sampling, the cameras' searches, the checks, read from the evaluator instead of from Blender's frame changes | the bake's arrays against a Blender bake's; mkr's frames against the reference frames | the bake's rows: written natively, the bench's `bake.json` byte for byte Blender's and every row within one 32-bit step, 0.7 s ("Layer 2: the bake's per-frame rows" below); by-frame meshes, the bake stage calling it, the stages' own walks: in work |
-| 3 | **The stages**: pose, perform, moves, motion, marionette, stepped, shots and the rest keying a native scene, the assets taken from a cache | the native scene against the one Blender's stages make, stage by stage; frames | open: ported to a narrow scene interface with two backends, Blender's and the native one (`~/mk-scratch/native/specs/api_by_stage.md` measured both ways: a port changes about 1,600 lines in 45 modules; a native scene answering the unchanged code would need 419 attributes with Blender's behaviour and 663 more by reflection) |
-| 4 | **The cutover**: the native build is `mk build`; Blender's is the reference a parity test runs | the suite; the bench's times | open |
+| 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench on every frame against Blender's own evaluation (the truth dump) | done: every bone and object IK does not move is Blender's to the bit on the bench's 3101 frames; IK bones within 5.4e-4 near the origin |
+| 2 | **The walks**: the bake's rows and by-frame meshes, the clip search, the bend fit, the checks, read from the evaluator instead of Blender's frame changes | the bake's arrays against a Blender bake's (`bakediff`); mkr's frames | done for every kind but those [refused](#when-mk-build-builds-natively): one walk a bake (`mkr-rig bake --clip`) |
+| 3 | **The stages** on a scene interface with two backends, the assets taken from a part cache | each stage's scene against the one Blender's stages make (`mkr-rig diff`), the bake, frames | every stage ported; every stage runs natively but breathe and cloth; project A and the bench build end to end with no Blender |
+| 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | open: `BACKEND` is still `"blender"` |
 
-## Conventions (binding for every module of `mkr-rig`)
+The rules every piece of `mkr-rig` follows:
 
-- Blender 4.2.3 is the reference: `~/blender-portable/blender-4.2.3-linux-x64/blender`, run ONLY through
-  `~/mk-scratch/native/bin/bl ARGS` (it lets one Blender run at a time: memory). A truth case is whatever that Blender
-  computes; where its documentation and its numbers disagree, the numbers win.
-- Nothing is copied or translated from Blender's source code (mk-mmd is not GPL): nobody working on this reads it.
-  Blender's behaviour is found from its numbers alone, by cases recorded from a running Blender, and written from the
+- **Blender 4.2.3 is the reference.** A case is whatever that Blender computes; where its documentation and its
+  numbers disagree, the numbers win. One Blender runs at a time (memory).
+- **Nothing is copied or translated from Blender's source code** (mk-mmd is not GPL): nobody working on this reads
+  it. Behaviour is found from Blender's numbers alone, by cases recorded from a running Blender, and written from the
   maths.
-- 64-bit floats in the evaluator; glam's types through `crate::math` (`DMat4`, `DQuat`, `DVec3`). A matrix is as
-  Blender's: column vectors, the translation in the last column. Files and test cases hold a matrix as 16 numbers in
-  row-major order (`[x for row in M for x in row]` of a Python `Matrix`); a quaternion as Blender's `(w, x, y, z)`
-  (`math::quat_wxyz`, `math::wxyz` at the boundary: glam's is `(x, y, z, w)`). Angles in radians. Frames are Blender's
-  frame numbers (floats).
+- 64-bit floats in the evaluator where an iterative solve needs them, 32-bit where Blender's bits are matched; glam's
+  types through `crate::math`. A matrix is Blender's: column vectors, the translation in the last column; files and
+  cases hold it as 16 numbers row-major; a quaternion is Blender's `(w, x, y, z)` at the boundary. Angles in radians;
+  frames are Blender's frame numbers (floats).
 - A module is pure: functions of their arguments, no I/O (but `scene` and `truth`, which read files), no globals, no
-  `unsafe`. An input the module does not implement is an `Err` naming it (a constraint's mode, a curve's easing),
-  NEVER a silent guess.
-- Blender computes in 32-bit floats: a case agrees when every matrix entry is within 2e-5 of Blender's (metres and
-  unit vectors; 1e-4 where a module says why: an iterative solve). Say in the module's doc comment where ours differs
-  from Blender's and by how much.
+  `unsafe` (but `cabi`). An input it does not implement is an `Err` naming it, never a silent guess.
+- A case agrees when every matrix entry is within 2e-5 of Blender's (metres and unit vectors; 1e-4 where a module
+  says why). Each module's doc comment says where it differs from Blender and by how much.
 - Tests: `mkr/mkr-rig/tests/<module>.rs` (`#![cfg(feature = "<module>")]`) reads cases from
-  `mkr/mkr-rig/tests/data/<module>/*.json` (each file under 300 KB), which `mkr/mkr-rig/tests/blender/<module>_cases.py`
-  wrote from Blender (run with `bl -b --factory-startup --python THAT.py -- OUTDIR`; seeded, so it writes the same
-  cases again). Cases cover every option the module takes, at awkward values (negative scale, 180 degree turns, an
-  influence of 0.3), not only the bench's settings.
-- Build and test one module alone: `cd mkr && CARGO_TARGET_DIR=~/mk-scratch/native/target/<you> cargo test -p mkr-rig
-  --no-default-features --features <module> --offline`. Only crates already in `mkr/Cargo.lock` (no new dependency).
-- No project, character or product names in code, tests or docs. Bone names in test data are made up.
+  `mkr/mkr-rig/tests/data/<module>/` (each file under 300 KB), written by `mkr/mkr-rig/tests/blender/<module>_cases.py`
+  inside Blender (`blender -b --factory-startup --python THAT.py -- OUTDIR`; seeded, so it writes the same cases
+  again). Cases cover every option a module takes at awkward values (negative scale, 180 degree turns, an influence
+  of 0.3), not only one project's settings. One module alone: `cd mkr && cargo test -p mkr-rig --no-default-features
+  --features <module> --offline`. Only crates already in `mkr/Cargo.lock`.
+- No project, character or product names in code, tests or docs; bone names in test data are made up.
 
-## The bench
+## Writing a stage: the scene interface
 
-`~/mk-scratch/perf/bench13/proj/build/stars_calling.blend` (read-only; `~/mk-scratch/perf/bench13/README.md`): 624
-objects, 19 armatures with 4893 bones (all quaternion), 31 million keyframes (linear 29.2 M, constant 2.0 M, Bezier
-17.7 k; constant extrapolation; no curve modifiers, no NLA), frames 1 to 3101 at 60 fps. Its inventory is
-`~/mk-scratch/native/ref/inventory_bench13.json` (made by `~/mk-scratch/native/inventory.py`). What it holds that an
-evaluator must reproduce:
+A stage reaches the scene through ONE door, `ctx.sc` (`scn.current()` for a helper without a context): the interface
+of `mkmmd/scn/__init__.py`, whose docstrings are the contract of every verb. Two backends answer it with one
+behaviour:
 
-- bone constraints: Transformation 238 (local to local, add), Copy Transforms 238 (pose to pose), Limit Rotation 130
-  (owner local), IK 130 (chains of 1, 2 and 3 bones; 26 with a pole; `lock_ik` on 26 bones, `use_ik_limit` on 26;
-  their influences keyed), Damped Track 104 (muted, influence 0), Locked Track 26, Copy Rotation 26 (world, from an
-  empty), Copy Location 26 (world, `head_tail` 1); object constraints: Damped Track 6;
-- parents: an object 518, a bone 50; rotation modes: bones quaternion, objects Euler XYZ 553 and quaternion 71;
-- drivers: 204 shape key values and 18 material node values, each a scripted expression that is one variable (a
-  single property);
-- curves: 37 (poly splines with a bevel; 2892 keyed point coordinates; 4 hook modifiers); meshes: 13 armature
-  modifiers, 6 mesh caches; `hide_render` keyed on 195 objects; 25 cameras.
+- **Blender's** (`mkmmd/blender/scn_bpy.py`): the handles ARE Blender's objects (`sc.objects` is `bpy.data.objects`),
+  the verbs call Blender as the stages always did. A build through it is the build before the port, to the byte: the
+  proof of a port, and the reference the native build is compared with.
+- **The native one** (`mkmmd/native/scn_native.py`): the scene is plain data in this process, its handles answer the
+  same names from that data, its verbs compute with `mkr-rig` and numpy ([The native backend](#the-native-backend)).
 
-## The truth dump
+### The rules
 
-`~/mk-scratch/native/truth/<name>/`: `truth.json` and raw little-endian `float32` files it names, each with its shape:
-`frames` (the frame numbers); per armature its bones' names and `pose_bone.matrix` (armature space) `[F, B, 16]`;
-every object's `matrix_world` `[F, N, 16]` and `hide_render` `[F, N]`; per shape-key datablock its blocks' values
-`[F, K]`; per camera its lens, shifts, sensor and clip ends `[F, 6]`; per curve its points' evaluated coordinates
-`[F, P, 4]`. `mkr-rig`'s `truth` module reads it.
+1. **No `bpy`, `bmesh` or `mathutils` import** in a stage module. Vectors and matrices come from `from mkmmd.scn
+   import xf` (`xf.Vector`, `Matrix`, `Quaternion`, `Euler`, `BVHTree`, `KDTree`): inside Blender these are
+   mathutils' own, so nothing changes by a bit; outside it they give mathutils' bits ([xf](#the-transform-maths-natively-mkmmdscnxf)).
+2. **Handles are data, verbs compute.** Read and write a handle's STORED properties by Blender's own names
+   (`ob.name`, `ob.parent`, `ob.rotation_mode = "QUATERNION"`, `arm.data.bones[b].matrix_local`, `ob["mk_x"] = 1`,
+   `ob.constraints.new("IK")` and its settings, `cu.bevel_depth = r`). Everything that COMPUTES goes through a verb:
+   never `ob.matrix_world` read on a frame, `pb.matrix`, `pb.head`, `pb.tail`, `evaluated_get`, `to_mesh`,
+   `bound_box`, `FCurve.evaluate`, `keyframe_points` writes, `driver_add`, `bpy.data.*.new`, `frame_set`,
+   `view_layer.update`.
+3. **A walk is ONE `sample`** for all its frames: build a `scn.Request`, ask once, then do the per-frame arithmetic as
+   numpy over the `[F, ...]` arrays. Where the old code did that arithmetic in mathutils (`M @ v`, `A @ B`,
+   `M.to_3x3().normalized()`), use `xf.matvec`, `xf.matmul`, `xf.normalized3` and float32 numpy: mathutils' float32
+   arithmetic to the bit. Never compute in float64 numpy what mathutils computed in float32: the build's bytes change.
+   A float64 product that feeds a stored value, a key frame or a discrete choice goes through `mkmmd.core.exact`
+   (`mm`, `mv`, `inv`, `norm`): Blender's numpy (1.24, no BLAS) and the CLI's (2.x, OpenBLAS, fused multiply-adds)
+   differ in the last bits of `@` and `np.linalg.inv`; `exact` gives Blender's bits in both.
+4. **No behaviour change.** Through Blender's backend the scene after the stage and the bake are the bytes before the
+   port (but mmd_tools' per-run `mmd_bind<id>` node names). [How a change is proved](#how-a-change-is-proved).
+5. **Hold to the order of making and walking.** In Blender's backend a `sample` updates the view layer and changes
+   frames: whatever exists then is evaluated (bounds, `dimensions`, evaluated meshes are saved with the file); an
+   object made after the stage's last evaluation is saved unevaluated. Make before the `sample` what the stage made
+   before its walk.
+6. **Blender's chores belong to the backend**: selection, `mode_set`, `view_layer.update`, `scope.only`, `walkmemo`,
+   going back to the frame you came from, purging an old object before a rebuild. A stage drops them; if it depended
+   on one, the verb that needs it does it.
+7. **A shared helper** that touches Blender keeps its old signature for unported callers and gains the ported form
+   beside it (`targets.point`; `targets.ask` + `targets.points`); the last caller's port deletes the old form.
+8. **Speed**: nothing per frame, per key or per vertex in a Python loop where it can be numpy; a heavy inner loop over
+   a whole clip belongs in `mkr-rig`. A stage that keys and samples takes tenths of a second.
+9. **Where the native side cannot do something yet**, the stage module declares it in its `native_refuses(ctx)`, from
+   the tables alone, as one sentence ([When `mk build` builds natively](#when-mk-build-builds-natively)).
 
-## The scene file
+### `sc`: the collections and the verbs
+
+- Collections by Blender's names: `sc.objects`, `armatures`, `actions`, `collections`, `materials`, `meshes`,
+  `curves`, `cameras`, `lights`, `node_groups`; `sc.scene` (custom properties, `camera`, `timeline_markers`, `render`,
+  `view_settings`); `sc.frame_start`, `frame_end`, `fps`, `frame_current`.
+- `sc.sample(req, frames, memo=None, then=None, scoped=True) -> Sample`: `req.world(ob)`, `req.bones(arm,
+  names|None, matrix=, head=, tail=)`, `req.shapes(ob, names|None)`, `req.hidden(ob)`, `req.prop(ob, "mk_x")`,
+  `req.basis(ob)`; results `got.matrix_world(ob)` `[F,4,4]`, `got.bones(arm)` (`.names`, `.index(name)`, `.matrix
+  [F,B,4,4]`, `.head`, `.tail [F,B,3]`, armature space), `got.shapes(ob).value [F,K]`, `got.hide_render(ob) [F]`,
+  `got.prop(ob, name) [F]`, float32; `got.take(rows)` a subset of frames. `memo="<walk>"` keeps the readings for a
+  build of one member's change; a frame like 12.5 is `frame_set(12, subframe=0.5)`; `then` the frame the scene is
+  left on (default where it was; `"last"` for a walk that ended inside its scope with no frame change after it);
+  `scoped=False` for a walk that was a plain `frame_set` loop (a scoped walk drops the selection of what it hid).
+- `sc.goto(f)`: the scene on frame `f` for the static reads and writes after it. `sc.update()`: Blender's view-layer
+  update (natively the write-back of stored matrices, bounds and dimensions).
+- `sc.world(ob)`: a world matrix where the scene stands. `sc.place(ob, M)`: `ob.matrix_world = M`.
+- `sc.mesh(ob, frame=None) -> Mesh` (`vertices` object space, `triangles`, `polygon`, `matrix_world`, `.world()`,
+  `.bounds()`); `sc.geometry(ob) -> Geometry` (rest vertices, polygons, loops, triangles, weights in Blender's own
+  order, shape keys, UVs, `group_names`); `sc.bounds(ob)`.
+- `sc.key(owner, path, index, frames, values, interp, replace, group, extrapolation)` → the F-curve handle;
+  `sc.key_insert` (the keys and action `keyframe_insert` makes); `sc.keys(owner, path, index)`; `sc.curve(owner,
+  path, index, frames)`; `sc.key_columns` / `sc.put_columns` (many curves' keys as arrays); `sc.key_many`.
+- `sc.make(kind, name, collection, parent, **kw)`: `"collection"`, `"empty"`, `"mesh"` (a `core.shell.Mesh`),
+  `"mesh_data"` (vertices, faces, `edges=`, `attributes=`, `materials=`), `"curve"`, `"camera"`, `"light"`,
+  `"material"`, `"marker"`, `"action"`, `"strip"`; `sc.remove(thing)`.
+- `sc.drive(owner, path, index, kind, expression, variables=[(name, id, data_path)])`.
+- `sc.shape_key(ob, name, co, slider_max)`, `sc.attribute(ob, name, values)`: a stage's own geometry on a part's mesh
+  (the hand-over below).
+- `sc.view(camera, points)`: points through a camera, as `world_to_camera_view`.
+- `sc.part(kind, name, "module:function", *args, table=, files=, palette=, makers=)`: a set, prop, model, motion,
+  material, node group or type through the part cache ([Parts](#parts-and-the-part-maker)).
+- `sc.ext("<group>")`: the group's extension module (below). `sc.save(path)`.
+
+### The idioms and their replacements
+
+| bpy idiom | replacement |
+|---|---|
+| `frame_set(f)` + `ob.matrix_world` in a loop over frames | `req.world(ob)`; `got.matrix_world(ob)` |
+| `pb.matrix`, `pb.head`, `pb.tail` per frame; `pose.bones.foreach_get("matrix")` | `req.bones(arm, names, matrix/head/tail=True)`; `got.bones(arm)` (armature space: `xf.matvec(W, head)` for world) |
+| `key_blocks.foreach_get("value")` per frame | `req.shapes(ob)`; `got.shapes(ob).value` |
+| `ob.hide_render` per frame; an animated custom property per frame | `req.hidden(ob)`; `req.prop(ob, name)` |
+| `scope.only(objs)` + `walkmemo` around a walk | gone: `sample` does both |
+| `ob.matrix_world` read once where the scene stands | `sc.world(ob)` |
+| `ob.matrix_world = M` | `sc.place(ob, M)` |
+| `ob.evaluated_get(dg).to_mesh()` + `foreach_get`, `bound_box` | `sc.mesh(ob, frame)` |
+| `BVHTree.FromPolygons` over an evaluated mesh | `xf.BVHTree.FromPolygons(sc.mesh(ob).world(), tris)` |
+| `me.vertices` / `polygons` / `loops` / `loop_triangles`, `vertex_groups`, `key_blocks[k].data`, `uv_layers` | `sc.geometry(ob)` |
+| `keys.set_fcurve`, `fcurves.new/find`, `keyframe_points.add/foreach_set`, `fc.update()` | `sc.key(...)` (the `keys.*` helpers call it) |
+| `keyframe_points.foreach_get`, `fc.extrapolation`, `ad.action` read to get keys | `sc.keys(owner, path, index)` |
+| `fc.evaluate(f)` in a loop | `sc.curve(owner, path, index, frames)` |
+| `keyframe_points.insert(f, v, options={"FAST"})` | `sc.key(...)`, then the key type MOVING_HOLD written on the returned curve's keys (what `insert` leaves) |
+| `bpy.data.objects.new` + `link` + `parent`, `SH.purge` | `sc.make("empty"/"curve"/"camera"/"light", name, coll, parent)` |
+| `SH.mesh_object(name, mesh, coll, parent, mat_of)` | `sc.make("mesh", name, coll, parent, mesh=, materials=)` |
+| `build.collection(name)` | `sc.make("collection", name)` |
+| `bpy.data.actions.new`, `ensure_action` | `sc.make("action", name, owner=)` |
+| `scene.timeline_markers.new(name, frame=)` | `sc.make("marker", name, frame=, camera=)` |
+| `bpy.data.*.remove`, `SH.purge` alone | `sc.remove(thing)` |
+| `driver_add` + `variables.new` + `targets[0].id/data_path` + `expression` | `sc.drive(...)` |
+| `bpy.ops.mmd_tools.import_model`, the set and prop builders, a VMD import | `sc.part(...)` |
+| `bpy.ops.wm.save_as_mainfile` | `sc.save(path)` |
+
+Belongs in the backend (drop it from the stage): `Scene.frame_set` outside a walk, `ViewLayer.update`,
+`evaluated_depsgraph_get`, `Object.evaluated_get`, `Object.original`, `hide_viewport=` (scope's), `select_set`,
+`objects.active=`, `select_all`, `mode_set`, `FCurve.update`, `Mesh.update`, `calc_loop_triangles`,
+`animation_data_create`, `rigidbody.world_remove`. Reflection (`bl_rna.properties`, `path_resolve`, `as_pointer`)
+belongs only in code that walks Blender's types.
+
+### A walk, ported
+
+Before: a frame change a pose, mathutils on each.
+
+```python
+with SCOPE.only(watch):
+    for i, f in enumerate(shown_f):
+        sc.frame_set(int(f))
+        tied[i] = _point(ctx, P["from"], f"{where} from")
+        tie[i] = _frame(ctx, P["from"]) @ turn
+        A[i] = tied[i] + tie[i] @ knot
+sc.frame_set(was)
+```
+
+After: what the walk reads is asked first (helpers add to one `Request`), one call reads it, the per-frame
+arithmetic is numpy over the arrays (`targets.points` is `targets.point` over `[F, ...]` arrays with `xf.matvec`;
+`_frame` is `xf.normalized3(xf.matmul(W, P)[:, :3, :3])`).
+
+```python
+req = Request()
+W = _walk(ctx, P, req)                                   # targets.ask(ctx, ref, req) for each thing read
+got = sc.sample(req, W["frames"], memo="yarn")           # every frame at once
+tied = targets.points(ctx, P["from"], got)
+tie = _frame(ctx, P["from"], got) @ turn
+A = tied + tie @ knot
+```
+
+Several walks of one stage over the same frames may share a `sample` (`got.take(rows)`), but only when they read the
+same objects: a sample evaluates every object asked on every frame asked. Making things: `make` creates (and replaces
+an old one of the name); the settings are handle writes:
+
+```python
+o = ctx.sc.make("curve", name, coll, parent, splines=[("POLY", pts)], materials=[mat])
+o.data.dimensions = "3D"
+```
+
+`keys.set_fcurve(owner, path, index, frames, values, interp=, replace=, group=)` keeps its signature and calls
+`sc.key`; a caller that used the returned F-curve keeps it (`fc.extrapolation = "LINEAR"` is a handle write).
+
+### What is not a verb: the extension modules and the three kinds
+
+A verb is CORE: something every backend must answer (evaluation in any form, keys and curves, making and removing
+scene things, drivers, parts, saving, the collections). Anything else a stage does that is Blender tooling or
+modelling (node groups and node settings, typed mesh attributes, images, a probe build, linking, RNA helpers,
+material graphs) lives in the group's EXTENSION MODULE `mkmmd/blender/scn_ext_<group>.py` (plain functions taking
+`sc` first, each docstring its contract), called as `ctx.sc.ext("<group>").fn(ctx.sc, ...)`. Each function is one of
+three kinds, written down in the module's docstring:
+
+- **It computes on the scene** (reads, keys, arithmetic): its native twin is in `mkmmd/native/scn_ext_<group>.py`,
+  same signature and results, numpy and `mkmmd.native.rig`, one `sample` and arrays, never a Python loop per frame.
+- **It models something that depends only on tables, files, the palette and code** (a set, a prop, a model, an
+  imported motion, a material or node group made by library code, a font's text mesh): that is a PART, asked for with
+  `sc.part(...)` on both backends. No twin.
+- **It changes a part's mesh or material in place, or makes a mesh from the scene's state** (shape keys and an
+  attribute on a guitar string, a strap fitted to the body, a rebuilt material graph): a HAND-OVER. The arrays go
+  through `sc` (`sc.make("mesh_data")`, `sc.shape_key`, `sc.attribute`, a material's lit record `mat.lit`), the native
+  model keeps them, and the save writes them under `<scene file>/handover/` (`meshes/<object>/` mesh dumps,
+  `materials.json`, `handover.json`; `mkmmd/native/scn_handover.py`), where the bake's assembler reads them.
+
+### A stage outside Blender
+
+`python -m mkmmd.native.build PROJECT SCENE OUT --stage S[,S...] [--parts DIR] [--make-parts] [--dumps DIR] [--out
+BLEND] [--state-out FILE] [--state-in FILE] [--remap OLD=NEW] [--meshes DIR] [--profile DIR]` runs stages from a scene
+file (`-`: the start scene) with no Blender: a `bpy` that raises on any attribute (a stage that reaches it is not
+finished), Blender's `Ctx` on the native scene. Its context is what the stages before leave, made by the stages' own
+helpers from the scene file and the parts (`cast.member`, `sets.Set`, `props.held` with the part's `measure`). What
+lives only in memory (pose's base, IK and hands, wear's `worn` and strap colliders, flight's `flights`) comes from
+running those stages in the same run, or from `--state-out` of an earlier one (every attribute the stages left on
+`ctx`, the scene's datablocks pickled by collection and name). Without `--make-parts` a missing part is refused by
+name. This is how one stage is proved alone, from Blender's scene after the stage before it, and how a build is
+resumed from any stage's dump; `python -m cProfile -o X.prof -m mkmmd.native.build ...` profiles one.
+
+## The native backend
+
+`scn_native.Scene` answers the interface with no Blender: its handles are the native scene model's
+(`mkmmd/native/model*.py`), its verbs compute with `mkr-rig` in the process (`mkmmd.native.rig`) and numpy, and
+`scn_sync.Sync` keeps the evaluator in step with the model.
+
+### The scene file
 
 Everything of a saved scene the evaluator needs to compute every bone, object, shape key value, camera and curve point
-on every frame without Blender. `bl -b SCENE.blend --python mkmmd/blender/scene_dump.py -- OUTDIR` (or
-`scene_dump.dump(OUTDIR)` inside Blender) writes a folder: `scene.json` (the structure) and the raw little-endian
-arrays it names under `arrays`, each `{file, dtype, shape}`. `mkr-rig`'s `scene` module reads it (`Scene::read`).
+on every frame without Blender, and what the stages and the bake read of it. `blender -b SCENE.blend --python
+mkmmd/blender/scene_dump.py -- OUTDIR` (or `scene_dump.dump(OUTDIR)` inside Blender) writes `scene.json` (the
+structure) and the raw little-endian arrays it names under `arrays` (`{file, dtype, shape}`). `mkr-rig`'s `scene`
+module reads it (`Scene::read`); the native model reads and writes it; the native build saves one.
 
-- Keys: every F-curve's keys (actions', NLA strips' own, drivers') in `key_frame.f32`, `key_value.f32` `[N]` and
-  `key_interp.u8` `[N]` (Blender's interpolation codes, the table in `enums`); a curve's keys are
-  `keys: [start, count]` of its entry in `fcurves`. Only a curve with a key neither constant nor linear also has rows
-  from its `ext` start in `key_ext.f32` `[M, 7]` (handle left x, y, handle right x, y, back, amplitude, period) and
-  `key_ext.u8` `[M, 3]` (handle left type, handle right type, easing). Values are Blender's 32-bit floats as stored.
-  An F-curve of baked samples (`sampled`) has its samples as linear keys.
-- `fcurves`: per curve its data path, array index, extrapolation, mute, group, keys, ext and modifiers (generic), and
-  `discrete`, `integer`: its DISCRETE_VALUES and INT_VALUES flags, which RNA does not show but which change its values
-  (`keyframe_insert` sets INT on an integer property, both on a boolean or enum; `fcurves.new` sets none: a value
-  written to an integer property is then truncated). The dump measures them with `FCurve.evaluate` inside the first
-  segment whose keys differ and whose left key is not constant (discrete: the value holds the left key's; integer:
-  discrete or integral); `false` on a float property, `null` where they make no difference (no such segment) or the
-  path does not resolve on the action's first user. The bench: 14955 curves false, 234 `hide_*` curves (all keys
-  constant) null.
-  `actions`: name, `id_root`, frame range, `use_frame_range`, `use_cyclic`, its curves by index.
-- `anim`: per datablock with animation data (`owner`: its `bpy.data` collection, name, and `embedded: "node_tree"`
-  for a material's or world's node tree): its action by name, `action_blend_type`, `action_extrapolation`,
-  `action_influence`, `use_nla`, `use_tweak_mode`; NLA tracks bottom to top (name, mute, solo) with their strips
-  (type, action, frame and action ranges, scale, repeat, blend type and in/out, extrapolation, influence and
-  `use_animated_influence`, strip time, reverse, mute, sync length, their own curves by index, modifiers, a meta
-  strip's strips, and every simple property in `props`); drivers (its F-curve by index: path, index, keys and
-  modifiers that map the driver's value; type, expression, `use_self`; variables with their type and targets: id,
-  data path, bone, transform type and space, rotation mode, and for a single property the value it resolved to when
-  dumped).
-- `objects` (every object of the file, `in_scene` for the scene's): type, data's name, parent, `parent_type`,
-  `parent_bone`, `parent_vertices`, `matrix_parent_inverse`, rotation mode, location, every rotation, scale, the
-  deltas, `hide_render`, `hide_viewport`, `matrix_world` as saved, collections, constraints and modifiers in order
-  (a modifier with its ID properties: a Geometry Nodes modifier's inputs),
-  ID properties (`custom`, and beside every `custom` the hard ranges a write to a numeric one clamps to:
-  `custom_ranges: {name: [min, max]}` from its UI data, and its UI default, which the NLA takes for a channel nothing
-  plays: `custom_defaults: {name: value}`, a scalar or an array), every simple property (`props`), and an armature
-  object's `pose`: `ik_solver`,
-  `ik_param`, per pose bone its rotation mode, channels, `lock_ik_*`, `use_ik_limit_*`, `ik_min/max_*`,
-  `ik_stiffness_*`, `ik_stretch`, the iTaSC weights, constraints in order and ID properties.
-- `armatures`: `pose_position` and per bone (parents first) its parent, head and tail (parent-relative and
-  armature space), length, `matrix` (3x3) and `matrix_local`, `use_connect`, `use_inherit_rotation`,
-  `inherit_scale`, `use_local_location`, `use_relative_parent`, `use_deform`, `bbone_segments`.
-- `shape_keys`: per key datablock its user, `use_relative`, reference key, `eval_time` and blocks (name, value, slider
-  range, `relative_key`, mute, interpolation, vertex group); `meshes`: name, shape keys, vertex count, `materials`
-  (the data's slots, names or null; curves have theirs too).
-- `curves`: settings generically (`bevel_depth`, `extrude`, `dimensions`, resolution, twist...), splines (type,
-  generic settings, points `(x, y, z, w)` with radius, tilt and weight, Bezier points with handles and their types);
-  `cameras` and `lights` generically (a camera's `dof` nested).
-- `scene`: frame range and step, current frame, fps and `fps_base`, time remapping, preview range, camera, markers
-  (frame, camera), the rigid body world (`enabled`, its collection and cache range); `collections` with their
-  children, objects and hide flags; view layers' layer collections and `hidden`: the scene's objects hidden by the
-  outliner's eye (`hide_get(view_layer=)`), which the view layer's depsgraph leaves out.
-- The scene's settings (in `scene`, generically): `render` (every RenderSettings value, `image_settings`, `ffmpeg`
-  and the rest nested), `view_settings` (its `curve_mapping` nested), `display_settings`,
-  `sequencer_colorspace_settings`, `eevee`, `display` (`shading` nested), `unit_settings`, and `studio_light`: the
-  preferences' studio light the shading names (`solid_lights`, `light_ambient`; null when Blender has none of that
-  name). `worlds`: each world's `name`, `use_nodes`, `color`, `props` (generic), its node graph `tree` in the bake's
-  GRAPH format (`bake_lit.graph`, taken with the build's own module: null without nodes) and what the graph uses
-  (`groups` {name: {interface, tree}}, `images` and `objects` by name). `materials`: each material's name, `use_nodes`
-  and custom properties (settings and graphs are the parts' captures); each object's `material_slots` [{link,
-  material}]. `mkmmd/native/settings.py: records(doc)` makes from them the bake's `lit.view` (but its LUT and spans),
-  `lit.film`, `lit.render`, `lit.eevee`, `lit.world` (but `anim`) and `workbench`, equal to Blender's bake on bed_a,
-  the bench and a scene with a world graph, reading each value's RNA type off `mkmmd/native/rna_defaults.json`
-  (`rna_dump.py`).
-- Generic (a constraint, a modifier, an F-curve modifier, a camera, curve settings, an object's `props`): every
-  property in `bl_rna.properties` with a simple value: booleans, integers, floats, strings, enums (a flag enum a
-  list), arrays flattened (a matrix row-major), a datablock `{"id_type", "name"}` or `null`, a nested settings struct
-  as an object (to a depth of 2: 3 for modifiers, 1 for curve and light settings, none for an object's `props`), and
-  the collections `targets`, `control_points`, `curves`, `points` (an Armature constraint's targets, an envelope's
-  points, a falloff curve's maps). A float that is not finite is
-  the string `"inf"`, `"-inf"` or `"nan"`. Rust reads these through `scene::Generic` (`f64`, `bool`, `str`, `mat4`,
-  `id`, `nested`...), whose `Err` names the thing and the missing key.
+- **Keys**: every F-curve's keys (actions', NLA strips' own, drivers') in `key_frame.f32`, `key_value.f32`,
+  `key_interp.u8` `[N]` (Blender's codes, the table in `enums`); a curve's keys are `keys: [start, count]`. A curve with
+  a key neither constant nor linear also has rows from its `ext` start in `key_ext.f32` `[M, 7]` (handles, back,
+  amplitude, period) and `key_ext.u8` `[M, 3]` (handle types, easing). Values are Blender's 32-bit floats as stored.
+- **`fcurves`**: data path, array index, extrapolation, mute, group, keys, modifiers, and `discrete`, `integer`: the
+  DISCRETE_VALUES and INT_VALUES flags RNA does not show but which change values (`keyframe_insert` sets INT on an
+  integer property, both on a boolean or enum; `fcurves.new` sets none), measured with `FCurve.evaluate` inside a
+  segment where they show; `null` where they make no difference. `actions`: name, `id_root`, frame range, cyclic, curves.
+- **`anim`** per datablock with animation data (a material's or world's node tree `embedded`): action and its blend,
+  extrapolation and influence, NLA tracks bottom to top with their strips (every timing, blend and influence setting,
+  their own curves, meta strips' strips), drivers (type, expression, variables and targets, a single property's value
+  when dumped).
+- **`objects`** (every object, `in_scene` for the scene's): type, data, parent and its type, bone and vertices,
+  `matrix_parent_inverse`, channels and deltas, `hide_render`, `hide_viewport`, `matrix_world` as saved, collections,
+  constraints and modifiers in order (a Geometry Nodes modifier's inputs), ID properties with their hard ranges
+  (`custom_ranges`) and UI defaults (`custom_defaults`, which the NLA takes for a channel nothing plays), every simple
+  property (`props`), `material_slots`, and an armature's `pose` (IK solver, per bone its rotation mode, channels, IK
+  locks, limits, stiffness and stretch, constraints, ID properties).
+- **`armatures`**: `pose_position` and per bone (parents first) parent, head, tail, length, `matrix`, `matrix_local`,
+  the connect, inherit, local-location, relative-parent and deform flags, `bbone_segments`.
+- **`shape_keys`** (user, relative, reference key, `eval_time`, blocks with value, slider range, `relative_key`, mute,
+  interpolation, vertex group); **`meshes`** (vertex count, shape keys, `materials`); **`curves`** (settings, splines,
+  points with radius, tilt, weight, Bezier handles); **`cameras`**, **`lights`**.
+- **`scene`**: frame range and step, current frame, fps, time remapping, camera, markers, the rigid body world;
+  `collections` with children, objects and hide flags; view layers and the objects hidden by the outliner's eye.
+- **The scene's settings**: `render` (every RenderSettings value, `image_settings`, `ffmpeg`, nested), `view_settings`
+  (with its curve mapping), `display_settings`, `sequencer_colorspace_settings`, `eevee`, `display` (`shading`),
+  `unit_settings`, `studio_light` (the preferences' studio light the shading names); `worlds` (settings and the node
+  graph in the bake's GRAPH format with the groups, images and objects it uses); `materials` (name, `use_nodes`,
+  custom properties: settings and graphs are the parts'). `mkmmd/native/settings.py: records(doc)` makes from them the
+  bake's `lit.view` (but its LUT and spans), `lit.film`, `lit.render`, `lit.eevee`, `lit.world` and `workbench`,
+  equal to Blender's on project A, the bench and a project with a 213 KB world graph; a scene file dumped before the
+  settings is refused (`SettingsError`). They are about 15 KB of `scene.json`.
+- **Generic values** (a constraint, modifier, F-curve modifier, camera, curve settings, an object's `props`): every
+  property in `bl_rna.properties` with a simple value (enums as strings, a flag enum a list, arrays flattened, a
+  datablock `{"id_type", "name"}`, nested structs to a set depth, non-finite floats as `"inf"`, `"-inf"`, `"nan"`).
+  Rust reads them through `scene::Generic`, whose `Err` names the thing and the missing key.
+- **Not dumped**: mesh geometry (the mesh dump's), the file's other scenes, materials' settings and node trees (the
+  parts'), physics and particles, bone collections' contents and custom shapes, B-Bone shape settings past
+  `bbone_segments`, keyframe types and selection. Names are unique per datablock kind.
 
-Not dumped: geometry (mesh vertices, shape key blocks' vertex data, a mesh cache's frames: the file is named), the
-file's other scenes, materials' settings and node trees (the parts'), node groups' static values but a world's
-(only their animation and drivers; a driver's target
-value is dumped), physics and particles, bone collections and custom shapes, B-Bone shape settings past
-`bbone_segments`, a bevel profile's points, keyframe types and selection. Names are assumed unique per datablock kind
-(the dump fails on linked duplicates).
+The bench's scene file is 306 MB (`scene.json` 30 MB; 31.2 M keys, 15,189 F-curves); the dump takes 4 to 6 s inside
+a Blender that has the file open.
 
-The bench (`~/mk-scratch/native/scenes/bench13/`): 306 MB (`scene.json` 30 MB; 31.2 M keys, 288 k with handles,
-15189 F-curves, 481 animation data); the dump takes 4 to 6 s once the file is open (10 s to 56 s with Blender's start
-and the file's load, as the cache has it); `Scene::read` 0.2 s (release, warm cache). Its counts equal the inventory's
-(`cargo test --release -p
-mkr-rig --no-default-features --features scene --test scene -- --ignored`).
+**The truth dump** (`mkr-rig`'s `truth` module) is what Blender evaluates on every frame, for checking the evaluator:
+`truth.json` and raw float32 arrays: frames; per armature `pose_bone.matrix` `[F, B, 16]`; every object's
+`matrix_world` `[F, N, 16]` and `hide_render`; shape-key values; cameras' lens, shifts, sensor and clip; curves'
+evaluated points.
 
-## The evaluator
-
-`mkr-rig`'s modules, each a pure piece proved alone against cases recorded from Blender (`tests/blender/<module>_cases.py`
-writes `tests/data/<module>/`), then wired:
-
-| Module | What | Largest difference from Blender in its cases |
-|---|---|---|
-| `fcurve` | an F-curve at a frame: constant, linear and Bezier keys, both extrapolations, the rounding flags | 3.4e-6 of the value range |
-| `nla` | NLA tracks: which strip plays, its time, influence and blend, the action on top, the defaults | 9.5e-7 |
-| `anim` | the property store: every animated or driven property as a slot; curves, the NLA, property drivers and their expressions; the value as Blender's setter stores it (clamped, 32-bit, truncated integers) | 4.2e-7 |
-| `bone`, `conspace` | a pose bone's matrix from its parent and channels; the constraint spaces; the influence blend | 1.7e-6 |
-| `object` | an object's matrix: channels, deltas, object and bone parents; cameras' projections | 4.7e-6 |
-| `con_copy`, `con_track` | Copy Transforms, Rotation, Location, Transformation; Limit Rotation, Damped, Locked Track, Track To | 4.7e-6, 1.1e-5 |
-| `ik` | Blender's standard IK (selectively damped least squares, its stopping rule, locks, limits, the pole, the influence inside the solve) | 1.4e-4 a matrix entry near the origin; Blender's own answer moves 4.2e-4 when a rig is moved 430 m out |
-| `shapes`, `curve`, `values` | drivers' variables and shape key values; curve points and hooks; the outputs that are not matrices | 4.6e-6; the bench's every value within 1.2e-7 |
-| `eval` | the evaluator: a dependency order at bone granularity (objects, bones, IK trees), built once; a frame allocates nothing | the small cases 1.8e-6 |
-
-`mkr-rig check SCENE TRUTH [--frames A:B[:STEP]] [--worst N]` evaluates a scene file on all cores and compares every
-value with a truth dump, by family (bones, objects, each split by whether IK moves them and by distance from the origin,
-`hide_render`, shape keys, cameras, curve points, influences), lists the worst and every `Unsupported`, and exits 1
-beyond tolerance. `mkr-rig time SCENE` evaluates only. The bench (624 objects, 4893 bones, 31 M keys, 3101 frames):
-reading the scene 0.19 s, building the evaluator 0.08 s, evaluating 1.5 s on 12 cores (8.5 s on one: half of it the 130
-IK trees); Blender's frame change is 23 to 26 ms, 69 s for the bake's walk and 186 s over a build's 78,569 frame changes.
-
-**Blender's bits.** Blender computes a frame in 32-bit floats, in an order of its own; the evaluator follows it
-operation by operation wherever the result is not iterative, each piece proved bit for bit on cases recorded from
-Blender: an F-curve's value (`fcurve`: a linear segment as `y0 + ((t − x0)(y1 − y0)) / (x1 − x0)`, multiplied before
-divided; extrapolation slope first; the Bezier value in 32 bits, only its parameter solved in 64), an object's matrix
-(`object`), a bone's rest and pose matrices (`bone`: `ParentTransform32`, `pose_matrix_f32`), the constraint spaces
-(`conspace`: a bone with any constraint, muted too, goes to world space and back; a bone target is converted from its
-world matrix), Copy Transforms, Copy Rotation, Copy Location, Transformation (`con_copy`'s `*_f32`: 26,800 cases) and
-Limit Rotation, Damped Track, Locked Track, Track To (`con_track`'s `*_f32`: 25,800 cases). On the bench (3101 frames,
-9.6 M bone matrices), lily_pond and vega_tables every bone and object that IK does not move is Blender's bit for bit
-(100 %, largest difference 0), cameras, `hide_render`, shape keys and influences too.
-
-What differs from Blender and why: IK. An iterative solve stops where its last step fell under a threshold, so two
-correct solvers part by up to that step; ours is 64-bit, Blender's 32-bit, and both start from the same bits. The
-bench's IK bones are within 5.4e-4 near the origin and 1.1e-3 at 400 m, the objects that ride them within 8e-6 and
-9.3e-5; a constraint near its degenerate line downstream multiplies a difference (a Locked Track near its locked line),
-and so does a stage that integrates one (the yarn's rolling ball: 5 times). `con_more`'s kinds and Follow Path are
-computed in 64 bits and rounded.
-
-## Layer 2: the bake's per-frame rows (`mkr-rig`'s `bakerows`)
-
-Every row the bake stage's frame walk writes into bake.bin, and the records of bake.json that come from the walk,
-computed from a scene's values frame by frame instead of Blender's frame changes (specs/bake.md (b)): `joints/*`,
-`nodes/*`, `shown/*`, `morphs/*`, `cameras/*`, `camera_clip/*`, `tints/*`, the lit section's `meshes/*/matrix`,
-`/shown`, `/morph_values`, `/object_attrs/*`, `lit.cameras/*`, `lit.lights/*`, `lit.anim/*`, `lit.points/*`,
-`lit.objects/*`; `objects[].shows`, `blocks[].shows`, `lit.left_out[].shows`, the `per_frame` marks, every
-`frames: 1 | n`, which meshes have a `shown` row, `lit.points[].errors`.
-
-- **Frames** (`bakerows::Frames`): where the values come from, per thread a `Frame` and a scratch state
-  (`new_frame`, `state`, `frame(state, frame, out)`): Blender's truth dump (`TruthFrames`: matrices, bones,
-  `hide_render`, shape keys, cameras, curve points from the dump; the slots, custom properties, node sockets and a
-  camera's depth of field, from `anim::Animation` on the scene) or the evaluator (`Evaluator::new_frame`, `state`,
-  `eval_with`: the same shape; its `impl` is to be added once `eval` lands).
-- **Plan** (`bakerows::Plan`): which rows, and where each value comes from in the scene. `Plan::from_bake(dir,
-  scene, anim, bone_names)` reads it off an existing bake by the names bake.json gives (Blender still writes the
-  static part and the names): armatures and their bones in the bake's order with `matrix_local⁻¹`; meshes of the glb
-  (world-space vertices or not, shape keys by the mesh DATA's key datablock); cameras; the lit meshes (by-frame or
-  not, `always` = `mk_aspect` and no `hide_render` keys, the shape keys that move them, their OBJECT attributes);
-  points (`Vector((x, y, z))`, `obj(NAME).loc`, `bone(NAME, ARMATURE).head|tail`, a curve's
-  `splines[s].points[i]`); lights; lit cameras with a focus object; animated sockets (the F-curve path among the
-  owner's animation: the one naming the socket, else the node's only animated one); lit objects; tints. A value is
-  `Src::Const` (the scene's stored value), `Src::Slot` (`Frame::slots`) or, when the plan is made without the property
-  store and the property is animated, `Src::Unfed` (its rows are copied from the source bake and the report names
-  them). `bone_names`: the semantic and PMX names of mk's query namespace resolved by the caller
-  (`mkmmd.core.bonemap`). A plan can also be made by hand (`tests/bakerows.rs`).
-- **Writer** (`bakerows::write(plan, scene, frames, src_bake, out_bake) -> Report`): every row in float64 as
-  bake.py and bake_lit.py compute it (`gl`, `affine`, the joints `gl(W P B⁻¹ W⁻¹)`, a world-space mesh's
-  `gl(W_k) gl(W_0)⁻¹`, a by-frame mesh's lit matrix on a hidden frame the last shown frame's (the first shown
-  one's before it), `1 − hide_render` or `always`, the shape keys `[1:]` or the moving ones times not muted, lights'
-  axes and sizes, the focus distance `|z·(camera − target)|`, points `A p` with NaN off their frames), stored as
-  float32. The held-once calls are the bake's: `allclose(m, m[:1], atol=1e-7)` on the float64 matrices (nodes, lit
-  matrices, lit objects), `allclose` with its defaults on the float32 rows of lights, sockets and object attributes;
-  a `shown` row of a mesh shown on every frame is left out. Frames in parallel (rayon, blocks of 32 frames): the
-  joints (two thirds of bake.bin) are written straight to their offsets as they come, the rest into a scratch row a
-  frame, then laid out in the source bake's order (so a bake from the same values is byte-for-byte Blender's
-  bake.json). The static files (lit.bin, scene.glb, the LUTs, images; reflinked on btrfs) and the by-frame geometry
-  of bake.bin (`bakerows::by_frame_geometry`, where the `curvemesh` and `meshcache` pieces will be called; lit.bin's
-  by-frame geometry and both `frames` lists likewise) are copied from the source bake and named in the report.
-- **What is an `Err`**: freezes, point rings, screen type, instances; a node's `vertices` other than `world`/`local`;
-  a lit mesh kind other than static, skinned, by-frame; an Attribute node of type other than OBJECT, or an attribute
-  found neither in the object's nor its data's custom properties or properties (a mesh's own RNA properties are not
-  dumped); a light type other than point, sun, spot, area; a point expression of another form, a `bone()` without its
-  armature, a bone name neither the bone's own nor resolved by `bone_names` nor a PMX name, a Bezier spline's
-  `points`; an animated socket the scene's paths cannot single out; a value not animated whose stored value the
-  scene file lacks (a socket's); a name the scene lacks; the frames lacking an object the plan reads (layout, slots);
-  a plan of another clip than the source bake's.
-- **Proof** (the bench, 2741 frames, frames from the truth dump, slots from `anim`): `python -m mkmmd.bakediff`
-  against Blender's bake: SAME within 1e-5, 31652 entries (31630 equal, 22 within); bake.json byte-for-byte
-  Blender's (every offset, `frames`, `per_frame` mark, `shows`, `shown` row the same); bake.bin the same size
-  (990,764,764 bytes). Largest differences: `joints/N_space_arm` 3.8e-6 (frame 801, `m[2][3]` at 33.2 m: one float32
-  step; 1.9 % of joint floats differ by a step: numpy's inverse and product against glam's), `nodes/R_skip_mesh0`
-  1.2e-7 (a world-space mesh's motion since frame0, one step), `lit.points/x39a` 1.2e-7 (a bone's tail: mathutils
-  computes it in float32); every other family bit-for-bit equal (`shown`, `morphs`, `cameras`, `camera_clip`, lit
-  `matrix`, `shown`, `morph_values`, `object_attrs`, `lit.cameras`, `lit.anim`).
-- **Speed** (12 cores, other jobs running): the plan from bake.json 0.19 s; the rows of 2741 frames 0.71 s (summed
-  over the threads: the frame source 5.1 s, of which nearly all `anim`'s property store; the formulas 1.2 s; the
-  joints' writes 1.6 s); laying out and writing the other 348 MB of bake.bin and bake.json 0.42 s. Reading the proof's
-  inputs: the scene file 0.2 s, the truth dump 1.0 s.
-- Rerun: `cd mkr && cargo test --release -p mkr-rig --no-default-features --features bakerows --offline --test
-  bakerows -- --ignored --nocapture` (writes `~/mk-scratch/native/rows/bench.bake`; the points' semantic bone names
-  from `~/mk-scratch/native/rows/bone_names.json`, made by `rows/bone_names.py`), then `uv run python -m
-  mkmmd.bakediff ~/mk-scratch/perf/bench13/proj/build/stars_calling.bake ~/mk-scratch/native/rows/bench.bake`.
-- **By-frame meshes** (`bakerows::ByFrame`, `Make::{Tube, Cache, Copy}`; `mkr-rig bake .. --meshes DIR --remap OLD=NEW`):
-  made per frame by `curvemesh` (curves: control points from the frame, a keyed bevel depth from its slot) and
-  `meshcache` (meshes played from a point cache: the base mesh's dump by object name, the cache file from the
-  modifier's path, remapped; `eval_frame` and the other animated settings from their slots), stored as bake.py's
-  `Flex` and bake_lit.py's `_Flex` store them (world `[v, 6]` and `[t, 4]` in bake.bin; object-space position,
-  normal and triangles in lit.bin with `_geom`'s vertex split; each one's dedup of equal frames; lit.bin's by-frame
-  parts appended after its static part). Over a cap: `Err`. Neither piece: copied with its frames and named. Bench:
-  every frames list and geometry count Blender's, positions within 4 float32 steps, normals as curvemesh and
-  meshcache measured (5e-2 on thin threads' caps, 1.2e-4 on the straps), triangles equal but caps at height ties,
-  which bakediff accepts as another triangulation of the same polygon (same boundary edges).
-
-## Layer 2: a bevelled curve's mesh (`curvemesh`)
-
-`mkr_rig::curvemesh::Tube::new(&CurveData)` holds a curve object's static settings; `eval(points, bevel_depth, &mut Work,
-positions, normals, triangles) -> Shape {vertices, triangles, cap_triangles, ties}` gives Blender's evaluated `to_mesh()`
-on a frame (object space, Blender's axes; the bake turns it into glTF's), no allocation (one `Work` per thread,
-buffers of `max_vertices()` / `max_triangles()`). The rules Blender 4.2's numbers show are in the module's doc:
-NURBS sampled at float32-accumulated parameters, rational radius and tilt, points closer than 8.34e-7 per axis merged
-(the topology can change per frame), bisector tangents (NURBS ends from the control legs), minimum twist with
-Blender's closed-loop spread, rings `4 + 2r`, caps first (splines last to first, end then start), quads split on
-Blender's flip test, caps swept (scanfill) across the end tangent / the second point's tangent, vertex normals as
-Blender's float32 Newell sums times its polynomial `acos`.
-
-Proof: `tests/blender/curvemesh_cases.py` (64 cases, 7 families): positions within 2e-6, normals within 7e-5 (6.8e-4
-at fold vertices, where Blender's float32 Newell sums are noise), triangles equal but one cap at an exact height tie.
-Err: text/surface, 2D, Bezier, bevel object/profile, taper, extrude, offset, fill modes but FULL, tangent twist,
-twist smoothing, bevel factors, flat shading, NURBS Bezier knots, closed endpoint NURBS, fill caps on several open
-splines (Blender fills them together), bevel_depth <= 0.
-
-## Meshes: the mesh dump and the mesh cache (layer 2, `mkr-rig` `meshcache`)
-
-### The mesh dump (`mkmmd/blender/mesh_dump.py`)
-
-`bl -b SCENE.blend --python mkmmd/blender/mesh_dump.py -- OBJECT OUT` (or `mesh_dump.dump(object, OUT)` inside
-Blender) writes a mesh's static data, from `object.data` (no modifier, no shape key), into the folder OUT:
-`mesh.json` (the structure) and `mesh.bin` (raw little-endian arrays, each at a 16-byte aligned byte offset, named in
-`arrays` as `{offset, dtype, shape}`, numpy dtypes `<f4 <u4 <i4 |u1 |i1`):
-
-- `position` f32 [V,3]; `edge_verts` u32 [E,2]; `corner_vert`, `corner_edge` u32 [L]; `face_offsets` u32 [F+1];
-- `tri_corners` u32 [T,3], `tri_face` u32 [T]: Blender's `loop_triangles` of the rest shape;
-- `corner_normal` f32 [L,3]: Blender's corner normals at rest (custom included);
-- with custom normals, `probe_position` f32 [K,V,3] and `probe_corner_normal` f32 [K,L,3]: K=2 seeded shapes (each
-  vertex moved a tenth of its shortest edge) with Blender's corner normals on them (custom normals cannot be read
-  from Python in 4.2; a reader recovers their stored values from these);
-- `vertex_group_weight` f32 [G,V] (0 off a group);
-- every non-internal attribute as `attr:NAME` (listed in `attributes` with domain and data type: FLOAT, INT, INT8,
-  BOOLEAN, FLOAT2, INT32_2D, FLOAT_VECTOR, FLOAT_COLOR/BYTE_COLOR as linear f32 4, QUATERNION, FLOAT4X4; a string
-  attribute is an error): `sharp_edge`, `sharp_face`, `material_index`, UV maps...;
-- JSON: counts, `normals_domain`, `has_custom_normals`, texture space, material slots, UV maps (active, active
-  render), colour attribute names, shape key block names (null without), vertex group names, `format` 1.
-
-`meshcache::Mesh::read(dir)` reads it. The bench's six straps dump in under a second each (1762 vertices, 477 KB).
-
-### The mesh cache (`mkr-rig/src/meshcache.rs`)
-
-A Mesh Cache modifier's playback and the normals the bake stores, from Blender's numbers
-(`tests/blender/meshcache_cases.py`, 45 cases):
-
-- Time: `SCENE` play: `frame·frame_scale − frame_start` (`FRAME`), `frame/fps·frame_scale − frame_start` (`TIME`,
-  `FACTOR`: seconds); `CUSTOM`: `eval_frame` / `eval_time` / `eval_factor` as they are. Index: `FRAME` the time (a
-  PC2's start and sampling unused); `TIME` PC2 `(t/fps − start)/sampling` (Blender divides seconds by the fps), MDD the
-  time placed among the file's times; `FACTOR` `t·samples`. Clamped to the samples; `NONE` `⌊i+½⌋`; `LINEAR` blends
-  `(1−t)a + tb`. All in 32-bit floats: positions are Blender's to the bit.
-- Axes: the turn taking +Y, +Z to `forward_axis`, `up_axis`; `flip_axis` negates output components. `factor` × the
-  group weight (`1 − w` inverted) blends from the mesh; `INTEGRATE` equals `OVERWRITE` when nothing deformed before.
-- Normals: face normals are Newell's sums in 32-bit floats (a sliver face of the straps is 3e-4 rad off the exact
-  normal that way); corner angles use Blender's polynomial `acos` (`acos_approx`, 4.5e-5 rad off the exact one); fan
-  sums in 32-bit floats; `POINT`, `FACE`, `CORNER` domains; fans split at sharp edges, flat faces, edges of other than
-  two faces, opposite windings. Custom normals: per fan `lnor`, `ra` (mean edge angle), reference edge (closed fan:
-  to the next vertex from its first corner; open fan: a boundary edge), span; per corner α, β in 1/32767 steps with
-  the negative branches `2π + α(2π − ra)`, `2π + β(2π − span)`.
-- Triangles: a quad splits 0-2 unless its two halves face apart (then 1-3, as `(0,1,3),(1,2,3)`); n-gons: `Err`.
-
-Bench: the six straps over every shown frame (2741) against lit.bin: positions equal to the bit, corner normals within
-2.8e-6, triangles identical. Time: 16446 strap meshes (6 × 2741 frames) 0.86-1.2 s on 12 threads (load 13-17),
-5.9-8.4 s on one; positions alone 24-44 ms.
-
-## Layer 3: the stages on a scene interface
-
-Measured (`~/mk-scratch/native/specs/api_by_stage.md`, a traced whole build of the bench: 591 s, of them sets 23,
-pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225; 78,569 frame changes, 186 s inside them):
-the stages' code touches Blender in a few ways, and each gets one answer that two backends give.
-
-**The scene** (`sc`, the stages' only door to the scene; `ctx.sc`). Two backends with one behaviour:
-- **Blender's** (`mkmmd/blender/scn_bpy.py`): the handles ARE Blender's own objects (`sc.objects` is
-  `bpy.data.objects`), the verbs call Blender as the stages do today. A build through it is the build as it was, to the
-  byte: this is the proof of a port, and it stays as the reference the native build is compared with.
-- **The native one** (`mkmmd/native/`): the scene is plain data in this process (the scene file's model: objects,
-  armatures, constraints, actions' keys as arrays), its handles answer the same names from that data, its verbs compute
-  with `mkr-rig` (the evaluator, the meshes) and numpy. No Blender process.
-
-**Handles are data, verbs compute.** A stage may read and write a handle's stored properties by Blender's own names
-(`ob.name`, `ob.parent`, `ob.rotation_mode`, `arm.data.bones[b].matrix_local`, `con.influence = 0.3`, `ob["mk_x"]`,
-`ob.constraints.new("IK")`): they are the scene file's fields, and a new thing takes Blender's defaults (a table dumped
-from Blender's RNA once and kept in the repository). Everything that COMPUTES goes through a verb of `sc`, never through
-a handle:
-
-| Verb | What it answers | In Blender's backend | In the native backend |
-|---|---|---|---|
-| `sample` | evaluated values on a list of frames, all at once: objects' world matrices, bones' matrices, heads and tails, shape key values, visibility | `scope.only` + `frame_set` + reads, as the walks do today | the evaluator, scoped to what is asked |
-| `mesh` | an object's evaluated mesh on a frame: vertices, bounds, a BVH, a ray cast | `evaluated_get` + `to_mesh` | the part's rest mesh, its shape keys and skin (`mkr-rig`'s `skin`) |
-| `geometry` | a part's rest mesh: vertices, polygons, triangles, weights, shape keys, UVs | the mesh data | the part cache |
-| `key`, `keys`, `curve` | write an F-curve's keys; read them back; evaluate a curve on frames | `keys.set_fcurve`, `keyframe_points`, `FCurve.evaluate` | arrays; `mkr-rig`'s `fcurve` |
-| `make`, `remove` | an object, empty, camera, light, curve, mesh, collection, marker, action; unique names as Blender gives them | `bpy.data.*.new` | the data model |
-| `drive` | a driver: expression and variables | `driver_add` | the data model; the property store evaluates it |
-| `part` | a set, a prop, a model, a converted motion, from the part cache (made in Blender once, when its table or its code changes) | built as today (and written as a part) | loaded from the cache |
-| `save` | the scene as the build leaves it | the `.blend` | the scene file |
-
-**Rules of a port.** A ported module imports no `bpy`, `bmesh` or `mathutils` (vectors and matrices come from
-`mkmmd.scn.xf`, which is `mathutils` itself in Blender and a module of the same names and behaviour outside it). It
-changes no behaviour: through Blender's backend the build's bake is the bake before the port (`python -m
-mkmmd.bakediff`), and the scene after each stage is the scene before it (`mkr-rig diff`). A walk becomes ONE `sample`
-call for all its frames; a loop over frames or keys in Python that remains is moved into numpy or `mkr-rig` in the
-same change where it is hot (stepped's holds, the yarns' frames). What a stage only does for Blender's sake (selection,
-mode changes, view layer updates) goes into the backend.
-
-**The parts.** What stays Blender's work is modelling, done once: a set, a prop and a model are each a function of
-their table and the library's code; Blender builds one when that changes and writes it as a part (its objects,
-armature, constraints and drivers as a scene-file fragment; each mesh's geometry; its materials and the bake's static
-capture of it), and every build after takes it from the cache ("Layer 3: the parts" below).
-
-**The order of work**: the interface and its Blender backend proved on one stage; every stage ported to it, each
-proved through Blender's backend; the native backend; the native bake's static part from the parts; then stage by
-stage the native scene against Blender's (`mkr-rig diff`), the bake (`bakediff`), mkr's frames; the cutover.
-
-
-**The interface as it stands** (`mkmmd/scn/__init__.py`, the contract of every verb; Blender's backend
-`mkmmd/blender/scn_bpy.py`; `ctx.sc` in every build, `scn.current()` for helpers without a context). Collections by
-Blender's names (`sc.objects` ... `sc.node_groups`, `sc.scene`); verbs `sample` (a `Request` of world matrices, pose
-bones' armature-space matrices, heads and tails, shape key values, `hide_render`, custom properties; float32 `[F, ...]`
-arrays; `memo` keeps a walk's readings for a member build; `then` the frame left on), `world`, `place`, `mesh`,
-`geometry`, `key`, `keys`, `curve`, `make`, `remove`, `drive`, `part`, `save`. Arithmetic a port moves from mathutils
-into numpy uses `xf.matvec`, `xf.matmul`, `xf.normalized3`: mathutils' float32 arithmetic to the bit (each product
-rounded to 32 bits, summed in 64 in index order, rounded; a column normalised in 32 bits).
-
-**The pilot**: `build/yarn.py` ported whole (no `bpy`, `bmesh`, `mathutils`), its walk one `sample` a yarn, its
-per-frame arithmetic numpy (`targets.ask` + `targets.points`: the sampled form of `targets.point`); `keys.py` keys
-through `sc.key`. Proof: the bed (`bed/check.sh`, bed_a) PASS, every stage's scene file and the bake the golden's; on
-the bench's saved scene all six yarns rebuilt (13,548 frame changes) give the 840 F-curves byte for byte, 47-49 s
-before and 37-39 s after on a loaded machine (the frame changes stay: 26 s inside `sample`). The other 45 modules are
-split in ten groups in `~/mk-scratch/native/notes/port_groups.md`; the porting guide is this file.
-
-### The bed: proving a port (`~/mk-scratch/native/bed/`)
-
-Two small projects built with a port's code and compared with what baf7a77 built, stage by stage and the bake.
-`check.sh [CODE_DIR]` (default the live worktree) builds a fresh reflink copy of each bed and prints each stage's seconds
-beside the golden's, then PASS or the first stage whose scene differs and what (SceneDiff's `mkr-rig diff`, exact, and
-the JSON fields), or the bake's differences; `--stage NAME` stops the builds after that stage; `--bed NAME` one bed.
-At most three builds at once on the machine (three `flock` slots). README.md there has the rest; STAGES.md says which
-tests and beds run every stage and module.
-
-- **The stage dumps** (`mkmmd/blender/build/stagedump.py`): `MK_STAGE_DUMPS=DIR mk build` writes the scene file after
-  every stage into `DIR/<nn>_<stage>/` and a line a stage into `DIR/stages.jsonl` (the stage's seconds, the dump's,
-  the keys of its report, the `mkmmd` Blender ran). Without the variable nothing is imported (two lines in the stage
-  loop). `MK_STAGE_DUMPER=FILE` dumps with that `scene_dump.py` (the bed pins the golden's), `MK_STAGE_DUMPS_SCENES=0`
-  writes the lines only. Cost: bed_a 14.5 s for 25 dumps, bed_b 7 s; the bench's scene 4 to 6 s a dump.
-- **bed_a**: the bench cut to 4 s and two members (a marionette wearing a guitar with its strap and lead; a seated
-  member holding the yarn's ball), 300 frames: sets, props, cast, pose, perform, shots, lights, keys, sim (hair, strap,
-  cord), stepped, marionette, yarn, clip, save, bake. 75 to 100 s a build (468 s cold: the grips' solves).
-- **bed_b**: a cut of a dance project, 120 frames: VMDs on NLA strips (`motion`), `text`, `vehicles`, `ribbons`,
-  `flight` and `wire`, a `[[light]]` rig, `breathe` (with its probe Blender), sim. 30 to 50 s a build.
-- **What counts as the same**: every stage's `scene.json` byte for byte and every key array byte for byte, the bake's
-  files byte for byte (bake.json after the normaliser) and `bakediff`. The normaliser takes out what two builds of the
-  same code differ in, measured: the project's folder (each build runs in its own copy) and mmd_tools' per-run
-  `mmd_bind<integer>` node names (numbered in the order they come). Nothing else differed between two golden builds.
-- **Not run by any bed or test**: `folds` (and `cloth` but for two tests): they come with models whose rig.json declares
-  them (carly, faithfully); `~/Videos/mkmmd_cover` and `playing_possum*` use them.
+**The mesh dump** (`mkmmd/blender/mesh_dump.py`, format 2): a mesh's static data from `object.data` (no modifier) as
+`mesh.json` and `mesh.bin` (arrays at 16-byte aligned offsets): positions, edges, corners, faces, Blender's loop
+triangles, rest corner normals (custom included), vertex group weights dense and in each vertex's own order
+(`deform_offsets`, `deform_group`, `deform_weight`), every shape key block's positions, every non-internal attribute
+(`attr:NAME`), UV maps, colour attributes, material slots. A NODES-modified object's evaluated mesh is dumped the same
+way with `"evaluated": true`. `meshcache::Mesh::read` reads it.
 
 ### The native scene model (`mkmmd/native/model*.py`)
 
-The native backend's scene: a scene file (above) held as plain data in the process, navigated and written by
-Blender's own names, written back as a scene file `mkr-rig` reads.
-
-- **Files**: `Scene.read(dir)` parses `scene.json` and memory-maps the five key arrays read-only; `scene.write(dir)`
-  (not the folder read) writes it back. A curve not written keeps its keys in the maps (`fcurve.key_arrays()` are
-  views); the first write to a curve (`keyframe_points.add / foreach_set / clear`, a keyframe's field) gives it its
-  own small arrays. The F-curve table is written in the dump's order (actions, then each animation data's strips and
-  drivers), unreferenced curves dropped; when no curve changed the arrays are reflinked (FICLONE), else streamed from
-  the maps in contiguous runs with the written curves' own rows between. `scene.json` is written compact (`indent=1`
-  gives the dump's bytes). The bench: read 0.34 to 0.46 s (Python's `json` is all of it: 0.3 to 0.4 s for 30 MB, the
-  collector off while parsing); write 0.26 s unchanged (json 0.23 s), 0.6 s with curves rewritten (the arrays
-  streamed 0.16 s). Lossless: the small scene byte for byte (`indent=1`), the bench record for record and key for key.
-- **Handles**: `sc.objects`, `meshes`, `armatures`, `curves`, `cameras`, `lights`, `actions`, `collections`,
-  `shape_keys` are `bpy.data`'s (Blender's order: by name, letters folded to lower case; `[name]`, `[i]`, `get`, `in`,
-  `keys`, `new`, `remove`); `sc.scene` the scene datablock (frames, camera, markers, its collection and objects,
-  `render.fps`, custom properties). The same record is the same handle object (`is` holds). Names a handle class
-  defines answer first (an object's `parent`, `children` from an index, `data`, `constraints`, `modifiers`, `pose`,
-  `users_collection`, `animation_data`, `driver_add`, `shape_key_add`; a pose bone's `bone`, `parent`; a bone's
-  `parent`, `children`; a constraint's `target`; strips, tracks, drivers, variables, targets, key blocks, splines and
-  points); every other property comes from the RNA table: read from the record (an object's or constraint's
-  top-level fields and its `props`, kept in step on a write), written checked. Vectors, quaternions, Eulers (with the
-  rotation mode's order) and matrices are `mkmmd.scn.xf` values wrapped over float64 arrays the handle keeps:
-  in-place writes go through, as Blender's owned values; they are stored in 32 bits on `write`.
-- **Blender's defaults and rules** (`mkmmd/blender/rna_dump.py`, run once:
-  `bl -b --factory-startup --python mkmmd/blender/rna_dump.py -- mkmmd/native/rna_defaults.json
-  tests/data/native_model.json`): per RNA struct every property's type, length, read-only flag, hard range, enum
-  items, pointer type and its value on a NEW instance; per kind made new the scene-file record a new one has
-  (objects of each type, every constraint type on an object and on a pose bone, the modifiers the build makes, cameras,
-  lights of each type, curves, splines and points, actions, F-curves, keyframes, F-curve modifiers, animation data,
-  NLA tracks and strips, drivers and variables, markers, collections, armatures, bones, pose bones, shape keys); the
-  enum items an instance takes where fewer than its type lists (an object constraint's owner space). A write: floats
-  and integers clamped to the hard range, floats stored in 32 bits, integers refuse floats, booleans take
-  True/False/0/1, enums checked (TypeError naming the items), arrays their length (ValueError), unknown names an
-  AttributeError naming the type, read-only ones refused, datablock pointers their type. Recorded and followed:
-  shape key `value` inside `[slider_min, slider_max]` with the sliders 0.001 apart and within ±10; a key block's
-  `frame` 10 per block in 32-bit steps; an action's `frame_range` from its keys (handles out; (0, 0) empty; one key
-  (5, 5)); a strip named after its action, unique in the animation data, refused where it overlaps; `driver_add`'s
-  expression the property's value (`"0.25"`), all indices for an array; a driver variable `var`, `var_001`; a target's
-  `id` of its `id_type`; an action rooted on another ID kind is left unassigned; an ID property's write is not
-  clamped; a number property's type change keeps its UI range converted; a removed parent leaves its children
-  unparented with their parent inverse, a removed target leaves constraints targetless.
-- **Names**: at most 63 bytes, cut at a character boundary; a taken name becomes `base.NNN` with the lowest number
-  from 1 no name of that base holds (`a.5` holds 5, `a.0001` holds 1), past 999 (`b.1000`); when the number does not
-  fit, the base is cut and taken as it is if free; per kind of datablock (an object and a mesh may share a name); per
-  stack for constraints, modifiers, NLA tracks, key blocks; per animation data for strips; markers may share names.
-  A rename follows every reference (parents, targets, collections, the scene camera, markers, animation owners,
-  datablock pointers in properties and driver targets).
-- **Computed reads are refused** (`Computed`, naming the verb): an object's `matrix_world`, `matrix_basis`,
+- **Files**: `Scene.read(dir)` parses `scene.json` and memory-maps the key arrays read-only; a curve not written keeps
+  its keys in the maps, the first write gives it its own small arrays. `scene.write(dir)` writes the F-curve table in
+  the dump's order; unchanged arrays are reflinked, changed ones streamed in runs. Lossless: a small scene byte for
+  byte, the bench record for record and key for key.
+- **Handles**: `sc.objects`, `meshes`, `armatures`, ... are `bpy.data`'s (Blender's order: by name, case-folded;
+  `[name]`, `[i]`, `get`, `in`, `new`, `remove`); `scene.objects` in Blender's collection-walk order; the same record
+  is the same handle (`is` holds). Names a handle class defines answer first (parents, children, data, constraints,
+  modifiers, pose, animation data, strips, drivers, key blocks, splines); every other property comes from the RNA
+  table, read from the record and written checked. Vectors, quaternions, Eulers and matrices are `xf` values over
+  storage the handle keeps (in-place writes go through), stored in 32 bits.
+- **Blender's defaults and rules** (`mkmmd/blender/rna_dump.py`, run once into `mkmmd/native/rna_defaults.json` and
+  `tests/data/native_model*.json`): per RNA struct every property's type, length, read-only flag, hard range, enum
+  items (run-time enums such as view transforms, looks per transform, units, display devices, read off Blender's
+  refusal of a bad item: `dynamic_enums`), pointer type and new-instance value; per kind made new the record a new
+  one has. A write clamps to the hard range, stores floats in 32 bits, refuses a float for an integer, checks enums,
+  array lengths, read-only and pointer types, and names the type of an unknown name. Recorded and followed: shape key
+  slider ranges, a key block's `frame`, an action's `frame_range`, strip naming and overlap, `driver_add`'s default
+  expression, driver variable names, an action rooted on another ID kind, ID property writes unclamped, removed parents
+  and targets, a colour look mapped by name when the view transform changes, NLA strip frame coupling, constraint
+  `is_valid`, spline resolutions, `rotation_mode` conversion (Blender's bits), material slots and `active_material`,
+  modifier ID properties and their drivers.
+- **Names**: at most 63 bytes; a taken name becomes `base.NNN` with the lowest free number from 1 (past 999:
+  `b.1000`); per datablock kind, per stack for constraints, modifiers, tracks and key blocks, per animation data for
+  strips. A rename follows every reference.
+- **Computed reads are refused** (`Computed`, naming the verb to use): an object's `matrix_world`, `matrix_basis`,
   `matrix_local`, `bound_box`, `dimensions`, `to_mesh`, `ray_cast`, `evaluated_get`, `visible_get`; a pose bone's
-  `matrix`, `matrix_channel`, `head`, `tail`, `length`; `FCurve.evaluate` (`sc.curve`); a mesh's geometry and a key
-  block's `data` (`sc.geometry`); `Scene.frame_set`. Writing `matrix_world` or `matrix_basis` is refused likewise.
-  What the scene file does not keep is `NotInScene` on a thing read from it (a pose bone's B-Bone and custom shape
-  settings, ID bookkeeping) and settable (kept from then on); what the model does not hold is `NotModelled`
-  (materials, node trees, images, libraries, the view layer's selection, colour management, mmd_tools' data,
-  `keyframe_points.insert`, an NLA strip's frame writes: Blender moves its other frames, not recorded yet).
-- **Proof**: `tests/test_native_model.py` (21 tests, 7 s): the round trips; every recorded rule and default replayed
-  against `tests/data/native_model.json`; navigation and writes for each handle kind; computed reads refused.
+  `matrix`, `head`, `tail`, `length`; `FCurve.evaluate`; a mesh's geometry; `Scene.frame_set`. `matrix_world =` goes
+  through the backend's `place`, `matrix_basis =` is decomposed with Blender's bits. What the scene file does not hold
+  is `NotInScene` (settable, kept from then on); what the model does not hold is `NotModelled` (node trees as
+  writable graphs, images, libraries, the selection, mmd_tools' data).
+- **Changes**: `sc.generation` counts every change (handle writes, keys, new, remove, link, rename; in-place writes
+  into handed-out values found by comparing bytes); `sc.mark()` / `changes_since(mark)` / `keys_changed_since` say
+  which curves and datablocks moved; `sc.store_values(slots, values)` is the frame change's write-back;
+  `sc.before_read(who)` is called before the first read of a stored value (the lazy frame change);
+  `absorb_keys` and `reindex` after a part is merged. `FCurve.update()` is Blender's: keys sorted, those nearer than
+  0.01 merged, handles recalculated by `mkr-rig`.
+- Tests: `tests/test_native_model.py`.
 
-## mkr-rig in-process (`mkr-rig`'s `cabi`, `mkmmd/native/rig.py`)
+### The verbs natively (`mkmmd/native/scn_native.py`)
 
-Python calls the evaluator in its own process: `cargo build --release -p mkr-rig --features cabi` builds
-`libmkr_rig.so`; `mkmmd.native.rig` loads it with ctypes (found by `MK_RIG_LIB`, else the repository's
-`mkr/target/release/`), numpy only, so it loads in Blender 4.2's Python too. Every C function returns a status; the
-calling thread's last message is `mkr_rig_last_error`; a Rust panic is caught at the boundary; Python raises
-`RigError(message)`. The library refuses a binding of another `ABI_VERSION`.
+- **`sample`**: objects' world matrices, bones (`matrix`; `head` its translation, `tail` head + y axis × length in
+  float32, Blender's bits), shape keys, `hide_render`, custom properties (a slot when animated, else the stored
+  value), `basis` (the channels' slots composed); float32 out. An object the evaluator leaves unsupported is refused,
+  not guessed. A scoped sample deselects every visible object outside what it depends on, as Blender's `scope.only`.
+- **The frame change is lazy.** `sample`, `goto`, `update` and a merged part OWE a frame change (the evaluator's
+  version pinned, nothing computed). A stored read of datablock `who` evaluates only what it needs on each owed frame
+  change (`rig.Scene.settle_part`: those objects' matrices and the slots wanted, bit for bit the whole frame's) and
+  decides object by object, in Blender's order, whether the change moved it; the save evaluates each owed change whole
+  once. Each frame change binds the scene camera to the last marker with a camera at or before the frame. Leaving a
+  scoped walk (`then="last"`), as recorded in Blender: objects outside the walk untouched since their last evaluation
+  retain their values and matrices; those changed since are evaluated at the frame. A stage that keys and samples never
+  pays a frame change.
+- **Saved bounds** are rules run lazily on the frame change: a made mesh's box, curves' boxes (the bevel mesh's,
+  `curvemesh`), an auto texture space, `dimensions` (the box's extent times the world matrix's float32 column lengths,
+  Blender's bits), an armature's box (the pose bones' heads and tails of its visible bones, carried back by the inverse
+  world matrix).
+- **`world(ob)`** pays that object's owed frame change, then returns its stored `matrix_world` (the evaluator's
+  float32 result, or the matrix `place` gave). **`place(ob, M)`** stores `M` as `matrix_world` (Blender keeps it) and
+  writes the channels, `matrix_basis` and `matrix_local` from it with Blender's object code (`rig.apply_world`, 4,200
+  recorded cases bit for bit); the save rewrites every object child's `matrix_local` from the stored worlds by Blender's
+  rule.
+- **`key`**: sorted and normalised as `FCurve.update`, Bezier handles recalculated (`rig.recalc_handles`), the dump's
+  `discrete`/`integer` on a new curve; `key_many` in one pass. **`curve`**: `rig.curve_eval`. **`drive`**,
+  **`make`** (Blender's purge of a name before), **`remove`**, **`geometry`**, **`save`** (the scene file and the
+  hand-over).
+- **`mesh`**: a made mesh from its vertices; a scene mesh through `rig.Scene.skin` and its mesh dump.
+- **`part`**: `<cache>/<kind>_<name>/` merged (placed from the table for sets and models) when fresh, made by the
+  part maker when not; the maker's `returns` decoded to this scene's handles; handles held stay valid. Materials get
+  `mat.lit` from the part's capture; node groups their interface from it; the part's `effects` (an action a maker
+  assigned, the selection) applied after the merge.
+- **Refused, naming what is missing**: a missing or stale part without a maker, `files()` (the scene file keeps no
+  images or fonts), an enum `key_insert`, node materials as writable graphs, fonts, node groups beyond their interface.
 
-- **Scenes**: `rig.open(dir)` reads a scene file; `rig.open_parts(scene_json, keys)` makes one from the structure's
-  text and the five key arrays in memory (`key_frame`, `key_value`, `key_interp`, `key_ext_f32`, `key_ext_u8`), which
-  it borrows without a copy (the Python object keeps them alive; they must not change while it lives).
-  `scene::Scene::from_json(dir, text, keys)` is that constructor; a scene's key arrays are `scene::Shared` (its own
-  `Vec`, or another owner's memory).
-- **Sampling**: `sc.sampler(objects=, armatures={name: None | [bones]}, shape_keys=, hide_render=, slots=,
-  strict=)` builds the evaluator once (scoped to what is asked when only matrices and slots are asked; the whole
-  evaluator when shape keys or `hide_render` are), `s.unsupported` lists what it leaves as saved;
-  `s.sample(frames)` evaluates the frames on all cores into numpy arrays: `objects` `[F, N, 4, 4]` (`matrix_world`),
-  `bones[arm]` `[F, B, 4, 4]` (`pose_bone.matrix`, armature space), `shape_keys[datablock]` `[F, K]`, `hide_render`
-  `[F, N]` bool, `slots` `[F, S]` (an animated or driven property: `(collection, name, data path, index[,
-  embedded])`; one nothing animates is an error: its stored value is the scene's). `s.outputs` names every axis and
-  marks what IK moves. `sc.sample(frames, **request)` is both at once.
-- **F-curves without a scene**: `rig.curve_eval(frames, values, interpolation, at, handles=, extrapolation=,
-  discrete=, integer=)` and `rig.curves_eval(key_start, ..., at, sample_start=)` for many curves at once (in
-  parallel; every curve at the same frames, or each at its own): `fcurve`'s numbers, Blender's codes (constant,
-  linear, Bezier; an easing is an error).
-- **Proof**: the little scenes of `tests/data/eval` through the binding against their truth dumps (every non-IK
-  matrix and shape key within 2e-5, `hide_render` equal; the armatures outside the depsgraph that the evaluator names
-  unsupported left out, as `tests/eval.rs` does), the scoped evaluator bit-for-bit the whole one, a keyed influence
-  read as a slot; every `tests/data/fcurve` case within 2e-5 of the value range, the batch form bit-for-bit the
-  single; inside Blender 4.2.3 (`bl -b --factory-startup --python-expr`) a curve against `FCurve.evaluate` within
-  4.6e-7. The bench: one armature's 383 bones on all 3101 frames through `sample` bit-for-bit the whole evaluator's
-  (`mkr-rig check`'s), within check's tolerances of Blender's truth dump.
-- **Speed** (12 cores, loaded): `open` of the bench 0.15 s (`open_parts` from arrays in memory 0.15 s: the JSON);
-  a sampler 0.08 s; one armature's 383 bones on 3101 frames 0.13 to 0.26 s; 60,000 curves at 30 frames each:
-  Bezier 90 ms, linear or constant 7 ms (Blender's `FCurve.evaluate` per point: the stepped stage's 1.7 M points take
-  45 s).
-- Rerun: `cargo test -p mkr-rig --no-default-features --features cabi`; `MK_RIG_LIB=.../libmkr_rig.so pytest
-  tests/test_native_rig.py -s` (prints the times).
+### The evaluator kept in step (`mkmmd/native/scn_sync.py`)
 
-### Two scenes compared (`mkr-rig diff`, `mkr-rig`'s `scenediff`)
+The evaluator runs on a parsed copy of the model's scene in `mkr-rig`; `Sync` sends it only what changed:
 
-How a port is proved through Blender's backend (the scene after a stage is the scene before the port) and, later,
-the native scene against Blender's, stage by stage.
+- nothing changed: the evaluator and its samplers as they are;
+- keys of existing curves: `rig.Scene.set_keys`, a new version of the scene with those curves' key ranges in new
+  arrays (no scene text);
+- anything structural (a new object, curve, constraint, collection link, a merged part): a PATCH of the parsed scene
+  (`rig.Scene.patch`, below): the records marked changed, every datablock the evaluator was not sent, the new or
+  written curves with their keys;
+- the whole text again only for a remove or rename, or when the read key arrays changed.
+
+Every lazy and every patched path is checked against the eager one: a run that pays every frame change at once saves
+the same bytes, and patch on or off gives identical trees on every stage of three projects. Counts and times are in
+`sc.sync.counts` and `sc.sync.times`; tests `tests/test_scn_speed.py`.
+
+**A structural patch** (`mkr-rig`'s `scene::Scene::patch`). A scene's record lists are `Vec<Arc<T>>`, so versions
+share every record they do not change and a version costs a copy of the pointer lists (under 1 ms on the bench); a
+record is changed by making a new one, never in place. The patch (JSON, records in `scene.json`'s form): `records`
+by kind, `removed`, `anim`, `anim_removed`, `fcurves` by index, `scene`, `view_layers`, optionally new key arrays.
+Removals first; a record whose name the scene has replaces it in place, another is appended; checked as
+`Scene::read` checks a file; an `Err` starting `patch:` makes the caller send the whole text. What a curve compiles
+to (flags, first and last frames, Bezier with handles) is made once per record and shared by every version that
+shares it, so a new version reads only the curves it changes. The derived tables (slots, per-object nodes, IK trees,
+the dependency order, about 30 ms on the bench) are built again whole: their indices are global. Proof
+(`tests/scene_patch.rs`): seeded chains of changes as the model makes them, each sent as a patch AND written whole
+and read again: the same records, name index, `unsupported`, slot list and bits on five frames, or the same refusal;
+200 patches on four small scenes and 100 on the bench, all equal.
+
+### `mkr-rig` in-process (`mkr-rig`'s `cabi`, `mkmmd/native/rig.py`)
+
+`cargo build --release -p mkr-rig --features cabi` builds `libmkr_rig.so`; `mkmmd.native.rig` loads it with ctypes
+(numpy only, so it loads in Blender's Python too). Every C function returns a status (0, error, or a caught panic);
+the thread's message is `mkr_rig_last_error`; Python raises `RigError`. Handles are opaque and freed by their
+`_free`; arrays are the caller's, C-contiguous. The library refuses a binding of another `ABI_VERSION`. `rig.py`
+binds each symbol at its first call, so a library older than `rig.py` fails only the call that needs the newer
+symbol, saying so. A binding change goes Rust first, the library rebuilt, then the Python side that calls it; the
+library and the `mkr-rig` binary beside it are one build.
+
+- **Scenes**: `rig.open(dir)`; `rig.open_parts(scene_json, keys)` from the text and the five key arrays in memory,
+  borrowed without a copy. A scene handle holds versions: `set_keys` and `patch` push a new one; samplers and skins
+  move to the current version on their next call; `pin()` holds one version as a scene of its own;
+  `settle_info()` (every slot and object) and `settle(frame)` (the whole evaluator on one frame), `settle_part(frame,
+  objects, slots)` (only their dependency cut, bit for bit `settle`'s).
+- **Sampling**: `sc.sampler(objects=, armatures={name: None | [bones]}, shape_keys=, hide_render=, slots=)` builds an
+  evaluator once (scoped to what is asked); `s.sample(frames)` evaluates on all cores into arrays (`objects` `[F, N,
+  4, 4]`, `bones[arm]` `[F, B, 4, 4]` armature space, `shape_keys` `[F, K]`, `hide_render`, `slots`); `s.unsupported`
+  lists what it leaves as saved; `s.outputs` marks what IK moves.
+- **F-curves without a scene**: `rig.curve_eval`, `rig.curves_eval` (many curves in parallel); `rig.normalise_keys`,
+  `rig.recalc_handles(_many)` (`FCurve.update()`); `rig.hold`, `rig.windows`, `rig.clock` (the stepped stage).
+- **Meshes**: `sc.skin(object, mesh_dir)` → `evaluate(frames, positions=, world=, bound_box=, corner_normals=)` in
+  one parallel pass, `bvh(frame)`; `sc.skin_points` (the Armature modifier on loose points); `rig.Bvh` with
+  `find_nearest`, `ray_cast` and their batched forms; `sc.curve_bounds` / `curves_bounds` (a curve's bevel-mesh box,
+  or its points widened by their radius); `sc.curve_mesh(obj, frames)` (the bevel mesh per frame); `rig.mesh_counts`.
+- **Objects**: `rig.apply_world(_many)`, `rig.inverse_f32` (Blender's object code and 32-bit inverse).
+- Tests: `cargo test -p mkr-rig --no-default-features --features cabi`; `MK_RIG_LIB=... pytest
+  tests/test_native_rig.py -s` (prints times): the small evaluator scenes against their truth dumps, the scoped
+  evaluator bit for bit the whole one, every F-curve, handle, hold, BVH and skin case through the binding, one bench
+  armature on all 3101 frames bit for bit `mkr-rig check`'s.
+
+### The native driver (`mkmmd/native/build.py`)
+
+- **Start**: `mkmmd/native/start/`, the scene file of mk's empty start file, recorded once with the repository's
+  `scene_dump.py` (`start/README` has the command); made again whenever the scene file's fields change.
+- **Parts**: `parts.folder(ctx.cache)`; a `partmaker.Maker` for the misses ([The part maker](#the-part-maker)).
+- **The last three stages**: `clip` leaves the search to the bake (as Blender's does when it bakes; clip without
+  bake is refused natively); `save` writes the scene file on frame0; `bake` runs `bake_folder` on it (the assembler
+  with the parts merged, `mkr-rig bake --clip`, the bend fit's store `<cache>/bend_native`), keys the cameras'
+  `clip_start` from the search's `clip.json` and saves the scene file again. `bake_folder` is the one invocation of
+  the assembler and `mkr-rig bake` (the bake stage, `--native --bake`, and Blender's `--baker native`).
+- **Stage dumps**: under `MK_STAGE_DUMPS` the native build writes the same `<NN>_<stage>/` scene files and
+  `stages.jsonl` lines as Blender's (`stagedump.after`), plus `native: true` and `cpu`.
+
+## Parts and the part maker
+
+What stays Blender's work is modelling, done once. A set, a prop, a cast model, an imported motion, a material or
+node group made by library code, a font's text: each is a function of its table, its files, the palette and the
+library's code. Blender builds it when that changes and writes it as a PART; every build after takes it from the
+cache and merges it into its scene without Blender.
+
+### A part
+
+A folder `<cache>/<kind>_<name>/` written by `mkmmd/blender/part_dump.py`, read and merged by `mkmmd/native/parts.py`:
+
+- `part.json`: kind, name, key and the code it reached, the clock and versions, the table, the root and its world
+  matrix, the objects in Blender's creation order, `orphans` (datablocks made that no object uses), the set's or
+  prop's card, `measure` (a prop's `local_bounds` and `local_layers`), the stage's report, how its materials are
+  named, `returns` (the maker's value, encoded), `effects` (what the maker did to other datablocks: an action it
+  assigned, the selection);
+- `scene/`: a scene-file fragment of its objects with their data, shape keys, actions, drivers and collections
+  (`scene_dump`'s own functions); `meshes/<i>/`: each mesh's dump; `meshes_eval/<i>/`: a NODES-modified mesh's
+  evaluated mesh;
+- `lit.json`, `lit.bin`, `images/`: the bake's static capture of the part, made by `bake_lit`'s own functions (the
+  geometry with the fans of a mesh that bends, skins, morphs, material records and graphs, node groups, images);
+- `states/<entry>/<i>/`: when the maker's value holds `{"mk_states": [...]}`, each state's evaluated mesh (a
+  `value` text's mesh per string, a `reveal` text's per prefix); `captures/<i>/`: when it holds `{"mk_capture":
+  "module:function", "args"}`, that function's output (a kinetic word's prototypes for [screen type](#screen-type)).
+
+**The key** (`part_dump.key`, checked natively by `parts.fresh`): the table less what places the part, the contents of
+the files it names, the palette, the clock (frame range, fps, `mk_frame0`, the frame it was made on), Blender's and
+mmd_tools' versions, the code `mkmmd.cache.reach` finds from the makers and from the dump (hashed again from the source
+natively with `ast.unparse`: no import, no Blender), and its dependencies' keys. An edit to the dump's code
+(`scene_dump`'s fragment, `mesh_dump`, `bake_lit`) makes every part stale once. Limit `makers=` to the maker itself: a
+stage module in `makers` puts the whole stage in the key, and the part goes stale at every edit of the stage.
+
+**The merge** (`parts.merge`): names unique as Blender 4.2.3 gives them (the lowest free `.NNN`), node groups and
+images shared by name, a library part's materials shared by name and a model's made unique, every reference renamed
+with its owner; the placement of the root moves every object of the part; F-curves and keys appended; collections
+linked as the stages link them, their objects in link order. Proof (the bench's 29 parts merged in the build's order
+onto the scene after the scene stage): after sets the same scene as Blender's; after props and cast the same but two
+armature datablocks PMX props leave without a user and the `select` flag mmd_tools' import sets; every name as
+Blender gave it, matrices within 1e-6; the static capture bit for bit the bench's own bake but what later stages
+change (the guitar strings) and mmd_tools' per-run node names.
+
+| kind | its key holds (besides clock, versions, code) | the builder returns | asked by |
+|---|---|---|---|
+| set | the set's table less `at`/`yaw`; its files | (root, sub, card): objects | sets |
+| prop | the prop's table less `at`/`yaw`/`rot`/`place`/`parent`; its files | (root, card, ...): objects, plus `measure` | props |
+| model | the cast table less `at`/`yaw`/`parent`/`shows`; the PMX and its textures | (root, arm, meshes, report) | cast |
+| motion | the motion's table; the VMD, the model's PMX; its model part | actions | motion |
+| material | the maker and its arguments; the ink's or block's table | a material | ribbons, ink, block type |
+| node_group | the ribbon's settings and its materials' names; the material parts | a geometry node tree, its graph in `lit.json` | ribbons |
+| text | the text's table and placement, the font file | the text object, its state meshes, its kinetic capture | text |
+| measure | the words, the font, the settings | a value (`part.json` alone) | text |
+| glyph | the glyph's table, the font | a character's filled outline | block type |
+| lut | the view settings, the LUT file | files and their record | the bake's assembler |
+
+**What a part cannot hold** stays a stage's: a prop that reads another part (a driver on the set), a builder that
+writes the scene's own settings (world, EEVEE, view settings, a view layer AOV), materials shared under a generic name,
+numbering after what came before (cast's `material_id`), and what later stages do to a part (riding, perform's
+strings, the sim's strap caches, breathe).
+
+### The part maker
+
+A native build runs no Blender while its parts are in the cache and fresh. Those missing or stale are made by ONE
+Blender, started at the first miss and kept until the build ends (`mkmmd/native/partmaker.py`; Blender side
+`mkmmd/blender/ops_parts.py`):
+
+- **Who calls it**: `sc.part` reads `<folder>/<kind>_<name>/part.json`; missing, without `returns`, or stale, it
+  calls `ctx.part_maker.make(...)` and merges the result. `mk build --native` and `--make-parts` hold a maker.
+- **The process**: started as mk starts every Blender (the empty file, a systemd scope, the serve loop on a Unix
+  socket), with `--python-use-system-env` and `PYTHONHASHSEED=0` (the caller's other `PYTHON*` variables dropped), so a
+  part made twice is the same bytes; it dies with its parent (no Blender left behind a killed build). It ends and
+  starts again when one of mk's modules changed on disk after it loaded, so no part is made by old code under a key of
+  the new.
+- **A request** carries the kind, name, builder, the encoded arguments (the scene, the context, a datablock by
+  collection and name, which brings its own part's request along as a dependency when it came from a part), the
+  table, palette, files, makers, dependencies and the build's current frame. Blender opens the empty file, runs the
+  scene stage, sets the frame, runs the dependencies' makers, then the maker, and `part_dump.make` replaces the folder
+  whole. mmd_tools' address-based `mmd_bind<n>` node names are renamed `mmd_bind.<i>`, so two makes are the same bytes.
+- **Byte equality**: two cold makes of the same parts are the same bytes but `times.json`; parts made by
+  `part_dump.make` in a plain Blender are the same bytes as the maker's.
+- **Parts are made one after another**, each when its stage asks, because the stage needs the value at once. A
+  prefetch is the way to make a cold build faster (not built): the tables give every set, prop and model part's key
+  before the stages run, so the driver could send the misses to two makers at the build's start; parts that take
+  another part's handle stay on demand.
+- `maker.stats`: `processes` (0 or 1), `start`, `start_cpu`, `restarts`, per part its `seconds` and Blender `cpu`.
+
+## The evaluator
+
+`mkr-rig`'s modules, each a pure piece proved alone against cases recorded from Blender, then wired into one
+evaluator:
+
+| Module | What | Largest difference from Blender in its cases |
+|---|---|---|
+| `fcurve` | an F-curve at a frame: constant, linear and Bezier keys, both extrapolations, the rounding flags | bit for bit in 32 bits; 3.4e-6 of the value range in the 64-bit form |
+| `nla` | which strip plays, its time, influence and blend, the action on top, the defaults | 9.5e-7 |
+| `anim` | the property store: every animated or driven property as a slot; curves, the NLA, drivers and their expressions; the value as Blender's setter stores it (clamped, 32-bit, truncated integers) | 4.2e-7 |
+| `bone`, `conspace` | a pose bone's matrix from its parent and channels; constraint spaces; the influence blend | bit for bit |
+| `object` | an object's matrix: channels, deltas, object and bone parents; the write direction of an assigned world matrix; cameras' projections | bit for bit |
+| `con_copy`, `con_track` | Copy Transforms, Rotation, Location, Transformation; Limit Rotation, Damped, Locked Track, Track To | bit for bit (52,600 cases) |
+| `ik` | Blender's standard IK (selectively damped least squares, its stopping rule, locks, limits, the pole, the influence inside the solve) | 1.4e-4 a matrix entry near the origin |
+| `shapes`, `curve`, `values` | drivers' variables and shape key values; curve points and hooks; outputs that are not matrices | 4.6e-6 |
+| `handles` | `FCurve.update()`'s handle recalculation (every handle type, auto smoothing) | 1.3e-5 |
+| `eval` | the evaluator: a dependency order at bone granularity (objects, bones, IK trees) built once; a frame allocates nothing; scoped to a cut of what is asked | 1.8e-6 |
+
+**Blender's bits.** Blender computes a frame in 32-bit floats in an order of its own; the evaluator follows it
+operation by operation wherever the result is not iterative: an F-curve's value (a linear segment multiplied before
+divided, extrapolation slope first, the Bezier value in 32 bits with only its parameter solved in 64), an object's
+matrix, a bone's rest and pose matrices, the constraint spaces (a bone with any constraint, muted too, goes to world
+space and back), the copy and track constraints. On the bench (3101 frames, 9.6 M bone matrices) and two other
+productions, every bone and object IK does not move is Blender's bit for bit, and so are cameras, `hide_render`,
+shape keys and influences.
+
+**What differs: IK.** An iterative solve stops where its last step fell under a threshold, so two correct solvers part
+by up to that step; ours is 64-bit, Blender's 32-bit. The bench's IK bones are within 5.4e-4 near the origin and
+1.1e-3 at 400 m, the objects riding them within 8e-6 and 9.3e-5 ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)).
+
+`mkr-rig check SCENE TRUTH [--frames A:B[:STEP]] [--worst N]` evaluates a scene file on all cores and compares every
+value with a truth dump by family (bones and objects split by whether IK moves them and by distance from the origin,
+`hide_render`, shape keys, cameras, curve points, influences), lists the worst and every `Unsupported`, and exits 1
+beyond tolerance. `mkr-rig time SCENE [--scope NAMES]` evaluates only.
+
+### A mesh's evaluated vertices (`skin`)
+
+What `evaluated_get(depsgraph).to_mesh()` gives for a mesh with relative shape keys and Armature modifiers, and a BVH
+over it. `Skin::new(&mesh, &spec)` once (shape key blocks kept sparse; per modifier the entries on deforming bones);
+`skin.deform(...)` a frame, nothing allocated; `SceneSkin` takes its inputs from the evaluator's frame, on all cores.
+`Spec::from_scene` reads every setting from the scene file.
+
+- **Blender's rules**, found from its numbers: shape keys start from the REFERENCE key's data and add `(block −
+  relative) · value · group weight` per block not muted (`show_only_shape_key`: the active block alone); the
+  Armature modifier in 32-bit floats in Blender's order: `post = inverse(object world) · armature world`, per bone
+  `D = pose · inverse(matrix_local)`, per vertex `a += (D x − x)·w`, `c += w` in the mesh's entry order, `y = a·(m/c) +
+  x` when `c > 1e-4` else `x`; a vertex the modifier's group weighs 0 is not touched; modifiers in stack order; hidden
+  in the viewport, without an object or under `pose_position` REST: none.
+- **Proof**: 84 seeded configurations (4,766 vertices and their boxes) bit for bit; the bench's 36 bending meshes and
+  project A's 12 on 8 frames each, inputs from truth dumps: every vertex bit for bit; whole bodies of 23 k to 129 k
+  vertices against Blender's `to_mesh` within 4.8e-7 m.
+- **`Err`**: absolute keys; envelopes; multi modifier; a weighed bone with B-Bone segments; preserve volume (not
+  bit-exact); any other visible modifier; a missing vertex group.
+- **The BVH** (`skin::bvh`): polygons or triangles, nearest point and ray cast; for mathutils' own tree see
+  [xf](#the-transform-maths-natively-mkmmdscnxf).
+
+## The bake
+
+The bake folder (docs/design.md: The bake) is written natively in two steps: `mkmmd/native/bake.py`'s assembler
+writes everything static (bake.json, lit.bin's static part, the LUTs) from the scene file, the parts and the stages'
+hand-over; `mkr-rig bake` walks the clip once and writes every per-frame row, the by-frame meshes, the clip search
+and which records ever show.
+
+### The assembler
+
+`assemble(scene_dir, parts, out_dir, project=, borrow=None, maker=None, luts=None, bend=True, ...)`:
+
+- **Records from parts**: each part's captured lit meshes, materials, node groups and images, merged for their names
+  in the build's order (the vector look seeds its noise by a material's index, so the order is Blender's).
+- **Scene-level records**: `settings.records` gives `lit.view`, `film`, `render`, `eevee`, `world` and `workbench`;
+  a world's keyed or driven sockets get `lit.world.anim` rows. The view LUTs come from parts of kind `lut` (made once by
+  the part maker, keyed by the view settings and file). Node vertex spaces follow the glTF exporter's rule; a mesh
+  Blender's glTF export skips (disabled in viewports on frame0) is "not exported", as there.
+- **A stage's meshes and materials** come from the hand-over (`<scene>/handover/`): `_geom` is `bake_lit._geom` in
+  numpy on a mesh dump (attributes from the graph records, corners split by normals, faces by slot, Blender's corner
+  fans for a bending mesh, Generated from the texspace, morph rows from the shape key positions), byte for byte the
+  golden's arrays for the guitar strings (with `mk_u` and their morphs), the yarn's ball and bow. A stage mesh in no
+  part and no hand-over takes its slots from the scene file's mesh data. Tangents of a stage mesh are refused.
+- **The bend fit**: one `mkr-rig bend` call for every bending lit mesh ([The bend fit](#the-bend-fit)).
+- **Membership**: the assembler writes `members_in.json` (every object and shape-key datablock that may show, and
+  the ribbons' constants read off their node group part); the walk answers `members.json` (each object's shown
+  frames, each datablock's blocks that are ever non-zero); the assembler then writes the members' static lit.bin in
+  front of the walk's by-frame part and prunes records, materials, groups and images to what is kept.
+- **Borrowing**: what is not native yet is taken from a Blender bake of the same scene (`borrow=`,
+  `MK_NATIVE_BORROW`) and named in `report["borrowed"]` by kind; with `borrow=None` the first thing still needed is an
+  `AssembleError` naming it. Still borrowed: view spans of `[[look.span]]` (keyed view LUTs), the materials of a stage's
+  made objects whose `mat.lit` the native side does not set yet.
+- **scene.glb** (read by the site's scene viewer, `mk export web` and mk render's engine "mk"):
+  `mkmmd.scene_glb.scene_glb(bake_dir)` writes it lazily when it is missing: from a .blend beside the bake no newer
+  than it (Blender exports), else natively from the bake folder (`write_native`: the bake's nodes from their lit
+  meshes, as Blender's glTF exporter writes them, materials by the exporter's reading of the material records; only
+  the fields the readers read). Against Blender's on bed_a and bed_e: positions, UVs, joints, weighted morph targets
+  and materials (colour, image bytes, blend, cutoff, double-sided) equal; normals and weights equal but where lit
+  merged corners Blender kept apart (within 1e-4); a morph target the bake never weights is zeros.
+- Tests: `tests/test_native_bake.py`, `tests/test_bake_join.py`.
+
+### The walk (`mkr-rig bake`, `bakerows`)
+
+`mkr-rig bake SCENE SRC OUT [--meshes DIR] [--clip]` reads its plan off the static bake.json the assembler wrote
+(names, kinds, placeholder offsets in Blender's layout order) and evaluates every frame of the clip ONCE, feeding
+everything that reads it from the same frame on the same thread: the rows, the by-frame meshes, the clip search, the
+membership columns. Blocks of 32 frames go out in order; a finished block's by-frame meshes wait until the blocks
+before it are stored, so few are held at once.
+
+- **The rows**: every row of bake.bin and every record of bake.json that comes from the walk (`joints`, `nodes`,
+  `shown`, `morphs`, `cameras`, `camera_clip`, `tints`, the lit section's matrices, shown rows, morph values and object
+  attributes, `lit.cameras`, `lit.lights`, `lit.anim`, `lit.points`, `shows`, the `per_frame` marks), in float64 as
+  `bake.py` and `bake_lit.py` compute them and stored as float32; the held-once tests are the bake's
+  (`allclose(m, m[:1], atol=1e-7)` on matrices); the joints written straight to their offsets. A bake from the same
+  values is Blender's bake.json byte for byte.
+- **What is an `Err`**: a node's vertices other than world or local; a lit mesh kind other than static, skinned,
+  by-frame; an Attribute node of a type other than OBJECT, or an attribute found nowhere; a light type other than
+  point, sun, spot, area; a point expression of another form; a name the scene lacks.
+- **Proof** (the bench, 2741 frames, from the truth dump): `bakediff` SAME within 1e-5 on 31,652 entries (31,630
+  equal); bake.json byte for byte; bake.bin the same size; the largest differences one float32 step (a joint's
+  translation at 33 m, numpy's inverse against glam's).
+
+### By-frame meshes
+
+A mesh Blender evaluates per frame is made per frame in the walk by one of these pieces and stored as `bake.py`'s
+`Flex` and `bake_lit.py`'s `_Flex` store it (world positions and triangles in bake.bin; object-space position,
+normal and triangles in lit.bin with `_geom`'s vertex split; equal frames stored once); over a cap is an `Err`.
+
+**A bevelled curve** (`curvemesh::Tube`): Blender's evaluated `to_mesh()` of a curve object on a frame, no allocation.
+NURBS sampled at float32-accumulated parameters, rational radius and tilt, points closer than 8.34e-7 per axis merged
+(the topology can change per frame; a spline collapsed to one point is Blender's single ring of `4 + 2r` vertices,
+no faces), bisector tangents, minimum twist, rings `4 + 2r`, caps first (the start cap swept across its second point's
+tangent turned back), quads split on Blender's flip test, vertex normals as Blender's float32 Newell sums times its
+polynomial `acos`. Proof (`tests/blender/curvemesh_cases.py`): positions within 2e-6, normals within 7e-5 (6.8e-4 at
+fold vertices, where Blender's float32 sums are noise), triangles equal but caps at exact height ties (which `bakediff`
+accepts as another triangulation of the same polygon). `Err`: text and surfaces, 2D, Bezier splines, a bevel object
+or profile, taper, extrude, offset, fill modes but FULL, tangent twist, bevel factors, flat shading, Bezier-knot and
+closed endpoint NURBS, caps on several open splines, `bevel_depth <= 0`.
+
+**A Mesh Cache modifier** (`meshcache`): Blender's playback of a point cache: the time (`SCENE`, `CUSTOM`; `FRAME`,
+`TIME`, `FACTOR`), PC2 and MDD indexing, `NONE` and `LINEAR` interpolation, axes and flips, the factor and vertex
+group, all in 32-bit floats: positions Blender's to the bit (45 cases; the bench's six straps on 2741 frames).
+
+**Corner normals** (`meshcache::Normals`): Blender 4.2's corner normals of any shape of a mesh dump: face normals as
+Newell's sums in 32 bits, corner angles by Blender's approximate `acos` (within 4.5e-5 rad of the exact), fans round a
+vertex across edges of two smooth faces wound alike and not sharp; custom normals in each fan's space (the fan normal,
+the mean edge angle, a reference edge, the span; per corner α and β, negative beyond the range), read unrounded from
+Blender's rest normals. Proof: at rest every corner within 1e-6; on 8 frames of the bench's 36 bending meshes 0.013 %
+of corners above 1e-4, none flipped. What is left lies in open fans: a boundary running straight (Blender's span
+carries its 32-bit rounding) and fans closed but for one sharp edge (cause not found).
+
+**A ribbon's surface** (`ribbonmesh::Ribbon`): the mesh a ribbon's node group makes from the object's edge-only centre
+line and the group part's constants (resolution, half width, aspect, spacing, caps, materials): float32 arc lengths,
+Trim, Resample and Subdivide as Blender's nodes place points, bisector tangents, minimum twist, tilt, rings, faces
+ring by ring, a toothpaste's stripe by the face's mean `mk_pv`, Blender's float32 vertex normals. Proof
+(`tests/blender/ribbonmesh_cases.py`, each node alone and the whole tree in its four styles; two test projects'
+golden bakes over 330 frames): counts, triangles, slots and `mk_pv` equal; positions within 1.5e-7 (89 to 97 % bit
+for bit); normals within 5.1e-4. `Err`: a centre line under 2 points or with a zero-length segment, a profile under 3
+points. Not wired into the walk yet: ribbons are refused by the bake.
+
+**Text states**: a `value` or `reveal` text is a static mesh per string (per prefix) the keys reach, captured by the
+part maker (`mk_states`); natively a frame picks its state's mesh (a by-frame record whose geometry index per frame is
+the state). Not wired into the walk yet.
+
+### Screen type
+
+A screen-type word is a kinetic text whose keyed channels only move RIGID pieces: each island of the drawn mesh (a
+letter or a piece of one, a weight-ring copy, an outline piece, the backing strip) keeps its shape. The bake's SCREEN
+encoding (`bake_lit.py`, `core/fitgeo.py`) stores exactly that: prototypes, and per frame one 4×4 map per island
+plus the island values. Blender's bake evaluates every word on every frame and FITS those maps; the native bake
+COMPUTES them from the channels (`mkmmd/native/screentype.py`).
+
+- **The part**: the text part's maker runs `mkmmd.blender.screentype_capture:capture` once per word (the
+  `mk_capture` hook): the word evaluated with every Value node neutral and drawn as the bake draws a screen word,
+  written as `kinetic.npz` (the drawn arrays, each vertex's letter and weight-ring copy, each letter's slope over
+  Character Spacing and its middle). The build never runs it.
+- **The maps** (`frame_maps`, numpy over all frames): `W F W⁻¹` in the decoder's form, F in the tree's order:
+  tracking (each letter along x by its slope, exactly linear in Blender), wobble, the weight ring, the motion about
+  the pivot (Pop, Squash, Rot), Yaw and Pitch as a projective map, the shift, Orbit. Each frame also gets `mk_alpha`,
+  `mk_tint` and Show (the Switch and mk_show's window). `word_record` writes exactly `fitgeo.Word.record`'s layout;
+  mkr decodes it unchanged. Only lit.bin is written; bake.bin's `shown` and `matrix` rows are a by-frame mesh's.
+- **The assembler's call** (`words(sc, S, parts, frame0, n, put)`): per screen object its part's capture, its world
+  matrix and every keyed Value node from the evaluator in one sampler, the other nodes' defaults, the show window:
+  one record per word, and `left_out` with the reason.
+- **Refused by name** (`refuses(...)` from the text's tables alone, so a build sends the word to Blender before
+  building; `ScreenTypeError` at bake time): Drip; an orbit that tracks an object; Weight with an outline; bend with
+  tracking, wobble or weight;
+  Reveal (the typewriter); a world matrix that moves in the window or mixes the depth into the plane.
+- **Proof**: three productions' words (336 words, 13,545 frames): native maps against the golden fit within the
+  fit's own tolerance (1e-5) and against Blender's vertices within 1.7e-7, show and alpha equal; project E's 20 words
+  through `words` from the golden scene: within 1.0006e-5 of the golden fit, none left out. Unit cases
+  (`tests/test_native_screentype.py`, recorded with mk's own tree) cover every channel: every vertex within 2e-6 of
+  Blender's; island values equal but an outline's welded points (a last bit Blender's weld mixes in).
+- **Into the bake**: the assembler writes `bake_lit`'s screen record (the looks' Standard LUT as `screen_lut.bin`, an
+  orthographic camera per output, the pass and format), each word's arrays first in lit.bin with its slots compacted
+  to those holding triangles, and after the walk its bake.bin rows (`shown` on the frames with a geometry, one
+  identity `matrix`, the per-frame marks). Project E's bake: SAME within 1e-5 of the golden's. The bake's
+  `native_refuses` still sends screen type to Blender until that is the build's default.
+
+### The clip search (`clip`, `bakerows::clipwalk`)
+
+The clip stage keys every shot camera's `clip_start` on every frame to half the depth of the nearest geometry in its
+view widened by a tenth (1 mm at least, 1 m where it sees none; a fisheye by bounding spheres in its cone). `clip` is
+`mkmmd/core/clip.py`'s search step for step in numpy's order of arithmetic (chunks of 256 triangles split at the
+median, objects by their boxes' nearest corner, until no box left can be nearer): every result equal to the bit on
+seeded cases at every scale (`tests/clip_cases.py`). `clip::walk` is the stage over the frames.
+
+`mkr-rig bake --clip` runs it on the walk and writes the `camera_clip` rows from its keys, and beside OUT `clip.json`
+(the keys as `Clip.key` writes them, the stage's report, `Clip.seen`) and `clip.reach.npz` (`Reach`). The scene it
+sees is Blender's viewport depsgraph, probed in Blender: objects not hidden in the viewport, not eye-hidden, in drawn
+collections, in the view layer's order; a bevelled curve also as an instance of its mesh on every frame, which the
+stage takes as a solid box. Geometry: static meshes from their dumps, skinned by `skin`, cached by `meshcache`,
+curves by `curvemesh`, a NODES-modified mesh from its evaluated dump (a part's `meshes_eval`, given under
+`--meshes`). Proof (the bench): every `camera_clip` row of 25 cameras on 2741 frames within 3.0e-6
+relative, the same object seen on all 4,134 searches, the report Blender's. `Err`: an unknown camera or panorama type
+or sensor fit; two keys of one camera on one frame with different values. Not ported: the partial bake's reuse of the
+last searches and `inside` (a re-made camera searched with only what its view reaches).
+
+### The bend fit
+
+The bake stores, per bending mesh, the tables from which the renderer rebuilds Blender's corner normals on every
+frame (`lit.meshes[].bend`; `mkmmd/core/bend.py`). `mkr-rig`'s `bend` is `core/bend.py` in Rust (`fans`, `Topology`,
+`fit`, `normals`, numpy's arithmetic, threaded over fans), and `mkr-rig bend SCENE JOB.json OUT` gathers its inputs
+for a whole build: the evaluator gives the fit frames (`frame0` plus eight spread over the clip, as `bake_lit.Lit`
+picks them), `skin` the positions, `Normals` the corner normals, then the fit and its self-check on three check
+frames (`[max, p99, p99.9]` degrees, `lit.check`'s `normal_deg`). A fit is kept in the store under a hash of
+`FIT_CODE` (the fit's, the normals' and the skin's version, bumped by whoever changes what they compute: a rebuilt
+binary reuses the store), the part's key, the skin's settings and the rows it read on each fit frame (not the frame numbers), with
+`last/<name>` as the prior of the next fit: a build whose members did not move fits nothing.
+
+The tables are a fit, not Blender's bits: `bakediff` shows them "over", and the self-check is the measure. Proof:
+Rust against numpy on Blender's own inputs: the same fans and edges everywhere but rounding-step ties (two candidate
+edges within 1 to 2 µrad); native against Blender's tables on the bench (41.6 M corner-frames): 0.0100 % over 1
+degree, p99 per mesh at most 0.022 degrees; the self-checks of the same order as Blender's own. A fan whose normal
+sum vanishes on a frame costs every candidate alike and changes no choice. The self-check measures the encoding
+against `Normals`, not the rows against Blender: that stays `bakediff`'s.
+
+## The stages natively
+
+Every stage runs on the native backend from its port to the interface unless it is [refused](#when-mk-build-builds-natively).
+What each needed:
+
+- **scene, sets, props, cast**: `scene` writes the clock and render settings and clears the scene (`sc.clear()`);
+  `sets`, `props` and `cast` ask for parts (`sc.part(kind, name, "mkmmd.blender.scn_ext_parts:make_<kind>", ...)`);
+  what placement reads is native (`sc.bounds`, `sc.geometry`, `sc.world`, `sc.place`); each ends with `sc.update()`.
+  `cast.member`, `props.held` and `sets.Set` rebuild what they leave for a run that starts after them.
+- **vehicles**: the wheels' quaternions one `xf` value a frame (mathutils' bits); the hidden-off-road keys through
+  `sc.key_insert`.
+- **pose** (`build/pose.py`, `moves.py`, `wear.py`, `ops_hand.py`): its walks are `sample`s, its rest meshes
+  `sc.geometry`, its evaluated meshes `sc.mesh`, the strap `sc.make("mesh")`. The grip solver is cached by a hash of
+  its inputs (the hand's rest arrays, the arm in the grip's frame, a pick hand's prop points gridded per 12 mm): a
+  native build hits Blender's cached solves only when every one of those is Blender's bits, so every operation on the
+  way is mathutils' float32 (`xf`) and the samples off IK the evaluator's own 32-bit results; one ulp anywhere moves the
+  key. Project A's 33 grip solves all hit natively. `_grip_pole` scores elbow turns with `armtwist.twists_many`, all
+  goals at once, the same numbers to the bit.
+- **motion**: each VMD becomes actions through a `motion` part (mmd_tools' import, `near_rest`, `follow_legs`,
+  `mask_action` in the maker); strips are `sc.make("strip")` and handle writes; influence keys MOVING_HOLD as
+  `insert` leaves them.
+- **perform**: the gaze walk one `sample` a member (`then="last"`); one-frame reads one-frame samples reading
+  `basis`. The guitar strings' shape keys (`sc.shape_key`), `mk_u` attribute (`sc.attribute`) and rebuilt ring
+  material (`ring_material`, natively an edit of the material's lit record replaying a recorded graph) are handed over;
+  the handed-over strings' record equals the golden bake's in every key.
+- **ribbons**: materials and node group are parts; the centre line `sc.make("mesh_data", ..., edges=, attributes=)`,
+  handed over; the modifier's drivers `sc.drive`. The push that clears the cast's bodies (`solvers.geom.penetration`)
+  is the hot spot on both backends.
+- **shots**: the cameras read their mounts and targets on every frame in ONE `sample`, asking every object the old
+  walk read (a member's armature beside its root) so its scope is unchanged; the walk ends where the old one ended
+  (`then="last"`). Per-camera arithmetic stays on `xf` values (`to_track_quat`, `inverted`).
+- **lights**: `goto(frame0)`, a one-frame `sample`, `sc.world`, `sc.place`; the look spans keyed with `sc.key_insert`.
+  A ring centre given as an expression is evaluated by Blender only (refused natively); `looks_build.py` holds what the
+  build reads of the looks.
+- **text, keys**: what Blender's tools make for type from tables, palette and font is a part (`text`, `measure`,
+  `glyph`, `material`, `mkmmd/blender/scn_ext_type.py`); a font's text mesh is a part because no library of the tool
+  environment lays glyphs out as String to Curves and Fill Curve do. Native in the stage: placement, parenting, block
+  type's plan and meshes, ink's ribbon, the lyric bullets' marks, the place in the picture (`sc.view`), the `[[key]]`
+  stage. Float64 products feeding stored keys go through `mkmmd/core/exact.py`.
+- **sim**: its walks are `sample`s (`sc.ext("cloth").skin_walk`: the strap's skinned points through
+  `rig.Scene.skin_points`), its keys `sc.key`; the solvers run as they are, cached by a hash of their inputs; the
+  stage's own `@` and inverses go through `mkmmd.core.exact`. Every solver input is Blender's bits but the sampled
+  sources of bones under IK (3.6e-6 to 6.1e-4 on project A) and the strap's points weighted to an arm under IK.
+- **folds**: keys equal to the golden's on project C.
+- **stepped, marionette**: `sc.ext("stepped").hold(sc, curves)` holds every curve under a stepped member (with its NLA
+  strips' clocks and its strap's cache clock) in one call: natively one `sc.key_columns`, one `rig.hold` (`held`,
+  below), one `sc.put_columns`. The marionette's threads are arrays (`core.marionette.sags`, `points_at`, `twangs`:
+  the one-at-a-time numbers bit for bit).
+- **flight, wire**: the wire's film keys live in `library/props/dragonfly_films.py` (no Blender); `wire` needs
+  `flight`'s `ctx.flights` from the same run or `--state-in`.
+- **yarn**: the pilot of the port; one `sample` a yarn; its ball's rolled rotation inherits the IK difference (one key
+  1.6e-5 off; with Blender's wrist matrices fed in, within 9.6e-7).
+- **breathe, cloth**: refused ([why](#when-mk-build-builds-natively)). What would lift breathe: the native model
+  holding material, world and node-group graphs as writable handles, a second native build with the other palette as
+  the probe, twins of `linked`, `node_settings`, `same_image`. Cloth could be one Blender job (the skinned copy and
+  the body as point caches), but the stage also cuts the garment's faces out of the model's mesh and binds them to the
+  cloth by Surface Deform, which neither the native model nor the bake holds.
+- **clip, save, bake**: [The native driver](#the-native-driver-mkmmdnativebuildpy).
+
+### The stepped stage's holds (`held`)
+
+A window (its steps, its end `to`) writes a key at `step − 0.5` holding the curve's value at each step and a closing
+key at `to − 0.5`; the window's keys are CONSTANT but the closing one, which takes the interpolation of the last old
+key at or before it; AUTO_CLAMPED handles, easing AUTO; old keys inside the window go; every key's back, amplitude and
+period become 0. Several windows on a curve with no Bezier key read every window off the curve as it was; otherwise
+one window after another. After each write Blender's update runs (`handles`: keys normalised, handles recalculated
+with the curve's extrapolation and auto smoothing). `held_counts` then `hold_batch` write straight into the scene
+file's key columns, nothing allocated per key. Proof (`tests/blender/held_cases.py` runs the stage's own `hold_all` in
+Blender; constant, linear, Bezier and mixed curves, every handle type, integer and boolean curves, windows on, between,
+over and past keys, strip clocks): counts, frames, interpolation, handle types, easing exact; values within 4.3e-6 of
+the range, handles within 7.6e-6; 61 synthetic cases (CONT_ACCEL with mixed handle types, none of the build's kind)
+refused.
+
+## Exactness: what is Blender's to the bit, and what is not
+
+The aim is Blender's bits wherever Blender's arithmetic is not iterative: a stage's solver inputs are cache keys, so
+one last bit lost re-solves a grip (12 to 33 s) or moves a chaotic solve. What is left differs for a named cause:
+
+| What | Against Blender | Why |
+|---|---|---|
+| bones and objects IK does not move, cameras, `hide_render`, shape keys, influences | bit for bit (the bench, 3101 frames) | the evaluator follows Blender's 32-bit order |
+| skinned and shape-keyed vertices | bit for bit | `skin` in Blender's order |
+| Mesh Cache positions, the bake's rows and bake.json | bit for bit; a row within one float32 step (numpy's inverse against glam's) | |
+| xf values and their array forms (inverse, products, normalisation, every rotation operation, BVH and KD queries) | bit for bit on recorded cases | `mkmmd/scn/_xf32.py`, `_xf_bvh.py` |
+| **bones under IK** | up to 5.4e-4 near the origin, 1.1e-3 at 400 m; on a test project's toes 2.4e-4 | THE IK FLOOR: an iterative solve stops on a threshold; ours 64-bit, Blender's 32-bit; Blender's own answer moves 4.2e-4 when a rig is moved 430 m out |
+| what rides IK bones | objects within 8e-6 (9.3e-5 at 400 m); marionette wrist and knee threads 4e-6; the yarn's ball 1.6e-5; a joint matrix's translation up to 0.35 for members 400 m out (the lever) | inherited from the IK floor; a constraint near its degenerate line or an integrating stage multiplies it |
+| **hair (strand solves)** | another valid run, not Blender's | CHAOTIC: Blender's exact inputs give the cached result to the bit, but 1e-7 m of noise on the sources moves particles up to 0.75 m and bone keys up to 179 degrees within 100 frames; the sources ride IK bones, so the hair keys are another run of the same solve |
+| the strap's point cache | 6.1e-7 m at the worst vertex | not chaotic: inherits the skinned points under IK |
+| **key handles** | 1 ulp (float32) on some Bezier handles at non-integer frames; the stepped closing key's right handle on some curves | Blender's smoothing order in `FCurve.update`, not recorded |
+| curve meshes' normals | within 7e-5 (1.6e-3 at fold vertices); caps at height ties triangulated otherwise | Blender's float32 Newell sums are noise there; the ring's float32 bits |
+| deformed custom normals | 0.013 % of corners above 1e-4 | open fans (span rounding; one-sharp-edge fans) |
+| bend tables | a fit, not Blender's tables; 0.01 % of corner-frames over 1 degree on the bench | fans with candidate edges about as good: rounding-step ties |
+| `sc.view` (`world_to_camera_view`) | within 9.5e-7 | the order of Blender's float32 arithmetic not recorded |
+| mmd_tools' material-morph node names | `mmd_bind<n>` against `mmd_bind.<i>` | per-run addresses in Blender; numbered alike by `bakediff` and `mkr-rig diff --map` |
+
+## The transform maths natively (`mkmmd.scn.xf`)
+
+A stage imports `from mkmmd.scn import xf`. In Blender `xf.Vector`, `Matrix`, `Quaternion`, `Euler`, `BVHTree`,
+`KDTree` are mathutils' own; outside it they are `mkmmd/scn/_xf.py`'s, with the same names, argument forms, errors
+and results, and mathutils' 32-bit bits: a value's array holds float32 values (rounded when made, as Blender stores
+them) and each operation computes in mathutils' order (`mkmmd/scn/_xf32.py`), every rule found from Blender's numbers
+(`tests/blender_scn_xf_cases.py`, `tests/blender_scn_xf_bits.py` record them; `tests/test_scn_xf.py`,
+`tests/test_scn_xf_bits.py` replay them in seconds). A matrix's rows, columns and translation are views;
+`Vector.wrap`, `Matrix.wrap`, `Quaternion.wrap`, `Euler.wrap` make values over storage the native scene keeps.
+
+- **Inverse**: the adjugate by cofactor expansion, the determinant from the first column summed left to right, each
+  entry divided by it; singular where that 32-bit determinant is 0.
+- **Products** (`Matrix @ Matrix`, `Matrix @ Vector`): 32-bit products summed in 64 bits in index order, rounded once.
+  `Vector.dot` 64-bit; `length` its square root; scalar `+ - * /` with the scalar taken as float32 first, `/ n` as
+  `* float32(1/n)`; `normalized` from the squared length of exact 64-bit products.
+- **Rotations**: `Matrix.to_quaternion`, `to_euler` (each order, with `euler_compat`), `decompose`, `normalized`,
+  `Rotation`; `Quaternion(axis, angle)` (the angle wrapped in 32 bits), `@` a quaternion or a vector, `slerp` (linear
+  when the cosine ≥ 0.9999), `normalized`, `inverted`, `to_euler`, `to_axis_angle`, `rotation_difference`,
+  `to_exponential_map`; `Vector.lerp`, `angle`, `rotation_difference`, `to_track_quat` (but a direction whose twist is
+  exactly a half turn, or shorter than 1e-4); `Euler.make_compatible`. The sine and cosine are the C library's
+  single-precision ones (numpy's float32 sine differs); at import `_xf32` checks this machine's against Blender's
+  recorded bits and warns when they differ. A single value takes a plain-float path, the same bits.
+- **Array forms**, both backends, float32 in and out, the same bits: `xf.matvec`, `matmul`, `normalized3`,
+  `inverted`, `normalized`, `decompose`, `to_quaternion`, `to_euler`, `quat_mul`, `quat_vec`, `quat_slerp`,
+  `axis_angle_quat`, `euler_to_quat`, `lerp`, `angle`, `rotation_difference`, `rotation`, ...: a stage's per-frame loop
+  becomes one call.
+- **BVH and KD trees** (`mkmmd/scn/_xf_bvh.py` on `mkr-rig`'s `xfbvh`): Blender's own tree (leaf boxes widened by
+  FLT_EPSILON, a 4-ary heap, longest-axis median splits), walked in Blender's order in its 32-bit arithmetic, so
+  `ray_cast`, `find_nearest` and `find_nearest_range` are mathutils' answers bit for bit, including which polygon wins
+  a tie; the KD tree's `find` and `find_n` bit for bit and in order. Batched: `xf.ray_cast_many`,
+  `xf.find_nearest_many`, `xf.find_n_many`.
+- **Not matched yet** (no stage calls them): `Matrix.Scale` about an axis, `Vector.slerp`, `Euler.rotate_axis`; an axis-parallel ray
+  exactly through a vertex coordinate; `KDTree.find_range`'s order among equal distances; in-place `+=` on wrapped
+  storage is not re-rounded. `BVHTree.overlap`, `FromBMesh`, `FromObject` and `ray_cast` with `epsilon > 0` raise.
+
+## `mk check` and `mk q` natively
+
+`mk check` and `mk q` read the scene the last build left (`last_build`), or the one named (a .blend, a scene file, a
+folder with `scene.json`). On a .blend they run through Blender as before; on a scene file they run in this process on
+`scn_native` with no Blender (`mkmmd/native/checks.py`). The ops are written once on the scene interface
+(`mkmmd/blender/ops_core.py`, `ops_sample.py`: no `bpy` at import). `mk serve` is not needed natively: a scene file is
+read in a fraction of a second.
+
+- **The namespace** (`ops_core.Space`): an expression's names with constant arguments (`bone`, `obj`, `morph`, `cam`,
+  `screen`) are found in its text and read in ONE `sc.sample`; the expression is then evaluated once over all frames
+  on columns whose arithmetic is mathutils' float32 to the bit (recorded: `tests/data/native_checks_vecops.json`).
+  Other forms (`angle`, `normalized`, `quat`, `euler`, `math.*`, conditionals) are evaluated frame by frame over the
+  same rows; `scene`, `bpy`, `arm()`, `local_quat`, `dims`, `bbox` put the scene on each frame. The cut's camera is the
+  last marker's with a camera at or before the frame.
+- **`sample`**: bones, objects, cameras, skins' evaluated vertices and expressions in one `sc.sample`.
+- **`visibility`**: natively `mkr-rig`'s BVH: still objects in one world tree, rigid moving ones in a tree of their
+  own space, deformed ones in a tree of the frame's mesh only on frames a ray crosses their bounds. Objects with no
+  native mesh cannot stop a ray and are named per row (`left_out`).
+- **Proof** (project A, nine `[[check]]`s and fifteen `mk q` expressions over 240 frames): natively the same nine
+  verdicts, and the same values but on IK bones (a contact 50.3315 against 50.3307 mm); the sample arrays bit for bit
+  but bones under IK, `sample`'s tails and `screen` (9.5e-7).
+- Tests: `tests/test_native_checks.py`.
+
+## How a change is proved
+
+A change to a stage, a verb or a native piece is proved against Blender, not against itself:
+
+1. **Through Blender's backend** a stage change keeps the build byte for byte: every stage's scene file and the bake
+   the golden's. This is the first proof of every port and of every change to a stage module afterwards.
+2. **Natively**, each stage alone from the golden's scene after the stage before it, so that a difference is charged
+   to its own stage: PASS is the same collections, objects, data, actions, F-curves and keys, every value within
+   1e-5. A difference that is left is PROVEN to come from a named cause (feed Blender's values in at the suspected
+   cause and see it go: the yarn's ball comes within 9.6e-7 with Blender's wrist matrices), never waved through.
+3. **The whole build**: `mk build --native` on the test project, every stage's dump against the golden's, the bake by
+   `bakediff`, and mkr's frames.
+4. **The bench**: no Blender process, timed per stage, `bakediff`, mkr's frames beside Blender's.
+
+### The bed: every stage against Blender's golden
+
+The parity bed (kept beside the repository, not in it) holds the small test projects, each with a GOLDEN: two builds
+by the committed code with `MK_STAGE_DUMPS`, the scene file after every stage and the bake. Its check builds a fresh
+reflink copy of each with a given code folder and compares stage by stage, printing each stage's seconds beside the
+golden's, then PASS or the first stage whose scene differs and what, or the bake's differences. Its native form runs
+every stage by the one-stage form from the golden's scene before it (or chained, as `mk build --native`), diffs it with
+`mkr-rig diff --tol 1e-5 --map 'mmd_bind*'` and prints PASS, `PASS, N accepted`, FAIL with the first differences,
+`ERROR` with the exception (`NotModelled`: what the native side lacks; `BLENDER`: the stage reached `bpy`), or SKIP.
+**Accepted differences** are a list per project (`stage`, a path glob of `mkr-rig diff`, the largest difference
+tolerated or "structure", the proven cause, who proved and who approved it): nothing else is tolerated.
+
+| Project | What | Frames |
+|---|---|---|
+| A | the bench cut to 4 s and two members: a marionette wearing a guitar with its strap and lead, a seated member holding the yarn's ball; a set, six props, four shots, effects, eight `[[key]]`s; pose with wear and grips, perform, sim (hair, strap, cord), stepped, marionette, yarn | 300 (60 pre-roll) |
+| B | a dance cut to 3 s: a highway set and its gantry's text, a truck, a sun light and `[look] breathe`, a dancer on two VMDs on NLA strips with hair sim, a crayon ribbon, a dragonfly on its wire | 120 |
+| C | vehicles (a car leaving the road), a model with rig.json folds on a motion strip, three ribbons, fractional start frames | 2 s at 30 fps |
+| D | B without `[look] breathe`: the native gate for motion, ribbons, text, the truck and the dragonfly | 120 |
+| E | screen-type words (lyric lines and calls, slam, flow, torn backing, glow), two outputs | 180 |
+
+**What counts as the same**: every stage's `scene.json` and every key array byte for byte, the bake's files byte for
+byte (bake.json after the normaliser) and `bakediff`. The normaliser takes out what two golden builds of the same code
+differ in, measured: the project's folder and mmd_tools' per-run `mmd_bind<n>` node names. The dumper is pinned: every
+build is dumped by the `scene_dump.py` the golden was written with (`MK_STAGE_DUMPER`).
+
+No test project runs `cloth` (it comes with models whose rig.json declares it); `tests/test_build_stages.py` covers it.
+
+### Two scenes compared (`mkr-rig diff`)
 
 `mkr-rig diff A B [--tol 1e-6] [--ignore GLOB]... [--only KIND]... [--map 'PREFIX*']... [--worst 20] [--json OUT]`
-reads two scene files (`Scene::read`, for its checks and the keys; `scene.json` as a JSON tree, so every field the
-dump writes is compared, today's and the ones it gains) and compares them datablock by datablock, by name:
+compares two scene files datablock by datablock, by name: `file`, `scene` (settings, custom properties, markers),
+`collection`s, `view_layer`s, `object`s (every field and generic property, constraints and modifiers in stack order,
+pose bones with channels, IK settings and constraints, material slots), `armature`s, `mesh`es, `shape_keys`,
+`curve`s, `camera`s, `light`s, `action`s and their `fcurve`s with every key, `anim` (NLA, drivers). An order that is
+not meaning does not count (datablocks, curves in an action, collection members); one that is does (stacks, bones,
+blocks, tracks, strips, variables, keys, points). Numbers agree when `|a − b| <= tol · max(1, |a|, |b|)`; NaN equals
+NaN. `--map 'mmd_bind*'` numbers names that differ only by a per-run hash in the order they first come. The report:
+per kind how many are only in A, only in B, differ, the same; the worst N numeric differences; every other difference
+as one line with a path for `--ignore` (`object/Rig/pose_bone/upper/constraint/IK/props.pole_angle`); `SAME` and exit
+0, or exit 1. It does not compare the `worlds` and `materials` lists yet.
 
-- `file` (format, Blender version, the key codes; not the `.blend`'s path nor the arrays' layout); `scene` (settings,
-  custom properties) with its `marker`s; `collection`s (children and objects as sets); `view_layer`s;
-- `object`s: every field and generic property, parent, parent inverse, stored matrices, custom properties with ranges
-  and defaults, collections (a set); `constraint`s and `modifier`s by name in stack order; `pose_bone`s in the
-  armature's order with their channels, IK settings and constraints;
-- `armature`s with their rest `bone`s, `mesh`es, `shape_keys` with their `block`s, `curve`s (splines, points),
-  `camera`s, `light`s;
-- `action`s and their `fcurve`s by `data_path[array_index]`: flags, modifiers, and the KEYS (frames, values, handles,
-  back, amplitude, period within the tolerance; interpolation, handle types, easing exactly);
-- `anim` by owner: action and blend settings, NLA `track`s and `strip`s in order (a strip's own curves, a meta strip's
-  strips), `driver`s by their curve (type, expression, `variable`s and targets, the driver's curve and keys).
+### Two bakes compared (`python -m mkmmd.bakediff`)
 
-An order that is not meaning does not count (datablocks in the file, curves in an action, collection members,
-drivers); one that is does (stacks, pose and rest bones, blocks, tracks and strips, variables, keys, splines, points,
-arrays): a changed one is one line, `object 'Rig' pose_bone 'tip': constraints order from 0: 'IK', 'IK2' against
-'IK2', 'IK'`. Numbers agree when `|a - b| <= tol * max(1, |a|, |b|)` (absolute below 1, relative above); NaN equals
-NaN. `--map 'mmd_bind*'` numbers names that differ only by a per-run hash (`*`: an optional `-` and a run of letters
-and digits holding a digit) in the order they first come in each `scene.json`'s text, as `mkmmd/bakediff.py` does for
-bake.json (the objects and their custom properties come before the actions, so a model's hashed nodes are numbered
-by the order its custom properties hold them).
+`python -m mkmmd.bakediff GOLDEN OURS` compares two bake folders entry by entry: equal, within 1e-5, over, a JSON
+difference, missing, marks. It accepts another triangulation of the same polygon (same boundary edges), numbers
+`mmd_bind` node names within each material, group or world in order of appearance, and does not compare a scene.glb
+only one bake has. An object's matrix on frames where both bakes hide it is its own class, "hidden", printed apart and
+not failing: Blender leaves an object disabled in viewports out of its evaluation, so its matrix there is whatever it
+last held (a by-product of walk order, never drawn), where the native walk writes the evaluated one; a difference on a
+frame either bake shows stays "over".
+The other named classes, also printed apart and not failing: "ribbon normals" (within 6e-4 where the ribbon's
+positions are within 2.4e-7), "points" (`lit.points` within 1e-3: world positions far out), and "image: same pixels,
+other encoding" (an image file whose bytes differ but whose decoded pixels are equal; the bake copies images as is).
 
-The report: per kind how many are only in A, only in B, differ, the same; the worst N numeric differences (by the
-scaled difference); every other difference as one line (`object 'x': rotation_mode 'XYZ' against 'QUATERNION'`,
-`action 'a' fcurve pose.bones["b"].rotation_quaternion[2]: 812 keys against 811 (frames 1..3101 against 1..3100)`,
-`... key 37 (frame 120): value 0.5012 against 0.5 (1.2e-3); 1 of 812 keys apart`); `SAME` and exit 0, or exit 1.
-Each difference has a path for `--ignore` (`object/Rig/pose_bone/upper/constraint/IK/props.pole_angle`,
-`action/A/fcurve/location[0]/keys`; a glob matching a datablock leaves all of it out; `*` crosses `/`); `--only`
-takes the top-level kinds; `--json` writes the counts and every difference with its path and numbers.
+### Frames
 
-Speed (12 cores, warm cache): the bench against itself 0.6 to 0.8 s (reading both 0.3 s, comparing 0.13 s: identical keys
-found by their bits); against a copy with every key and handle one bit off (every one of the 31 M keys walked) 1.3 s
-(reading 0.75 s, comparing 0.24 s). Tests: `cargo test -p mkr-rig --no-default-features --features scenediff`
-(the small scene against itself, a copy in another order, copies with one change each: a key's value, a key's count,
-a constraint's order, a missing object, a hashed name, a custom property; `--ignored`: the bench against itself).
+mkr's frames of a native build against the golden's: `mk render --engine mkr --no-blender` in each copy, compared
+pixel by pixel. On project A with every solver fed Blender's inputs, 0 to 166 pixels of 2.07 M differ by more than
+2/255, on IK edges; unfed, only what the strand solves move (hair, ear tips, a hem).
 
-## Layer 3: a mesh's evaluated vertices (`mkr-rig`'s `skin`)
+## Measured speeds
 
-What `object.evaluated_get(depsgraph).to_mesh()` gives for a mesh with relative shape keys and Armature modifiers
-(the bake's self-check, the clip stage's depth search, `_world_mesh`, `_collider_items`, `_prop_points`,
-`body_clearance`, `local_bounds`, `simulate_straps`), without Blender, and a BVH over a deformed mesh.
+All on one 12-core machine shared with other jobs, 2026-12-02 to 2026-12-04. "Load" is the load average while
+measured; CPU is summed over threads and children. These native numbers were measured on a LOADED machine; a quiet
+rerun will replace them.
 
-- **Input**: the mesh dump (`mkmmd/blender/mesh_dump.py`, format 2: besides format 1's arrays the vertex groups'
-  weights as stored, `deform_offsets` u32 [V+1], `deform_group` u32 [N], `deform_weight` f32 [N], in each vertex's
-  own order, and every shape key block's positions `shape_key_position` f32 [K, V, 3]; `meshcache::Mesh::read` reads
-  formats 1 and 2) and the settings (`skin::Spec`: the blocks' `relative_key`, `mute`, `vertex_group`, the reference
-  key, `show_only_shape_key` and the active block, the modifiers' `show_viewport`, `object`, `use_vertex_groups`,
-  `use_bone_envelopes`, `use_deform_preserve_volume`, `use_multi_modifier`, `vertex_group`, `invert_vertex_group`,
-  the armatures' `pose_position` and bones' `use_deform`, `bbone_segments`, `matrix_local`), by hand or
-  `Spec::from_scene(scene, object)` from the scene file (which already holds them all).
-- **API**: `Skin::new(&mesh, &spec)` once (shape key blocks kept sparse: only the vertices a block moves; per
-  modifier the vertex entries on deforming bones with weight > 0); `skin.deform(key_values, &world, |i| (armature
-  world, &pose matrices), &mut work, &mut out)` a frame, nothing allocated; `Evaluated { positions: [f32; 3] object
-  space, world: DVec3, bound_box: [[f32; 3]; 8] }`. `SceneSkin::new(scene, layout, object, &mesh)` takes the inputs
-  from the evaluator's `Frame` (`deform_frame`, and `deform_frames(&frames, each)` on all cores). Corner normals:
-  `meshcache::Normals::corner_normals(&out.positions, ...)`.
-- **Blender's rules** (found from its numbers, `tests/blender/skin_cases.py`): the shape keys start from the
-  REFERENCE KEY's data (not the mesh's vertices), add `(block − relative) · value · group weight` for each block not
-  muted; `show_only_shape_key`: `reference + (active − reference) · group weight` whatever its `relative_key` and
-  value, the reference when the active block is the reference or muted. Armature, in the armature's space: a vertex
-  takes its entries naming a bone with `use_deform` and weight > 0, in stored order; if their sum is ≤ 1e-4 the
-  vertex stays (sums of 7e-5 stay, 1.3e-4 move), else `Σ wᵢ Dᵢ p / Σ wᵢ`, `Dᵢ = pose · matrix_local⁻¹`; preserve
-  volume: dual quaternions, each flipped when its rotation's dot with the running sum is negative, normalised by the
-  rotation part; the modifier's vertex group (inverted: `1 − w`, 0 off the group) blends from the input to the
-  result; modifiers in stack order; hidden in the viewport, without an object or under `pose_position` REST: none.
-  `bound_box`: the min/max corners in Blender's order.
-- **`Err`**: absolute keys; envelopes; multi modifier; a weighed bone with B-Bone segments; preserve volume where a
-  weighed bone's deform scales or mirrors (Blender splits the scale off in a way its numbers did not show: five
-  decompositions tried, 0.17 m off); any other visible modifier; a missing vertex group; blocks not the dump's.
-- **BVH** (`skin::bvh::Bvh::from_polygons(verts, face_offsets, corner_verts)`, `from_triangles` for
-  `all_triangles=True`; `find_nearest(p, limit)`, `ray_cast(o, d, limit)` → `Hit { location, normal, index,
-  distance }`): vertices held in 32-bit; the normal is the POLYGON's (Newell), the index the polygon's; quads cut
-  along corners 1–3 (0–2 when 1–3 lies outside, a concave quad), larger polygons by ear clipping (planar: Blender's
-  surface; a non-planar n-gon's triangles are not Blender's); rays hit both sides, direction normalised, the
-  watertight test in 32-bit (which is what Blender's hits on rays grazing edges agree with); strict limits. Among
-  exactly equal hits (a ray through a shared edge or vertex, doubled faces) Blender's choice follows its tree's
-  order, ours is the lowest polygon index: same location and distance, another index.
-- **Proof**: cases (`tests/data/skin`, 36 skin cases on three meshes at awkward weights, keys and settings, 30
-  evaluated within 9.6e-7 of Blender's, 6 refused as expected; BVH 3 meshes, 194 nearest and 270 rays, within
-  9.5e-6, 41 ties on another polygon at the same distance, 4 rays grazing an edge decided by rounding). The bench
-  (three cast members' bodies, 23 k, 48 k and 129 k vertices, 327–349 groups, 35–38 shape keys; poses and key
-  values from the truth dump; 12 frames against Blender's `to_mesh` on the bench scene): every vertex within
-  4.8e-7 m, `bound_box` within 3.6e-7, the same through `SceneSkin::deform_frames` on the evaluator's frames.
-  Corner normals of the skinned meshes (`meshcache::Normals`, custom normals): 1–1.6 % of corners off by > 1e-4
-  (0.04–0.2 % by > 1e-2, some flipped), 0.04–0.13 % already at rest: open in `meshcache`.
-- **Speed** (release, other jobs running): one frame on one core 0.40 ms (23 k vertices), 0.85 ms (48 k), 1.9–2.7
-  ms (129 k): about 1.1 ms for 60 k; 3101 frames on 12 threads 0.21 / 0.65 / 2.7 s including turning the truth
-  dump's rows into inputs by name; `Skin::new` 5–19 ms. BVH over 232 k triangles: build 110 ms, 1000 `find_nearest`
-  13 ms, 1000 `ray_cast` 0.7 ms.
-- Rerun: `cargo test -p mkr-rig --no-default-features --features skin --offline --test skin`; the bench:
-  `bl -b stars_calling.blend --python ~/mk-scratch/native/skin/bench_dump.py -- ~/mk-scratch/native/skin/bench
-  Rin_mesh0 Reisen_mesh0 Patchouli_mesh0`, then `cargo test --release ... --features skin,truth --test skin --
-  --ignored --nocapture`.
+| What | Native | Blender | Condition |
+|---|---|---|---|
+| **the bench, whole `mk build --native`** (no Blender process, parts warm) | 676 s wall; CPU per stage: sets 0.4, props 2.2, cast 4.4, pose 29.8, perform 91.4, shots 3.1, sim 121.5, stepped 17.3, marionette 7.2, yarn 10.3, save 5.3, bake 82.2 (≈376 CPU s) | 591 s wall: sets 23, props 4, cast 8, pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225 | native: wall, load 30-50, CPU from the report; Blender: wall, quiet |
+| project A, whole native build, nothing fed | CPU pose 13.0, perform 3.2, sim 6.4, bake 8.2; ≈34 CPU s for all stages but sets | pose 12.5, perform 3.6, sim 9.7, bake 23.4 (wall) | load 30-50; grip solves all cache hits |
+| project A, the last three stages | bake 8.0 s wall | bake stage 23.4 s | loaded |
+| the evaluator, the bench's 3101 frames | 1.5 s on 12 cores (8.5 s on one, half of it the 130 IK trees) | 69 s for the bake's walk; 186 s in a build's 78,569 frame changes | wall, load not recorded |
+| reading the bench's scene file (`Scene::read`) | 0.2 s | | wall, warm cache |
+| the bake's rows, the bench's 2741 frames | 0.71 s, layout and write 0.42 s | | wall, 12 cores, other jobs running |
+| `mkr-rig bake --clip` (one walk), the bench | 9.5-17 s wall; CPU: frame evaluations 28-56 s (2,743 instead of 8,237), skins 25-44 s, curves 4-9 s | the clip search alone 25.7 s on top of its frame changes | load 30-60 |
+| one camera's clip search, 600 objects of 2 M triangles | 0.6-1.2 ms (fisheye 1.3-1.9 ms) | `mkmmd.core.clip` 5.6-21 ms | wall, load from other jobs |
+| the assembler's static part, the bench | Python ≈5.4 CPU s; the bend fit from the store 0.46 s | Blender's static part 34-90 s | load 30-58 |
+| Blender's backend baking through the assembler, the bench | bake stage 134 s wall (capture 4 + mesh dumps 15.5 + lit 31.9 + fit 50 (a store miss) + assembler 19.9) | Blender's own walk 394 s at the same load (225 s quiet) | load 32-65 |
+| the bend fit, the bench's 36 meshes | `mkr-rig bend` first build 15.4 CPU s, second 0.74 CPU s | numpy's fit on Blender's inputs 34 CPU s | load 48-58 |
+| corner normals, the bench's 36 meshes × 8 frames | 1.3-1.45 s one core | | load not recorded |
+| skinning, the bench's bending meshes | 0.12-0.18 s CPU | | load 30-50 |
+| one skinned frame, one core | 0.40 ms (23 k vertices), 0.85 ms (48 k), 1.9-2.7 ms (129 k) | | other jobs running |
+| Mesh Cache, 16,446 strap meshes | 0.86-1.2 s on 12 threads | | load 13-17 |
+| ribbon surfaces, 240 meshes | 0.16 CPU s one thread | | |
+| screen-type maps, one production's 150 words | 0.83 CPU s | ≈350 CPU s (evaluating 216, drawing 76, fitting 58) | loaded |
+| screen type through the assembler, project E's 20 words | 0.19 CPU s | the golden's bake stage 31.5 of its 32.3 s on the words (wall) | loaded |
+| `held`, 66,000 curves of 30 keys, two windows | 113-131 ms on 12 cores | the stage's Python 30 s (45 s on the bench's real curves) | wall, warm |
+| the stepped stage, the bench's 11,389 curves | 5-13 s | 38-84 s | loaded |
+| a structural patch, the bench | 0.4-0.6 ms; the evaluator after it 0.036-0.05 s | (the whole text and open 0.12-0.18 s) | CPU, one thread, load 25-40 |
+| the backend after a frame change, the bench: `world` / a stored read | 0.2-0.25 / 0.4-0.5 ms | | CPU, load 30-50 |
+| the backend, the bench: a frame after a key write / after a new object | 70-87 / 100-113 ms (most of it the sampler's evaluator rebuilt) | | CPU, load 30-50 |
+| the backend, the bench: `sample` of 383 bones × 3101 frames / the save | 1.1-1.5 s / 2.1-2.7 s | | CPU, load 30-50 |
+| the native model, the bench: read / write | 0.34-0.46 s / 0.26 s (0.6 s with curves rewritten) | | wall |
+| the parts, the bench's 29: read / merge / check every key | 0.20-0.64 / 0.08-0.24 / 0.07-0.25 s | sets, props, cast stages 33.6 s | load 15 |
+| project A's set, props, cast stages, parts warm | 0.8, 2.5, 0.35 s | 48.4, 4.9, 1.3 s | wall, load 30-50 |
+| making parts cold (one Blender), project A | the set 40-46 CPU s, props 0.1-2.0, models 1.2-3.3; start 0.6-0.9 | | CPU, load 30-50 |
+| `mk q`, fifteen expressions over 240 frames | 4.9 CPU s together | 5-7 CPU s each, plus loading the file | load 30-50 |
+| `mk check`, nine checks | 30-32 CPU s (the two ray checks 12 s each) | 39-43 CPU s with loading | load 30-50 |
+| xf BVH over a 60 k-triangle body | build milliseconds, a query microseconds | | |
 
-## Layer 3: the parts (sets, props, cast models made once)
+## Known limits
 
-What stays Blender's work is modelling, done once. A set, a prop or a cast model is a PART: a folder Blender writes
-when its key changes (`mkmmd/blender/part_dump.py`), which every other build loads and merges into its scene without
-Blender (`mkmmd/native/parts.py`). The full spec, with the proof's numbers: `~/mk-scratch/native/specs/parts.md`.
-
-- **The folder.** `part.json` (kind, name, key and the code it reached, the clock and versions, the table, the root
-  and its world matrix when dumped, objects, the set's or prop's card as the stage holds it, `measure`: the prop's
-  `place.local_bounds` and `local_layers`, the stage's report, how its materials are named, the names it was given
-  back); `scene/`, a scene-file fragment of its objects only with the data, shape keys, materials' and node groups'
-  names, actions, drivers and collections they use (scene_dump's own functions); `meshes/<i>/`, each mesh's mesh file
-  (`mesh_dump`); `lit.json`, `lit.bin`, `images/`, the bake's static capture made by bake_lit's own functions
-  (`_kind`, `_reads`, `_geom` with the fans of a mesh that bends, `_write_geom`, `_skin`, `_morphs` of every key,
-  `_material_doc`, `graph`, `_interface`, `_keyed`, `_image`).
-- **The key.** `parts.key`: the table less what places the part, the contents of the files it names, the palette, the
-  scene's clock (frame range, fps, `mk_frame0`: the library keys motion on it), Blender's and mmd_tools' versions,
-  and the code: Blender follows `mkmmd.cache.reach` from the part's makers and the dump and keeps what it reached
-  (`code_reach`); `parts.code_of` hashes those definitions again from the source (`ast.unparse`, no import, no
-  Blender). `parts.fresh` checks a part: 0.08 s for the bench's 29 with the build's memo of file hashes, 0.7 s
-  without.
-- **The merge.** `parts.merge(scene, part, name_map, placement)` (on the scene file's JSON and arrays until the native
-  data model lands): names unique as Blender 4.2.3 gives them (the lowest free `.NNN` of the base, measured), node
-  groups and images shared by name, a library part's materials shared by name and a model's made unique, every
-  reference renamed with its owner; the stage's placement of the root moves every object of the part; F-curves and
-  keys appended; collections linked as the stages link them.
-- **Proof** (the bench: one build stopped after the cast stage, every set, prop and cast model dumped as it was made;
-  the scene after the scene stage, then the 29 parts merged in the build's order, roots placed as the stages placed
-  them, compared with Blender's scene after each stage): after sets the same; after props the same but 2 armature
-  datablocks the PMX props leave without a user; after cast besides those only `select` on 4 cast roots (mmd_tools'
-  operator selects each bound root in turn). Every name as Blender gave it (`Key.023`, `miy_reisen_fixed.005`,
-  `paper_star.001`...), every object, armature, constraint, driver and key the same; matrices within 1e-6. The static
-  capture against the bench's own bake: 246 of the 270 parts' lit meshes bit for bit, the 24 others the guitar strings
-  the perform stage changes afterwards; 530 of 542 material records the same but for mmd_tools' per-run node names, 8
-  others differing in a socket a material morph drives (read on the export frame: per build), 4 perform's strings;
-  node groups and images all the same.
-- **Speed.** Blender's three stages: 33.6 s (sets 22.6, props 3.5, cast 7.5; cold 51). Reading the 29 parts 0.20 to
-  0.64 s, merging 0.08 to 0.24 s (runs with the machine's load at 15 on 12 cores); checking every key 0.07 to 0.25 s
-  with the memo. Making them once: the builders and imports as before, plus the dump (set 5.6 s,
-  15 props 9 s, 13 cast models 49 s, mostly the capture's per-vertex group reads). 1.2 GB on disk, 541 MB distinct.
-- **What a part cannot hold.** A prop reading another part (`cafe_kit.scene_source`: a mug's steam driven from the
-  set marked `mk_set`), a builder writing the scene's own settings (`cafe`, `bedroom`, `night_sky`, `space`:
-  world, EEVEE, view settings; `cafe_ipod`: a view layer AOV), materials shared under a generic name (the later
-  builder's values win for both), numbering after what came before (`cast._append`'s `material_id`), and what later
-  stages do to a part (`_ride`, perform's strings, the sim's strap caches, breathe): those stay a stage's.
-- **Open.** The build does not take parts yet (the `sc.part` verb); the part's glTF piece and the native assembly of
-  lit.bin and scene.glb from parts (the plan in the spec: per part the arrays, per build the live morph rows, the bend
-  fit, the materials later stages change, frame0's transforms).
-
-## The stepped stage's holds (`mkr-rig`'s `held`)
-
-The stepped stage (`mkmmd/blender/build/stepped.py`) rewrites every F-curve under a stepped member's root: 66,000
-curves on the bench, 1.7 million `FCurve.evaluate` calls, 45 s of a build. `held` does the same on key arrays.
-
-- **The rule** (mk's Python): a window (its steps, its end `to`) writes a key at `step - 0.5` holding the curve's value
-  at each step, and a closing key at `to - 0.5` holding the value there; the window's keys are CONSTANT but the closing
-  one, which takes the interpolation of the last old key at or before it (LINEAR if none); AUTO_CLAMPED handle types,
-  easing AUTO. Old keys within the window (1e-6 slack) go; the others keep frame, value, interpolation, easing, handles
-  and types; every key's back, amplitude and period become 0 (the cases). Several windows: a curve with no BEZIER key
-  reads every window off the curve as it was and is written once, unless a window reads inside an earlier window's
-  moved span (`_moved`); otherwise one window after another, each reading the curve as the last one wrote it. An NLA
-  strip is held through its clock (`held::clock`: `_clock`'s two linear keys), a strap through its cache's clock.
-- **API**: `hold(keys, setting, windows, scratch) -> &[KeyRow]` (one curve), `held_len` (its count, frames only);
-  the batch `held_counts(curves)` then `hold_batch(curves, counts, KeysMut)` (both rayon, writing into the caller's
-  columns: the scene file's `key_frame`, `key_value`, `key_interp`, `key_ext.f32`, `key_ext.u8`; nothing allocated per
-  key; one `fcurve::Curve` per curve evaluated). `Err`: an easing interpolation on a curve a window reads, windows
-  whose steps do not increase or reach `to - 0.5`, unsorted keys, unknown codes.
-- **Pending**: the handles Blender's `FCurve.update` sets after each write are `handles::recalc_handles`'s (another
-  module, from Blender's numbers), one marked call site (`held::after_write`). Until it lands handles stay as `_held`
-  writes them, and the values a later window reads on a Bezier segment (a BEZIER curve, several windows) can differ.
-- **Proof** (`tests/blender/held_cases.py` runs the stage's own `hold_all` in Blender 4.2.3; 458 cases: constant,
-  linear, Bezier, mixed curves with every handle type, both extrapolations, integer and boolean curves, windows on a
-  key, between keys, over either end, touching, apart, past every key, re-phased; strip clocks): every case's key
-  count, frames, interpolation, handle types, easing, back/amplitude/period exact; values within 2.2e-6 of the
-  curve's value range (fcurve's 64-bit evaluation against Blender's 32-bit), except the pending class above (44 of
-  537 such keys off, up to 0.91 of the range). Handle coordinates: reported only (pending).
-- **Speed**: 66,000 curves of 30 keys (one in ten Bezier), two windows: 54 to 65 ms on 12 cores warm (count 13 ms,
-  fill 40 to 46 ms; 284 ms the first time, fresh buffers faulting in). The stage's Python on the same curves in
-  Blender: 3.0 s for 6,600 curves (0.46 ms a curve), 30 s for 66,000 (45 s on the bench's real curves): about 500
-  times faster.
-- Rerun: `cd mkr && cargo test -p mkr-rig --no-default-features --features held --offline --test held -- --nocapture`;
-  `--release ... bench -- --ignored --nocapture`; `bl -b --factory-startup --python
-  mkr/mkr-rig/tests/blender/held_cases.py -- --bench 6600`.
-
-### Vectors and matrices: `mkmmd.scn.xf`
-
-A ported stage imports `from mkmmd.scn import xf` (never `mathutils`). In Blender `xf.Vector`, `Matrix`, `Quaternion`,
-`Euler`, `BVHTree`, `KDTree` (`xf.bvhtree`, `xf.kdtree`) are mathutils' own objects; outside it they are
-`mkmmd/scn/_xf.py`'s: the same names, argument forms, errors and results over numpy float64, every rule found from
-Blender's numbers (`tests/blender_scn_xf_cases.py` records 2,603 cases, `tests/test_scn_xf.py` replays them within 1e-6
-of the value's scale, integers, booleans and exception types exactly). A matrix's rows, columns and translation are
-views (writes go through, as Blender's owned values); `Vector.wrap(arr)`, `Matrix.wrap(arr)`, `Quaternion.wrap`,
-`Euler.wrap(arr, order)` make values over storage the native scene keeps. Both sides also give the batched 32-bit forms
-`xf.matvec`, `xf.matmul`, `xf.normalized3`, bit for bit mathutils' `Matrix @ Vector`, `Matrix @ Matrix`,
-`Matrix.normalized()`. Not matched: ties (BVH points on shared edges, KD equal distances: index differs), exactly
-singular matrices' rounding, Vector.slerp of opposite vectors; BVH/KD queries are brute force numpy (find_nearest
-~0.3 ms per 1,000 triangles; mkr-rig's BVH can replace them).
-## The clip stage's search (`mkr-rig`'s `clip`)
-
-The clip stage (docs/design.md: Shots: Clip ranges) keys every shot camera's `clip_start` on every frame it is keyed
-over to half the depth of the nearest geometry in its view widened by a tenth (1 mm at least, 1 m where it sees none;
-a fisheye: half the distance of the nearest geometry whose bounding sphere reaches into its cone). In Blender it rides
-the bake's frame walk (`mkmmd/blender/build/clip.py`, `mkmmd/blender/depth.py`, the search `mkmmd/core/clip.py`):
-25.7 s of the bench's walk for 4134 searches, and the last thing that keeps the walk in Blender. `mkr-rig`'s `clip`
-(feature `clip`) is the same search and the same stage over the frames, without Blender:
-
-- **The search** (`clip::search`, `clip::lens`): `tri_depth`, `box_depth`, `corner_bounds`, `chunks`, `Piece`,
-  `least_depth_of`; `sphere_bounds`, `tri_distance`, `least_distance_of`; `View`, `Cone`, `near`, `near_of`;
-  `Fisheye::from_blender(...).reach()`. Step for step the numpy: chunks of 256 triangles split at the median of the
-  longest extent, objects taken by their boxes' nearest corner, their chunks by theirs, the chunks' triangles 2048 at a
-  time, until no box left can be nearer; in numpy's order of arithmetic (a matrix product as OpenBLAS's chain of fused
-  multiply-adds, `einsum`'s `(p0 + p2) + p1`, sums left to right). Proof: `tests/clip_cases.py` (plain Python, seeded)
-  writes every public function's result on random input at every scale (triangles grazing the view's sides and edges,
-  crossing the camera's plane, enclosing the view, degenerate; boxes round the camera, flat, negatively scaled; soups
-  and grids in chunks; fisheyes of 180 and 360 degrees; 2600 triangles, 300 boxes, 98 whole searches): every result
-  equal to the bit, the object found the same.
-- **The stage over the frames** (`clip::walk`): `run(scene, live) -> Run` behind the `Scene` trait a caller implements
-  (per frame the drawn things: name, box, world matrix, mesh counts; their vertices and triangles on demand; the live
-  cameras' fields), frames in parallel: per live frame and camera the depth, the thing it is of and the clip_start
-  (`Clip.frame`), the keys per camera (`Clip.key`), `Reach` (`Reach.save`'s arrays); `live(shots)` from the shot
-  table; `clip_start_at(keys, frame)` the bake's `camera_clip` value; `report(keys)`. A thing's chunks are made once per
-  run of frames it is drawn with the same counts (`Depth`'s rule: a piece is made again when the vertex or triangle
-  count changes). Proof: a 49-frame animated scene (deforming and re-meshed objects, instances under one name, solid
-  boxes, a camera inside a box, perspective cameras of each fit, fisheyes, an orthographic camera, unprojected panoramas,
-  a short clip_end), against `Clip.frame`/`Clip.key`/`Reach` re-implemented over the same arrays in the case script: the
-  same searches, things and keys, depths within 6e-13 relative (the camera's inverse is LAPACK's there), `Reach` to
-  the bit, the bake's clip_start on every frame.
-- **Times** (12 cores under load from other jobs): one camera's search on 600 objects of 2 million triangles 0.6 to
-  1.2 ms perspective, 1.3 to 1.9 ms fisheye, where `mkmmd.core.clip` takes 5.6 to 21 ms (10 to 12x; the chunks of all
-  600 objects 0.27 s against 1.7 s); the stage over 2,741 frames of that scene moving, three cameras a frame: 1.3 s
-  (11 s on one core), where the Python takes 43 ms a frame (119 s), without Blender's reads.
-- **What is an `Err`**: an unknown camera type, panorama type or sensor fit; a triangle naming a vertex past its
-  mesh; a mesh whose counts are not what `Scene::drawn` said; two keys of one camera on one frame with different
-  values (a camera searched for two outputs on one frame: which one Blender's F-curve gives is not implemented).
-  Orthographic cameras and panoramas mk does not project get no key, as in Blender.
-- **Open**: wiring it to the evaluator and the by-frame meshes (what to supply: `notes/clip.md`); the partial bake's
-  reuse of the last bake's searches (`Clip.frame`'s `kept`/`live`, `redo`) and `inside` (a re-made camera searched
-  with only the objects its view reaches) are not ported.
-
-## The native backend (`mkmmd/native/scn_native.py`, `scn_sync.py`; a stage without Blender: `mkmmd/native/build.py`)
-
-`scn_native.Scene.read(DIR)` (or `Scene(model)`) answers the interface with no Blender: the handles are the model's
-(`mkmmd/native/model*.py`), the verbs compute with `mkr-rig` in the process (`mkmmd.native.rig`) and numpy.
-
-- **The evaluator kept in step** (`scn_sync.Sync`, the model's `mark` / `keys_changed_since`): nothing changed:
-  the evaluator and its samplers as they are; only existing curves' keys: they are appended to the key buffer and
-  handed over with `rig.Scene.set_keys` (a new version; samplers rebuild their evaluator, 0.09 s on the bench);
-  anything else: the model's `scene.json` made and opened again (`rig.open_parts`). Open: a structural patch (new
-  curve, object, constraint) without the whole text (needs scene.rs/anim.rs/eval.rs APIs).
-- **`sample`**: the request's objects, bones (`matrix`; `head` = its translation, `tail` = head + y axis × rest
-  length), shape keys (the object's key datablock), `hide_render`, custom properties (a slot when animated, else the
-  stored value), `basis` (the channels' slots composed, deltas in); float32 out. A requested object the evaluator
-  leaves unsupported (an easing, an armature outside the depsgraph) is refused, not guessed. **The frame change**
-  (lazy): `sample` and `goto` owe it and pin the evaluator's version; before the first stored read or non-key write
-  (the model's `before_read`), `world`, `place` or `save` it is paid in one call (`rig.Scene.settle` on the pinned
-  version: every animated or driven property and object matrix; `model.Scene.store_values`): Blender's order, keys
-  written after the frame change wait for the next; saved bounds of made meshes and moving curves
-  (`curve_bounds`), a curve's auto texspace. A stage that keys and samples never pays it.
-- **`world`, `place`** (object and bone parents, relative ones too; deltas), **`key`** (sorted as `FCurve.update`;
-  Bezier handles by `handles` through the model's `FCurve.update`; the dump's `discrete`/`integer` on a new curve), **`keys`**, **`put`**, **`curve`** (`rig.curve_eval`),
-  **`drive`**, **`make`** (collection, empty, mesh from a `core.shell.Mesh`, curve, camera, light, material,
-  marker, action, strip; Blender's purge of a name before), **`remove`**, **`mesh`** (made meshes from their
-  vertices; a scene mesh through `rig.Scene.skin` and its mesh dump), **`geometry`**, **`save`** (the scene file).
-  **`part`**: `<cache>/parts/<kind>_<name>/` merged (`parts.merge`, placed from the table for sets and models) when
-  `parts.fresh`, its maker's `returns` decoded to this scene's handles; handles held stay valid (`absorb_keys`,
-  `reindex`). Refused, naming what is missing: a missing or stale part, `view`, `key_insert`, `files`, node
-  materials, fonts, node groups.
-- **A stage outside Blender** (`python -m mkmmd.native.build PROJECT SCENE OUT --stage NAME --parts DIR`): a
-  `bpy` that raises on any attribute and xf as `mathutils` until `mkmmd.blender.build` imports without Blender;
-  `Ctx` is Blender's with the native scene; `cast` and `props` from the scene and the part cache (a member's root
-  and armature, a prop's root and its part's card, refused when the part's table is not the project's).
-- **Proof** (bed_a, the golden scene after `wire` → `yarn` natively → `mkr-rig diff` against Blender's after
-  `yarn`, tol 1e-5): every collection, object, curve, action, F-curve and key the same but 13 values: the ball's
-  rolled rotation, one key 1.6e-5 off (proved: with Blender's wrist matrices, which the evaluator's IK gives within
-  3.3e-6, it comes within 9.6e-7); and the saved bounds of 6 threads whose points all merge (an empty bevel mesh:
-  Blender's ring there not derived yet). Tests: `tests/test_scn_native.py` (33, 2 s; the yarn run skips without the
-  bed).
-- **Speed** (bench scene, load ~20): read 0.4 s; a first `sample` of 383 bones × 3101 frames 0.6-0.9 s; again
-  0.14 s; one frame 1 ms; after one existing curve written 0.37-0.41 s (set_keys 0.03, the evaluator rebuilt
-  0.09-0.19, evaluating 0.14) and one frame 0.10-0.15 s; after a structural change (a new object and curve) 0.6-1.0 s
-  (the text 0.3, open 0.15); the write-back when paid 0.35-0.9 s. Before: every change cost 1.9 s (text, reopen,
-  15 k values written back through handles at every sample). bed_a's yarn: 0.24-0.35 s against Blender's 0.37 s.
-
-## The native bake: a whole bake folder without Blender (`mkmmd/native/bake.py`)
-
-`assemble(scene_dir, parts, out_dir, project=, borrow=, base=|maps=, handed=, meshes=, rig_bin=, remap=)` writes a
-`.bake` folder from the scene file the stages left, the parts' captures (merged for their names), the evaluator (which
-records exist: `hide_render` and shape-key values over the clip, frame0's matrices and driven sockets) and `mkr-rig
-bake` for the rows, which reads its plan off the static bake.json written here (names, kinds, placeholder offsets in
-Blender's layout order; no other Plan constructor needed). Until native, taken from a Blender bake and named in the
-report: what stages make or change after their parts (iii: perform's strings, yarn, wear's strap; `stage_work` finds
-them in the scene file), the bend fit (v), the LUTs and scene-level records (vi), scene.glb (vii). The sorted table of
-every record, the stages' work order, the plan for (v)-(vii): `~/mk-scratch/native/specs/native_bake.md`.
-
-- **Proof**: bed_a (parts dumped in one build of the bed): bake.json without a JSON difference, lit.bin's static part
-  byte for byte Blender's (64.5 MB; 511 arrays from the parts), rows SAME with the clip's keys and Rows' tolerances
-  (6289 entries). Bench (the parts proof's 29 parts): lit.bin's static part byte for byte (227 MB, 1040 arrays from
-  parts), 31183 equal + 451 within Rows' tolerances; only the 18 material-morph sockets differ (mmd_tools' per-run
-  node names: parts and bench scene of two builds).
-- **Speed** (load 15-22): bed_a static 0.6-1.7 s, whole folder 1.0-3.0 s (Blender's bake stage 21-23 s); bench static
-  6.4-8.4 s (half the evaluator's membership pass, which belongs in `mkr-rig bake`'s walk), whole folder 12-14 s
-  (Blender: static part 34-90 s, the stage 225 s).
-- Rerun: `~/mk-scratch/native/nativebake/run_assemble.py SCENE_DUMP OUT`, `run_bench.py OUT`, then
-  `python -m mkmmd.bakediff GOLDEN OUT`; `tests/test_native_bake.py`.
-
-### The clip search on the bake's inputs (`bakerows::clipwalk`, `mkr-rig bake --clip`)
-
-`mkr-rig bake SCENE SRC OUT --meshes DIR --clip` runs the clip stage's search (`clip::walk`) on the bake's own inputs
-and writes the `camera_clip/*` rows from its keys instead of the scene's; beside OUT it writes `clip.json` (the keys as
-`Clip.key` writes them into the scene: camera, `owner` `["cameras", data]`, `clip_start`, CONSTANT, frames, values;
-the stage's report; `Clip.seen`) and `clip.reach.npz` (`Reach.save`'s record, read by `np.load` / `Reach.kept`).
-`--meshes DIR`: every mesh object's dump by object name (`~/mk-scratch/native/clipwire/dump_meshes.py`: the bench's
-332 in 10 s inside Blender, 698 MB; a shared mesh is dumped once, the other objects' folders symlink to it).
-
-- **The scene the search sees** (Blender 4.2's numbers, probes in `clipwire/`): the viewport depsgraph's objects
-  (`hide_viewport`, eye-hidden (`view_layers[].hidden`), excluded or `hide_viewport` collections and their children
-  out), in the view layer's order (children before a collection's own objects, an object in several where it comes
-  last); a mesh or curve itself when not `hide_render` and in a drawn collection; and **a bevelled curve's mesh as an
-  instance of it on every frame, hidden or not, which the stage takes as a solid box** (Blender lists a curve object
-  twice). Geometry: static meshes from their dumps; shape keys and Armature modifiers by `skin`; mesh caches by
-  `meshcache`; curves by `curvemesh` (own box `Tube::bounds`; a poly spline collapsed to a point is Blender's single
-  bevel ring, which curvemesh does not make). Cameras from the frame's row, the rest from the scene file or slots.
-- **Proof** (bench, evaluator frames): every `camera_clip` row of 25 cameras × 2741 frames within 2.4e-6 relative
-  (5.4e-7 m; from the truth dump 4.3e-7: the rest is the evaluator's bones), none above 1e-4; `seen` the same object on
-  all 4134 searches; Reach's names, blocks and indices identical, boxes within 9.2e-5 m; the report Blender's; keys
-  equal to the F-curves Blender keyed. Test: `cargo test -p mkr-rig --features bakerows --test bakerows clip_search`;
-  bench: `... bench_clip -- --ignored --nocapture`.
-- **Times** (12 cores, load 9–25): the bake 3.8 s, with `--clip` 13.7–14.3 s (the clip 9.7–10.1 s: summed over
-  threads 5495 frame evaluations ~50 s, 28 k skinned meshes 33 s, 116 k curve meshes 14 s, the search ~12 s); Blender
-  spent 25.7 s in the search on top of its frame changes.
-- **Open**: every live frame is evaluated twice (the walk's counts pass) and a third time by the rows' walk; skin
-  computes world positions unused here; the partial bake's `kept`/`redo` and `inside`.
-
-## Corner normals of a deforming mesh with custom normals (`meshcache::Normals`)
-
-`Normals::new(&mesh)` takes a mesh dump (`mesh_dump.py`); `corner_normals(&positions, &mut work, &mut out)` gives
-Blender 4.2's corner normals of any shape of it. Rules, learned from Blender's numbers (cases in
-`tests/data/meshcache/`, the bench's and bed_a's bending meshes):
-
-- Face normal: Newell's sum in 32-bit floats from the last corner. Corner angle: Blender's approximate `acos`
-  (`acos_approx`, a cubic in |x| times sqrt(1 - |x|), within 4.5e-5 rad of the exact one). Fan sums in 32-bit floats.
-- Fans: corners round a vertex joined across edges of exactly two faces, both smooth, wound alike, not `sharp_edge`.
-- Custom normals live in each fan's space: `lnor` (the fan's normal), `ra` (mean angle of its edges to `lnor`), the
-  reference edge `r` flattened (closed fan: the edge to the next vertex from its first corner; open fan: a boundary
-  edge), `o = lnor x r`, `span` (the angle from `r` to the other boundary edge; whole turn for a closed fan, and for
-  an open fan whose two boundary edges point one way, dot >= 1 - 1e-6: a seam of doubled vertices). A corner keeps
-  `alpha` (angle from `lnor` in units of `ra`; beyond `ra` negative: `2pi + alpha(2pi - ra)`) and `beta` (angle round
-  `lnor` from `r` in units of `span`; beyond `span` negative: `2pi + beta(2pi - span)`).
-- The stored values are read from Blender's rest corner normals, unrounded (Blender keeps them in 1/32767 steps, but
-  our rest space differs from Blender's by its 32-bit rounding: the unrounded reading rebuilds the rest exactly and the
-  deformed shapes better). A corner whose rest normal Blender gives as zero (fans closed but for one sharp edge) stays
-  zero. The dump's probe shapes are not used (they pull doubled seam vertices apart).
-
-Measured (positions from Blender's `to_mesh`, so only the normals): bench 36 bending meshes × 8 fit frames, bed_a 12 ×
-8: at rest every corner within 1e-6; on the frames 0.013 % (bench) and 0.007 % (bed_a) of corners above 1e-4,
-0.0007 % above 1e-2, none flipped. All in open fans: a boundary running straight (span near half a turn: Blender's
-span carries its 32-bit rounding, up to 4e-4 rad) and fans closed but for one sharp edge (Blender's normal there
-differs from the fan model on some frames, cause unknown). Time: 1.3-1.45 s for the bench's 36 × 8 on one core
-(the 129 k-vertex body 32-37 ms a frame).
-
-Test: `cargo test --release -p mkr-rig --no-default-features --features meshcache --offline --test meshcache bending
--- --ignored --nocapture` on `~/mk-scratch/native/cache/bend/{bench,bed_a}` (written by
-`~/mk-scratch/native/cache/bend_dump.py`).
+- **Refused stages and bake kinds** ([the table](#when-mk-build-builds-natively)): breathe, cloth, dripping words;
+  freezes, point rings, screen type, per-frame words and ribbons in the bake. The pieces for screen type, text states
+  and ribbons exist; the walk does not plan or make them yet.
+- **The IK floor and chaotic solves** ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)): a native
+  build is not Blender's to the bit wherever IK reaches, and its hair is another run of the same solve.
+- **No build stamp natively**: `mk build --native` always builds. No member build either: Blender's `--member` bakes
+  only what one member reaches; natively that would be the same rule of live objects computed on the scene file, a
+  scoped `mkr-rig bake --scope NAMES --from LAST_BAKE` (`mkr-rig time --scope` evaluates one member's objects in 3 to
+  10 % of a frame's cost), the clip search scoped with the last `clip.reach.npz`, and the static part assembled whole.
+  Camera and look changes on a saved scene (`recamera`, `relook`) are Blender's.
+- **State left after a walk**: the native frame change follows Blender's recorded rules, but some saved values differ
+  after the last walk of a stage (driven slots excluded from the write-back, material node-tree driven values, an
+  armature's saved box in cases not yet recorded).
+- **The native model holds no writable node graphs**: materials and node groups are the parts' records; a stage that
+  edits a graph does it on the lit record (`mat.lit`) and hands it over.
+- **xf**: `Matrix.Scale` about an axis, `Vector.slerp` and `Euler.rotate_axis` are not mathutils' bits yet (no stage
+  calls them).
+- **Parts are made one at a time**: a cold build waits for each part as its stage asks (a project's set can take 40
+  CPU s in Blender); the prefetch is designed, not built.
+- **`curvemesh`, `skin`, `meshcache`** refuse what their `Err` lists name; a scene that needs one is refused, never
+  guessed.

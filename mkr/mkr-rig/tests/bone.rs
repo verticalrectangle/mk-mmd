@@ -1,6 +1,8 @@
 #![cfg(feature = "bone")]
 //! The `bone` module against Blender 4.2's own pose matrices (tests/blender/bone_cases.py wrote tests/data/bone).
 
+mod common;
+
 use std::path::Path;
 
 use mkr_rig::bone::{
@@ -58,11 +60,11 @@ fn vec_diff(a: DVec3, b: [f64; 3]) -> f64 {
 
 fn rigs() -> Vec<(String, Rig)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/bone");
-    let mut out: Vec<_> = std::fs::read_dir(&dir)
+    let mut out: Vec<_> = common::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rig_")))
-        .map(|p| (p.display().to_string(), serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap()))
+        .map(|p| (p.display().to_string(), serde_json::from_slice(&common::read(&p).unwrap()).unwrap()))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     assert!(!out.is_empty());
@@ -198,10 +200,10 @@ fn pose_matrices_bit_equal_blender() {
         let (mut equal, mut total, mut worst) = (0usize, 0usize, 0u32);
         for k in 0.. {
             let path = dir.join(format!("bits_{family}_{k}.json"));
-            if !path.exists() {
+            if !common::exists(&path) {
                 break;
             }
-            let f: Bits = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let f: Bits = serde_json::from_slice(&common::read(&path).unwrap()).unwrap();
             let floats = hex_floats(&f.floats);
             let per = floats.len() / f.parent.len();
             let mut rests: Vec<BoneRest32> = Vec::new();

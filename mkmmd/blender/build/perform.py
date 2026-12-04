@@ -144,7 +144,7 @@ def _sample_pass(ctx, m, look_refs, frames):
     for b in eyes_b[1:]:
         E = E + bs.head[:, bs.index(b)]
     E = E * np.float32(1.0 / len(eyes_b))
-    inv = np.array([xf.Matrix(a.tolist()).inverted() for a in got.matrix_world(arm)], np.float32)  # an inverse a frame
+    inv = xf.inverted(np.asarray(got.matrix_world(arm), np.float32))      # Matrix.inverted() of every frame
     T = np.stack([xf.matvec(inv, targets.points(ctx, ref, got).astype(np.float32)) for ref in look_refs])
     return E, T
 
@@ -306,16 +306,15 @@ def _pick(ctx, m, side, prop, first, strokes, keep, sigma, entry, where):
             turn = np.clip(f_e * T["swing"] + way * f_w * T["wrist"], -0.6, 0.6)
         turned = {"swing_deg": round(float(np.degrees(np.abs(f_e * T["swing"]).max())), 1) if f_e > 0.0 else 0.0,
                   "wrist_deg": round(float(np.degrees(np.abs(f_w * T["wrist"]).max())), 1) if f_w > 0.0 else 0.0}
-    locs, rots = [], []
-    for i, (u, h) in enumerate(zip(P["u"], P["h"])):
-        th = float(np.clip(share * u / kappa, -0.6, 0.6)) if share else 0.0
-        Rt = np.array(Quaternion(Vector(axis if share else a), th).to_matrix())
-        if plane is not None:
-            Rt = EX.mm(np.array(Quaternion(Vector(plane), float(turn[i])).to_matrix()), Rt)
-        tip = centre + u * c + h * n                       # where the path wants the pick tip
-        move = tip - (pivot + EX.mv(Rt, centre - pivot))
-        locs.append(tuple(pivot + EX.mv(Rt, loc0 - pivot) + move))
-        rots.append(tuple(Matrix(EX.mm(Rt, R0).tolist()).to_quaternion()))
+    U, H = np.asarray(P["u"], float), np.asarray(P["h"], float)
+    th = np.clip(share * U / kappa, -0.6, 0.6) if share else np.zeros(len(U))
+    Rt = xf.quat_to_mat3(_aa(axis if share else a, th)).astype(float)          # Quaternion(axis, th).to_matrix()
+    if plane is not None:
+        Rt = EX.mm(xf.quat_to_mat3(_aa(plane, turn)).astype(float), Rt)
+    tip = (centre + U[:, None] * c) + H[:, None] * n       # where the path wants the pick tip
+    move = tip - (pivot + EX.mv(Rt, centre - pivot))
+    locs = (pivot + EX.mv(Rt, loc0 - pivot)) + move
+    rots = xf.to_quaternion(EX.mm(Rt, R0).astype(np.float32)).astype(float)   # Matrix(Rt @ R0).to_quaternion()
     rots = K.continuous(rots)
     if float(EX.dot(rots[0], np.array(q0))) < 0:
         rots = -rots
@@ -797,7 +796,8 @@ def _soft_knees(m, smap, W, centre0, feet0, settle, offs, turns, feet, soft, wav
     for s, (hip_b, knee_b, ankle_b) in names.items():
         hip, ankle = at(hip_b), at(ankle_b)
         bends, reach = PF.leg_reach(hip, at(knee_b), ankle)
-        hips = pivot + c0 * st + offs + np.array([np.array(q @ Vector(hip - pivot)) for q in turns])
+        hips = pivot + c0 * st + offs + xf.quat_vec(turns, np.broadcast_to(np.array(Vector(hip - pivot), np.float32),
+                                                                           (len(turns), 3))).astype(float)
         v = hips - (ankle + np.array(Wi @ feet0.get(s, Vector())) * st + feet[s])
         far = np.interp(soft, bends, reach)                     # hip to ankle with the knee bent `soft`
         over.append(v[:, 2] - np.sqrt(np.maximum(far ** 2 - v[:, 0] ** 2 - v[:, 1] ** 2, 0.0)))
@@ -808,6 +808,28 @@ def _soft_knees(m, smap, W, centre0, feet0, settle, offs, turns, feet, soft, wav
         d = EX.norm(v - np.array([0.0, 0.0, 1.0]) * (need + wave)[:, None], axis=1)
         bend[s] = np.interp(d, reach[::-1], bends[::-1])
     return need, bend
+
+
+def _aa(axis, angle):
+    """Quaternion(axis, angle) of every angle (n,) about one axis -> (n, 4) float32."""
+    angle = np.asarray(angle, float)
+    return xf.axis_angle_quat(np.broadcast_to(np.array(axis, np.float32), angle.shape + (3,)), angle)
+
+
+def _qmul(*qs):
+    """q1 @ q2 @ ... (left to right) of (n, 4) arrays."""
+    out = qs[0]
+    for q in qs[1:]:
+        out = xf.quat_mul(out, q)
+    return out
+
+
+def _toward(b, t):
+    """Quaternion().slerp(b, t) of every factor t (n,) -> (n, 4)."""
+    t = np.asarray(t, float)
+    n = len(t)
+    return xf.quat_slerp(np.tile(np.array([1.0, 0.0, 0.0, 0.0], np.float32), (n, 1)),
+                         np.broadcast_to(np.array(b, np.float32), (n, 4)), t)
 
 
 def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=None, mario=None):
@@ -950,8 +972,7 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
         up_a, back_a = Vector((0.0, 0.0, 1.0)), Vector((0.0, 1.0, 0.0))     # forward with its foot, the free one low
         yaw = (groove["yaw"] if groove is not None else 0.0) + (walk["twist"] if gait else 0.0) + np.zeros(n)
         roll = (groove["roll"] if groove is not None else 0.0) + (walk["list"] if gait else 0.0) + np.zeros(n)
-        pelvis = [Quaternion(up_a, float(yaw[i])) @ Quaternion(back_a, float(roll[i]))
-                  @ Quaternion().slerp(q0, float(settle[i])) for i in range(n)]
+        pelvis = _qmul(_aa(up_a, yaw), _aa(back_a, roll), _toward(q0, settle))
     if groove is not None:
         need, bend = _soft_knees(m, smap, W, centre0, feet0, settle, np.stack([side, behind, lift - dip], 1), pelvis,
                                  {s: f[1] for s, f in feet.items()}, groove["soft"], groove["dip"], groove["win"])
@@ -963,14 +984,17 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
                 info["groove"].update(sink_mm=round(float(need.max()) * 1000, 1),
                                       knee_deg=[round(float(both.min()), 1), round(float(both.max()), 1)])
         dip = dip + groove["dip"]                                # the beat in the knees, under that
-    centre = [tuple(centre0 * float(s) + up_w * float(lift[i] - dip[i]) + left_w * float(side[i])
-                    + back_w * float(behind[i])) for i, s in enumerate(settle)]
+    f32 = np.float32
+    st32 = np.asarray(settle, float).astype(f32)[:, None]
+    centre = (((np.array(centre0, f32) * st32 + np.array(up_w, f32) * (lift - dip).astype(f32)[:, None])
+               + np.array(left_w, f32) * side.astype(f32)[:, None]) + np.array(back_w, f32) * behind.astype(f32)[:, None])
+    W32 = np.array(W, f32)
     K.key_bone_locs(arm, smap["center"], frames, centre, interp="LINEAR")
     if pelvis is not None and "lower_body" in smap:
         K.key_bone_arm(arm, smap["lower_body"], frames, pelvis, interp="LINEAR")
     for s, (ik, d, yaw_rel, heel) in feet.items():
         f0 = feet0.get(s, Vector())
-        K.key_bone_locs(arm, ik, frames, [tuple(f0 * float(st) + W @ Vector(d[i])) for i, st in enumerate(settle)],
+        K.key_bone_locs(arm, ik, frames, np.array(f0, f32) * st32 + _xf32.matvec(W32, np.asarray(d, float).astype(f32)),
                         interp="LINEAR")
         pitch = air_pitch[s] if air_pitch is not None else np.zeros(n)
         if mario is not None:
@@ -980,10 +1004,10 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
         if (turn and s in turn["feet"]) or pitch.any() or heel.any():   # the foot's yaw and its toes, on top of the pose's
             toes = toes0.get(s, 0.0) * np.asarray(settle, float)
             up = Vector((0.0, 0.0, 1.0))
-            K.key_bone_arm(arm, ik, frames, [Quaternion(up, float(yaw_rel[i] + toes[i])) @ Quaternion(lat, float(pitch[i]))
-                                             @ Quaternion(across, float(heel[i])) for i in range(n)], interp="LINEAR")
+            K.key_bone_arm(arm, ik, frames, _qmul(_aa(up, yaw_rel + toes), _aa(lat, pitch), _aa(across, heel)),
+                           interp="LINEAR")
         if s in flat:
-            K.key_bone_arm(arm, flat[s][0], frames, [Quaternion(across, -float(a)) for a in flat[s][1]], interp="LINEAR")
+            K.key_bone_arm(arm, flat[s][0], frames, _aa(across, -np.asarray(flat[s][1], float)), interp="LINEAR")
     if walk and any(np.abs(v).max() > 0 for v in walk.get("swing", {}).values()):
         info["arm_swing"] = _arm_swing(ctx, m, walk, frames)
     return info
@@ -1337,7 +1361,8 @@ def run(ctx):
         aim_u = xf.normalized(xf.quat_vec(Dh_base, np.broadcast_to(up3, (F, 3)))).astype(float)
         target = look.copy()
         look64 = look.astype(float)
-        for i in range(F):                                 # the head's range (core.perform: per frame, rarely bites)
+        for i in np.flatnonzero(PF.look_may_clamp(aim_f, aim_u, look64, share, head_limits)):   # the head's range: the
+            i = int(i)                                     # frames it may bite, each by core.perform's own rule
             aim = PF.clamp_look(tuple(aim_f[i]), tuple(aim_u[i]), tuple(look64[i]), float(share[i]), head_limits)
             if aim is not None:
                 target[i] = np.asarray(aim, f32)
@@ -1420,7 +1445,9 @@ def run(ctx):
         for tw in spec.get("twitch", []):
             if tw.get("family"):
                 if fams is None:
-                    fams = {pb.name: FAM.classify(pb.name, S.name_j(pb)) for pb in arm.pose.bones}
+                    fams = {pb.name: FAM.classify(pb.name) for pb in arm.pose.bones}   # classify(name, name_j): the
+                    fams.update({pb.name: FAM.classify(pb.name, S.name_j(pb)) for pb in arm.pose.bones  # Japanese name
+                                 if fams[pb.name] == "other"})                                         # only after it
                 bones = [pb.name for pb in arm.pose.bones if fams[pb.name] == tw["family"]
                          and (pb.parent is None or fams[pb.parent.name] != tw["family"])]
             else:

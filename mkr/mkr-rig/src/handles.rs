@@ -779,6 +779,13 @@ impl Tri {
         let mut m = vec![0.0; n];
         let mut fixed = vec![false; n];
         let mut val = vec![0.0; n];
+        // A non-cyclic system of 2 unknowns or more is solved by Thomas' sweep, which a fixed row cuts in two: the
+        // unknowns between two fixed rows (or an end) come out with the same bits whatever lies beyond them. After
+        // the first solve only the stretches holding an unknown whose state changed are solved again.
+        let local = !self.cyclic && n >= 2;
+        let mut changed = vec![true; n];
+        let (mut cp, mut dp) = (vec![0.0; n], vec![0.0; n]);
+        let mut bad: Vec<(usize, S)> = Vec::new();
         let mut best = usize::MAX;
         let mut tries = 3;
         for _ in 0..(20 * n + 50) {
@@ -790,8 +797,23 @@ impl Tri {
                     S::Free => 0.0,
                 };
             }
-            self.solve_with(&fixed, &val, &mut m)?;
-            let mut bad: Vec<(usize, S)> = Vec::new();
+            if local {
+                let mut s = 0;
+                let mut dirty = false;
+                for i in 0..n {
+                    dirty |= changed[i];
+                    if (fixed[i] && i > s) || i == n - 1 {
+                        if dirty {
+                            self.thomas_range(s, i, &fixed, &val, &mut m, &mut cp, &mut dp)?;
+                        }
+                        s = i;
+                        dirty = changed[i];
+                    }
+                }
+            } else {
+                self.solve_with(&fixed, &val, &mut m)?;
+            }
+            bad.clear();
             for i in 0..n {
                 if lo[i] == hi[i] {
                     continue;
@@ -823,13 +845,60 @@ impl Tri {
             } else if tries > 0 {
                 tries -= 1;
             } else {
-                bad = vec![*bad.last().expect("not empty")];
+                let last = *bad.last().expect("not empty");
+                bad.clear();
+                bad.push(last);
             }
-            for (i, s) in bad {
+            changed.fill(false);
+            for &(i, s) in &bad {
                 state[i] = s;
+                changed[i] = true;
             }
         }
         bail!("handles: the CONT_ACCEL solve did not settle")
+    }
+
+    /// `solve_with`'s sweep (`thomas`) over rows `s..=e` alone, into `m[s..=e]`: row `s` is the first row or a fixed
+    /// one, row `e` the last or a fixed one, so the rows beyond add nothing (a fixed row's sweep values are its own).
+    #[allow(clippy::too_many_arguments)]
+    fn thomas_range(
+        &self,
+        s: usize,
+        e: usize,
+        fixed: &[bool],
+        val: &[f64],
+        m: &mut [f64],
+        cp: &mut [f64],
+        dp: &mut [f64],
+    ) -> Result<()> {
+        let n = self.n;
+        let row = |i: usize| {
+            if fixed[i] {
+                (0.0, 1.0, 0.0, val[i])
+            } else {
+                (if i == 0 { 0.0 } else { self.sub[i] }, self.diag[i], if i + 1 == n { 0.0 } else { self.sup[i] }, self.rhs[i])
+            }
+        };
+        let (_, b, c, d) = row(s);
+        if b == 0.0 {
+            bail!("handles: the CONT_ACCEL system is singular");
+        }
+        cp[s] = c / b;
+        dp[s] = d / b;
+        for i in s + 1..=e {
+            let (a, b, c, d) = row(i);
+            let den = b - a * cp[i - 1];
+            if den == 0.0 {
+                bail!("handles: the CONT_ACCEL system is singular");
+            }
+            cp[i] = c / den;
+            dp[i] = (d - a * dp[i - 1]) / den;
+        }
+        m[e] = dp[e];
+        for i in (s..e).rev() {
+            m[i] = dp[i] - cp[i] * m[i + 1];
+        }
+        Ok(())
     }
 }
 

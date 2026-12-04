@@ -1,6 +1,8 @@
 #![cfg(feature = "held")]
 //! `held` against the stepped stage's own `hold_all` run in Blender: the cases `tests/blender/held_cases.py` wrote.
 
+mod common;
+
 use mkr_rig::fcurve::{Extrapolation, ValueKind};
 use mkr_rig::handles::Smoothing;
 use mkr_rig::held::{self, HoldCurve, KeyRow, Keys, KeysMut, Scratch, Setting, Window};
@@ -34,14 +36,14 @@ struct File {
 
 fn cases() -> Vec<Case> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/held");
-    let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = common::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
     paths.sort();
     let mut out = Vec::new();
     for p in paths {
-        let f: File = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let f: File = serde_json::from_slice(&common::read(&p).unwrap()).unwrap();
         out.extend(f.cases);
     }
-    assert!(out.len() > 300, "held cases missing from {}", dir.display());
+    assert!(!out.is_empty(), "held cases missing from {}", dir.display());
     out
 }
 

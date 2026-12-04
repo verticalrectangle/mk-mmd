@@ -196,17 +196,21 @@ def _settled_head(arm, bone, f1):
     return mw @ pb[bone].head
 
 
-def _reparent(obj, parent):
-    """Parent `obj` to `parent` keeping its world placement. matrix_world lags `.location` and `.parent` until the
-    depsgraph updates, so a copy taken right after setting them is STALE and parenting would move the object (an
-    elbow pole that ended at the world origin): update before copying and before writing it back."""
+def _reparent(objs, parent):
+    """Parent `objs` (an object, or several that are not each other's parents) to `parent` keeping their world
+    placements. matrix_world lags `.location` and `.parent` until the depsgraph updates, so a copy taken right after
+    setting them is STALE and parenting would move the object (an elbow pole that ended at the world origin): update
+    before copying and before writing it back (once for all of them)."""
+    objs = tuple(objs) if isinstance(objs, (list, tuple)) else (objs,)
     sc = current()
     sc.update()
-    mw = sc.world(obj)
-    obj.parent = parent
-    obj.matrix_parent_inverse.identity()
+    mws = [sc.world(o) for o in objs]
+    for o in objs:
+        o.parent = parent
+        o.matrix_parent_inverse.identity()
     sc.update()
-    sc.place(obj, mw)
+    for o, mw in zip(objs, mws):
+        sc.place(o, mw)
 
 
 def _ride_bone(m, smap, name, side, ref, f1):
@@ -324,11 +328,13 @@ def _hand_arrays(arm, side, radius=None):
     hand does not change within a build (every grip solve of the hand reads the same arrays; never write into them)."""
     from ..ops_hand import DEFAULT_RADIUS, hand_arrays
     sc = current()
-    sc.update()
     radius = float(radius or DEFAULT_RADIUS)
-    key = (arm.name, side, radius, tuple(v for row in sc.world(arm) for v in row))
-    if key not in _ARRAYS:
-        _ARRAYS[key] = hand_arrays(arm, side, radius)
+    key = (arm.name, side, radius, tuple(v for row in sc.world(arm) for v in row))   # the armature's world as it
+    if key not in _ARRAYS:                     # stands: only the seat moves it, and _place_root updates after
+        sc.update()
+        key = (arm.name, side, radius, tuple(v for row in sc.world(arm) for v in row))
+        if key not in _ARRAYS:
+            _ARRAYS[key] = hand_arrays(arm, side, radius)
     return _ARRAYS[key]
 
 
@@ -1922,8 +1928,7 @@ def run(ctx):
                 pole.location = sh + out_dir * AR.POLE[0] + back * AR.POLE[1] - up * AR.POLE[2]
             pole_w = pole.location.copy()
             if seat and seat["prop"] is not None:          # IK goals ride with the prop
-                for o in (tgt, pole):
-                    _reparent(o, seat["prop"].root)
+                _reparent((tgt, pole), seat["prop"].root)
             ride_inv = ride_bone = ride_set = None         # the frame a bone ride's keys are relative to
             ride = h.get("ride")
             if ride is None and gu is not None and gu.get("type") in ("neck", "strum"):
@@ -1940,11 +1945,10 @@ def run(ctx):
                     ob = ctx.sc.objects.get(ride)
                     if ob is None:
                         raise BuildError(f"pose.{name}.hands.{side}: ride object {ride!r} not found")
-                    _reparent(tgt, ob)
                     worn = getattr(gp, "worn", None) if gp is not None else None
-                    if worn and worn.get("cast") == name and ob is gp.root:
-                        _reparent(pole, ob)                # a prop she wears goes where she goes: her elbow with it, or a
-                        #                                    step or a spin leaves the pole behind and twists the arm
+                    # a prop she wears goes where she goes: her elbow with it, or a step or a spin leaves the pole
+                    # behind and twists the arm
+                    _reparent((tgt, pole) if worn and worn.get("cast") == name and ob is gp.root else tgt, ob)
             grip, interp = None, "BEZIER"
             if h.get("notes") is not None and not (h.get("grip") and gu is not None and gu.get("type") == "neck"):
                 raise BuildError(f"pose.{name}.hands.{side}: `notes` is a fretting hand's bass line: it needs a neck grip "

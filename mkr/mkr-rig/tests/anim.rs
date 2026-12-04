@@ -4,6 +4,8 @@
 //! in release with `--ignored --nocapture`) builds the bench's store, prints its slots, its `Unsupported` list and
 //! the time a frame takes.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -21,7 +23,7 @@ fn data() -> PathBuf {
 }
 
 fn expect_of(name: &str) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(data().join(format!("{name}_expect.json"))).unwrap()).unwrap()
+    serde_json::from_str(&common::read_to_string(data().join(format!("{name}_expect.json"))).unwrap()).unwrap()
 }
 
 fn expect() -> Value {

@@ -93,7 +93,7 @@ class Own:
 
     def grow(self, sc, count):
         n = len(self)
-        for k in self.__slots__:
+        for k in Own.__slots__:
             a = getattr(self, k)
             b = np.zeros((n + count,) + a.shape[1:], a.dtype)
             b[:n] = a
@@ -101,7 +101,7 @@ class Own:
         self._defaults(sc, slice(n, n + count))
 
     def take(self, idx):
-        for k in self.__slots__:
+        for k in Own.__slots__:
             setattr(self, k, getattr(self, k)[idx])
 
     def ext(self):
@@ -111,6 +111,30 @@ class Own:
         f = np.concatenate([self.hl, self.hr, self.bap], 1).astype(np.float32)
         u = np.stack([self.hlt, self.hrt, self.ease], 1).astype(np.uint8)
         return f, u
+
+
+class LazyOwn(Own):
+    """An `Own` whose handle columns are made on first use: `co` and `ip` set; `_src` = (handle rows [n, 7] float32
+    or None, [n, 3] uint8 or None, the defaults (back, amplitude, period), (left type, right type, easing))."""
+
+    __slots__ = ("_src",)
+    LAZY = ("hl", "hr", "bap", "hlt", "hrt", "ease")
+
+    def __getattr__(self, k):  # only for a slot not set yet
+        if k not in LazyOwn.LAZY:
+            raise AttributeError(k)
+        ef, eu, bap, types = self._src
+        n = len(self.ip)
+        if ef is not None:
+            f = ef.astype(np.float64)
+            self.hl, self.hr, self.bap = f[:, 0:2], f[:, 2:4], f[:, 4:7]
+            self.hlt, self.hrt, self.ease = eu[:, 0].copy(), eu[:, 1].copy(), eu[:, 2].copy()
+        else:  # no handle rows: the handles at the keys, a new key's types
+            self.hl, self.hr = self.co.copy(), self.co.copy()
+            self.bap = np.empty((n, 3))
+            self.bap[:] = bap
+            self.hlt, self.hrt, self.ease = (np.full(n, c, np.uint8) for c in types)
+        return object.__getattribute__(self, k)
 
 
 FLOAT_ATTRS = {"co": ("co", None), "handle_left": ("hl", None), "handle_right": ("hr", None),
@@ -432,49 +456,77 @@ def write_keys_many(sc, items):
     from . import rig
     if not items:
         return
-    recs, owns = [], []
-    for fc, frames, values, interp, ht in items:
-        fr = np.asarray(frames, np.float64).reshape(-1).astype(np.float32).astype(np.float64)
-        n = len(fr)
-        o = Own(n)
-        o._defaults(sc, slice(None))
-        o.co[:, 0] = fr
-        o.co[:, 1] = np.asarray(values, np.float64).reshape(-1).astype(np.float32)
-        o.ip[:] = _codes_of(sc, "interpolation", interp, n)
-        if ht is not None:
-            lt, rt = ht if isinstance(ht, tuple) else (ht, ht)
-            o.hlt[:] = _codes_of(sc, "handle_type", lt, n)
-            o.hrt[:] = _codes_of(sc, "handle_type", rt, n)
-        if n:
-            src, nf = rig.normalise_keys(o.co[:, 0])
-            if len(src) != n or not np.array_equal(nf, o.co[:, 0]):
-                shift = nf - o.co[src, 0]
-                o.take(src)
-                o.co[:, 0] = nf
-                o.hl[:, 0] += shift
-                o.hr[:, 0] += shift
-        recs.append(fc._rec)
-        owns.append(o)
+    t = table().templates["keyframe"]["record"]
+    C = sc._codes
+    recs = [it[0]._rec for it in items]
+    raw_f = [np.asarray(it[1], np.float64).reshape(-1) for it in items]
+    lens = [len(f) for f in raw_f]
+    starts = np.zeros(len(items) + 1, np.int64)
+    starts[1:] = np.cumsum(lens)
+    N = int(starts[-1])
+    F = np.concatenate(raw_f).astype(np.float32).astype(np.float64) if N else np.zeros(0)  # 32-bit, once
+    V = np.concatenate([np.asarray(it[2], np.float64).reshape(-1) for it in items]).astype(np.float32) \
+        .astype(np.float64) if N else np.zeros(0)
+    ip = np.empty(N, np.uint8)
+    hlt = np.full(N, C["handle_type"][t["handle_left_type"]], np.uint8)
+    hrt = np.full(N, C["handle_type"][t["handle_right_type"]], np.uint8)
+    shifts = {}
+    for c, it in enumerate(items):
+        s, e = starts[c], starts[c + 1]
+        n = e - s
+        ip[s:e] = _codes_of(sc, "interpolation", it[3], n)
+        if it[4] is not None:
+            a, b = it[4] if isinstance(it[4], tuple) else (it[4], it[4])
+            hlt[s:e] = _codes_of(sc, "handle_type", a, n)
+            hrt[s:e] = _codes_of(sc, "handle_type", b, n)
+        # keys sorted and further apart than any merge distance stay as written: no call needed
+        if n > 1 and not (np.diff(F[s:e]) > 0.0101).all():
+            src, nf = rig.normalise_keys(F[s:e])
+            if len(src) != n or not np.array_equal(nf, F[s:e]):
+                shifts[c] = (src, nf)
+    if shifts:  # keys merged or moved: those curves' columns rebuilt (rare)
+        parts = {k: [] for k in ("F", "V", "ip", "hlt", "hrt", "sh")}
+        for c in range(len(items)):
+            s, e = starts[c], starts[c + 1]
+            src, nf = shifts.get(c, (None, None))
+            sl = slice(s, e) if src is None else s + src
+            parts["F"].append(F[s:e] if src is None else nf)
+            parts["sh"].append(np.zeros(e - s) if src is None else nf - F[s + src])
+            for k, arr in (("V", V), ("ip", ip), ("hlt", hlt), ("hrt", hrt)):
+                parts[k].append(arr[sl])
+        lens = [len(f) for f in parts["F"]]
+        starts[1:] = np.cumsum(lens)
+        N = int(starts[-1])
+        F, V, ip, hlt, hrt, sh = (np.concatenate(parts[k]) for k in ("F", "V", "ip", "hlt", "hrt", "sh"))
+    co = np.empty((N, 2))
+    co[:, 0] = F
+    co[:, 1] = V
+    H = np.empty((N, 4))  # left frame, value, right frame, value: recalc_handles_many's layout, kept as is
+    H[:, 0:2] = t["handle_left"]
+    H[:, 2:4] = t["handle_right"]
+    if shifts:
+        H[:, 0] += sh
+        H[:, 2] += sh
+    bap = np.empty((N, 3))
+    bap[:] = (t["back"], t["amplitude"], t["period"])
+    ease = np.full(N, C["easing"][t["easing"]], np.uint8)
     sc._changed(*recs, keys=True)
-    for r, o in zip(recs, owns):
+    live = [i for i, n in enumerate(lens) if n]
+    if live:
+        ks = np.zeros(len(live) + 1, np.uint64)
+        ks[1:] = np.cumsum([lens[i] for i in live])
+        rig.recalc_handles_many(ks, F, V, hlt, hrt, H, smoothing=[recs[i]["auto_smoothing"] for i in live],
+                                extrapolation=[recs[i]["extrapolation"] for i in live],
+                                cyclic=[_cyclic(recs[i]) for i in live])
+        H[:] = H.astype(np.float32)
+    hl, hr = H[:, 0:2], H[:, 2:4]
+    for c, r in enumerate(recs):
+        s, e = starts[c], starts[c + 1]
+        o = Own.__new__(Own)
+        o.co, o.hl, o.hr, o.bap = co[s:e], hl[s:e], hr[s:e], bap[s:e]
+        o.ip, o.hlt, o.hrt, o.ease = ip[s:e], hlt[s:e], hrt[s:e], ease[s:e]
         sc._own[id(r)] = o
         r.pop("recalc_handles", None)
-    live = [i for i, o in enumerate(owns) if len(o)]
-    if not live:
-        return
-    ks = np.zeros(len(live) + 1, np.uint64)
-    ks[1:] = np.cumsum([len(owns[i]) for i in live])
-    cat = lambda f: np.concatenate([f(owns[i]) for i in live])
-    h = np.ascontiguousarray(cat(lambda o: np.hstack([o.hl, o.hr])))
-    rig.recalc_handles_many(ks, cat(lambda o: o.co[:, 0]), cat(lambda o: o.co[:, 1]), cat(lambda o: o.hlt),
-                            cat(lambda o: o.hrt), h, smoothing=[recs[i]["auto_smoothing"] for i in live],
-                            extrapolation=[recs[i]["extrapolation"] for i in live],
-                            cyclic=[_cyclic(recs[i]) for i in live])
-    h = h.astype(np.float32).astype(np.float64)
-    for c, i in enumerate(live):
-        s, e = int(ks[c]), int(ks[c + 1])
-        owns[i].hl[...] = h[s:e, 0:2]
-        owns[i].hr[...] = h[s:e, 2:4]
 
 
 
@@ -942,9 +994,10 @@ class Drivers(CurveList):
 
 
 class Driver(Struct):
-    """A driver. Changing its expression leaves `is_simple_expression` unknown (null in the scene file): whether
-    Blender's own evaluator takes it is Blender's parse, not the model's. Recorded (simple_expr): a driver whose type
-    is not SCRIPTED reads False once it has a variable (its expression is not parsed then)."""
+    """A driver. Recorded (simple_expr): a driver whose type is not SCRIPTED reads False once it has a variable (its
+    expression is not parsed then). A SCRIPTED driver whose expression or variables changed gets
+    `is_simple_expression` by Blender's recorded rule (`simple_expression`, tests/data/native_model_simple_rule.*)
+    when it is read or written; null (unknown) where the rule has no recorded case."""
 
     __slots__ = ()
     HOOKED = False
@@ -956,6 +1009,10 @@ class Driver(Struct):
         vs = Variables(self._sc, self._rec["variables"], Variable)
         vs._drv = self._rec
         return vs
+
+    @property
+    def is_simple_expression(self):
+        return settle_simple(self._rec)
 
     def _store(self, name, raw):
         super()._store(name, raw)
@@ -969,6 +1026,91 @@ def unparsed(rec):
     """Blender's rule for a driver that is not SCRIPTED: with a variable its expression is not parsed (False)."""
     if rec["type"] != "SCRIPTED" and rec["variables"]:
         rec["is_simple_expression"] = False
+
+
+def settle_simple(rec):
+    """A SCRIPTED driver's `is_simple_expression` decided where unknown (null): `simple_expression` on its
+    expression and its variables' names. Returns the value."""
+    if rec.get("is_simple_expression") is None and rec["type"] == "SCRIPTED":
+        rec["is_simple_expression"] = simple_expression(rec["expression"], {v["name"] for v in rec["variables"]})
+    return rec.get("is_simple_expression")
+
+
+# Blender's simple expression evaluator, as recorded (tests/data/native_model_simple_rule.py): the functions and
+# their argument counts that it takes (None: any count of one or more)
+SIMPLE_FUNCS = {"lerp": {3}, "pow": {2}, "min": None, "max": None, "clamp": {1, 3}, "smoothstep": {3},
+                "log": {1, 2}, "atan2": {2}, "fmod": {2},
+                **{f: {1} for f in ("abs", "sqrt", "exp", "sin", "cos", "tan", "asin", "acos", "atan", "floor",
+                                    "ceil", "trunc", "round", "int", "degrees", "radians")}}
+SIMPLE_NAMES = {"frame", "pi", "True", "False"}
+
+
+def simple_expression(expr, names):
+    """Whether Blender's simple evaluator takes `expr` with variables `names`: True, False, or None where no
+    recorded case decides (an untested function arity, an operator not recorded). Recorded: decimal numbers
+    (`1e3`, `.5`; not `0x10`, `1_000`), the variables, `frame`, `pi`, `True`/`False`; + - * /, unary - + not,
+    comparisons (chained), and/or, `a if c else b`, the functions of SIMPLE_FUNCS; False for `**` `%` `//`,
+    attributes, subscripts, strings, keyword arguments, unknown names or functions, a function with too few
+    arguments."""
+    import ast
+    import io
+    import re
+    import tokenize
+    try:
+        toks = list(tokenize.generate_tokens(io.StringIO(expr).readline))
+        tree = ast.parse(expr.strip(), mode="eval")
+    except (SyntaxError, tokenize.TokenError, IndentationError):
+        return False
+    for t in toks:
+        if t.type == tokenize.STRING:
+            return False
+        if t.type == tokenize.NUMBER and not re.fullmatch(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?", t.string):
+            return False
+    ok = (ast.Add, ast.Sub, ast.Mult, ast.Div)
+    cmp = (ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.Eq, ast.NotEq)
+    unknown = False
+    stack = [tree.body]
+    while stack:
+        n = stack.pop()
+        if isinstance(n, ast.Constant):
+            if not isinstance(n.value, (int, float)):
+                return False
+        elif isinstance(n, ast.Name):
+            if n.id not in names and n.id not in SIMPLE_NAMES:
+                return False
+        elif isinstance(n, ast.BinOp):
+            if isinstance(n.op, (ast.Pow, ast.Mod, ast.FloorDiv)):
+                return False
+            if not isinstance(n.op, ok):
+                unknown = True
+            stack += [n.left, n.right]
+        elif isinstance(n, ast.UnaryOp):
+            if not isinstance(n.op, (ast.USub, ast.UAdd, ast.Not)):
+                unknown = True
+            stack.append(n.operand)
+        elif isinstance(n, ast.Compare):
+            if not all(isinstance(o, cmp) for o in n.ops):
+                unknown = True
+            stack += [n.left, *n.comparators]
+        elif isinstance(n, ast.BoolOp):
+            stack += n.values
+        elif isinstance(n, ast.IfExp):
+            stack += [n.test, n.body, n.orelse]
+        elif isinstance(n, ast.Call):
+            f = n.func.id if isinstance(n.func, ast.Name) else None
+            if f not in SIMPLE_FUNCS or n.keywords or any(isinstance(a, ast.Starred) for a in n.args):
+                return False
+            want, k = SIMPLE_FUNCS[f], len(n.args)
+            if k == 0 or (want is not None and k < min(want)):
+                return False
+            if want is not None and k not in want:
+                unknown = True
+            stack += n.args
+        elif isinstance(n, (ast.Attribute, ast.Subscript)):
+            return False
+        else:
+            unknown = True
+    return None if unknown else True
 
 
 class Variables(RecList):
@@ -985,12 +1127,19 @@ class Variables(RecList):
             n = f"{rec['name']}_{i:03d}"
         rec["name"] = n
         self._recs.append(rec)
-        unparsed(self._drv)
+        self._names_changed()
         return self._h(rec)
 
     def remove(self, v):
         del self._recs[self._index(v, "driver variable")]
         self._sc._forget(v._rec)
+        self._names_changed()
+
+    def _names_changed(self):
+        """The variables' names are what the simple evaluator's parse sees: decided again when next read/written."""
+        if self._drv["type"] == "SCRIPTED":
+            self._drv["is_simple_expression"] = None
+        unparsed(self._drv)
 
 
 TARGETS = {"SINGLE_PROP": 1, "TRANSFORMS": 1, "CONTEXT_PROP": 1, "ROTATION_DIFF": 2, "LOC_DIFF": 2}

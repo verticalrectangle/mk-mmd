@@ -19,13 +19,15 @@ first stored read or write after it, the model's `before_read(who)`) evaluates t
 leave there (the last values, the matrices of the last one that moved it with the values they were computed from,
 bounds and dimensions of the last one that covered it). `stand()` (a save) writes everything, once."""
 
+import copy
 import json
+import re
 import time
 
 import numpy as np
 
 from . import rig
-from .model_rna import num_out
+from .model_rna import NotModelled, num_out
 
 ARRAYS = ("key_frame", "key_value", "key_interp", "key_ext_f32", "key_ext_u8")
 DATA_KIND = {"MESH": "meshes", "CURVE": "curves", "SURFACE": "curves", "FONT": "curves", "CAMERA": "cameras",
@@ -33,16 +35,21 @@ DATA_KIND = {"MESH": "meshes", "CURVE": "curves", "SURFACE": "curves", "FONT": "
 KINDS = ("objects", "meshes", "armatures", "curves", "cameras", "lights", "actions", "collections", "shape_keys")
 PATCH_KINDS = KINDS + ("materials", "worlds")   # the datablocks a structural patch hands over as records
 PATCH = True    # structural changes as patches of the evaluator's scene (`Sync._patch`), not the whole text
+KEEP = 8        # logged frame changes an object read decides at most (the older ones are decided whole: `take`)
+_NODE_INPUT = re.compile(r'nodes\["((?:[^"\\]|\\.)*)"\]\.inputs\[(\d+)\]\.default_value$')   # a node tree's slot
+_SEG = re.compile(r'(pose|bones)\.?(?:bones)?\["(?:[^"\\]|\\.)*"\]\.([A-Za-z_][A-Za-z_0-9]*)|[A-Za-z_][A-Za-z_0-9]*')
+WRITTEN = {"objects": frozenset(("matrix_world", "matrix_local", "matrix_basis", "bound_box", "dimensions", "props")),
+           "curves": frozenset(("texspace_location", "texspace_size", "bound_box", "props"))}   # by any frame change
 
 
 class _Debt:
     """A frame change owed (`Sync.owe`): its frame, the rig scene pinned then, `names` (None: every object; else
     the objects evaluated), `values` (False: `update`'s: matrices and bounds only)."""
 
-    __slots__ = ("frame", "rs", "names", "values")
+    __slots__ = ("frame", "rs", "names", "values", "held")
 
-    def __init__(self, frame, rs, names, values):
-        self.frame, self.rs, self.names, self.values = frame, rs, names, values
+    def __init__(self, frame, rs, names, values, held=False):
+        self.frame, self.rs, self.names, self.values, self.held = frame, rs, names, values, held
 
     @property
     def whole(self):
@@ -90,18 +97,27 @@ class Sync:
         self._next = {}         # object name -> how much of `log` is decided for it (`_decide`)
         self._pos = None        # (settle_info objects, {name: index}) last seen
         self._rc = None         # (model mark, {object name: record}) (`_recs`)
+        self._hides = None      # (settle_info slots, {object: its hide_viewport slot}) (`_hide_slots`)
+        self._done = 0          # how much of `log` is decided for every object (`_decide_all`)
+        self._based = model.mark()  # the model's mark `_rebase` looked at last
         self._ok = {}           # id(slots) -> (slots, mask of those the scene file keeps or None: all)
-        self._units = None      # (settle_info slots, `_slot_units`) last seen
+        self._units = {}        # id(settle_info slots) -> (slots, `_slot_units`): the last few versions'
+        self._writes, self._wus = set(), []   # datablocks the owed / logged versions have slots of, their units
+        self._wkeys = {}        # datablock -> the record keys those units write (`_writes_attr`; with `_wus`)
+        self._segs = {}         # id(a unit's slots) -> (slots, the record keys they are under) (`_hook`)
         self.settled = None     # (frame, version, mark) of the last whole frame change taken
         self.stood = model.mark()   # the model's mark when frame changes were last taken (`update` looks after it)
         self.box_of = self.curve_boxes = self.armature_boxes = self.texspace = self.dimensions = None   # the
         #                                                                   bounds' rules (scn_native's)
         self.matrix_local = None    # an OBJECT child's stored matrix_local from the stored worlds (scn_native's)
+        self.node_tree_values = None   # materials' node-tree slots into their `lit` records (scn_native's)
         self.unevaluated = set()    # objects changed since the last frame change that evaluated their values
+        self.stale = None           # objects whose stored animated values the loaded file's frame does not give
+        self._load_frame = (model._doc.get("scene") or {}).get("frame_current")   # (`_load_mark`)
         self.owed_mark = model.mark()   # the model's mark when the last frame change was owed (`owe`'s "exit"; a
         #                                 scene read is Blender's evaluated state: nothing changed since)
         self._sent = None       # what the evaluator's scene holds beyond records (`_patch`): curve count, in_scene, anim
-        self.counts = {"takes": 0, "evals": 0, "parts": 0, "pays": 0, "whole": 0, "stored": 0}
+        self.counts = {"takes": 0, "evals": 0, "parts": 0, "pays": 0, "whole": 0, "stored": 0, "load": 0}
         self.times["stand"] = 0.0
 
     # ------------------------------------------------------------------------------------------------- the scene
@@ -115,12 +131,12 @@ class Sync:
         in_scene = m._scene_names()
         for r in doc["objects"]:
             r["in_scene"] = r["name"] in in_scene
-        F = doc["fcurves"]
-        own = [(i, m._own[id(r)]) for i, r in enumerate(F) if id(r) in m._own]
+        fm = m._fc_map() if m._own else {}         # (curve record id -> index: the model's, kept as it grows)
+        own = sorted(((fm[k], o) for k, o in m._own.items() if k in fm), key=lambda x: x[0])
         if own:
             mine = {i for i, _ in own}
             for a in doc["actions"]:
-                if not a["use_frame_range"] and any(i in mine for i in a["fcurves"]):
+                if not a["use_frame_range"] and not mine.isdisjoint(a["fcurves"]):
                     a["frame_range"] = [num_out(x) for x in m._key_range(a)]
         return doc, own
 
@@ -175,6 +191,7 @@ class Sync:
         self.times["open"] += time.perf_counter() - t1
         self.times["opens"] += 1
         self._sent = self._holds(doc, {_anim_key(a) for a in doc["anim"]})
+        self._scene_kept = _scene_of(doc["scene"], True)
 
     def _holds(self, doc, anim):
         """What the evaluator's scene holds beyond the model's marks (`_patch` compares): the curve count, the
@@ -242,7 +259,7 @@ class Sync:
         if idx:
             mine = set(idx)
             for a in doc["actions"]:
-                if any(i in mine for i in a["fcurves"]):
+                if not mine.isdisjoint(a["fcurves"]):
                     recs.setdefault("actions", {})[a["name"]] = a
         anim = [a for a in doc["anim"] if (a["owner"]["collection"], a["owner"]["name"]) in owners]
         now = {_anim_key(a) for a in doc["anim"]}
@@ -259,10 +276,14 @@ class Sync:
             ranges = {}
         fcs = [[i, dict(F[i], keys=[ranges[i][0], ranges[i][1]], ext=ranges[i][2]) if i in ranges else F[i]]
                for i in idx]
-        body = {"records": {k: list(v.values()) for k, v in recs.items()}, "removed": [], "anim": anim,
+        order = {k: {n: i for i, n in enumerate(docs[k])} for k in recs}    # appended ones in the model's order
+        body = {"records": {k: sorted(v.values(), key=lambda r, o=order[k]: o[r["name"]]) for k, v in recs.items()},
+                "removed": [], "anim": anim,
                 "anim_removed": gone, "fcurves": fcs}
-        if scene:
-            body["scene"] = doc["scene"]
+        if scene:                                  # (marked for its collection or view layers too: the scene record,
+            if _scene_of(doc["scene"]) != self._scene_kept:      # MBs of tables, only when it changed; the frame
+                body["scene"] = doc["scene"]                     # it stands on is not the evaluator's)
+                self._scene_kept = _scene_of(doc["scene"], True)
             body["view_layers"] = doc["view_layers"]
         text = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         t1 = time.perf_counter()
@@ -370,7 +391,7 @@ class Sync:
         return s
 
     # ------------------------------------------------------------------------------------------- the frame change
-    def owe(self, frame, scope=None):
+    def owe(self, frame, scope=None, walk=None):
         """A frame change happened on `frame` (`sample`, `goto`, `update`, a model part): the stored values are
         brought to it before anything reads or changes them (`stand`, the model's hook), as the scene was then (its
         version pinned: keys written after it wait for the next one, as in Blender). `scope`: None (every object
@@ -380,10 +401,12 @@ class Sync:
         (written, or keys of their own or their data's curves written): their values and matrices; nothing for the
         rest). A whole one replaces those owed before it."""
         rs = self.scene().pin()
+        self._load_mark(rs)
         changed = self.unevaluated | self._changed_objects()    # since each one's last evaluation (Port9's Key.004)
         more = []
         if isinstance(scope, tuple) and scope[0] == "exit":
-            d = _Debt(frame, rs, set(scope[1]) | self._dependents(changed), True)
+            keyed = depends(self.m, set(self._hides_of(rs)))      # keyed visibility: evaluated at the exit too
+            d = _Debt(frame, rs, set(scope[1]) | self._dependents(changed) | keyed, True)
             rest = self._dependents(set(scope[1])) - d.names     # the walk's dependents: matrices and bounds only
             if rest:                                              # (bed_c folds: neon1 follows, crayon1's grow not)
                 more = [_Debt(frame, rs, rest, False)]
@@ -392,14 +415,68 @@ class Sync:
         else:
             d = _Debt(frame, rs, None if scope is None else set(scope), True)
         self.unevaluated = changed if not d.values else set() if d.names is None else changed - d.names
-        self.debts = [d] if d.whole else self.debts + [d] + more
+        held = self._walk_debts(rs, walk) if walk is not None else []
+        keep = self.debts
+        if d.whole:                                # a whole one replaces the rest, but an object a keyed
+            keep = []                              # hide_viewport hides on its frame keeps the last one showing it
+            hidden = self._hidden_at(rs, frame, self._hides_of(rs)) if self.debts else set()
+            for x in reversed(self.debts):
+                if not hidden:
+                    break
+                hx = self._hides_of(x.rs)
+                cand = {n: hx[n] for n in hidden if n in hx and (x.names is None or n in x.names)}
+                shown = set(cand) - self._hidden_at(x.rs, x.frame, cand)
+                if shown:
+                    keep.append(_Debt(x.frame, x.rs, shown, x.values, held=True))
+                    hidden -= shown
+            keep.reverse()
+        self.debts = keep + held + [d] + more
+        u = self._slot_units(rs.settle_info())
+        if not self._wus or u is not self._wus[-1]:   # the datablocks whose slots the versions owed write
+            self._wus.append(u)
+            self._wkeys = {}
+            self._writes.update(u)
         self.owed_mark = self.m.mark()
         self.m.before_read = self._hook
 
     def keyed_objects(self):
         """The objects whose own, data's or shape keys' curves had keys written or were made since the frame change
-        owed before (`update`: Blender evaluates their animation and flushes the values)."""
-        return self._dependents(self._changed_objects(keys_only=True))
+        owed before, and those keyed in the file after Blender last evaluated them, not evaluated since (`update`:
+        Blender evaluates their animation and flushes the values)."""
+        self._load_mark(self.scene())
+        return self._dependents(self._changed_objects(keys_only=True) | (self.stale & self.unevaluated))
+
+    def _load_mark(self, rs):
+        """Once: the objects whose stored animated values (theirs, their data's, their shape keys') differ from the
+        evaluator's on the frame the file was loaded on (keys written after Blender last evaluated them: the
+        one-stage form's truck, StagesEarly C8) count as changed since their last evaluation (one settle, one
+        `read_values`)."""
+        if self.stale is not None:
+            return
+        self.stale = set()
+        m, frame = self.m, self._load_frame
+        if frame is None:
+            return
+        S = rs.settle_info()["slots"]
+        idx = [j for j, (k, n, e, p, i) in enumerate(S) if e is None and k in KINDS]
+        if not idx:
+            return
+        vals, _ = rs.settle(float(frame))
+        self.counts["load"] += 1
+        slots = [(S[j][0], S[j][1], S[j][3], S[j][4]) for j in idx]
+        ev = np.asarray(vals)[idx].astype(np.float32)
+        st = np.asarray(m.read_values(slots), np.float64).astype(np.float32)
+        bad = ~np.isnan(st) & ~np.isnan(ev) & (ev != st)
+        owners = {slots[j][:2] for j in np.flatnonzero(bad)}
+        for r in m._doc["objects"] if owners else ():
+            kind = DATA_KIND.get(r["type"])
+            if ("objects", r["name"]) in owners or (kind and r["data"] and (kind, r["data"]) in owners):
+                self.stale.add(r["name"])
+            elif kind == "meshes" and r["data"]:
+                sk = (m.meshes._by.get(r["data"]) or {}).get("shape_keys")
+                if sk and ("shape_keys", sk) in owners:
+                    self.stale.add(r["name"])
+        self.unevaluated |= self.stale
 
     def _dependents(self, names):
         """`names` and every object whose evaluation depends on one of them (parents, constraint and modifier
@@ -417,24 +494,40 @@ class Sync:
         return out
 
     def _graph(self):
-        """{object: the objects that depend on it directly} (`depends`'s edges), kept while only keys change."""
+        """{object: the objects that depend on it directly} (`depends`'s edges), kept while only keys change, and
+        updated row by row while only object records change (SimSpeed: rebuilt whole, 3 s of a sim)."""
         m = self.m
-        g = getattr(self, "_g", None)
-        if g is not None and g[0] != m.mark():
-            g = None if m.keys_changed_since(g[0]) is None else (m.mark(), g[1])
+        now = m.mark()
+        g = getattr(self, "_g", None)                 # (mark, {object: its direct deps}, {object: dependents})
+        if g is not None and g[0] != now:
+            if m.keys_changed_since(g[0]) is not None:
+                g = (now, g[1], g[2])
+            else:
+                ch = m.changes_since(g[0])
+                if ch["all"] or ch["removed"] or any(k != "objects" for k, _ in ch["records"]):
+                    g = None
+                else:
+                    g = self._regraph(now, g[1], g[2], {n for _, n in ch["records"]})
         if g is None:
-            doc = m._doc
-            recs = {r["name"]: r for r in doc["objects"]}
-            anim = {_anim_key(a): a for a in doc["anim"]}
-            rev = {}
-            for n in recs:
-                for x in _direct(m, recs[n], anim):
-                    if x != n and x in recs:
-                        rev.setdefault(x, set()).add(n)
-            g = (m.mark(), rev)
+            g = self._regraph(now, {}, {}, None)
         self._g = g
-        return g[1]
+        return g[2]
 
+    def _regraph(self, now, fwd, rev, names):
+        """The graph's rows of `names` (None: all) made again from the records."""
+        doc = self.m._doc
+        recs = {r["name"]: r for r in doc["objects"]}
+        anim = {_anim_key(a): a for a in doc["anim"]}
+        for n in recs if names is None else names:
+            r = recs.get(n)
+            new = {x for x in _direct(self.m, r, anim) if x != n and x in recs} if r is not None else set()
+            old = fwd.get(n, set())
+            for x in old - new:
+                rev.get(x, set()).discard(n)
+            for x in new - old:
+                rev.setdefault(x, set()).add(n)
+            fwd[n] = new
+        return (now, fwd, rev)
 
     def _changed_objects(self, keys_only=False):
         """The objects changed since the frame change owed before: their records written (not `keys_only`), or keys
@@ -453,10 +546,10 @@ class Sync:
         if not owners and not fcs:
             return set()
         if fcs:
-            acts = {a["name"] for a in doc["actions"] if any(i in fcs for i in a["fcurves"])}
+            acts = {a["name"] for a in doc["actions"] if not fcs.isdisjoint(a["fcurves"])}
 
             def strips(ss):
-                return any(s.get("action") in acts or any(i in fcs for i in s.get("fcurves", ())) or
+                return any(s.get("action") in acts or not fcs.isdisjoint(s.get("fcurves", ())) or
                            strips(s.get("strips", ())) for s in ss)
             for a in doc["anim"]:
                 if a["owner"].get("embedded"):
@@ -478,29 +571,80 @@ class Sync:
                     out.add(r["name"])
         return out
 
+    def _rebase(self):
+        """The scene file's `matrix_basis` of the objects written since the last look (a channel, `rotation_mode`):
+        Blender computes it from the channels when it is read (StagesEarly's bed_c wheels)."""
+        m = self.m
+        now = m.mark()
+        mk = self._based
+        self._based = now
+        if mk == now:
+            return
+        ch = m.changes_since(mk)
+        if ch["all"]:
+            return
+        recs = m.objects._by
+        for kind, name in ch["records"]:
+            r = recs.get(name) if kind == "objects" else None
+            if r is not None and "matrix_basis" in r.get("props", {}):
+                r["props"]["matrix_basis"] = _f32list(basis(r, *_channels(r)))
+
     def stand(self, who=None, matrices=False):
         """The frame changes owed, written into the stored data: what they write into datablock `who`
         ((collection, name)), or everything (None: `save`, a change the model cannot place); `matrices`: only object
         `who`'s stored matrices (`matrix_world`, `matrix_local`, `matrix_basis`: `world`, `place`). Each value is the
         evaluator's, written once (what a later frame change overwrites is not written)."""
         t0 = time.perf_counter()
+        if who is not None and who[0] not in ("objects", "curves") and who not in self._writes:
+            return                                 # (an armature's rest data: no frame change writes it; SimSpeed)
+        self._rebase()
         self.take()
         if self.log:
             if who is None:
                 self.counts["whole"] += 1
                 for t in self.log:                 # everything is read: each frame change evaluated whole
                     self._eval(t)
-                self._decide_all()
+                self._decide_all(self._done)
                 self._pay(self._all_units())
                 self.log, self.paid, self.paid_m, self.paid_v, self._mat, self._next = [], {}, {}, {}, {}, {}
+                self._done = 0
             elif self.paid.get(who, 0) < len(self.log):
                 self._pay([who], matrices)
-        self.m.before_read = self._hook if (self.debts or self.log) else None
+        if who is None:
+            self._variables()
+        if self.debts or self.log:
+            self.m.before_read = self._hook
+        else:
+            self.m.before_read = None
+            self._writes, self._wus, self._wkeys = set(), [], {}
         self.times["stand"] += time.perf_counter() - t0
 
-    def _hook(self, who=None):
-        """The model's `before_read`: `who` ((collection, name), or None: anything) is about to be read or changed."""
+    def _hook(self, who=None, attr=None):
+        """The model's `before_read`: `who` ((collection, name), or None: anything) is about to be read or changed;
+        `attr` the key of its record the read is under (None: a change, or not known). A read no logged or owed frame
+        change writes (an armature's rest data, an object's `hide_render` when nothing keys it: SimSpeed's and
+        StagesMid's reads) takes nothing."""
+        if who is not None and attr is not None and not self._writes_attr(who, attr):
+            return
         self.stand(who)
+
+    def _writes_attr(self, who, attr):
+        """Whether a frame change owed or logged may write `attr` of datablock `who`."""
+        if attr in WRITTEN.get(who[0], ()):
+            return True
+        if who not in self._writes:
+            return False
+        keys = self._wkeys.get(who)
+        if keys is None:
+            keys = self._wkeys[who] = set()
+            for u in self._wus:
+                x = u.get(who)
+                if x is not None:
+                    c = self._segs.get(id(x[0]))
+                    if c is None or c[0] is not x[0]:
+                        c = self._segs[id(x[0])] = (x[0], {_read_key(s[2]) for s in x[0]})
+                    keys |= c[1]
+        return attr in keys
 
     def take(self):
         """The frame changes owed, taken in Blender's order: each one evaluated once on its frame (`rig.Scene.settle`)
@@ -514,6 +658,12 @@ class Sync:
                 continue
             self._take(d)
             self.settled = key if d.whole else None
+        if len(self.log) - self._done > KEEP:      # the older ones decided for every object (whole, vectorised):
+            upto = len(self.log) - KEEP - 1         # a read decides an object on KEEP of them at most
+            for t in self.log[self._done:upto + 1]:
+                self._eval(t)
+            self._decide_all(self._done, upto)
+            self._done = upto + 1
         self.stood = self.m.mark()
 
     def _take(self, d):
@@ -568,11 +718,12 @@ class Sync:
             t.got_s[s] = True
             self.counts["parts"] += 1
 
-    def _decide_all(self):
-        """`_decide` for every object on every logged frame change (each evaluated whole), a frame change at a
-        time: the same decisions, vectorised."""
+    def _decide_all(self, start=0, upto=None):
+        """`_decide` for every object on the logged frame changes `start`..`upto` (each evaluated whole; those
+        before `start` decided for every object), a frame change at a time: the same decisions, vectorised."""
         recs, pend, nxt = self._recs(), self._mat, self._next
-        for k, t in enumerate(self.log):
+        for k in range(start, len(self.log) if upto is None else upto + 1):
+            t = self.log[k]
             onames = self._pos[0] if self._pos[1] is t.pos else list(t.pos)
             N = len(onames)
             Wf = t.W.reshape(N, 16).astype(np.float32)
@@ -602,6 +753,10 @@ class Sync:
             diff = (Wf != base) & ~(np.isnan(Wf) & np.isnan(base))      # NaN stored as "nan": the same
             moved = np.where(done, dmov, inrec & (~has | diff.any(1)))
             rew = moved | ((pidx >= 0) & moved[np.maximum(pidx, 0)])
+            for nm, j in self._hide_slots(t).items():      # hidden on its frame: not evaluated, keeps what it had
+                i = t.pos.get(nm)
+                if i is not None and t.vals[j]:
+                    moved[i] = rew[i] = False
             names = t.names
             for i, nm in enumerate(onames):
                 if done[i] or nxt.get(nm, 0) != k:
@@ -615,6 +770,106 @@ class Sync:
                 if nxt.get(nm, 0) == k and nm not in t.pos:
                     t.moved[nm] = t.wrote[nm] = False
                     nxt[nm] = k + 1
+
+    def _hides_of(self, rs):
+        """{object: its `hide_viewport` slot} in version `rs`: the objects a keyed hide_viewport hides on some
+        frames (Blender does not evaluate an object on a frame it is hidden: it keeps what it had)."""
+        S = rs.settle_info()["slots"]
+        c = self._hides
+        if c is None or c[0] is not S:
+            c = self._hides = (S, {n: j for j, (k, n, e, p, _) in enumerate(S)
+                                   if k == "objects" and e is None and p == "hide_viewport"})
+        return c[1]
+
+    def _hidden_at(self, rs, frame, hides):
+        """Which of `hides` ({object: its hide_viewport slot}) version `rs` hides on `frame`."""
+        if not hides:
+            return set()
+        info = rs.settle_info()
+        vals = np.zeros(len(info["slots"]))
+        want = np.asarray(list(hides.values()), np.intp)
+        rs.settle_part(float(frame), [], want, vals, np.zeros((len(info["objects"]), 4, 4)))
+        self.counts["parts"] += 1
+        return {n for n, j in hides.items() if vals[j]}
+
+    def _variables(self):
+        """Each SINGLE_PROP driver variable's `targets[0].value` as the scene file has it: the value its target's
+        path resolves to in the stored data (the dumper's `path_resolve` on the originals), read once the frame
+        changes are written; a driver an object hidden on the frame does not run reads its target all the same
+        (StagesEarly's bed_d wings). A path the model does not resolve keeps its value."""
+        from .model import ID_KIND
+        slots, tgs = [], []
+        for a in self.m._doc["anim"]:
+            for d in a["drivers"]:
+                for v in d["variables"]:
+                    tg = v.get("targets") or ()
+                    if v.get("type") != "SINGLE_PROP" or not tg or "value" not in tg[0]:
+                        continue
+                    i = tg[0].get("id")
+                    kind = ID_KIND.get(i.get("id_type")) if isinstance(i, dict) else None
+                    if kind and i.get("name") and tg[0].get("data_path"):
+                        slots.append((kind, i["name"], tg[0]["data_path"], 0))
+                        tgs.append(tg[0])
+        if slots:
+            for tg, x in zip(tgs, self.m.read_values(slots)):
+                if not np.isnan(x):
+                    tg["value"] = float(x)
+
+    def _hide_slots(self, t):
+        return self._hides_of(t.ev)
+
+    def _piece(self, t, u):
+        """((slots, indices), values) of what frame change `t` writes into datablock `u`: an object its keyed
+        hide_viewport hides on that frame gets its keyed values, not its drivers' results (case `held_rec.py`)."""
+        sl, ix = t.units[u]
+        if u[0] == "objects" and self._hidden(t, u[1]):
+            dv = self._driven()
+            keep = [j for j, s in enumerate(sl) if s not in dv]
+            sl, ix = tuple(sl[j] for j in keep), ix[keep]
+        return (sl, ix), t.vals
+
+    def _driven(self):
+        """{(collection, name, path, index)} of the driven slots (not embedded), kept while the model's mark stands."""
+        g = self.m.mark()
+        c = getattr(self, "_dv", None)
+        if c is None or c[0] != g:
+            c = self._dv = (g, _driven_slots(self.m._doc))
+        return c[1]
+
+    def _hidden(self, t, name):
+        """Whether object `name` is hidden (its keyed hide_viewport) on frame change `t`'s frame."""
+        j = self._hide_slots(t).get(name)
+        if j is None:
+            return False
+        self._eval(t, (), np.array([j], np.intp))
+        return bool(t.vals[j])
+
+    def _walk_debts(self, rs, walk):
+        """A walk's frame changes (`walk`: (its object names or None: all, its frames in order)) where they matter
+        after it: an object a keyed hide_viewport hides at the walk's end keeps what the last walk frame showing it
+        left (Blender evaluated it there): a frame change of those objects on that frame ([_Debt], walk order)."""
+        names, frames = walk
+        frames = [float(f) for f in frames]
+        info = rs.settle_info()
+        S, O = info["slots"], info["objects"]
+        todo = {n: j for j, (k, n, e, p, _) in enumerate(S)
+                if k == "objects" and e is None and p == "hide_viewport" and (names is None or n in names)}
+        if not todo or not frames:
+            return []
+        vals, W = np.zeros(len(S)), np.zeros((len(O), 4, 4))
+        want = np.asarray(list(todo.values()), np.intp)
+        last = {}
+        for at in range(len(frames) - 1, -1, -1):
+            rs.settle_part(frames[at], [], want, vals, W)
+            self.counts["parts"] += 1
+            for n, j in list(todo.items()):
+                if not vals[j]:
+                    if at < len(frames) - 1:               # shown at the end: the walk's own frame change
+                        last.setdefault(at, set()).add(n)
+                    del todo[n]
+            if not todo:
+                break
+        return [_Debt(frames[at], rs, last[at], True, held=True) for at in sorted(last)]
 
     def _recs(self):
         """{object name: record} of the model's document (kept while its mark stands)."""
@@ -636,7 +891,7 @@ class Sync:
         while j <= upto:
             t = self.log[j]
             i = t.pos.get(name)
-            if i is None or r is None:
+            if i is None or r is None or self._hidden(t, name):
                 t.moved[name] = t.wrote[name] = False
             else:
                 self._eval(t, (i,))
@@ -659,32 +914,59 @@ class Sync:
                     self._mat[name] = Wf
             j += 1
             self._next[name] = j
+
     def _slot_units(self, info):
-        """{datablock: (slots, their indices in `settle`'s values)} of the slots a frame change writes back: not
-        embedded, not a driver's result (Blender's numbers: bed_b's dragonfly wings)."""
+        """{datablock: (slots, their indices in `settle`'s values)} of the slots a frame change writes back: every
+        animated or driven slot of a datablock (Blender writes driver results into the originals too: SpeedKeep's
+        case `driven_rec.py`, node-tree inputs included: a material's node tree's slots are its unit ("materials",
+        name), written through `node_tree_values`)."""
         S = info["slots"]
-        c = self._units
-        if c is not None and (c[0] is S or c[0] == S):
+        cache = self._units                        # id(slots) -> (slots, units): the versions in use
+        c = cache.get(id(S))
+        if c is not None and c[0] is S:
             return c[1]
-        driven = _driven_slots(self.m._doc)
-        groups = {}
-        for j, (coll, name, emb, path, index) in enumerate(S):
-            if emb is None and coll in KINDS and (coll, name, path, index) not in driven:
+        c = None
+        for x in reversed(cache.values()):         # an equal list, or one this one extends (newest first)
+            if len(x[0]) <= len(S) and S[:len(x[0])] == x[0]:
+                c = x
+                break
+        if c is not None and len(c[0]) == len(S):
+            self._cache_units(S, c[1])
+            return c[1]
+        n0 = len(c[0]) if c is not None else 0
+        groups = {}                                # (a version deriving its evaluator appends its slots: only
+        for j in range(n0, len(S)):                #  those are grouped, the units before them kept)
+            coll, name, emb, path, index = S[j]
+            if emb is None and coll in KINDS or emb == "node_tree" and coll == "materials":
                 g = groups.setdefault((coll, name), ([], []))
                 g[0].append((coll, name, path, index))
                 g[1].append(j)
-        out = {u: (tuple(sl), np.asarray(ix, np.intp)) for u, (sl, ix) in groups.items()}
-        self._units = (S, out)
+        out = dict(c[1]) if n0 else {}
+        for u, (sl, ix) in groups.items():
+            old = out.get(u)
+            out[u] = (tuple(sl), np.asarray(ix, np.intp)) if old is None else \
+                (old[0] + tuple(sl), np.concatenate([old[1], np.asarray(ix, np.intp)]))
+        self._cache_units(S, out)
         return out
+
+    def _cache_units(self, S, out):
+        cache = self._units
+        if len(cache) >= 4:
+            del cache[next(iter(cache))]
+        cache[id(S)] = (S, out)
 
     def _all_units(self):
         """Every datablock a logged frame change may write: animated ones, objects (matrices, bounds,
         dimensions), curves (texspace)."""
         out, seen = set(), set()
         for t in self.log:
-            if t.units is not None and (t.own is not None or id(t.units) not in seen):
+            if t.units is None:
+                continue
+            if t.own is not None:
+                out.update(u for u in t.units if u in t.own)
+            elif id(t.units) not in seen:          # (a whole one's units, once per settle_info)
                 seen.add(id(t.units))
-                out.update(t.units if t.own is None else (u for u in t.units if u in t.own))
+                out.update(t.units)
         for r in self.m._doc["objects"]:
             out.add(("objects", r["name"]))
             if r["type"] == "CURVE" and r["data"]:
@@ -723,7 +1005,7 @@ class Sync:
                 us = users.get(name, ())
                 for k in range(n - 1, start - 1, -1):
                     t = log[k]
-                    if us and (t.names is None or any(o in t.names for o in us)):
+                    if us and any((t.names is None or o in t.names) and o in t.pos for o in us):
                         ka, a = k, "t"
                         break
             if matrices:
@@ -750,7 +1032,7 @@ class Sync:
                 if r is not None and "bound_box" in r["props"]:
                     for k in range(n - 1, start - 1, -1):
                         t = log[k]
-                        if t.names is None or name in t.names:
+                        if (t.names is None or name in t.names) and name in t.pos:   # (its version holds it)
                             if r.get("in_scene", True):
                                 if r["type"] == "CURVE":
                                     curves.setdefault(id(t), (t, []))[1].append(name)
@@ -776,7 +1058,7 @@ class Sync:
             need.setdefault(k, []).append(log[k].units[u][1])
         for k, ix in need.items():
             self._eval(log[k], (), np.concatenate(ix))
-        self._store([(log[k].units[u], log[k].vals) for u, k in pre])
+        self._store([self._piece(log[k], u) for u, k in pre])
         for u, a, k in anchors:
             if a == "m":
                 r = recs.get(u[1])
@@ -791,7 +1073,7 @@ class Sync:
                 self._mat.pop(u[1], None)
             elif u[1] in m.curves:
                 self.texspace(m.curves[u[1]])
-        self._store([(log[k].units[u], log[k].vals) for u, k in post])
+        self._store([self._piece(log[k], u) for u, k in post])
         for nm, before in chans.items():          # matrix_basis follows channels a frame change moved, even
             r = recs[nm]                          # where the world matrix stood (Port4's IK goals, bed_c's wheels)
             now = _channels(r)
@@ -822,6 +1104,11 @@ class Sync:
         (slots the scene file does not keep left out)."""
         if not pieces:
             return
+        nodes = [p for p in pieces if p[0][0] and p[0][0][0][0] == "materials"]
+        if nodes:                                 # (a Sync without the native scene keeps no node trees)
+            if self.node_tree_values is not None:
+                self._node_values(nodes)
+            pieces = [p for p in pieces if not (p[0][0] and p[0][0][0][0] == "materials")]
         slots, idx = [], []
         for (sl, ix), vals in pieces:
             ok = self._ok.get(id(sl))
@@ -837,6 +1124,39 @@ class Sync:
         if slots:
             self.counts["stored"] += len(slots)
             self.m.store_values(slots, np.concatenate(idx).tolist())
+
+    def _node_values(self, pieces):
+        """Materials' node-tree slots (`nodes["N"].inputs[i].default_value`) into their `lit` records through
+        scn_native's `node_tree_values` ([(material, node, input index, float or components)]: a vector input's
+        other components as stored); what it refuses, or another path, is recorded in `unsettled`."""
+        got = {}
+        for (sl, ix), vals in pieces:
+            for s, j in zip(sl, ix):
+                got.setdefault((s[1], s[2]), {})[s[3]] = float(vals[j])
+        hook, self.m.before_read = self.m.before_read, None
+        try:
+            for (mat, path), comp in got.items():
+                mt = _NODE_INPUT.match(path)
+                if mt is None:
+                    self.unsettled[("materials", mat, path)] = "not a node input's default_value"
+                    continue
+                node, i = mt[1].replace('\\"', '"').replace("\\\\", "\\"), int(mt[2])
+                h = self.m.materials.get(mat)
+                tree = (h.lit or {}).get("tree") if h is not None else None
+                n = next((x for x in tree["nodes"] if x["name"] == node), None) if tree else None
+                cur = n["inputs"][i].get("value") if n is not None and 0 <= i < len(n["inputs"]) else None
+                if isinstance(cur, list):
+                    v = list(cur)
+                    for k, x in comp.items():
+                        v[k] = x
+                else:
+                    v = comp.get(0)
+                try:
+                    self.node_tree_values([(mat, node, i, v)])
+                except NotModelled as e:
+                    self.unsettled[("materials", mat, path)] = str(e)
+        finally:
+            self.m.before_read = hook
 
     def _storable(self, slots):
         """Which of `slots` the scene file keeps (a bool array; the model's `storable`, each datablock resolved
@@ -925,11 +1245,6 @@ def _channels(r):
     return (list(r["location"]), list(rot), list(r["scale"]))
 
 
-def _anim_key(a):
-    o = a["owner"]
-    return (o["collection"], o["name"], o.get("embedded"))
-
-
 def _driven_slots(doc):
     F = doc["fcurves"]
     out = set()
@@ -941,6 +1256,28 @@ def _driven_slots(doc):
             r = F[d["fcurve"]]
             out.add((o["collection"], o["name"], r["data_path"], r["array_index"]))
     return out
+
+
+def _read_key(path):
+    """The key the model's read hook names (`before_read`'s `attr`) for a slot's data path: its first segment,
+    "custom" for an ID property, "pose:<key>" / "bones:<key>" under a pose bone / an armature's bone."""
+    if path.startswith("["):
+        return "custom"
+    mt = _SEG.match(path)
+    if mt is None:
+        return ""
+    return f"{mt[1]}:{mt[2]}" if mt[1] else mt[0]
+
+
+def _scene_of(rec, keep=False):
+    """The scene record as the evaluator reads it (the frame it stands on left out); `keep`: a copy of it."""
+    out = {k: v for k, v in rec.items() if k != "frame_current"}
+    return copy.deepcopy(out) if keep else out
+
+
+def _anim_key(a):
+    o = a["owner"]
+    return (o["collection"], o["name"], o.get("embedded"))
 
 
 def _f32list(M):

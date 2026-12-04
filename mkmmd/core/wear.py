@@ -20,6 +20,8 @@ import math
 
 import numpy as np
 
+from . import exact as EX
+
 NUMBERS = ("at", "neck_deg", "yaw_deg", "roll_deg", "pivot", "scale")
 TABLES = {"strap": ("top", "bottom", "over", "width", "thickness", "material", "standoff", "slack", "sim"),
           "cable": ("object", "anchor", "radius", "trail", "out", "sway", "reach", "tail_len", "slack", "follow", "sim")}
@@ -32,10 +34,10 @@ class WearError(ValueError):
 def rot(axis, deg):
     """3x3 right-handed rotation about a coordinate axis ('x', 'y', 'z') or a vector, by deg."""
     a = np.asarray({"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}.get(axis, axis), float)
-    a = a / np.linalg.norm(a)
+    a = a / EX.norm(a)
     th = math.radians(deg)
     K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
-    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * K @ K
+    return np.eye(3) + math.sin(th) * K + (1 - math.cos(th)) * EX.mm(K, K)
 
 
 def entry(card_use, name=None):
@@ -94,7 +96,7 @@ def orientation(neck_deg, yaw_deg=0.0, roll_deg=0.0):
                      [0.0, 1.0, 0.0],
                      [-1.0, 0.0, 0.0]])
     roll = rot((0.0, 0.0, 1.0), -roll_deg)      # about the prop's own neck axis: positive turns -y (the face) up
-    return rot("z", -yaw_deg) @ rot("y", -neck_deg) @ base @ roll
+    return EX.mm(EX.mm(EX.mm(rot("z", -yaw_deg), rot("y", -neck_deg)), base), roll)
 
 
 def scaled_at(p, measure, ref):
@@ -120,7 +122,7 @@ def placement(e, measure, override=None):
     at = scaled_at(p, measure, ref)
     R = orientation(p["neck_deg"], p["yaw_deg"], p["roll_deg"])
     piv = np.asarray(p.get("pivot", (0.0, 0.0, 0.0)), float)
-    return R, at, at - R @ piv
+    return R, at, at - EX.mv(R, piv)
 
 
 def matrix(e, measure, bone_head, override=None):
@@ -312,6 +314,27 @@ def _strap_side(G, N, B, F, step, most, sweeps=4000, tol=5e-6):
     at its shortest over the floor map F: each point in turn takes the best place between its neighbours (every offset of
     the map tried with the best height over it, refined between the grid's lines), until none moves; the offsets are then
     smoothed."""
+    fit = _compiled()
+    if fit is not None:                         # the same sweeps compiled (mkmmd.solvers.strapfit: the same bits)
+        side, _h = fit.strap_side(G, N, B, F, float(step), np.asarray(most, float), int(sweeps), float(tol))
+    else:
+        side = _strap_side_sweeps(G, N, B, F, step, most, sweeps, tol)
+    for _ in range(2):
+        side[1:-1] = 0.25 * side[:-2] + 0.5 * side[1:-1] + 0.25 * side[2:]
+    return np.minimum(side, most)
+
+
+def _compiled():
+    """mkmmd.solvers.strapfit (numba), or None where numba is missing (Blender's Python): the numpy sweeps then."""
+    try:
+        from ..solvers import strapfit
+    except ImportError:
+        return None
+    return strapfit
+
+
+def _strap_side_sweeps(G, N, B, F, step, most, sweeps, tol):
+    """_strap_side's sweeps in numpy: the offsets before the smoothing."""
     m, K = len(G), F.shape[1] // 2
     grid = np.arange(-K, K + 1) * step
     side = np.zeros(m)
@@ -335,9 +358,7 @@ def _strap_side(G, N, B, F, step, most, sweeps=4000, tol=5e-6):
             side[idx], h[idx] = new, nh
         if moved < tol:
             break
-    for _ in range(2):
-        side[1:-1] = 0.25 * side[:-2] + 0.5 * side[1:-1] + 0.25 * side[2:]
-    return np.minimum(side, most)
+    return side
 
 
 def _best_height(a, b, N, floor):
@@ -353,6 +374,14 @@ def _best_height(a, b, N, floor):
 def _taut(G, N, floor, sweeps=12000, tol=2e-6):
     """Heights h (m,) >= floor along the unit normals N, zero at both ends, at which the line G + h N is shortest (a
     convex problem: each point in turn takes its best height between its neighbours, until none moves)."""
+    fit = _compiled()
+    if fit is not None:
+        return fit.taut(G, N, np.asarray(floor, float), int(sweeps), float(tol))
+    return _taut_sweeps(G, N, floor, sweeps, tol)
+
+
+def _taut_sweeps(G, N, floor, sweeps, tol):
+    """_taut in numpy."""
     m = len(G)
     h = np.maximum(floor, 0.0)
     h[0] = h[-1] = 0.0

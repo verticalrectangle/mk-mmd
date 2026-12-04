@@ -18,6 +18,8 @@ up axis, Follow Curve and Curve Radius on and off, the fixed and the time mode (
 `use_path_clamp`, a keyed `eval_time`), random owner and curve world matrices (rotated, non-uniformly and negatively
 scaled). `special`: vertical directions, a repeated point, two splines, `Z_UP` twist, tilts of more than a turn
 between points, NURBS of high order and of every knot kind (one Blender makes no path of). Seeded.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py follow_path` after it.
 """
 
 import json

@@ -11,6 +11,8 @@ Object cases: random spaces (WORLD, LOCAL), random transforms (angles past 180 d
 some under a parent that shears them), targets objects or bones of a posed armature, every setting random. Bone cases:
 the same on pose bones of a sheared armature, every owner and target space, matrices converted by
 `Object.convert_space`. Survey cases: exactly the settings the library and the scenes make (`specs/survey.md`). Seeded.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py con_more` after it.
 """
 
 import json

@@ -1,9 +1,9 @@
 """Group 6's extension, native twin (mkmmd/blender/scn_ext_g6.py is Blender's; the contracts are there). The functions
-that compute on the scene answer on the native model's handles (`mkmmd.native.model*`: Blender's names); the
-Blender-only ones (`probe_argv`, `linked`, `node_settings`, `same_image`, `copy_image`) have no twin: they serve
-`breathe`, which the native build refuses (its probe is a second build with the other palette and the comparison of
-the two builds' material graphs, which the native model does not hold)."""
-from .model_rna import NotModelled
+that compute on the scene answer on the native model's handles (`mkmmd.native.model*`: Blender's names). `graphs`
+answers "records": breathe runs natively in mkmmd/native/breathe_records.py (its probe a second native build, the
+graphs compared as lit records, a part mesh's attribute read from its dump), so the Blender-only ones (`probe_argv`,
+`linked`, `node_settings`, `same_image`, `copy_image`) and the handle-based `attribute`, `set_attribute` have no
+twin here."""
 
 _ESC = {"\\": "\\\\", '"': '\\"', "\a": "\\a", "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t",
         "\v": "\\v"}
@@ -45,19 +45,6 @@ def escape_identifier(sc, name):
     return "".join(_ESC.get(c, c) for c in name)
 
 
-def attribute(sc, me, name):
-    """Blender's twin would read a mesh attribute; the native model keeps no mesh attributes (a part's meshes are in
-    its mesh files, read by the bake's assembler): refused."""
-    raise NotModelled("ext g6.attribute", "mesh attributes are not in the native model (breathe only)")
-
-
-def probe_argv(sc, start_file, job_path, result_path):
-    """No twin: `[look] breathe`'s probe is this build's stages before `breathe` run again with the other palette,
-    whose material, world, light and node-group values breathe compares with this build's and drives between. The
-    native build holds no material graphs to compare, so a breathing project is refused (the build is Blender's)."""
-    raise NotModelled("[look] breathe", "its probe build and the comparison of material graphs are Blender's")
-
-
-def set_attribute(sc, me, name, data_type, domain, values):
-    """See `attribute`: refused."""
-    raise NotModelled("ext g6.set_attribute", "mesh attributes are not in the native model (breathe only)")
+def graphs(sc):
+    """Blender's twin: "records" (bake_lit's graph records, `mat.lit`; breathe's native breath)."""
+    return "records"

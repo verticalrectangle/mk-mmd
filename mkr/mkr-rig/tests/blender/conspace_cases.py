@@ -13,6 +13,8 @@ Seeded: writes the same cases again.
 - blend.json: Copy Transforms in world space at influences 0, 0.3, 0.5, 0.8 and 1 between objects whose world
   matrices differ by turns of 100 to 179 degrees, non-uniform scale, shear and mirroring (and by turns small enough
   for the quaternions' linear path); and between bones of a sheared armature.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py conspace` after it.
 """
 
 import json

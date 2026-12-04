@@ -13,7 +13,7 @@ import numpy as np
 
 from ...core import exact as EX
 from ...core import sticks as ST
-from ...scn import Request, current
+from ...scn import Request, current, xf
 from ...scn.xf import Matrix, Quaternion, Vector
 from .. import keys as K
 from .. import scene as S
@@ -87,10 +87,10 @@ def _held(ctx, name, fr):
         raise BuildError(str(e)) from None
     first = int(fr[0])
     out = np.arange(len(fr))
-    for w in wins:
-        for j, f in enumerate(fr):
-            if w["from"] <= f < w["to"]:
-                out[j] = max(first, STP.held(w, int(f))) - first
+    for w in wins:                      # STP.held over the window's frames: the last step at or before each
+        sel = np.flatnonzero((fr >= w["from"]) & (fr < w["to"]))
+        steps = np.sort(np.asarray(w["steps"]))
+        out[sel] = np.maximum(first, steps[np.searchsorted(steps, fr[sel], "right") - 1]) - first
     return out
 
 
@@ -211,7 +211,7 @@ def play(ctx, name, m, specs):
         loc0, R0 = _goal_rest(tgt, f1)
         strikes = plan[side]
         locs, rots, _tips = ST.goal_path(times, strikes, holds, wins, grip, tip, loc0, R0, targets, p, plan["fills"])
-        quats = K.continuous([tuple(Matrix(r.tolist()).to_quaternion()) for r in rots])
+        quats = K.continuous(xf.to_quaternion(np.asarray(rots, np.float32)).astype(float))   # Matrix.to_quaternion()
         q0 = np.array(Matrix(R0.tolist()).to_quaternion())
         if len(quats) and float(EX.dot(quats[0], q0)) < 0:
             quats = -quats

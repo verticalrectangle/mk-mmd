@@ -10,6 +10,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use super::ThreadClock;
+
 use anyhow::{anyhow, bail, Context, Result};
 use rayon::prelude::*;
 
@@ -65,6 +67,9 @@ pub struct Report {
     /// Frames evaluated (each once), of which live frames outside the bake's clip (for the clip's search alone).
     pub evals: usize,
     pub extra: usize,
+    /// The frames' cuts by what each shows (`shown::ShownCuts`): how many were made, and the share of the
+    /// evaluator's steps the frames ran.
+    pub cuts: Option<(usize, f64)>,
     /// The clip's search riding the walk ([`write_with`]): gathering its keys and the `camera_clip` rows from them
     /// (seconds), and how many of the bake's cameras it keyed.
     pub clip_s: f64,
@@ -389,7 +394,12 @@ fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [Vec<f32>
                     *d = val(v, fr);
                 }
             }
-            Make::Copy { .. } => {}
+            Make::Ribbon { inputs, .. } => {
+                for (d, v) in o[18..21].iter_mut().zip(inputs) {
+                    *d = val(v, fr);
+                }
+            }
+            Make::Dump { .. } | Make::Copy { .. } => {}
         }
     }
 }
@@ -941,23 +951,30 @@ pub fn write_with<F: Frames>(
             _ => byframe::Maker::new(b, fps).map(Some).with_context(|| format!("by-frame mesh '{}'", b.name)),
         })
         .collect::<Result<_>>()?;
-    let mut scratch = vec![0.0f64; n * stride];
+    // zeroed pages of their own, asked for in huge pages: a large scratch otherwise costs a page fault per 4 KiB
+    let mut scratch_map = memmap2::MmapMut::map_anon((n * stride * 8).max(8))?;
+    scratch_map.advise(memmap2::Advice::HugePage)?;
+    let scratch: &mut [f64] = &mut bytemuck::cast_slice_mut(&mut scratch_map[..])[..n * stride];
     let chunk = BLOCK * stride;
     let (t_frames, t_rows, t_joints) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (t_meshes, t_store) = (AtomicU64::new(0), AtomicU64::new(0));
-    let ns = |t: Instant| t.elapsed().as_nanos() as u64;
+    let ns = |t: ThreadClock| t.ns();
     let moving = Mutex::new(key_blocks.iter().map(|&b| vec![false; b]).collect::<Vec<_>>());
     let (members, sref) = (&members, clip.as_ref());
     let sink = Sink {
         queue: Mutex::new(Queue { next: 0, pending: BTreeMap::new(), draining: false }),
         stores: Mutex::new(makers.iter().map(|_| byframe::Store::new(n)).collect()),
     };
+    // each frame evaluated as far as it shows (`shown`): the evaluator's frames; a truth dump's are whole
+    let cuts = frames.shown_cuts(plan)?;
+    let cuts = cuts.as_ref();
     {
         let blocks: Vec<Mutex<&mut [f64]>> = scratch.chunks_mut(chunk).map(Mutex::new).collect();
         let next = AtomicUsize::new(0);
         let failed: Mutex<Option<anyhow::Error>> = Mutex::new(None);
         let worker = || -> Result<()> {
             let (mut fr, mut st) = (frames.new_frame(), frames.state());
+            let mut prev = None;
             let mut jb: Vec<Vec<f32>> = plan.armatures.iter().map(|a| vec![0f32; BLOCK * a.bones.len() * 12]).collect();
             let mut cl = sref.map(Searcher::local);
             let mut mv: Vec<Vec<bool>> = key_blocks.iter().map(|&b| vec![false; b]).collect();
@@ -978,10 +995,14 @@ pub fn write_with<F: Frames>(
                     .map(|m| if m.is_some() { (k0..k1).map(|_| FrameMesh::default()).collect() } else { Vec::new() })
                     .collect();
                 for k in k0..k1 {
-                    let t = Instant::now();
-                    frames.frame(&mut st, plan.frame0 + k as f64, &mut fr)?;
+                    let t = ThreadClock::now();
+                    let f = plan.frame0 + k as f64;
+                    match cuts {
+                        Some(c) => frames.frame_shown(c, &mut st, &mut prev, f, &mut fr)?,
+                        None => frames.frame(&mut st, f, &mut fr)?,
+                    }
                     t_frames.fetch_add(ns(t), Relaxed);
-                    let t = Instant::now();
+                    let t = ThreadClock::now();
                     let r = &mut rows[(k - k0) * stride..(k - k0 + 1) * stride];
                     frame_rows(&ctx, &fr, k, r, &mut jb, k - k0);
                     if let Some(m) = members {
@@ -996,9 +1017,9 @@ pub fn write_with<F: Frames>(
                     }
                     t_rows.fetch_add(ns(t), Relaxed);
                     if let (Some(c), Some(l)) = (sref, cl.as_mut()) {
-                        c.frame(l, &fr)?;
+                        c.frame(l, &fr, plan.frame0 + k as f64)?;
                     }
-                    let t = Instant::now();
+                    let t = ThreadClock::now();
                     for (i, m) in makers.iter().enumerate() {
                         let Some(m) = m else { continue };
                         let col = ctx.cols.by_frame[i];
@@ -1007,16 +1028,16 @@ pub fn write_with<F: Frames>(
                             matrix: DMat4::from_cols_slice(&r[..16]),
                             hide: r[16] != 0.0,
                             watch: r[17] != 0.0,
-                            frame: plan.frame0 + k as f64,
+                            frame: fr.frame,
                             inputs: &r[18..],
                         };
                         let w = works[i].get_or_insert_with(|| m.work());
-                        m.frame(&row, w, &mut fms[i][k - k0]).with_context(|| format!("by-frame mesh '{}'", plan.by_frame[i].name))?;
+                        m.frame(k, &row, w, &mut fms[i][k - k0]).with_context(|| format!("by-frame mesh '{}'", plan.by_frame[i].name))?;
                     }
                     t_meshes.fetch_add(ns(t), Relaxed);
                 }
                 drop(rows);
-                let t = Instant::now();
+                let t = ThreadClock::now();
                 for (i, a) in plan.armatures.iter().enumerate() {
                     let per = a.bones.len() * 12;
                     let off = (ctx.joints_at[i] + (k0 * per) as u64) * 4;
@@ -1031,7 +1052,7 @@ pub fn write_with<F: Frames>(
                         }
                     }
                 }
-                let t = Instant::now();
+                let t = ThreadClock::now();
                 sink.submit(blk, k0, fms, &plan.by_frame)?;
                 t_store.fetch_add(ns(t), Relaxed);
             }
@@ -1053,6 +1074,9 @@ pub fn write_with<F: Frames>(
     let made: Vec<Option<Made>> = makers.iter().zip(stores).map(|(m, s)| m.as_ref().map(|_| s.finish())).collect();
     report.by_frame_s = t_meshes.into_inner() as f64 * 1e-9;
     report.by_frame_store_s = t_store.into_inner() as f64 * 1e-9;
+        if let Some(c) = cuts {
+            report.cuts = Some((c.made.load(Relaxed), c.steps.load(Relaxed) as f64 / (c.frames.load(Relaxed).max(1) * c.whole.max(1)) as f64));
+        }
     report.evals = n;
     // the live frames outside the bake's clip: evaluated for the search alone
     if let Some(c) = sref {
@@ -1068,10 +1092,10 @@ pub fn write_with<F: Frames>(
         extra.par_iter().try_for_each_init(
             || (frames.new_frame(), frames.state(), c.local()),
             |(fr, st, l), &f| -> Result<()> {
-                let t = Instant::now();
+                let t = ThreadClock::now();
                 frames.frame(st, f as f64, fr)?;
                 t_frames.fetch_add(ns(t), Relaxed);
-                c.frame(l, fr)
+                c.frame(l, fr, f as f64)
             },
         )?;
     }

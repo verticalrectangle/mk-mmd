@@ -61,10 +61,13 @@ def chain_layout(smap, side):
 
 def _skin(arm, meshes, groups, head, radius, sc):
     """The mesh vertices within radius of `head` that are weighted to at least one bone named in `groups`: their rest
-    positions in world space (m, 3), per vertex {bone name: weight} over every bone it is weighted to, the names of
-    the meshes that contributed, and (m, 2) [index into those names, vertex index]."""
+    positions in world space (m, 3); their weights over every bone they are weighted to as (bone ids (m, J) into `names`,
+    -1 past a vertex's last; weights (m, J)), each vertex's in the order of its deform entries (a bone's entries summed
+    where it has several), zero weights left out; `names`; the names of the meshes that contributed; and (m, 2) [index
+    into those names, vertex index]."""
     bones = arm.data.bones
-    pts, rows, used, ids = [], [], [], []
+    tid = {}                                         # bone name -> id, in the order first met
+    pts, bids, bws, used, ids = [], [], [], [], []
     for mesh in meshes:
         geo = sc.geometry(mesh, cache=True)
         n = len(geo.vertices)
@@ -75,24 +78,43 @@ def _skin(arm, meshes, groups, head, radius, sc):
         near = np.where(np.linalg.norm(world - head, axis=1) <= radius)[0]
         if not len(near):
             continue
-        gi = {i: nm for i, nm in enumerate(geo.group_names) if nm in bones}
-        start, group, weight = geo.deform
-        kept = 0
-        for i in near:
+        gid = np.array([tid.setdefault(nm, len(tid)) if nm in bones else -1 for nm in geo.group_names] + [-1], np.int64)
+        start, group, weight = (np.asarray(a) for a in geo.deform)
+        s0 = start[near].astype(np.int64)
+        cnt = start[near + 1].astype(np.int64) - s0
+        J = int(cnt.max())
+        if J == 0:
+            continue
+        has = np.arange(J) < cnt[:, None]
+        e = np.where(has, s0[:, None] + np.arange(J), 0)
+        g = group[e].astype(np.int64)
+        b = gid[np.where((g >= 0) & (g < len(gid) - 1), g, len(gid) - 1)]
+        w = weight[e].astype(np.float64)
+        keep = has & (b >= 0) & (w > 0)
+        order = np.argsort(~keep, axis=1, kind="stable")                  # the kept entries first, in their order
+        b = np.take_along_axis(np.where(keep, b, -1), order, 1)
+        w = np.take_along_axis(np.where(keep, w, 0.0), order, 1)
+        dup = (b[:, :, None] == b[:, None, :]) & (b[:, :, None] >= 0)
+        for r in np.flatnonzero(dup.sum((1, 2)) > (b >= 0).sum(1)):     # a bone met twice: summed at its first place
             ws = {}
-            for e in range(start[i], start[i + 1]):
-                name = gi.get(int(group[e]))
-                w = float(weight[e])
-                if name is not None and w > 0:
-                    ws[name] = ws.get(name, 0.0) + w
-            if ws and any(nm in groups for nm in ws):
-                pts.append(world[i])
-                rows.append(ws)
-                ids.append((len(used), int(i)))
-                kept += 1
-        if kept:
+            for bb, ww in zip(b[r], w[r]):
+                if bb >= 0:
+                    ws[bb] = ws.get(bb, 0.0) + ww
+            b[r], w[r] = -1, 0.0
+            b[r, :len(ws)], w[r, :len(ws)] = list(ws), list(ws.values())
+        ing = np.array([nm in groups for nm in tid] + [False])
+        ok = (ing[b] & (b >= 0)).any(1)
+        if ok.any():
+            pts.append(world[near[ok]])
+            bids.append(b[ok])
+            bws.append(w[ok])
+            ids.append(np.stack([np.full(int(ok.sum()), len(used)), near[ok]], 1))
             used.append(mesh.name)
-    return np.array(pts, float).reshape(-1, 3), rows, used, np.array(ids, int).reshape(-1, 2)
+    J = max([x.shape[1] for x in bids], default=0)
+    pad = lambda xs, v: np.concatenate([np.pad(x, ((0, 0), (0, J - x.shape[1])), constant_values=v) for x in xs])  # noqa: E731
+    if not pts:
+        return np.zeros((0, 3)), (np.zeros((0, 0), np.int64), np.zeros((0, 0))), list(tid), used, np.zeros((0, 2), int)
+    return np.concatenate(pts), (pad(bids, -1), pad(bws, 0.0)), list(tid), used, np.concatenate(ids).astype(int)
 
 
 def hand_arrays(arm, side, radius=DEFAULT_RADIUS):
@@ -126,15 +148,19 @@ def hand_arrays(arm, side, radius=DEFAULT_RADIUS):
             parents[i] = index.get(b.parent.name, -1)
     fore = [smap[f"{s}.{side}"] for s in FOREARM if f"{s}.{side}" in smap]
     wanted = set(index) | set(fore)
-    V, rows, used, vertex = _skin(arm, S.model_meshes(arm), wanted, heads[0], radius, sc)
+    V, (bid, bw), names, used, vertex = _skin(arm, S.model_meshes(arm), wanted, heads[0], radius, sc)
     if not len(V):
         raise ValueError(f"no skin vertices within {radius} m of {layout[0][1]}: is the model's mesh skinned to "
                          f"{arm.name}?")
+    col = np.array([index.get(nm, n) for nm in names] + [n])
+    tot = np.zeros(len(V))
+    for j in range(bw.shape[1]):                   # each vertex's weights summed in their order (padding adds 0)
+        tot = tot + bw[:, j]
     W = np.zeros((len(V), n + 1))
-    for r, ws in enumerate(rows):
-        tot = sum(ws.values())
-        for name, w in ws.items():
-            W[r, index.get(name, n)] += w / tot
+    r = np.arange(len(V))
+    for j in range(bw.shape[1]):                   # each weight over the sum, added to its column in that order
+        k = bid[:, j] >= 0
+        W[r[k], col[bid[k, j]]] += bw[k, j] / tot[k]
     virtual = [i for i in range(n) if layout[i][1] is None]
     dom = np.argmax(W, axis=1)
     for i in virtual:                      # a missing tip bone: continue the finger to the end of its last bone's skin

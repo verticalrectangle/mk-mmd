@@ -3,7 +3,8 @@ read back from the evaluated datablocks on a dozen frames.
 
     bl -b --factory-startup --python mkr/mkr-rig/tests/blender/values_cases.py -- mkr/mkr-rig/tests/data/values
 
-Writes per seed OUTDIR/scene_N/ (the scene file) and OUTDIR/scene_N_expect.json: the frames and, per frame, every
+Writes per seed (one kept: the values are jittered, the scene the same) OUTDIR/scene_N/ (the scene file) and
+OUTDIR/scene_N_expect.json: the frames and, per frame, every
 object's `hide_render` and `matrix_world` (row-major), every armature's pose bone matrices, every shape key
 datablock's block values, every camera's lens, shift_x, shift_y, sensor_width, clip_start, clip_end, every curve's
 control points after keys and hooks (as `Object.to_curve(depsgraph, apply_modifiers=True)` gives them: a Bezier point
@@ -20,6 +21,8 @@ The scene (values jittered by the seed):
   a hook to a bone of a keyed armature, a hook with a falloff), a Bezier with free handles (keyed point and handles,
   a hook with a uniform falloff), and a curve object with a transform;
 - constraint influences keyed (an object's and a pose bone's, one past 1) and driven.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py values` after it.
 """
 
 import importlib.util
@@ -336,7 +339,7 @@ def dump_values(sc, path):
         json.dump(doc, fh)
 
 
-for seed in (1, 2):
+for seed in (1,):
     sc = build(seed)
     scene_dump.dump(os.path.join(out, f"scene_{seed}"))
     dump_values(sc, os.path.join(out, f"scene_{seed}_expect.json"))

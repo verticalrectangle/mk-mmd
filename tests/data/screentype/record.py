@@ -27,7 +27,7 @@ from mkmmd.core import fitgeo as FG                          # noqa: E402
 from mkmmd.core import typefx as FX                          # noqa: E402
 
 FPS, N = 30, 16
-STRING = {"motion": "Wi", "tilt": "W", "wobble": "iW"}       # glyphs of the default font: no text of any project
+STRING = {"motion": "Wi", "tilt": "W", "wobble": "iW", "ol_weight": "oW", "reveal": "oWi"}   # the default font's glyphs
 
 
 class Ctx:
@@ -67,6 +67,10 @@ CASES = {
                                       "amount": 0.2, "sway": 0.5, "tilt": 12.0, "wave": 3.0},
                            "tracking": ramp(1.0, 1.5), "rot": ramp(0.0, 10.0), "pivot": "bottom"},
                },
+    "ol_weight": {"kinetic": {"weight": ramp(0.0, 0.05), "scale": ramp(1.0, 1.2)}, "outline": True,
+                  "keep": (3, 4, 8, 12, 13)},          # its quads split the other way from frame 4 to 12
+    "reveal": {"kinetic": {"weight": ramp(0.0, 0.03), "rot": ramp(0.0, 6.0)}, "outline": True,
+               "reveal": [[0.0, 0.0], [(N - 1) / FPS, 1.0]], "keep": (0, 5, 8, 11, 15)},   # typed one letter at a time
 }
 
 
@@ -74,7 +78,8 @@ def build(name, case):
     kin = FX.kinetic_spec({"kinetic": case["kinetic"]})
     em = 0.12
     P = {"kin": kin, "font": None, "align_x": "CENTER", "tracking": 1.0, "words": 1.0, "em": em, "ls": 1.0,
-         "reveal": False, "pivot": (0.31, 0.07), "panel": (1.6, 0.9), "tx": 0.25, "ty": 0.05, "depth": 0.0,
+         "reveal": bool(case.get("reveal")), "pivot": (0.31, 0.07), "panel": (1.6, 0.9), "tx": 0.25, "ty": 0.05,
+         "depth": 0.0,
          "outline": None, "backing": None}
     if case.get("outline"):
         P["outline"] = {"width": 0.06, "material": material(name + "_ol", (0.1, 0.1, 0.1)), "dz": 0.002}
@@ -84,6 +89,8 @@ def build(name, case):
     mat = material(name + "_ink", (0.8, 0.2, 0.2))
     nt = XT._tree_kinetic("mk_text_" + name, P, STRING[name], mat)
     XT._key_kinetic(Ctx(), nt, kin, P)
+    if case.get("reveal"):
+        XT._key_node(Ctx(), nt, "Reveal", case["reveal"])
     me = bpy.data.meshes.new(name)
     ob = bpy.data.objects.new(name, me)
     bpy.context.scene.collection.objects.link(ob)
@@ -112,9 +119,11 @@ def build(name, case):
 
 def record(name, case):
     ob, nt, values, neutral, constants = build(name, case)
-    cap = CAP.capture_kinetic(ob, neutral, constants)
+    kin = FX.kinetic_spec({"kinetic": case["kinetic"]})
+    ranges = {"Weight": [min(v for _, v in kin["weight"]), max(v for _, v in kin["weight"])]} if "weight" in kin else {}
+    cap = CAP.capture_kinetic(ob, neutral, constants, ranges)
     reads = BL._reads([m.node_tree for m in ob.data.materials])
-    mats = [m.name for m in ob.data.materials]
+    mats = [str(m) for m in cap["mats"]]                       # the capture's slots: the same drawn triangle order
     blob = bytearray()
 
     def put(a, dt):
@@ -146,15 +155,20 @@ def record(name, case):
         sig = (len(g["src"]), len(g["tris"]))
         word.add(k, g["attrs"]["position"], g["attrs"]["normal"], attrs, topo=None if sig == last else topo)
         last = sig
-        if k % 2 == 0:
+        keep = case.get("keep")                        # a word whose triangles change: its drawn mesh on those frames
+        if (keep is None and k % 2 == 0) or (keep is not None and k in keep):
             out[f"drawn:{k}"] = g["attrs"]["position"]
+        if keep is not None and k in keep:
+            out[f"tris:{k}"] = np.asarray(g["tris"], np.uint32)
+            out[f"slots:{k}"] = np.asarray(g["slots"], np.int64)
     word.done()
     meta = {"constants": constants, "frames": N, "window": [0, N], "mats": mats, "stats": word.stats, "shown": shown}
-    np.savez_compressed(os.path.join(OUT, name + ".npz"), meta=json.dumps(meta), fit=json.dumps(word.record()),
-                        fit_lit=np.frombuffer(bytes(blob), np.uint8),
+    fit = {} if case.get("keep") else {"fit": json.dumps(word.record()), "fit_lit": np.frombuffer(bytes(blob), np.uint8)}
+    np.savez_compressed(os.path.join(OUT, name + ".npz"), meta=json.dumps(meta), **fit,
                         **{f"ch:{k}": v for k, v in ch.items()}, **{f"cap:{k}": v for k, v in cap.items()}, **out)
     print(name, word.stats, flush=True)
 
 
 for name, case in CASES.items():
-    record(name, case)
+    if len(argv) < 3 or name in argv[2].split(","):
+        record(name, case)

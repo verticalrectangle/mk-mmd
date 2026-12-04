@@ -200,9 +200,9 @@ pub fn hold<'s>(keys: Keys, setting: Setting, windows: &[Window], scratch: &'s m
     Ok(&scratch.cur)
 }
 
-/// How many keys [`hold`] gives (its frames only: no value is read).
+/// How many keys [`hold`] gives (its frames only: no value, handle row or handle is read).
 pub fn held_len(keys: Keys, windows: &[Window], scratch: &mut Scratch) -> Result<usize> {
-    run(keys, None, windows, scratch)?;
+    run(Keys { ext: None, ..keys }, None, windows, scratch)?;
     Ok(scratch.cur.len())
 }
 

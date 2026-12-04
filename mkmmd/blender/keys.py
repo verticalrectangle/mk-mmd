@@ -9,6 +9,7 @@ world deltas with q_child = D_parent^-1 . D_want."""
 import numpy as np
 
 from .. import scn
+from ..scn import _xf32, xf
 from ..scn.xf import Matrix, Quaternion, Vector
 
 INTERP = {k: scn.INTERP[k] for k in ("CONSTANT", "LINEAR", "BEZIER")}
@@ -66,33 +67,39 @@ def key_bone_quats(arm, bone, frames, quats, interp="LINEAR", replace=True):
         set_fcurve(arm, path, c, frames, q[:, c], interp=interp, replace=replace, group=bone)
 
 
+def _quats32(qs):
+    """(n, 4) float32 of mathutils Quaternions or (n, 4) w x y z (as Quaternion(q) stores them)."""
+    if isinstance(qs, np.ndarray):
+        return qs.astype(np.float32).reshape(-1, 4)
+    return np.array([tuple(q) for q in qs], np.float32).reshape(-1, 4)
+
+
+def _conj_keys(Ri, R, qs):
+    """(Ri @ q.to_matrix() @ R).to_quaternion() of every q, in one array pass (mathutils' bits)."""
+    Ri, R = np.array(Ri, np.float32), np.array(R, np.float32)
+    q = _quats32(qs)
+    return xf.to_quaternion(_xf32.matmul(_xf32.matmul(Ri, xf.quat_to_mat3(q)), R)).astype(float)   # 3x3 products
+
+
 def key_bone_world(arm, bone, frames, q_worlds, interp="LINEAR", replace=True):
     """Keys from world-axis rotations q (mathutils Quaternions or (n, 4) arrays) added by the bone (see module doc)."""
     B = rest_rot(arm, bone)
-    Bi = B.inverted()
-    loc = []
-    for q in q_worlds:
-        q = q if isinstance(q, Quaternion) else Quaternion(q)
-        loc.append(tuple((Bi @ q.to_matrix() @ B).to_quaternion()))
-    key_bone_quats(arm, bone, frames, loc, interp=interp, replace=replace)
+    key_bone_quats(arm, bone, frames, _conj_keys(B.inverted(), B, q_worlds), interp=interp, replace=replace)
 
 
 def key_bone_arm(arm, bone, frames, q_arms, interp="LINEAR", replace=True):
     """Keys from rotations q expressed in the ARMATURE's axes (independent of where the armature is placed or how
     it moves): local = R^-1 q R with R the bone's armature-space rest rotation."""
     R = arm.data.bones[bone].matrix_local.to_3x3().normalized()
-    Ri = R.inverted()
-    loc = []
-    for q in q_arms:
-        q = q if isinstance(q, Quaternion) else Quaternion(q)
-        loc.append(tuple((Ri @ q.to_matrix() @ R).to_quaternion()))
-    key_bone_quats(arm, bone, frames, loc, interp=interp, replace=replace)
+    key_bone_quats(arm, bone, frames, _conj_keys(R.inverted(), R, q_arms), interp=interp, replace=replace)
 
 
 def key_bone_locs(arm, bone, frames, world_offsets, interp="BEZIER", replace=True):
     """Location keys from WORLD offsets (converted to the bone's local axes)."""
-    B = rest_rot(arm, bone).inverted()
-    v = np.array([tuple(B @ Vector(w)) for w in world_offsets])
+    B = np.array(rest_rot(arm, bone).inverted(), np.float32)
+    w = (world_offsets if isinstance(world_offsets, np.ndarray) else [tuple(x) for x in world_offsets])
+    w = np.asarray(w, np.float32).reshape(-1, 3)
+    v = _xf32.matvec(B, w).astype(float)               # B @ Vector(w) of every offset
     path = f'pose.bones["{bone}"].location'
     for c in range(3):
         set_fcurve(arm, path, c, frames, v[:, c], interp=interp, replace=replace, group=bone)

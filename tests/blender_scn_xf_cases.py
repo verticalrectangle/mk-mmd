@@ -1,12 +1,13 @@
 """Records the cases of `mkmmd.scn.xf` from Blender's own mathutils (tests/test_scn_xf.py replays them outside Blender).
 
-    ~/mk-scratch/native/bin/bl -b --factory-startup --python tests/blender_scn_xf_cases.py -- tests/data/scn_xf.json
+    ~/mk-scratch/native/bin/bl -b --factory-startup --python tests/blender_scn_xf_cases.py -- tests/data/scn_xf.json.gz
 
 Seeded: it writes the same cases again. A case is a snippet of Python run with mathutils' names bound to the short names
 `V M Q E BVHTree KDTree` and its arguments to `a b c d`; it leaves its result in `r` (or is one expression). The file
 holds each snippet once with its argument sets and what Blender answered: a value encoded by `enc` (floats as the
 shortest text of Blender's 32-bit value), or the name of the exception raised. `f32` holds the batched 32-bit forms
 (`xf.matvec`, `xf.matmul`, `xf.normalized3`) as mathutils computes them, to the bit."""
+import gzip
 import json
 import math
 import sys
@@ -654,7 +655,7 @@ F32 = {
 }
 
 out = sys.argv[sys.argv.index("--") + 1]
-with open(out, "w") as fh:
+with gzip.open(out, "wt") as fh:
     fh.write('{"cases": [\n')
     fh.write(",\n".join(json.dumps(c, separators=(",", ":")) for c in CASES))
     fh.write('\n],\n"ns": ')

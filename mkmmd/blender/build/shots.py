@@ -290,11 +290,15 @@ def run(ctx):
     ctx.look_owned = _owned(ctx)                   # kept beside the build's stamp too (a look made again: `relook`)
     frames = np.arange(ctx.start, ctx.end + 1)
     req = _walk(ctx, shots)                        # the cameras sample their mounts and targets on every frame
-    last = _last_read(ctx, shots)                  # the frame the cameras read last: the walk ends there, as it did
+    try:                                           # {shot: [first, last]} the cut takes from each, once for both
+        needs = TR.needs(ctx.cut_plan())
+    except TR.TransitionError:
+        needs = None                               # `_run` raises it
+    last = _last_read(ctx, shots, needs)           # the frame the cameras read last: the walk ends there, as it did
     walk = frames if last is None else np.append(frames[frames != last], last)
     got = ctx.sc.sample(req, walk, then="last") if req else Sample(walk, {}, {}, {}, {}, {})
     sampler = Sampler(ctx, got=got)
-    report = _run(ctx, shots, sampler)
+    report = _run(ctx, shots, sampler, needs=needs)
     moved = sampler.fill(frames)
     if sampler.f is not None and (moved or sampler.f != last or not req):
         # the old walk's last frame change came after the cameras were made: on the frame it read last, the cameras
@@ -401,13 +405,12 @@ def _walk(ctx, shots):
     return req
 
 
-def _last_read(ctx, shots):
+def _last_read(ctx, shots, needs):
     """The frame the cameras read last (`_run` making every camera: the last shot's last output's last reading, as
     `_camera` reads in order: its frames, a follow's `from` outside them, the framing's frames, the focus's frames),
-    where a walk frame by frame left the scene; None when the stage refuses the table (it raises there)."""
-    try:
-        needs = TR.needs(ctx.cut_plan())
-    except TR.TransitionError:
+    where a walk frame by frame left the scene; None when the stage refuses the table (it raises there; `needs` None:
+    the cut's plan refused)."""
+    if needs is None:
         return None
     sc = ctx.sc.scene
     outs = ctx.project.get("outputs") or [{"name": "main", "size": [sc.render.resolution_x, sc.render.resolution_y]}]
@@ -442,15 +445,16 @@ def _last_read(ctx, shots):
     return last
 
 
-def _run(ctx, shots, S, only=None, old=None, looks=False):
+def _run(ctx, shots, S, only=None, old=None, looks=False, needs=None):
     """The stage, reading the scene through the Sampler `S`. With `only` (shot names) and `old` (the scene's shot table):
     `replay`'s, the other shots' cameras and looks as `old` has them; with `looks` too (`relook`'s) every look, the
-    windows', the rings' and the freezes' made again."""
+    windows', the rings' and the freezes' made again. `needs`: `TR.needs` of the cut's plan when made already."""
     try:
         plan = ctx.cut_plan()
     except TR.TransitionError as e:
         raise BuildError(str(e)) from None
-    needs = TR.needs(plan)                       # {shot: [first, last]}: frames a transition or insert takes from a shot
+    if needs is None:
+        needs = TR.needs(plan)                   # {shot: [first, last]}: frames a transition or insert takes from a shot
     sc = ctx.sc.scene
     coll = ctx.sc.make("collection", "Cameras")
     outs = ctx.project.get("outputs") or [{"name": "main", "size": [sc.render.resolution_x, sc.render.resolution_y]}]
@@ -678,15 +682,25 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
     shake = float(sp.get("shake", 0.0))
     rng = np.random.default_rng(zlib.crc32(f"{name}@{asp}".encode()))
     jit = PF.lowpass(rng.normal(0, 1, (len(frames), 3)), 6.0) * math.radians(shake) * 2.5 if shake else None
-    quats = []
-    for i in range(len(frames)):
-        d = xf.Vector(aim[i]) - xf.Vector(pos[i])
-        q = d.to_track_quat("-Z", "Y")
-        q = q @ xf.Quaternion((0, 0, 1), math.radians(rolls[i]))
+    if xf.NATIVE:                            # the same float32 bits over the frames at once (xf's array forms)
+        F32, z = np.float32, np.zeros((len(frames), 3), np.float32)
+        axis = lambda i: z + np.eye(3, dtype=F32)[i]                    # noqa: E731
+        q = xf.quat_mul(xf.track_quat(np.asarray(aim, F32) - np.asarray(pos, F32), "-Z", "Y"),
+                        xf.axis_angle_quat(axis(2), np.radians(np.asarray(rolls, float)).astype(F32)))
         if jit is not None:
-            q = q @ xf.Quaternion((1, 0, 0), jit[i, 0]) @ xf.Quaternion((0, 1, 0), jit[i, 1]) @ \
-                xf.Quaternion((0, 0, 1), jit[i, 2] * 0.5)
-        quats.append(tuple(q))
+            for i, a in ((0, jit[:, 0]), (1, jit[:, 1]), (2, jit[:, 2] * 0.5)):
+                q = xf.quat_mul(q, xf.axis_angle_quat(axis(i), np.asarray(a, float).astype(F32)))
+        quats = [tuple(r) for r in np.asarray(q, np.float64).tolist()]
+    else:                                    # mathutils, a frame at a time
+        quats = []
+        for i in range(len(frames)):
+            d = xf.Vector(aim[i]) - xf.Vector(pos[i])
+            q = d.to_track_quat("-Z", "Y")
+            q = q @ xf.Quaternion((0, 0, 1), math.radians(rolls[i]))
+            if jit is not None:
+                q = q @ xf.Quaternion((1, 0, 0), jit[i, 0]) @ xf.Quaternion((0, 1, 0), jit[i, 1]) @ \
+                    xf.Quaternion((0, 0, 1), jit[i, 2] * 0.5)
+            quats.append(tuple(q))
     K.key_vec(cam, "location", frames, pos, interp="LINEAR")
     K.key_vec(cam, "rotation_quaternion", frames, K.continuous(quats), interp="LINEAR")
     if not fe:                               # a fisheye's lens is its own (sized above), never keyed

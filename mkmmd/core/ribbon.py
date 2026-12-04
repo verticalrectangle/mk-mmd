@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+from . import exact as EX
 from . import lanes as LN
 
 STYLES = ("crayon", "toothpaste", "neon")
@@ -449,8 +450,8 @@ def orbit(center, axes, o):
     r = r0 + (r1 - r0) * u
     local = np.stack([r * np.sin(th), -r * np.cos(th), o["height"] + o["rise"] * u], 1)
     out = np.stack([np.sin(th), -np.cos(th), np.zeros(n)], 1)
-    R = np.asarray(axes, float) @ _rx(-o["tilt"][0]) @ _ry(-o["tilt"][1])
-    return np.asarray(center, float) + local @ R.T, out @ R.T
+    R = EX.mm(EX.mm(np.asarray(axes, float), _rx(-o["tilt"][0])), _ry(-o["tilt"][1]))
+    return np.asarray(center, float) + EX.mm(local, R.T), EX.mm(out, R.T)
 
 
 def spiral(base, axes, o, top):
@@ -468,7 +469,7 @@ def spiral(base, axes, o, top):
     local = np.stack([r * np.sin(th), -r * np.cos(th), z0 + (z1 - z0) * u], 1)
     out = np.stack([np.sin(th), -np.cos(th), np.zeros(n)], 1)
     A = np.asarray(axes, float)
-    return np.asarray(base, float) + local @ A.T, out @ A.T
+    return np.asarray(base, float) + EX.mm(local, A.T), EX.mm(out, A.T)
 
 
 def catmull(points, closed=False):
@@ -606,7 +607,10 @@ def _smooth(X, k):
     pad = np.concatenate([X[half:0:-1], X, X[-2:-half - 2:-1]]) if len(X) > half + 1 else np.pad(
         X, [(half, half)] + [(0, 0)] * (X.ndim - 1), mode="edge")
     flat = pad.reshape(len(pad), -1)
-    out = np.stack([np.convolve(flat[:, j], w, mode="valid") for j in range(flat.shape[1])], 1)
+    wr = w[::-1]                       # np.convolve's sums as Blender's numpy makes them: left to right, plain
+    out = flat[:len(X)] * wr[0]
+    for j in range(1, len(wr)):
+        out = out + flat[j:j + len(X)] * wr[j]
     return out.reshape((len(X),) + X.shape[1:])
 
 
@@ -657,8 +661,8 @@ def wobble(P, F, s, width, amp, seed):
 
 def orbit_start(center, axes, o, p0):
     """The start angle (degrees) of an orbit nearest a point `p0` (a nozzle): where the lead-in to it is shortest."""
-    R = np.asarray(axes, float) @ _rx(-o["tilt"][0]) @ _ry(-o["tilt"][1])
-    q = R.T @ (np.asarray(p0, float) - np.asarray(center, float))
+    R = EX.mm(EX.mm(np.asarray(axes, float), _rx(-o["tilt"][0])), _ry(-o["tilt"][1]))
+    q = EX.mv(R.T, np.asarray(p0, float) - np.asarray(center, float))
     return math.degrees(math.atan2(q[0], -q[1]))
 
 

@@ -9,6 +9,8 @@
   `ROTATION_DIFF`, `LOC_DIFF` on random animated objects (parented or not, every rotation mode, negative scales) and
   pose bones, each driving a custom property of a holder object; read back from the evaluated holder after a frame
   change, with every target's state on that frame (from the evaluated objects).
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py shapes` after it.
 """
 
 import json

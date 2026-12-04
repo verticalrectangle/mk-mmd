@@ -40,6 +40,7 @@
 //! deforming bone with B-Bone segments that a vertex weighs; any other modifier shown in the viewport; a vertex group
 //! named by a block or a modifier that the mesh lacks; shape key blocks that are not the mesh dump's.
 
+pub mod bound;
 pub mod bvh;
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -502,19 +503,8 @@ impl Skin {
                 pose.len(),
                 m.rest_inv.len()
             );
-            // Back to object space from the armature's: `object⁻¹ · armature`; there: its inverse.
-            let post = mul_f32(&inverse_f32(&world32), &arm_world.as_mat4());
-            let pre = inverse_f32(&post);
-            for (b, mat) in work.mats.iter_mut().enumerate().take(pose.len()) {
-                if m.used[b] {
-                    let p = match &m.rest {
-                        Some(local) => local[b],
-                        None => pose[b].as_mat4(),
-                    };
-                    *mat = mul_f32(&p, &m.rest_inv[b]);
-                }
-            }
-            linear(m, &pre, &post, &work.mats, co);
+            let (pre, post) = m.prepare(&world32, &arm_world, pose, &mut work.mats);
+            linear(m, &pre, &post, &work.mats, co, 0);
         }
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for (p, c) in out.positions.iter_mut().zip(co.iter()) {
@@ -543,11 +533,32 @@ impl Skin {
     }
 }
 
+impl ArmatureDeform {
+    /// A frame's maps: into the armature's space and back (`pre`, `post`: `object⁻¹ · armature` and its inverse),
+    /// per used bone `pose · matrix_local⁻¹` into `mats`.
+    fn prepare(&self, world32: &Mat4, arm_world: &DMat4, pose: &[DMat4], mats: &mut [Mat4]) -> (Mat4, Mat4) {
+        let post = mul_f32(&inverse_f32(world32), &arm_world.as_mat4());
+        let pre = inverse_f32(&post);
+        for (b, mat) in mats.iter_mut().enumerate().take(pose.len()) {
+            if self.used[b] {
+                let p = match &self.rest {
+                    Some(local) => local[b],
+                    None => pose[b].as_mat4(),
+                };
+                *mat = mul_f32(&p, &self.rest_inv[b]);
+            }
+        }
+        (pre, post)
+    }
+}
+
 /// Linear blend in Blender's 32-bit order: the vertex into the armature's space (`pre`), each entry's
 /// `(D p − p) · w` summed in the mesh's order with the weights, the sum times `mask / Σw` added to `p` when `Σw`
-/// exceeds 1e-4, back (`post`); a vertex the modifier's group weighs 0 is not touched.
-fn linear(m: &ArmatureDeform, pre: &Mat4, post: &Mat4, mats: &[Mat4], co: &mut [Vec3]) {
-    for (v, p) in co.iter_mut().enumerate() {
+/// exceeds 1e-4, back (`post`); a vertex the modifier's group weighs 0 is not touched. `co` holds the vertices
+/// from `v0` on.
+fn linear(m: &ArmatureDeform, pre: &Mat4, post: &Mat4, mats: &[Mat4], co: &mut [Vec3], v0: usize) {
+    for (i, p) in co.iter_mut().enumerate() {
+        let v = v0 + i;
         let scale = match &m.mask {
             Some(mask) if mask[v] == 0.0 => continue,
             Some(mask) => mask[v],
@@ -580,8 +591,13 @@ pub struct SceneSkin {
 impl SceneSkin {
     /// Mesh object `object` of `scene` with its mesh dump `mesh`; `layout` is the frames' (`Frame::bones` order).
     pub fn new(scene: &Scene, layout: &Layout, object: &str, mesh: &Mesh) -> Result<SceneSkin> {
-        let spec = Spec::from_scene(scene, object)?;
-        let skin = Skin::new(mesh, &spec).with_context(|| format!("mesh object '{object}'"))?;
+        SceneSkin::with_spec(scene, layout, object, mesh, &Spec::from_scene(scene, object)?)
+    }
+
+    /// [`SceneSkin::new`] with the settings `spec` (`Spec::from_scene`'s, a caller having taken out a modifier it
+    /// plays itself: the C interface's Mesh Cache).
+    pub fn with_spec(scene: &Scene, layout: &Layout, object: &str, mesh: &Mesh, spec: &Spec) -> Result<SceneSkin> {
+        let skin = Skin::new(mesh, spec).with_context(|| format!("mesh object '{object}'"))?;
         let index = |name: &str| {
             scene.objects.iter().position(|o| o.name == name).ok_or_else(|| anyhow!("no object '{name}' in the scene"))
         };
@@ -621,6 +637,24 @@ impl SceneSkin {
             },
             work,
             out,
+        )
+    }
+
+    /// The mesh's box on `frame` ([`Skin::bound`]): `None` where only the whole mesh gives its bits.
+    pub fn bound_frame(&self, boxer: &bound::Boxer, frame: &Frame, work: &mut bound::BoxWork) -> Result<Option<([f32; 3], [f32; 3])>> {
+        let keys: &[f64] = match self.shape_keys {
+            Some(k) => &frame.shape_keys[k],
+            None => &[],
+        };
+        self.skin.bound(
+            boxer,
+            keys,
+            &frame.matrix_world[self.object],
+            |i| {
+                let (ob, slot) = self.armatures[i];
+                (frame.matrix_world[ob], &frame.bones[slot][..])
+            },
+            work,
         )
     }
 

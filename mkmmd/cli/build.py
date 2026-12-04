@@ -95,8 +95,14 @@ def add(sub):
     p.add_argument("--force", action="store_true", help="build even when nothing it reads changed since the last build")
     p.add_argument("--native", action="store_true",
                    help="build in this process on the native scene, no Blender (mkmmd.native.build): the scene file "
-                        "<blend minus .blend>.scene/ instead of the .blend; no build stamp (always builds); a stage the "
-                        "native side refuses fails the build")
+                        "<blend minus .blend>.scene/ instead of the .blend; with MK_NATIVE_STAMPS=1 a stage whose "
+                        "reads did not change since the last native build is restored, not run (the report's "
+                        "\"stamps\" says which ran and why; --force runs every stage); a stage the native side "
+                        "refuses fails the build")
+    p.add_argument("--verify-stamps", action="store_true",
+                   help="--native: after the build, build the project whole (no stamps) into a scratch out and "
+                        "compare it with what this build left (scene file at tolerance 0, bakediff at 0, the files "
+                        "beside it): the report's \"verify_stamps\"; exit 1 when they differ")
     p.add_argument("--blender", action="store_true", help="build in Blender (the reference backend)")
     add_project_arg(p)
     p.set_defaults(func=run)
@@ -207,15 +213,24 @@ def _native(args, proj, out, auto=False):
             if why is not None:
                 print(f"mk build: Blender builds this project: native refuses {why[0]}: {why[1]}", file=sys.stderr)
                 return None
-        res = NB.build(job, project=proj)
+        if args.verify_stamps:             # each keep this build makes restored at once and compared (stamps)
+            os.environ.setdefault("MK_NATIVE_KEEP", "check")
+        res = NB.build(job, project=proj, force=args.force)
         if auto and res.get("failed", {}).get("refusal"):
             print(f"mk build: Blender builds this project: native refused {res['failed']['stage']}: "
                   f"{res['failed']['error']} (after {round(time.time() - t0, 1)} s)", file=sys.stderr)
             return None
+    if args.verify_stamps and not args.bake and "failed" not in res:
+        from ..native import stamps as ST
+        res["verify_stamps"] = ST.verify(str(proj.root), blend, cache, NB.rig_bin(), res)
     res["seconds"] = round(time.time() - t0, 1)
     emit(res)
     if "failed" in res:
         print(f"mk build --native: stage {res['failed']['stage']} failed: {res['failed']['error']}", file=sys.stderr)
+        return 1
+    if "verify_stamps" in res and not res["verify_stamps"]["same"]:
+        print(f"mk build --native: the whole build differs from the stamped one: {res['verify_stamps']}",
+              file=sys.stderr)
         return 1
     return 0
 

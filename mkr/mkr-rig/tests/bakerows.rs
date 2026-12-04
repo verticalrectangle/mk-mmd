@@ -438,14 +438,37 @@ fn home(p: &str) -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap()).join(p)
 }
 
+/// The bench build's one file with this extension (its bake folder, its wear table).
+fn bench_build(ext: &str) -> PathBuf {
+    let build = home("mk-scratch/perf/bench13/proj/build");
+    std::fs::read_dir(&build)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == ext))
+        .unwrap_or_else(|| panic!("{}: no .{ext}", build.display()))
+}
+
+/// The bench's wear table where its scene's Mesh Cache modifiers name it, and where the copy of its build keeps it.
+fn bench_wear(scene: &Scene) -> (String, String) {
+    let file = scene
+        .objects
+        .iter()
+        .flat_map(|o| o.modifiers.iter())
+        .find(|m| m.kind == "MESH_CACHE")
+        .map(|m| mkr_rig::meshcache::Settings::from_modifier(m).unwrap().file)
+        .expect("the bench's scene has a Mesh Cache modifier");
+    let from = Path::new(&file).parent().unwrap().to_string_lossy().into_owned();
+    (from, bench_build("wear").to_string_lossy().into_owned())
+}
+
 /// The bench: rerun with `cargo test --release -p mkr-rig --no-default-features --features bakerows --offline --test
 /// bakerows -- --ignored --nocapture`, then `cd ~/mk-scratch/native/wt && uv run python -m mkmmd.bakediff
-/// ~/mk-scratch/perf/bench13/proj/build/stars_calling.bake ~/mk-scratch/native/rows/bench.bake`. Its points' semantic
+/// ~/mk-scratch/perf/bench13/proj/build/<its>.bake ~/mk-scratch/native/rows/bench.bake`. Its points' semantic
 /// bone names come from `~/mk-scratch/native/rows/bone_names.json` (`rows/bone_names.py`: mkmmd.core.bonemap).
 #[test]
 #[ignore = "needs the bench's bake, scene file and truth dump"]
 fn bench() {
-    let src = home("mk-scratch/perf/bench13/proj/build/stars_calling.bake");
+    let src = bench_build("bake");
     let out = home("mk-scratch/native/rows/bench.bake");
     let t = Instant::now();
     let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
@@ -463,10 +486,8 @@ fn bench() {
         anim: Some(&anim),
         bone_names: names,
         meshes: Some(home("mk-scratch/native/cache/straps")),
-        remap: vec![(
-            "/home/alexis/Videos/stars_calling/build/stars_calling.wear".into(),
-            home("mk-scratch/perf/bench13/proj/build/stars_calling.wear").to_string_lossy().into_owned(),
-        )],
+        remap: vec![bench_wear(&scene)],
+        ..Inputs::default()
     };
     let plan = Plan::from_bake(&src, &scene, &inputs).unwrap();
     let t_plan = t.elapsed().as_secs_f64();
@@ -732,17 +753,15 @@ fn clip_search() {
 fn bench_clip() {
     use mkr_rig::bakerows::clipwalk::{self, Meshes};
     use std::os::unix::fs::FileExt;
-    let src = home("mk-scratch/perf/bench13/proj/build/stars_calling.bake");
+    let src = bench_build("bake");
     let scene = Scene::read(home("mk-scratch/native/scenes/bench13")).unwrap();
     let anim = Animation::new(&scene).unwrap();
     let inputs = Inputs {
         anim: Some(&anim),
         bone_names: HashMap::new(),
         meshes: Some(home("mk-scratch/native/clipwire/meshes")),
-        remap: vec![(
-            "/home/alexis/Videos/stars_calling/build/stars_calling.wear".into(),
-            home("mk-scratch/perf/bench13/proj/build/stars_calling.wear").to_string_lossy().into_owned(),
-        )],
+        remap: vec![bench_wear(&scene)],
+        ..Inputs::default()
     };
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(src.join("bake.json")).unwrap()).unwrap();
     let mut plan = Plan::default();

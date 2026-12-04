@@ -49,19 +49,23 @@ def cut_radius(V, T, a, u, L, fracs):
     T = T.reshape(-1, 3)
     rel = V[:, used] - a[:, None, :]
     z = np.einsum("fni,fi->fn", rel, u)
-    perp = rel - z[..., None] * u[:, None, :]
     zt = z[:, T]                                                     # (F, m, 3)
     lo, hi = zt.min(-1), zt.max(-1)
     s = np.linspace(0.0, 1.0, SUB)[:, None]
     F = len(V)
     r_out, l_out = np.full((F, len(fracs)), np.nan), np.zeros((F, len(fracs)))
+    z0s = np.asarray(fracs)[:, None] * L[None]                        # (K, F): each cut's height, frame by frame
+    cf, ct = np.nonzero((lo < z0s.max(0)[:, None]) & (hi >= z0s.min(0)[:, None]))   # what some cut may cross
+    clo, chi = lo[cf, ct], hi[cf, ct]
     for k, f in enumerate(fracs):
-        z0 = f * L                                                   # the triangles the plane crosses, frame by frame
-        fi, ti = np.nonzero((lo < z0[:, None]) & (hi >= z0[:, None]))  # (a corner on the plane counts as above it)
+        z0 = z0s[k]                                                  # the triangles the plane crosses, frame by frame
+        c = (clo < z0[cf]) & (chi >= z0[cf])                         # (a corner on the plane counts as above it)
+        fi, ti = cf[c], ct[c]
         if not len(fi):
             continue
         tz = zt[fi, ti] - z0[fi, None]                               # (c, 3) heights of the corners over the plane
-        pts = perp[fi[:, None], T[ti]]                               # (c, 3, 3)
+        tc = T[ti]                                                   # (c, 3): the corners off the line
+        pts = rel[fi[:, None], tc] - z[fi[:, None], tc][..., None] * u[fi][:, None, :]   # (c, 3, 3)
         ends, hit = [], []
         for i, j in ((0, 1), (1, 2), (2, 0)):                        # where the plane crosses each edge
             za, zb = tz[:, i], tz[:, j]
@@ -70,9 +74,9 @@ def cut_radius(V, T, a, u, L, fracs):
             ends.append(pts[:, i] + (pts[:, j] - pts[:, i]) * w)
             hit.append(c)
         hit, ends = np.stack(hit, -1), np.stack(ends, 1)             # (c, 3), (c, 3, 3): a crossed triangle has two
-        order = np.argsort(~hit, axis=-1, kind="stable")[:, :2]
-        p1 = np.take_along_axis(ends, order[:, 0, None, None], 1)[:, 0]
-        p2 = np.take_along_axis(ends, order[:, 1, None, None], 1)[:, 0]
+        h0 = hit[:, 0, None]                                         # a crossed triangle's two crossings, in edge order
+        p1 = np.where(h0, ends[:, 0], ends[:, 1])
+        p2 = np.where(h0 & hit[:, 1, None], ends[:, 1], ends[:, 2])
         two = hit.sum(-1) == 2
         seg = np.where(two, np.linalg.norm(p2 - p1, axis=-1), 0.0)
         r = np.linalg.norm(p1[:, None, :] * (1.0 - s) + p2[:, None, :] * s, axis=-1).mean(-1)
@@ -146,14 +150,16 @@ class SkinCollapse(Metric):
                 T = tri[mine & (sk["object"][tri[:, 0]] == o)]
                 if not len(T):
                     continue
-                r0, len0 = cut_radius(R[None], T, a0[None], (d0 / L0)[None], np.array([L0]), fracs)
+                used, T = np.unique(T, return_inverse=True)      # its own vertices only (cut_radius's own order)
+                T = T.reshape(-1, 3)
+                r0, len0 = cut_radius(R[None, used], T, a0[None], (d0 / L0)[None], np.array([L0]), fracs)
                 keep = len0[0] >= MIN_CUT
                 if not keep.any():
                     continue
                 ratio = np.full((len(frames), len(fracs)), np.nan)
                 for c in range(0, len(frames), CHUNK):
                     sl = slice(c, c + CHUNK)
-                    r, _ = cut_radius(P[sl].astype(float), T, a[sl], d[sl] / L[sl, None], L[sl], fracs)
+                    r, _ = cut_radius(P[sl][:, used].astype(float), T, a[sl], d[sl] / L[sl, None], L[sl], fracs)
                     ratio[sl] = r / r0[0]
                 ratio[:, ~keep] = np.nan
                 if np.isnan(ratio).all():
@@ -166,7 +172,7 @@ class SkinCollapse(Metric):
                 if region not in per or max(entry["loss"], entry["swell"]) > max(per[region]["loss"], per[region]["swell"]):
                     per[region] = entry
                 if worst is None or change[fi, ki] > worst[0]:
-                    worst = (float(change[fi, ki]), float(ratio[fi, ki]), fi, ki, region, obj, T, a, d, L)
+                    worst = (float(change[fi, ki]), float(ratio[fi, ki]), fi, ki, region, obj, used[T], a, d, L)
         if worst is None:
             raise CheckError(f"skin_collapse: no cut of {', '.join(sk['regions'])} crosses {MIN_CUT * 100:g} cm of mesh"
                              + left_out)

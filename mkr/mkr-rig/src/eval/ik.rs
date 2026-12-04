@@ -28,8 +28,9 @@ impl Evaluator<'_> {
                 }
             }
             if !why.is_empty() {
-                self.unsupported.push(Unsupported { what: self.step_name(Step::Tree(t)), why: why.join("; ") });
-                self.trees[t].solve = false;
+                let what = self.step_name(Step::Tree(t));
+                std::sync::Arc::make_mut(&mut self.unsupported).push(Unsupported { what, why: why.join("; ") });
+                std::sync::Arc::make_mut(&mut self.trees)[t].solve = false;
             }
         }
     }
@@ -97,7 +98,7 @@ impl Evaluator<'_> {
         let root_parent = arm.bones[tree.ik.bones[0]]
             .parent
             .map(|p| ik::RootParent { rest: arm.bones[p].rest.matrix_local, pose: out.bones[a][p] });
-        let solved = ik::solve(root_parent.as_ref(), &st.ik_bones, &st.ik_goals, tree.ik.iterations)?;
+        let solved = ik::solve_into(root_parent.as_ref(), &st.ik_bones, &st.ik_goals, tree.ik.iterations, &mut st.ik)?;
         for (i, &b) in tree.ik.bones.iter().enumerate() {
             // Blender's pose matrices are 32-bit numbers.
             out.bones[a][b] = solved[i].as_mat4().as_dmat4();

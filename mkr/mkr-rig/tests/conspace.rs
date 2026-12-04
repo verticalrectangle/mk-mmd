@@ -2,6 +2,8 @@
 //! The `conspace` module against Blender 4.2's own conversions and blends (tests/blender/conspace_cases.py wrote
 //! tests/data/conspace).
 
+mod common;
+
 use std::path::Path;
 
 use mkr_rig::bone::{BoneRest, InheritScale, Parent, ParentTransform};
@@ -49,7 +51,7 @@ impl Bone {
 
 fn load<T: DeserializeOwned>(name: &str) -> T {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/conspace").join(name);
-    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap()
+    serde_json::from_slice(&common::read(&path).unwrap()).unwrap()
 }
 
 fn diff(a: &DMat4, b: &DMat4) -> f64 {
@@ -306,10 +308,10 @@ mod bits {
         for family in ["near", "far", "scaled"] {
             for k in 0.. {
                 let path = dir.join(format!("bits_{family}_{k}.json"));
-                if !path.exists() {
+                if !common::exists(&path) {
                     break;
                 }
-                let f: Bits = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                let f: Bits = serde_json::from_slice(&common::read(&path).unwrap()).unwrap();
                 let world = rows32(&hex_floats(&f.world));
                 let floats = hex_floats(&f.bones);
                 let per = floats.len() / f.parent.len();

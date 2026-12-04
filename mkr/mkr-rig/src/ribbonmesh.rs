@@ -75,12 +75,13 @@ pub struct Settings {
 }
 
 /// A curve point and the attributes the tree reads: `f` the side the flat faces (`mk_f`), `w` the width scale
-/// (`mk_w`).
+/// (`mk_w`); `s` the arc length the materials read (`mk_s`), carried along like `w` (0 unless [`Ribbon::set_s`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Point {
     pub p: V3,
     pub f: V3,
     pub w: f32,
+    pub s: f32,
 }
 
 /// How much of the output buffers a frame filled.
@@ -138,7 +139,7 @@ impl Ribbon {
         ensure!(n >= 2, "ribbon centre line of {n} points: not implemented");
         ensure!(settings.resolution >= 3, "ribbon profile of {} points: not implemented", settings.resolution);
         ensure!(settings.materials >= 1, "ribbon with no material");
-        let centre: Vec<Point> = (0..n).map(|i| Point { p: positions[i], f: mk_f[i], w: mk_w[i] }).collect();
+        let centre: Vec<Point> = (0..n).map(|i| Point { p: positions[i], f: mk_f[i], w: mk_w[i], s: 0.0 }).collect();
         let mut acc = Vec::with_capacity(n);
         lengths(&centre, &mut acc);
         if let Some(i) = acc.windows(2).position(|w| w[1] <= w[0]) {
@@ -181,6 +182,23 @@ impl Ribbon {
     pub fn pv(&self, v: usize) -> V3 {
         self.unit[v % self.unit.len()]
     }
+    /// The centre line's `mk_s` (a value a point), carried through the tree like `mk_w` ([`Ribbon::vertex_s`]).
+    pub fn set_s(&mut self, mk_s: &[f32]) -> Result<()> {
+        ensure!(mk_s.len() == self.centre.len(), "ribbon centre line: {} points but {} mk_s", self.centre.len(), mk_s.len());
+        for (q, &s) in self.centre.iter_mut().zip(mk_s) {
+            q.s = s;
+        }
+        Ok(())
+    }
+
+    /// Each vertex's `mk_s` on the frame [`Ribbon::eval`] last made with `work` (a ring's vertices its point's).
+    pub fn vertex_s(&self, work: &Work, out: &mut [f32]) {
+        let r = self.unit.len();
+        for (ring, q) in out.chunks_exact_mut(r).zip(&work.fine) {
+            ring.fill(q.s);
+        }
+    }
+
 
     pub fn work(&self) -> Work {
         let m = self.max_points;
@@ -472,6 +490,7 @@ fn lerp(a: &Point, b: &Point, t: f32) -> Point {
         p: [0, 1, 2].map(|k| mix(a.p[k], b.p[k])),
         f: [0, 1, 2].map(|k| mix(a.f[k], b.f[k])),
         w: mix(a.w, b.w),
+        s: mix(a.s, b.s),
     }
 }
 

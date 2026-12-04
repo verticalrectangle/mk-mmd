@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::Value;
 
-use super::byframe::{ByFrame, Make, CACHE_VALUES};
+use super::byframe::{ByFrame, Make, RibbonAttr, CACHE_VALUES, RIBBON_INPUTS};
 use super::json::J;
 use super::source::object_index;
 use crate::anim::Animation;
@@ -51,6 +51,9 @@ pub struct Plan {
     pub lit_cameras: Vec<LitCamera>,
     pub sockets: Vec<Socket>,
     pub lit_objects: Vec<LitObject>,
+    /// The freezes (bake.json `freezes`): Blender frames `[f0, f1)` that hold the world on `f0`
+    /// ([`Frozen`](super::Frozen)).
+    pub freezes: Vec<[f64; 2]>,
 }
 
 /// `joints/NAME`: `gl(W P B⁻¹ W⁻¹)` per bone.
@@ -106,10 +109,148 @@ pub struct Inputs<'a> {
     /// `wrist.L`, PMX names) to the bone's (what `mkmmd.core.bonemap` resolves).
     pub bone_names: HashMap<String, HashMap<String, String>>,
     /// A folder of mesh dumps (`mkmmd/blender/mesh_dump.py`) by object name: the base meshes of by-frame meshes played
-    /// from a point cache.
+    /// from a point cache, a ribbon's centre line, the evaluated mesh of a mesh whose modifiers make the same mesh on
+    /// every frame (its mesh.json marked `"evaluated": true`).
     pub meshes: Option<PathBuf>,
     /// `(old, new)` prefixes of a mesh cache's file path (a project moved since the scene was saved).
     pub remap: Vec<(String, String)>,
+    /// Per ribbon object its tree's constants ([`read_members_in`]: the assembler's `members_in.json`).
+    pub ribbons: HashMap<String, RibbonTree>,
+    /// Per by-frame lit mesh what its materials read (bake_lit `_reads`: `attr:NAME`, `uv:`...), beside the keys of
+    /// the source bake's geometries ([`read_members_in`]).
+    pub reads: HashMap<String, Vec<String>>,
+}
+
+/// A ribbon's node tree (`ribbon_nodes.tree`) as the plan is given it: its constants, the modifier running it and
+/// the modifier's property ids of the tree's inputs ([`RIBBON_INPUTS`] order).
+#[derive(Debug, Clone)]
+pub struct RibbonTree {
+    pub settings: crate::ribbonmesh::Settings,
+    pub modifier: String,
+    pub inputs: [String; 3],
+}
+
+/// What the assembler gives the walk in `members_in.json` (the source bake's folder; nothing without the file or
+/// the keys) into `inputs`: `"ribbons": {object: {resolution, half, aspect, spacing, cap, cap_cuts, materials,
+/// inputs: {Grow, Tail, Thick: id}, modifier}}` ([`Inputs::ribbons`]), `"reads": {object: [key, ...]}`
+/// ([`Inputs::reads`]).
+pub fn read_members_in(src: &Path, inputs: &mut Inputs) -> Result<()> {
+    let path = src.join("members_in.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let doc: Value = serde_json::from_slice(&std::fs::read(&path)?).with_context(|| format!("{}", path.display()))?;
+    for (name, r) in doc.get("reads").and_then(Value::as_object).into_iter().flatten() {
+        let keys = r.as_array().and_then(|a| a.iter().map(|k| k.as_str().map(str::to_string)).collect::<Option<Vec<_>>>());
+        let keys = keys.ok_or_else(|| anyhow!("{}: reads of '{name}' are not a list of strings", path.display()))?;
+        inputs.reads.insert(name.clone(), keys);
+    }
+    let out = &mut inputs.ribbons;
+    let Some(rs) = doc.get("ribbons").and_then(Value::as_object) else { return Ok(()) };
+    for (name, r) in rs {
+        let what = || format!("{}: ribbon '{name}'", path.display());
+        let f = |k: &str| r.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("{}: no number '{k}'", what()));
+        let u = |k: &str| r.get(k).and_then(Value::as_u64).ok_or_else(|| anyhow!("{}: no whole number '{k}'", what()));
+        let id = |k: &str| {
+            r.get("inputs").and_then(|i| i.get(k)).and_then(Value::as_str).map(str::to_string)
+                .ok_or_else(|| anyhow!("{}: no inputs.{k}", what()))
+        };
+        let settings = crate::ribbonmesh::Settings {
+            resolution: u("resolution")? as usize,
+            half: f("half")?,
+            aspect: f("aspect")?,
+            spacing: f("spacing")?,
+            cap: f("cap")?,
+            cap_cuts: u("cap_cuts")? as u32,
+            materials: u("materials")? as usize,
+        };
+        let modifier = r.get("modifier").and_then(Value::as_str).unwrap_or("Ribbon").to_string();
+        let inputs = [id(RIBBON_INPUTS[0])?, id(RIBBON_INPUTS[1])?, id(RIBBON_INPUTS[2])?];
+        out.insert(name.clone(), RibbonTree { settings, modifier, inputs });
+    }
+    Ok(())
+}
+
+/// A mesh dump's own fields beyond what `meshcache::Mesh` reads: its `evaluated` mark and its attributes' arrays.
+pub(crate) struct DumpExtra {
+    doc: Value,
+    bin: Vec<u8>,
+}
+
+impl DumpExtra {
+    pub(crate) fn read(dir: &Path) -> Result<DumpExtra> {
+        let doc: Value = serde_json::from_slice(&std::fs::read(dir.join("mesh.json"))?)
+            .with_context(|| format!("{}: mesh.json", dir.display()))?;
+        let bin = std::fs::read(dir.join("mesh.bin")).with_context(|| format!("cannot read {}", dir.join("mesh.bin").display()))?;
+        Ok(DumpExtra { doc, bin })
+    }
+
+    /// The dump is of the object's evaluated mesh (its modifiers applied), not its own.
+    pub(crate) fn evaluated(&self) -> bool {
+        self.doc.get("evaluated").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    /// It has a (non-internal) attribute `name`.
+    pub(crate) fn has_attr(&self, name: &str) -> bool {
+        !name.is_empty()
+            && !name.starts_with('.')
+            && self.doc.get("attributes").and_then(Value::as_array).is_some_and(|a| {
+                a.iter().any(|x| x.get("name").and_then(Value::as_str) == Some(name))
+            })
+    }
+
+    /// It has a UV map.
+    pub(crate) fn has_uv(&self) -> bool {
+        self.doc.get("uv_maps").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+    }
+
+    /// It has a colour attribute.
+    pub(crate) fn has_color(&self) -> bool {
+        self.doc.get("attributes").and_then(Value::as_array).is_some_and(|a| {
+            a.iter().any(|x| matches!(x.get("data_type").and_then(Value::as_str), Some("FLOAT_COLOR" | "BYTE_COLOR")))
+        })
+    }
+
+    /// Attribute `name`'s values as stored (4-byte words: `<f4` or `<i4`), with its domain; `None` without it.
+    fn words(&self, name: &str) -> Result<Option<(String, &str, Vec<[u8; 4]>)>> {
+        let Some(a) = self.doc.get("attributes").and_then(Value::as_array).and_then(|a| {
+            a.iter().find(|x| x.get("name").and_then(Value::as_str) == Some(name))
+        }) else {
+            return Ok(None);
+        };
+        let domain = a.get("domain").and_then(Value::as_str).unwrap_or("").to_string();
+        let key = a.get("array").and_then(Value::as_str).ok_or_else(|| anyhow!("mesh dump: attribute '{name}' has no array"))?;
+        let spec = self.doc.get("arrays").and_then(|x| x.get(key)).ok_or_else(|| anyhow!("mesh dump: no array '{key}'"))?;
+        let off = spec.get("offset").and_then(Value::as_u64).ok_or_else(|| anyhow!("mesh dump: array '{key}' has no offset"))? as usize;
+        let dtype = spec.get("dtype").and_then(Value::as_str).unwrap_or("");
+        let n: usize = spec.get("shape").and_then(Value::as_array).map_or(0, |s| s.iter().filter_map(Value::as_u64).product::<u64>() as usize);
+        let bytes = self.bin.get(off..off + 4 * n).ok_or_else(|| anyhow!("mesh dump: array '{key}' past the end of mesh.bin"))?;
+        let words = bytes.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        let dtype = match dtype {
+            "<f4" => "f32",
+            "<i4" => "i32",
+            d => bail!("mesh dump: attribute '{name}' of dtype {d}"),
+        };
+        Ok(Some((domain, dtype, words)))
+    }
+
+    /// A float attribute (`<f4`) of `domain`, flat; `None` without it.
+    pub(crate) fn floats(&self, name: &str, domain: &str) -> Result<Option<Vec<f32>>> {
+        match self.words(name)? {
+            None => Ok(None),
+            Some((d, "f32", w)) if d == domain => Ok(Some(w.into_iter().map(f32::from_le_bytes).collect())),
+            Some((d, t, _)) => bail!("mesh dump: attribute '{name}' is {t} on {d}, not f32 on {domain}"),
+        }
+    }
+
+    /// An integer attribute (`<i4`) of `domain`; `None` without it.
+    pub(crate) fn ints(&self, name: &str, domain: &str) -> Result<Option<Vec<i32>>> {
+        match self.words(name)? {
+            None => Ok(None),
+            Some((d, "i32", w)) if d == domain => Ok(Some(w.into_iter().map(i32::from_le_bytes).collect())),
+            Some((d, t, _)) => bail!("mesh dump: attribute '{name}' is {t} on {d}, not i32 on {domain}"),
+        }
+    }
 }
 
 /// `tints/OBJECT.PROP`: an object's custom property (0 when the object or the property is missing).
@@ -284,6 +425,11 @@ struct Res<'a> {
     anim: Option<&'a Animation<'a>>,
 }
 
+/// Whether an F-curve (an action's, a driver's, an NLA strip's action's) writes `path[index]` of `o`.
+pub(crate) fn is_animated(scene: &Scene, o: &Owner, path: &str, index: usize) -> Result<bool> {
+    Res { scene, anim: None }.animated(o, path, index)
+}
+
 fn owner(collection: &str, name: &str, embedded: Option<&str>) -> Owner {
     Owner { collection: collection.into(), name: name.into(), embedded: embedded.map(str::to_string) }
 }
@@ -440,7 +586,7 @@ impl Plan {
     /// the slots of a [`Frames`](super::Frames) come from; without it an animated property is [`Src::Unfed`].
     /// `bone_names`: per armature object, a point expression's bone names that are not the bone's own (mk's semantic
     /// names `wrist.L`, PMX names) to the bone's (what `mkmmd.core.bonemap` resolves); a name found neither way is an
-    /// `Err`. Anything of the bake this does not implement (freezes, point rings, screen type, instances, an
+    /// `Err`. Anything of the bake this does not implement (point rings, screen type, instances, an
     /// expression other than those `PointAt` lists) is an `Err` naming it.
     pub fn from_bake(
         dir: impl AsRef<Path>,
@@ -481,13 +627,19 @@ impl Plan {
         let bone_index = |o: usize, name: &str| -> Result<Option<usize>> {
             Ok(scene.armature(data(o)?)?.bones.iter().position(|b| b.name == name))
         };
-        if doc.arr_at("freezes", "the bake")?.iter().next().is_some() {
-            bail!("bake.json: freezes are not implemented (a frozen frame's cameras on their own keys)");
-        }
+        let freezes = doc
+            .arr_at("freezes", "the bake")?
+            .iter()
+            .map(|w| match w.as_arr().map(|w| w.iter().map(J::as_f64).collect::<Option<Vec<f64>>>()) {
+                Some(Some(w)) if w.len() == 2 && w[0] < w[1] => Ok([w[0], w[1]]),
+                _ => Err(anyhow!("bake.json: a freeze is not [f0, f1] frames")),
+            })
+            .collect::<Result<Vec<_>>>()?;
         let mut by_frame_info: HashMap<String, (usize, Vec<String>)> = HashMap::new();
         let mut plan = Plan {
             frame0: doc.at("frame0", "the bake")?.as_f64().ok_or_else(|| anyhow!("bake.json: frame0 is not a number"))?,
             frames: doc.u64_at("frames", "the bake")? as usize,
+            freezes,
             ..Plan::default()
         };
         for o in doc.get("outputs").and_then(J::as_arr).into_iter().flatten() {
@@ -845,16 +997,20 @@ impl Plan {
     }
 }
 
-/// How a by-frame object's mesh is made: `Ok(Err(why))` when neither piece makes it (it is then copied).
+/// How a by-frame object's mesh is made: `Ok(Err(why))` when no piece makes it (it is then copied); the why names
+/// what is missing and who makes it.
 fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[String]) -> Result<std::result::Result<Make, String>> {
+    let render: Vec<&crate::scene::Modifier> =
+        ob.modifiers.iter().filter(|m| m.props.0.get("show_render").and_then(Value::as_bool).unwrap_or(true)).collect();
+    if ob.kind == "MESH" && !render.is_empty() && render.iter().all(|m| m.kind == "NODES") {
+        return nodes_make(res, inputs, ob, &render, materials, keys);
+    }
     if let Some(k) = keys.iter().find(|k| *k != "position" && *k != "normal") {
         return Ok(Err(format!("its materials read '{k}', which the native by-frame meshes do not make")));
     }
     if materials > 1 {
         return Ok(Err(format!("{materials} material slots (one is implemented)")));
     }
-    let render: Vec<&crate::scene::Modifier> =
-        ob.modifiers.iter().filter(|m| m.props.0.get("show_render").and_then(Value::as_bool).unwrap_or(true)).collect();
     let data = ob.data.as_deref().unwrap_or("");
     match ob.kind.as_str() {
         "CURVE" => {
@@ -896,7 +1052,7 @@ fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[St
                 bail!("by-frame mesh '{}': its mesh cache '{}' is not there (--remap OLD=NEW for a moved project)",
                     ob.name, settings.file);
             }
-            let Some(dir) = inputs.meshes.as_ref().map(|d| d.join(&ob.name)).filter(|d| d.is_dir()) else {
+            let Some(dir) = dump_dir(inputs, ob) else {
                 return Ok(Err("no dump of its base mesh (--meshes)".into()));
             };
             let mesh = Arc::new(crate::meshcache::Mesh::read(&dir)?);
@@ -916,6 +1072,150 @@ fn make_of(res: &Res, inputs: &Inputs, ob: &Object, materials: usize, keys: &[St
         }
         k => Ok(Err(format!("a {k} object"))),
     }
+}
+
+/// The folder of `ob`'s mesh dump (`--meshes DIR/<object>`), when there is one.
+fn dump_dir(inputs: &Inputs, ob: &Object) -> Option<PathBuf> {
+    inputs.meshes.as_ref().map(|d| d.join(&ob.name)).filter(|d| d.is_dir())
+}
+
+/// The node group a Geometry Nodes modifier runs.
+pub(crate) fn node_group(m: &crate::scene::Modifier) -> &str {
+    m.props.0.get("node_group").and_then(|g| g.get("name")).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether a mesh object's modifiers are a ribbon's (one Geometry Nodes modifier on a `mk_ribbon_` tree).
+pub(crate) fn is_ribbon(render: &[&crate::scene::Modifier]) -> bool {
+    matches!(render, [m] if m.kind == "NODES" && node_group(m).starts_with("mk_ribbon_"))
+}
+
+/// A ribbon's surface from its centre line's dump and its tree ([`RibbonTree`]), with `mk_s` when `with_s`:
+/// `Ok(Err(why))` when the plan lacks either (why: what is missing and who makes it).
+pub(crate) fn ribbon_of(inputs: &Inputs, ob: &Object, with_s: bool) -> Result<std::result::Result<(crate::ribbonmesh::Ribbon, RibbonTree), String>> {
+    let Some(tree) = inputs.ribbons.get(&ob.name) else {
+        return Ok(Err("a ribbon whose tree's constants the walk is not given (members_in.json \"ribbons\": the bake's \
+                       assembler, from the ribbon node group's part)"
+            .into()));
+    };
+    let Some(dir) = dump_dir(inputs, ob) else {
+        return Ok(Err("a ribbon without its centre line's dump (--meshes: the ribbons stage's hand-over mesh)".into()));
+    };
+    let mesh = crate::meshcache::Mesh::read(&dir)?;
+    let extra = DumpExtra::read(&dir)?;
+    let what = |a: &str| format!("ribbon '{}': its centre line's dump {} has no POINT attribute '{a}' (the ribbons stage's hand-over)", ob.name, dir.display());
+    let Some(f) = extra.floats("mk_f", "POINT")? else { return Ok(Err(what("mk_f"))) };
+    let Some(w) = extra.floats("mk_w", "POINT")? else { return Ok(Err(what("mk_w"))) };
+    let f: Vec<[f32; 3]> = f.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let mut ribbon = match crate::ribbonmesh::Ribbon::new(&tree.settings, &mesh.positions, &f, &w) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(format!("{e:#}"))),
+    };
+    if with_s {
+        let Some(s) = extra.floats("mk_s", "POINT")? else { return Ok(Err(what("mk_s"))) };
+        ribbon.set_s(&s)?;
+    }
+    Ok(Ok((ribbon, tree.clone())))
+}
+
+/// A mesh whose rendering modifiers are all Geometry Nodes: a ribbon ([`Make::Ribbon`]), or one whose evaluated
+/// mesh is the same on every frame (no node input animated) from its evaluated dump ([`Make::Dump`]).
+fn nodes_make(
+    res: &Res,
+    inputs: &Inputs,
+    ob: &Object,
+    render: &[&crate::scene::Modifier],
+    materials: usize,
+    keys: &[String],
+) -> Result<std::result::Result<Make, String>> {
+    let o = owner("objects", &ob.name, None);
+    // what its materials read: the template's geometries' keys and what the assembler names ([`Inputs::reads`])
+    let mut keys = keys.to_vec();
+    for k in inputs.reads.get(&ob.name).into_iter().flatten() {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    if is_ribbon(render) {
+        let mut attrs = Vec::new();
+        for k in &keys {
+            match k.as_str() {
+                "position" | "normal" => {}
+                "attr:mk_pv" => attrs.push(RibbonAttr::Pv),
+                "attr:mk_s" => attrs.push(RibbonAttr::S),
+                "attr:mk_f" | "attr:mk_w" | "generated" => {
+                    return Ok(Err(format!("its materials read '{k}', which the native ribbons do not make")));
+                }
+                // what the ribbon's mesh has not (no UV map or colour attribute): Blender's bake leaves it out too
+                k if ["attr:", "uv", "color", "tangent"].iter().any(|p| k.starts_with(p)) => {}
+                _ => return Ok(Err(format!("its materials read '{k}', which the native ribbons do not make"))),
+            }
+        }
+        // bake_lit's order: by source name
+        attrs.sort_by_key(|a| a.key().0);
+        let (ribbon, tree) = match ribbon_of(inputs, ob, attrs.contains(&RibbonAttr::S))? {
+            Ok(x) => x,
+            Err(why) => return Ok(Err(why)),
+        };
+        if materials > 0 && materials != tree.settings.materials {
+            return Ok(Err(format!("a ribbon of {} materials in a record of {materials} material slots", tree.settings.materials)));
+        }
+        let m = render[0];
+        if m.name != tree.modifier {
+            return Ok(Err(format!("a ribbon whose modifier is '{}', where its tree is given for '{}'", m.name, tree.modifier)));
+        }
+        let mut srcs = Vec::new();
+        for (name, id) in RIBBON_INPUTS.iter().zip(&tree.inputs) {
+            let path = format!("modifiers[{}][{}]", quoted(&m.name), quoted(id));
+            let stored = m.custom.0.get(id).and_then(number);
+            let s = res.src(&o, &path, 0, stored, &format!("ribbon '{}' {name} ({path})", ob.name))?;
+            if let Src::Unfed(why) = &s {
+                return Ok(Err(why.clone()));
+            }
+            srcs.push(s);
+        }
+        return Ok(Ok(Make::Ribbon { ribbon: Arc::new(ribbon), inputs: srcs.try_into().expect("three"), attrs }));
+    }
+    let groups = render.iter().map(|m| format!("'{}'", node_group(m))).collect::<Vec<_>>().join(", ");
+    let producer = "the part maker's evaluated dump (part.json `meshes_eval`), given by the bake's assembler";
+    let Some(dir) = dump_dir(inputs, ob) else {
+        return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) without its evaluated mesh's dump (--meshes: {producer})")));
+    };
+    let extra = DumpExtra::read(&dir)?;
+    if !extra.evaluated() {
+        return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose dump {} is its base mesh, not its evaluated one \
+                               (marked \"evaluated\": {producer})", dir.display())));
+    }
+    for k in &keys {
+        let (kind, name) = k.split_once(':').unwrap_or((k.as_str(), ""));
+        let has = match kind {
+            "position" | "normal" => false,
+            "attr" => extra.has_attr(name),
+            "uv" | "tangent" => extra.has_uv(),
+            "color" => extra.has_color(),
+            _ => true,
+        };
+        if has {
+            return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose materials read '{k}', which the native by-frame meshes do not make")));
+        }
+    }
+    for m in render {
+        for (id, v) in &m.custom.0 {
+            if id.ends_with("_use_attribute") || id.ends_with("_attribute_name") {
+                continue;
+            }
+            let path = format!("modifiers[{}][{}]", quoted(&m.name), quoted(id));
+            if !matches!(res.src(&o, &path, 0, number(v).or(Some(0.0)), &path)?, Src::Const(_)) {
+                return Ok(Err(format!("a mesh of Geometry Nodes ({groups}) whose input {path} is animated: a mesh made on \
+                                       every frame, which no native piece makes")));
+            }
+        }
+    }
+    let mesh = crate::meshcache::Mesh::read(&dir)?;
+    let nslots = ob.material_slots.len().max(1);
+    let face_slot = extra.ints("material_index", "FACE")?.unwrap_or_else(|| vec![0; mesh.face_count()]);
+    ensure!(face_slot.len() == mesh.face_count(), "{}: {} material indices for {} faces", dir.display(), face_slot.len(), mesh.face_count());
+    let slots = mesh.tri_faces.iter().map(|&f| face_slot[f as usize].clamp(0, nslots as i32 - 1) as u32).collect();
+    Ok(Ok(Make::Dump { mesh: Arc::new(mesh), slots: Arc::new(slots) }))
 }
 
 /// The data path of an animated socket (`nodes["NODE"].inputs[KEY].default_value`) among those `o`'s animation

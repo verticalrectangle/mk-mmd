@@ -98,7 +98,8 @@ def make_part(args):
     if moved:
         return {"restart": moved}
     _clean()
-    job = {"project": CTX["project"], "config": CTX["config"], "args": {"cache": args["cache"]}}
+    job = {"project": CTX["project"], "config": CTX["config"],   # `probe`: the breathe probe's palette (build.Ctx)
+           "args": {"cache": args["cache"], "probe": args.get("probe")}}
     ctx = Ctx(job)
     importlib.import_module("mkmmd.blender.build.scene").run(ctx)
     if args.get("frame") is not None:                  # the build's frame when it asked for the part
@@ -112,10 +113,15 @@ def make_part(args):
     tmp = f"{out}.making.{os.getpid()}"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-    request = {k: args[k] for k in ("build", "args", "kw", "makers", "deps") if k in args}
+    request = {k: args[k] for k in ("build", "args", "kw", "makers", "deps", "probe") if k in args}
     extra = {"request": request, "deps": {f"{d['kind']}_{d['name']}": d.get("key") for d in args.get("deps") or []}}
-    PD.make(tmp, args["kind"], args["name"], build, a, kw, table=args.get("table"), files=args.get("files") or (),
-            palette=args.get("palette"), makers=args.get("makers") or (), extra=extra)
+    try:
+        PD.make(tmp, args["kind"], args["name"], build, a, kw, table=args.get("table"),
+                files=args.get("files") or (), palette=args.get("palette"), makers=args.get("makers") or (),
+                extra=extra)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)         # a failed make leaves nothing in the part folder
+        raise
     shutil.rmtree(out, ignore_errors=True)
     os.replace(tmp, out)
     t2 = time.perf_counter()

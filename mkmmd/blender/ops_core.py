@@ -13,7 +13,8 @@ rows; numbers' arithmetic and comparisons; `dist`; lists and tuples of these. An
 `dir`, `quat`, `euler`, `to_*`, `math.*`, `np.*`, `min`/`max`, conditionals, a camera's name) is evaluated FRAME BY
 FRAME over the same sampled rows (xf values: mathutils' own in Blender), with no call to the scene; and an expression
 that reads the scene itself (`scene`, `bpy`, `arm(...)`, a bone's `local_quat`, an object's `dims` or `bbox`) puts the
-scene on each frame before it is evaluated there, as `mk q` always did."""
+scene on each frame before it is evaluated there, as `mk q` always did; natively `dims` and `bbox` read the object's
+evaluated bounds on all the frames at once instead (mkmmd.native.checks.bounds_over)."""
 import ast
 import math
 import sys
@@ -517,18 +518,21 @@ class ObjRow:
 
     @property
     def dims(self):
-        self.space.goto(self.i)
         if _blender(self.space.sc):
+            self.space.goto(self.i)
             return xf.Vector(tuple(self.ob.dimensions))
-        box = np.asarray(self.space.sc.bounds(self.ob), F32)          # Blender's: the bounds' size times the scale
+        box = np.asarray(self.space.bounds(self.ob)[self.i], F32)     # Blender's: the bounds' size times the scale
         scale = np.asarray(tuple(self.matrix.to_scale()), F32)
         return xf.Vector(((box.max(0) - box.min(0)) * scale).tolist())
 
     @property
     def bbox(self):
-        self.space.goto(self.i)
+        if _blender(self.space.sc):
+            self.space.goto(self.i)
+            box = self.ob.bound_box
+        else:
+            box = self.space.bounds(self.ob)[self.i]
         m = self.matrix
-        box = self.ob.bound_box if _blender(self.space.sc) else self.space.sc.bounds(self.ob)
         pts = [m @ xf.Vector(tuple(c)) for c in box]
         return [xf.Vector([min(p[i] for p in pts) for i in range(3)]),
                 xf.Vector([max(p[i] for p in pts) for i in range(3)])]
@@ -576,6 +580,8 @@ class Space:
         self._asked = set()
         self._cams = None
         self._at = None                                  # the frame index the scene was put on (`goto`)
+        self._bounds = {}                                # natively: objects' evaluated bound boxes on the frames
+        self._custom = {}                                # natively: objects' custom properties on the frames
         self.vectorised = self.per_frame = 0             # how the expressions were evaluated (counts)
 
     # ---------------------------------------------------------------- what is read
@@ -695,6 +701,14 @@ class Space:
         self._fetch()
         return self._shapes[(holder, name)]
 
+    def bounds(self, ob):
+        """Natively, `ob`'s evaluated bound box [F, 8, 3] on every frame, read once with no frame change
+        (mkmmd.native.checks.bounds_over: what `sc.bounds` gives with the scene on the frame)."""
+        if ob.name not in self._bounds:
+            from ..native.checks import bounds_over
+            self._bounds[ob.name] = bounds_over(self.sc, [ob], self.frames)[:, 0]
+        return self._bounds[ob.name]
+
     def goto(self, i):
         """Put the scene on frame i (a read of what the scene stores where it stands)."""
         if self._at == i:
@@ -812,7 +826,24 @@ class Space:
                    "morph": lambda name, armature=None: float(self.morph(self.arm(armature), name)[i]),
                    "cam": lambda: ObjRow(self, camera_of(None), i), "screen": screen, "dist": dist, "angle": angle,
                    "frame": f, "t": (f - proj["frame0"]) / proj["fps"] if proj.get("fps") else None})
+        if not _blender(sc):
+            ns["bpy"] = _NativeBpy(self, i)
         return ns
+
+    def custom(self, ob, key):
+        """Natively, custom property `key` of object `ob` on every frame ([F] values, or the one stored value of a
+        property that is not a number): an object's numeric properties are read in one `sc.sample` over the frames."""
+        got = self._custom.get(ob.name)
+        if got is None:
+            vals = {k: ob[k] for k in ob.keys()}
+            num = [k for k, v in vals.items() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            req = scn.Request()
+            for k in num:
+                req.prop(ob, k)
+            col = self.sc.sample(req, self.frames) if num else None
+            got = self._custom[ob.name] = {k: ([int(x) if isinstance(v, int) else float(x) for x in col.prop(ob, k)]
+                                               if k in num else [v] * self.F) for k, v in vals.items()}
+        return got[key]
 
     # ---------------------------------------------------------------- evaluation
     def values(self, expr):
@@ -834,7 +865,7 @@ class Space:
         self.per_frame += 1
         out = []
         for i in range(self.F):
-            if names & SCENE_NAMES:
+            if names & (SCENE_NAMES if _blender(self.sc) else SCENE_NAMES - {"bpy"}):   # natively `bpy` goes itself
                 self.goto(i)
             out.append(eval(code, self.row(i)))  # noqa: S307
         return out
@@ -882,6 +913,82 @@ def _namespace(arm_name, sc=None):
     return {"bpy": bpy, "np": np, "math": math, "Vector": Vector, "scene": bsc, "arm": arm, "bone": bone, "obj": obj,
             "morph": morph, "screen": screen, "dist": dist, "angle": angle, "cam": lambda: S.ObjView(bsc.camera),
             "fps": proj.get("fps"), "frame0": proj.get("frame0")}
+
+
+class _NativeBpy:
+    """Natively, `bpy` in an expression on frame i of a Space: `bpy.data.objects[name]`'s custom properties
+    (`[key]`, `.get`, `keys`) are the scene's values on that frame read once for all the frames (Space.custom: no
+    frame change); any other read puts the scene on the frame first (Space.goto) and reads the native model, as
+    Blender's `bpy` reads where the scene stands."""
+
+    def __init__(self, space, i):
+        self._space, self._i = space, i
+
+    @property
+    def data(self):
+        return _NativeData(self._space, self._i)
+
+    @property
+    def context(self):
+        from types import SimpleNamespace
+        self._space.goto(self._i)
+        return SimpleNamespace(scene=self._space.sc.scene)
+
+
+class _NativeData:
+    def __init__(self, space, i):
+        self._space, self._i = space, i
+
+    @property
+    def objects(self):
+        return _NativeObjects(self._space, self._i)
+
+    def __getattr__(self, name):
+        self._space.goto(self._i)
+        return getattr(self._space.sc.m, name)
+
+
+class _NativeObjects:
+    def __init__(self, space, i):
+        self._space, self._i = space, i
+
+    def __contains__(self, name):
+        return name in self._space.sc.m.objects
+
+    def __getitem__(self, name):
+        return _NativeObject(self._space, self._space.sc.m.objects[name], self._i)
+
+    def get(self, name, default=None):
+        return self[name] if name in self else default
+
+    def __iter__(self):
+        return (_NativeObject(self._space, ob, self._i) for ob in self._space.sc.m.objects)
+
+    def __len__(self):
+        return len(self._space.sc.m.objects)
+
+
+class _NativeObject:
+    def __init__(self, space, ob, i):
+        self._space, self._ob, self._i = space, ob, i
+
+    def __getitem__(self, key):
+        if key not in self._ob.keys():
+            raise KeyError(key)
+        return self._space.custom(self._ob, key)[self._i]
+
+    def get(self, key, default=None):
+        return self[key] if key in self._ob.keys() else default
+
+    def keys(self):
+        return self._ob.keys()
+
+    def __contains__(self, key):
+        return key in self._ob.keys()
+
+    def __getattr__(self, name):
+        self._space.goto(self._i)
+        return getattr(self._ob, name)
 
 
 @op("q")

@@ -74,7 +74,7 @@ class Struct:
 
     def _get(self, name):
         if self.HOOKED and self._sc.before_read is not None:
-            self._sc._reading(self._rec)
+            self._sc._reading(self._rec, attr=name)
         if name in self.COMPUTED:
             raise Computed(self._what(name), self.COMPUTED[name])
         if name in self.REFUSED:
@@ -586,7 +586,7 @@ class IDProps:
 
     def _custom(self):
         if self._sc.before_read is not None:
-            self._sc._reading(self._rec)
+            self._sc._reading(self._rec, attr="custom")
         c = self._rec.get("custom")
         if c is None:
             c = self._rec["custom"] = {}

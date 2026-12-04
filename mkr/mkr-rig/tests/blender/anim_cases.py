@@ -15,6 +15,8 @@ keyed past 1 and below 0; a shape key keyed past its slider range; a chain of dr
 order); every driver type; expressions with every function the parser takes and `frame`; drivers whose curves have
 keys or a Generator (additive, second order); a driver reading a transform (with its target's matrices recorded);
 a camera's lens keyed below its range; a curve point and its bevel keyed; a node socket driven past its range.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py anim` after it.
 """
 
 import importlib.util

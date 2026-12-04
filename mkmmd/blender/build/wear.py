@@ -27,6 +27,7 @@ from ...scn import xf
 from ...scn.xf import BVHTree, Matrix, Vector
 
 from ...core import cable as CB
+from ...core import exact as EX
 from ...core import families as FAM
 from ...core import shell as SHL
 from ...core import wear as WR
@@ -83,20 +84,22 @@ def wearer_surface(m):
     from .moves import _tops
     sc = current()
     inv = np.array(sc.world(arm).inverted())
-    verts, polys, owners, n0 = [], [], [], 0
+    verts, polys, owners, n0 = [], [], [], 0             # owners: (first face, geometry, group names, its first vertex)
     for o in S.model_meshes(arm):
         geo = sc.geometry(o, cache=True)
         names = list(geo.group_names)
         top = _tops(geo, np.array([g in bones for g in names], bool))
         skip = np.array([g in off for g in names] + [False], bool)[top]     # index -1: in no bone's group
-        M = inv @ np.array(sc.world(o))
-        verts.append(geo.vertices.astype(np.float64) @ M[:3, :3].T + M[:3, 3])
+        M = EX.mm(inv, np.array(sc.world(o)))
+        verts.append(EX.mm(geo.vertices.astype(np.float64), M[:3, :3].T) + M[:3, 3])
         if len(geo.loop_start):
-            for p in np.flatnonzero(~np.logical_and.reduceat(skip[geo.loops], geo.loop_start)):
-                s = geo.loop_start[p]
-                corners = geo.loops[s:s + geo.loop_total[p]].tolist()
-                polys.append([i + n0 for i in corners])
-                owners.append((geo, names, tuple(corners)))
+            keep = np.flatnonzero(~np.logical_and.reduceat(skip[geo.loops], geo.loop_start))
+            starts, sizes = geo.loop_start[keep].astype(np.int64), geo.loop_total[keep].astype(np.int64)
+            ends = np.cumsum(sizes)
+            at = np.repeat(starts - (ends - sizes), sizes) + np.arange(int(ends[-1]) if len(ends) else 0)
+            flat = (geo.loops[at].astype(np.int64) + n0).tolist()
+            owners.append((len(polys), geo, names, n0))
+            polys.extend(flat[e - s:e] for s, e in zip(sizes.tolist(), ends.tolist()))
         n0 += len(geo.vertices)
     if not polys:
         raise BuildError(f"{arm.name}: no surface to lay a strap on (no mesh faces on her trunk)")
@@ -117,8 +120,11 @@ def wearer_surface(m):
         return None if face[0] < 0 else (float(dist[0]), bool(facing[0]), int(face[0]))
     surface.many = many
 
+    first = np.array([ow[0] for ow in owners])
+
     def skin(face):
-        geo, names, corners = owners[face]
+        _f, geo, names, base = owners[int(np.searchsorted(first, face, side="right")) - 1]
+        corners = [i - base for i in polys[face]]
         start, group, weight = geo.deform
         w = {}
         for i in corners:
@@ -240,7 +246,7 @@ def build_strap(ctx, m, prop, sp, T, bone):
     ends = []
     for key in ("top", "bottom"):
         a = anchors[sp[key]]
-        ends.append((R @ np.asarray(a["point"], float) + o, R @ np.asarray(a.get("dir", (0.0, 0.0, 1.0)), float)))
+        ends.append((EX.mv(R, np.asarray(a["point"], float)) + o, EX.mv(R, np.asarray(a.get("dir", (0.0, 0.0, 1.0)), float))))
     over = str(sp.get("over", "arm.L")).replace("shoulder.", "arm.")
     if over not in smap:
         raise BuildError(f"prop {prop.name!r}: the strap goes over {over!r}, which the model lacks")
@@ -252,7 +258,7 @@ def build_strap(ctx, m, prop, sp, T, bone):
     standoff = float(sp.get("standoff", 0.007))
     path, normals, kind = WR.strap_path(ends[0], ends[1], shoulder, spine, radius, surface,
                                         over_side=math.copysign(1.0, shoulder[0]), standoff=standoff, width=width)
-    mesh = band_mesh((path - o) @ R, normals @ R, width, thick)  # armature space -> the prop's frame (R is orthonormal)
+    mesh = band_mesh(EX.mm(path - o, R), EX.mm(normals, R), width, thick)  # armature space -> the prop's frame (R is orthonormal)
     mat = ctx.sc.materials.get(sp.get("material", ""))
     if mat is None:
         ctx.log("WARNING", f"prop {prop.name!r}: strap material {sp.get('material')!r} does not exist: the strap has none")
@@ -262,7 +268,7 @@ def build_strap(ctx, m, prop, sp, T, bone):
     # hair lies over a strap, not through it: capsules as wide as the band along it, their outside on its outer face,
     # with the prop's colliders (the strand sim's and the checks'), for the hair alone: clothes are under a strap
     out = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-9)
-    line = (path - out * (0.5 * width - 0.5 * thick) - o) @ R
+    line = EX.mm(path - out * (0.5 * width - 0.5 * thick) - o, R)
     seg = float(np.linalg.norm(np.diff(path, axis=0), axis=1).mean())
     at = list(range(0, len(line) - 1, max(1, int(round(STRAP_COLLIDER / max(seg, 1e-6)))))) + [len(line) - 1]
     caps = [{"type": "capsule", "object": obj.name, "a": [float(v) for v in line[i]], "b": [float(v) for v in line[j]],
@@ -300,7 +306,7 @@ def apply(ctx, name, m):
             strap, cable = WR.table(e, override, "strap"), WR.table(e, override, "cable")
         except (WR.WearError, KeyError) as ex:
             raise BuildError(f"prop {spec['name']!r}: wear: {ex}")
-        POSE.attach_to_bone(prop.root, m.arm, bone, K.mat(np.linalg.inv(np.array(pb.matrix_local)) @ T))
+        POSE.attach_to_bone(prop.root, m.arm, bone, K.mat(EX.mm(EX.inv4(np.array(pb.matrix_local)), T)))
         ctx.sc.update()
         rep = {"bone": bone, "entry": e["name"], "at_mm": [round(float(v) * 1e3) for v in T[:3, 3]]}
         worn = {"cast": name, "entry": e, "T": T, "override": override, "cable": cable}

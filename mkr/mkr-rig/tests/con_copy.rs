@@ -2,6 +2,8 @@
 //! Copy Transforms, Copy Rotation, Copy Location and Transformation against Blender's numbers
 //! (`tests/data/con_copy/*.json`, written by `tests/blender/con_copy_cases.py`).
 
+mod common;
+
 use anyhow::{Context, Result};
 use mkr_rig::con_copy::*;
 use mkr_rig::math::{mat4_rows, DMat4, EulerOrder};
@@ -109,7 +111,7 @@ fn evaluate(case: &Value) -> Result<DMat4> {
 
 fn check(file: &str) {
     let path = format!("{}/tests/data/con_copy/{file}.json", env!("CARGO_MANIFEST_DIR"));
-    let data: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let data: Value = serde_json::from_str(&common::read_to_string(&path).unwrap()).unwrap();
     let mut worst = (0.0f64, String::new());
     let mut failed = Vec::new();
     for case in data["cases"].as_array().unwrap() {
@@ -282,7 +284,7 @@ mod bits {
     fn bit_equal_blender() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/con_copy");
         let mut tally: BTreeMap<String, (usize, usize, u32)> = BTreeMap::new();
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
+        let mut files: Vec<_> = common::read_dir(&dir)
             .unwrap()
             .map(|e| e.unwrap().path())
             .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("bits_"))
@@ -290,7 +292,7 @@ mod bits {
         files.sort();
         assert!(!files.is_empty());
         for path in files {
-            let f: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let f: Value = serde_json::from_slice(&common::read(&path).unwrap()).unwrap();
             let family = f["family"].as_str().unwrap();
             let ty = f["type"].as_str().unwrap();
             let n = f["n"].as_u64().unwrap() as usize;

@@ -1,10 +1,11 @@
 """Records mathutils' 32-bit results, to the bit, for the operations native `xf` must reproduce exactly
 (tests/test_scn_xf_bits.py replays them):
 
-    ~/mk-scratch/native/bin/bl -b --factory-startup --python tests/blender_scn_xf_bits.py -- tests/data/scn_xf_bits.json
+    ~/mk-scratch/native/bin/bl -b --factory-startup --python tests/blender_scn_xf_bits.py -- tests/data/scn_xf_bits.json.gz
 
 Seeded. Every float is written as the shortest text that reads back to the same 32-bit value. An operation's entry is
 {"op": name, "family": family, "in": [...], "out": ...}, grouped per (op, family) as lists to stay small."""
+import gzip
 import json
 import math
 import sys
@@ -167,11 +168,13 @@ record("quat_mul", "any", list(zip(qs, qs[1:])), lambda a, b: list(Q(a) @ Q(b)))
 record("vec_lerp", "wide", [(a, b, np.float32([rng.uniform(-1, 2)])) for a, b in zip(vs, vs[1:])],
        lambda a, b, f: list(V(a).lerp(V(b), float(f[0]))))
 
-out = sys.argv[sys.argv.index("--") + 1]            # PATH.json -> PATH_mat.json (inverses, products), PATH_ops.json
+out = sys.argv[sys.argv.index("--") + 1]   # PATH.json.gz -> PATH_mat.json.gz (inverses, products), PATH_ops.json.gz
+for o in OUT:                               # 12 rows per (operation, family) are kept (data size; seeded, reproducible)
+    o["rows"] = o["rows"][:12]
 for part, keep in (("mat", lambda op: op.startswith(("inverted", "mat"))),
                    ("ops", lambda op: not op.startswith(("inverted", "mat")))):
     path = out.replace(".json", f"_{part}.json")
-    with open(path, "w") as fh:
+    with gzip.open(path, "wt") as fh:
         fh.write('{"ops": [\n' + ",\n".join(json.dumps(o, separators=(",", ":")) for o in OUT if keep(o["op"]))
                  + "\n]}\n")
     print(sum(len(o["rows"]) for o in OUT if keep(o["op"])), "rows ->", path)

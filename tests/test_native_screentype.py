@@ -78,12 +78,41 @@ def test_refusals_are_named():
         ST.frame_maps(P, lay, {"Drip": np.zeros(2)}, 2)
     with pytest.raises(ST.ScreenTypeError, match="tracks"):
         ST.frame_maps(dict(P, orbit={"center": (0, 0), "track": "x"}), lay, {}, 2)
-    with pytest.raises(ST.ScreenTypeError, match="keyed Weight with an outline"):
-        ST.frame_maps(dict(P, outline={"keyed": True}), lay, {"Weight": np.arange(2.0)}, 2)
     with pytest.raises(ST.ScreenTypeError, match="wobbling"):
         ST.frame_maps(dict(P, outline={"dz": 0.0}, wobble={"wave": 3.0}), lay, {}, 2)
-    with pytest.raises(ST.ScreenTypeError, match="Reveal"):
-        ST.frame_maps(P, lay, {"Reveal": np.ones(2)}, 2)
+
+
+@pytest.mark.parametrize("name", ("ol_weight", "reveal"))
+def test_words_whose_mesh_changes_are_blenders_mesh_on_every_frame(name):
+    """A keyed Weight with an outline (the outline is not rigid: a geometry per Weight value from the capture at the
+    range's ends, quads split as Blender splits them: they flip from frame 4 to 12) and Reveal (a geometry per typed
+    count, here with Weight and an outline too): vertex counts, triangles and positions equal to Blender's."""
+    z = np.load(DATA / f"{name}.npz")
+    meta = json.loads(str(z["meta"]))
+    cap = {k[4:]: z[k] for k in z.files if k.startswith("cap:")}
+    ch = {k[3:]: z[k] for k in z.files if k.startswith("ch:")}
+    blob = bytearray()
+
+    def put(a, dt):
+        a = np.ascontiguousarray(a, FG.DT[dt])
+        blob.extend(b"\0" * (-len(blob) % 16))
+        at = len(blob)
+        blob.extend(a.tobytes())
+        return at
+
+    rec, _ = ST.word_record(cap, meta["constants"], ch, meta["frames"], meta["window"], put)
+    lit = np.frombuffer(bytes(blob), np.uint8)
+    assert [k for k, f in enumerate(rec["frames"]) if f >= 0] == meta["shown"]
+    srcs = [cap["src"]] + [cap[k] for k in cap if k.endswith(":src")]          # the typed counts' meshes
+    for k in sorted(int(x[5:]) for x in z.files if x.startswith("tris:")):
+        src = next(s for s in srcs if len(s) == len(z[f"drawn:{k}"]))
+        L = FG.Layout(z[f"tris:{k}"], z[f"slots:{k}"].tolist(), src)
+        mine = FG.decode(lit, rec, k)
+        assert len(mine["position"]) == len(L.src) and np.array_equal(mine["tris"], L.tris), k
+        assert np.abs(mine["position"].astype(float) - z[f"drawn:{k}"][L.src]).max() < 2e-6, k
+    no_range = {k: v for k, v in cap.items() if k not in ("P_weight", "weight_at")}
+    with pytest.raises(ST.ScreenTypeError, match="keyed Weight with an outline"):
+        ST.word_record(no_range, meta["constants"], ch, meta["frames"], meta["window"], put)
 
 
 class _Sampler:

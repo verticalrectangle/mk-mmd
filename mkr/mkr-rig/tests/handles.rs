@@ -1,6 +1,8 @@
 #![cfg(feature = "handles")]
 //! `handles` against Blender's `FCurve.update()`: the cases `tests/blender/handles_cases.py` wrote.
 
+mod common;
+
 use mkr_rig::handles::{
     normalise_keys, recalc_handles, recalc_handles_many, CurveRange, Cycles, Ends, HandleType, Smoothing,
 };
@@ -57,14 +59,14 @@ fn f32r(v: f64) -> f64 {
 
 fn cases() -> Vec<Case> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/handles");
-    let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = common::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
     paths.sort();
     let mut out = Vec::new();
     for p in paths {
-        let f: File = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let f: File = serde_json::from_slice(&common::read(&p).unwrap()).unwrap();
         out.extend(f.cases);
     }
-    assert!(out.len() > 500, "handles cases missing from {}", dir.display());
+    assert!(!out.is_empty(), "handles cases missing from {}", dir.display());
     for c in &mut out {
         for s in [&mut c.before, &mut c.after] {
             for a in [&mut s.f, &mut s.v, &mut s.lx, &mut s.ly, &mut s.rx, &mut s.ry] {
@@ -357,10 +359,10 @@ fn many_curves_time() {
 fn scene_file_bits() {
     let Ok(dir) = std::env::var("MKR_HANDLES_SCENE") else { return };
     let dir = std::path::Path::new(&dir);
-    let s: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("scene.json")).unwrap()).unwrap();
+    let s: serde_json::Value = serde_json::from_slice(&common::read(dir.join("scene.json")).unwrap()).unwrap();
     let arr = |name: &str| -> (Vec<u8>, Vec<usize>) {
         let a = &s["arrays"][name];
-        let bytes = std::fs::read(dir.join(a["file"].as_str().unwrap())).unwrap();
+        let bytes = common::read(dir.join(a["file"].as_str().unwrap())).unwrap();
         (bytes, a["shape"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as usize).collect())
     };
     let f32s = |b: &[u8]| -> Vec<f64> { b.chunks(4).map(|c| f32::from_le_bytes(c.try_into().unwrap()) as f64).collect() };

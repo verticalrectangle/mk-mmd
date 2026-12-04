@@ -15,6 +15,8 @@ empty views. Then the stage over the frames on a small animated scene (`walk.jso
 (those modules import bpy).
 
 Arrays are base64 of little-endian values: {"shape", "f64" | "f32" | "i64"}.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py clip` after it.
 """
 import base64
 import json

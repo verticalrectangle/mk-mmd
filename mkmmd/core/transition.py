@@ -461,10 +461,18 @@ def has_figure(shot, output):
     return merged.get("style") in ("silhouette", "vector")
 
 
+_CUT_MEMO = [None, {}]          # (the cut table last asked, {frame: shot}): a plan's table is read, never changed
+
+
 def cut_shot(cuts, frame):
     """The name of the shot in the cut at `frame` (SS.shot_at over the plan's cut table), None for an empty cut."""
-    e = SS.shot_at(cuts, frame)
-    return e["name"] if e else None
+    if _CUT_MEMO[0] is not cuts:
+        _CUT_MEMO[0], _CUT_MEMO[1] = cuts, {}
+    memo = _CUT_MEMO[1]
+    if frame not in memo:
+        e = SS.shot_at(cuts, frame)
+        memo[frame] = e["name"] if e else None
+    return memo[frame]
 
 
 def _window_overlap(a, b):

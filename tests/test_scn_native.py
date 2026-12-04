@@ -257,6 +257,14 @@ def test_yarn_without_blender(tmp_path):
     # the frame change's write-back: a marionette thread's keyed point where Blender left it
     np.testing.assert_allclose(list(a.objects["strings_snip_back"].location),
                                list(g.objects["strings_snip_back"].location), atol=1e-6)
+    # made materials: their lit records Blender's capture (the golden bake's), no settings in the scene file
+    lit = json.loads((tmp_path / "out" / "handover" / "materials.json").read_text())
+    gold = json.loads((BED / "golden" / "bake" / "bake.json").read_text())["lit"]["materials"]
+    for n in ("red_yarn", "red_wind"):
+        assert lit[n] == gold[n], n
+    doc = json.loads((tmp_path / "out" / "scene.json").read_text())
+    assert {k for r in doc["materials"] if r["name"] == "red_yarn" for k in r} == \
+        {"name", "use_nodes", "custom", "custom_ranges", "custom_defaults"}
 
 
 def _keys(fc):
@@ -375,6 +383,28 @@ def test_part_merged_with_its_return_value(tmp_path):
     root2, _ = sc2.part("prop", "root", "x:y", table=dict(table, card="library:z"))
     assert Maker.calls == [("prop", "root", str(folder))] and root2 is sc2.objects["root"]
 
+    # the breathe probe (the other palette): a part stale in the shared folder is made in `<kind>_<name>~breathe`,
+    # the shared one left as the build made it; a fresh shared one is used as is
+    class ProbeMaker(Maker):
+        def make(self, kind, name, build, args, kw, table, files, palette, makers, folder, sc):
+            import shutil
+            shutil.copytree(str(folder)[: -len("~breathe")], folder)
+            return super().make(kind, name, build, args, kw, table, files, palette, makers, folder, sc)
+
+    shared = (folder / "part.json").read_text()
+    sc3 = Scene.read(SMALL, parts_dir=tmp_path)
+    sc3.ctx = type("Ctx", (), {"part_maker": ProbeMaker(), "probe": "probe"})()
+    sc3.make("collection", "Props")
+    Maker.calls.clear()
+    sc3.part("prop", "root", "x:y", table=dict(table, card="library:probe"))
+    assert Maker.calls == [("prop", "root", str(folder) + "~breathe")] and (folder / "part.json").read_text() == shared
+    sc4 = Scene.read(SMALL, parts_dir=tmp_path)
+    sc4.ctx = type("Ctx", (), {"part_maker": ProbeMaker(), "probe": "probe"})()
+    sc4.make("collection", "Props")
+    Maker.calls.clear()
+    sc4.part("prop", "root", "x:y", table=dict(table, card="library:z"))     # fresh in the shared folder
+    assert Maker.calls == []
+
 
 def test_keys_written_after_a_frame_change_wait_for_the_next():
     """Blender's order: the frame change wrote the stored values; keys written after it do not reach them."""
@@ -462,6 +492,19 @@ def test_shape_key_attribute_and_the_handover(tmp_path):
     np.testing.assert_array_equal(back.vertices, V.astype(np.float32))
     assert list(back.shape_keys) == ["Basis", "lift"] and "mk_u" in back.attributes
     assert back.triangles.shape == (2, 3) and back.edges.shape == (4, 2)
+
+def test_handover_carries_over_a_reread_scene(tmp_path):
+    """A saved scene read back and saved again keeps the meshes its stages handed over."""
+    from mkmmd.core import shell
+    sc = Scene.read(SMALL)
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    sc.make("mesh", "Card2", None, None, mesh=shell.Mesh(V, np.array([[0, 1, 2, 3]])))
+    sc.save(tmp_path / "a")
+    again = Scene.read(tmp_path / "a")
+    again.save(tmp_path / "b")
+    h = json.loads((tmp_path / "b" / "handover" / "handover.json").read_text())
+    assert h["meshes"] == ["Card2"] and (tmp_path / "b" / "handover" / "meshes" / "Card2" / "mesh.bin").is_file()
+
 
 def test_edge_only_mesh_handed_over(tmp_path):
     """An edge-only made mesh (a centre line): its edges as given, a FLOAT_VECTOR attribute by its shape, and
@@ -606,3 +649,18 @@ def test_visible_bones_leave_out_hidden_ones():
            "collections": [{"name": "off", "is_visible_effectively": False, "bones": ["c", "d"]},
                            {"name": "on", "is_visible_effectively": True, "bones": ["d"]}]}
     assert _visible_bones(arm) == {"a", "d"}
+
+
+def test_parentless_matrix_local_is_the_stored_world(sc, tmp_path):
+    """An object made parentless keeps its stored world; the file's matrix_local is that world (Blender's getter)."""
+    from mkmmd.core import shell
+    parent = next(o for o in sc.objects if o.type == "MESH")
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    ob = sc.make("mesh", "Card3", None, parent, mesh=shell.Mesh(V, np.array([[0, 1, 2, 3]])))
+    sc.place(ob, xf_matrix(0.7, (1.0, 2.0, 3.0)))
+    W = np.asarray(sc.world(ob), np.float32)
+    ob.parent = None
+    sc.save(tmp_path / "out")
+    r = next(r for r in json.loads((tmp_path / "out" / "scene.json").read_text())["objects"] if r["name"] == ob.name)
+    assert r["props"]["matrix_local"] == r["matrix_world"]
+    np.testing.assert_array_equal(np.asarray(r["matrix_world"], np.float32).reshape(4, 4), W.reshape(4, 4))

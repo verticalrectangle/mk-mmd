@@ -20,6 +20,8 @@ A case is one armature's IK at one moment:
     orient_weight, influence, target, pole, pole_angle}: target and pole in armature space.
   expect: "ok", or the reason the module must return an error.
 Matrices are 16 numbers in row-major order, armature space.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py ik` after it.
 """
 import bpy, json, math, os, random, sys
 import numpy as np

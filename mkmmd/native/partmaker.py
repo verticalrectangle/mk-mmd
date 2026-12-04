@@ -237,6 +237,8 @@ class Maker:
                "makers": [_maker_name(m) for m in makers],
                "out": os.path.abspath(folder or os.path.join(P.folder(self.ctx.cache), f"{kind}_{name}")),
                "cache": self.ctx.cache, "deps": [], "frame": getattr(sc, "frame_current", None)}
+        if getattr(self.ctx, "probe", None):           # the breathe probe: Blender's Ctx takes the other palette
+            req["probe"] = True
         base = os.path.dirname(req["out"])
         for dkind, dname in deps:
             p = os.path.join(base, f"{dkind}_{dname}", "part.json")

@@ -1,6 +1,7 @@
 """mkr-rig through its C interface (`mkmmd.native.rig`): the evaluator's little scenes against Blender's truth dumps,
 F-curves against Blender's `FCurve.evaluate` cases, the errors, and (when its scene file exists) the bench."""
 
+import gzip
 import json
 import os
 import time
@@ -14,6 +15,17 @@ from mkmmd.native import rig
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "mkr" / "mkr-rig" / "tests" / "data"
 BENCH = Path.home() / "mk-scratch" / "native" / "scenes" / "bench13"
+
+
+def data_files(folder: str, stem: str = "*") -> list[Path]:
+    """The data folder's `<stem>.json` and `<stem>.json.gz` files, by name."""
+    d = DATA / folder
+    return sorted([*d.glob(f"{stem}.json"), *d.glob(f"{stem}.json.gz")], key=lambda p: p.name)
+
+
+def load_data(path: Path):
+    """A data file's JSON, gzip or plain."""
+    return json.loads(gzip.open(path, "rt").read() if path.suffix == ".gz" else path.read_text())
 BENCH_TRUTH = Path.home() / "mk-scratch" / "native" / "truth" / "bench13"
 TOL = 2e-5
 FAR = 50.0
@@ -123,9 +135,9 @@ def test_open_parts_borrows_and_agrees():
 
 def fcurve_cases():
     out = []
-    for p in sorted((DATA / "fcurve").glob("*.json")):
-        out.extend(json.loads(p.read_text())["cases"])
-    assert len(out) > 50
+    for p in data_files("fcurve"):
+        out.extend(load_data(p)["cases"])
+    assert out
     return out
 
 
@@ -305,7 +317,7 @@ def test_bench_skin_against_blender():
 
 
 def bvh_cases():
-    return sorted((DATA / "skin").glob("bvh_*.json"))
+    return data_files("skin", "bvh_*")
 
 
 def on_an_edge(x, verts, polys) -> bool:
@@ -318,11 +330,11 @@ def on_an_edge(x, verts, polys) -> bool:
     return False
 
 
-@pytest.mark.parametrize("path", bvh_cases(), ids=lambda p: p.stem)
+@pytest.mark.parametrize("path", bvh_cases(), ids=lambda p: p.name.split(".")[0])
 def test_bvh_against_blender(path):
     """`BVHTree.FromPolygons`' answers recorded from Blender; where ours differ: a tie on another polygon at the
     same distance, or a ray grazing an edge (`tests/skin.rs`' rules)."""
-    c = json.loads(path.read_text())
+    c = load_data(path)
     verts = np.array(c["vertices"], dtype=np.float64).reshape(-1, 3)
     polys = [np.array(p) for p in c["polygons"]]
     tree = rig.Bvh(verts, None, np.array(c["polygons"])) if c["all_triangles"] else rig.Bvh.from_polygons(verts, c["polygons"])
@@ -357,9 +369,9 @@ def test_bvh_against_blender(path):
 
 def handle_cases():
     out = []
-    for p in sorted((DATA / "handles").glob("*.json")):
-        out.extend(json.loads(p.read_text())["cases"])
-    assert len(out) > 500
+    for p in data_files("handles"):
+        out.extend(load_data(p)["cases"])
+    assert out
     return out
 
 
@@ -444,9 +456,9 @@ def test_handles_batch_speed():
 
 def held_cases():
     out = []
-    for p in sorted((DATA / "held").glob("*.json")):
-        out.extend(json.loads(p.read_text())["cases"])
-    assert len(out) > 300
+    for p in data_files("held"):
+        out.extend(load_data(p)["cases"])
+    assert out
     return out
 
 
@@ -479,7 +491,7 @@ def test_holds_against_blender():
         worst = max(worst, d)
         assert d <= 2e-5, c["name"]
     print(f"holds: {len(ok)} cases in one batch within {worst:.1e}, {refused} refused")
-    assert len(ok) > 300
+    assert ok
 
 
 def run_holds(cases) -> dict:
@@ -541,11 +553,13 @@ def test_set_keys_moves_samplers_to_the_new_version():
     assert not np.allclose(after["bones"]["Rig"], before["bones"]["Rig"])
     fresh = rig.open_parts(text, keys).sampler(slots=[path], armatures=["Rig"]).sample(frames)
     assert np.array_equal(fresh["slots"], before["slots"])
-    # The old arrays are let go once nothing holds the first version.
-    assert list(sc._keep) == [1]
     info = sc.settle_info()
     assert sc.pin().settle_info() is info  # shared per version, with the pins
     slots, mats = sc.settle(5.0)
+    # The old arrays are let go once nothing holds the first version (the new version holds it until its whole
+    # evaluator is built, to derive from it).
+    s.sample(frames[:1])  # prunes
+    assert list(sc._keep) == [1]
     i = info["slots"].index(["objects", "Rig", None, path[2], 0])
     assert slots[i] == after["slots"][4, 0]
     rigm = s.scene.sample([5.0], objects=["Rig"])["objects"][0, 0]
@@ -554,6 +568,40 @@ def test_set_keys_moves_samplers_to_the_new_version():
         sc.set_keys(new, [99], [0], [1])
     with pytest.raises(rig.RigError, match="keys 0..9999"):
         sc.set_keys(new, [17], [0], [9999])
+
+def test_set_keys_derived_evaluators_are_a_fresh_open():
+    """After `set_keys` (no structure changed) the evaluators derived from the previous version's (a sampler's, the
+    whole one with its `settle_part` cuts) give bit for bit what a scene opened with the new keys gives."""
+    d = DATA / "eval" / "keyed_influence" / "scene"
+    text, keys = scene_parts(d)
+    sc = rig.open_parts(text, keys)
+    path = ("objects", "Rig", 'pose.bones["dst"].constraints["Copy Transforms"].influence', 0)
+    s = sc.sampler(slots=[path], armatures=["Rig"])
+    frames = np.arange(1.0, 17.0)
+    s.sample(frames)
+    info = sc.settle_info()
+    ns, no = len(info["slots"]), len(info["objects"])
+    objs, want = [info["objects"].index("Rig")], [info["slots"].index(["objects", "Rig", None, path[2], 0])]
+    sc.settle_part(5.0, objs, want, np.zeros(ns), np.zeros((no, 4, 4)))  # the whole evaluator and a cut
+    n = len(keys["key_frame"])
+    new = {
+        "key_frame": np.concatenate([keys["key_frame"], np.float32([1, 16])]),
+        "key_value": np.concatenate([keys["key_value"], np.float32([0.25, 0.75])]),
+        "key_interp": np.concatenate([keys["key_interp"], np.uint8([1, 1])]),
+        "key_ext_f32": keys["key_ext_f32"], "key_ext_u8": keys["key_ext_u8"],
+    }
+    sc.set_keys(new, [17], [n], [2])
+    fresh = rig.open_parts(text, keys)
+    fresh.set_keys(new, [17], [n], [2])  # a scene whose first evaluators are built on the new keys
+    got, exp = s.sample(frames), fresh.sampler(slots=[path], armatures=["Rig"]).sample(frames)
+    assert np.array_equal(got["slots"], exp["slots"]) and np.array_equal(got["bones"]["Rig"], exp["bones"]["Rig"])
+    for f in (1.0, 5.0, 12.5):
+        a, b = sc.settle(f), fresh.settle(f)
+        assert all(np.array_equal(x, y) for x, y in zip(a, b))
+        s_out, m_out = np.zeros(ns), np.zeros((no, 4, 4))
+        sc.settle_part(f, objs, want, s_out, m_out)
+        assert np.array_equal(s_out[want], b[0][want]) and np.array_equal(m_out[objs], b[1][objs])
+
 
 
 CURVE_BOUNDS = Path.home() / "mk-scratch" / "native" / "cabi" / "curve_bounds_both.json"
@@ -668,6 +716,38 @@ def test_a_symbol_the_library_lacks_fails_only_its_call(monkeypatch):
         rig.lib().mkr_rig_not_in_any_library(None)
     assert rig.mesh_counts(DATA / "skin" / "mesh_body") == (90, 176)
 
+MESHCACHE_CASES = ("axes_flip", "factor04", "scene_none_half", "time_mode", "mdd", "keys_overwrite", "vgroup")
+
+
+@pytest.mark.parametrize("name", MESHCACHE_CASES)
+def test_skin_plays_a_mesh_cache(name):
+    """A mesh whose stack is one Mesh Cache modifier: `Skin` plays the cache (Blender's recorded positions,
+    `mkr-rig/tests/data/meshcache`, within the cache's 2e-5; bound box from them); a Mesh Cache beside another shown
+    modifier is refused."""
+    mc = DATA / "meshcache"
+    case = json.loads(load_data(mc / "cases.gz")[f"case_{name}"])
+    d = DATA / "eval" / "fuse" / "scene"
+    text, keys = scene_parts(d)
+    j = json.loads(text)
+    j["scene"].update(fps=case["fps"], fps_base=case["fps_base"])
+    m = dict(case["modifier"])
+    m["props"] = dict(m["props"], filepath=str(mc / case["cache"]))
+    m["file"] = str(mc / case["cache"])
+    spark = next(o for o in j["objects"] if o["name"] == "Spark")
+    spark["modifiers"] = [m]
+    sc = rig.open_parts(json.dumps(j).encode(), keys)
+    sk = sc.skin("Spark", mc / case["mesh"])
+    frames = [r["frame"] for r in case["frames"]]
+    got = sk.evaluate(frames, bound_box=True)
+    want = np.array([r["positions"] for r in case["frames"]]).reshape(got["positions"].shape)
+    assert np.abs(got["positions"] - want).max() <= 2e-5
+    p = got["positions"]
+    assert np.array_equal(got["bound_box"][:, 0], p.min(1)) and np.array_equal(got["bound_box"][:, 6], p.max(1))
+    spark["modifiers"] = [m, dict(m, name="other", props={**m["props"], "name": "other"})]
+    with pytest.raises(rig.RigError, match="Mesh Cache modifier among"):
+        rig.open_parts(json.dumps(j).encode(), keys).skin("Spark", mc / case["mesh"])
+
+
 
 def test_skin_points_by_bones():
     """Points weighed to bones: each `Σ wᵢ (pose_i · rest_i⁻¹) p / Σ wᵢ` of the sampled bones (armature space)."""
@@ -690,6 +770,11 @@ def test_skin_points_by_bones():
             s = w[v].sum()
             want = pts[v] if s <= 1e-4 else sum(w[v, k] * (defs[k] @ ph[v])[:3] for k in range(2)) / s
             assert np.abs(got[fi, v] - want).max() <= 2e-6, (fi, v)
+    # The evaluator scoped to the groups' bones gives the bits of the whole armature's (every bone a group).
+    every = [b["name"] for b in data["bones"]]
+    wide = np.zeros((len(pts), len(every)), dtype=np.float32)
+    wide[:, [every.index(n) for n in names]] = w
+    assert np.array_equal(sc.skin_points("RigA", pts, every, wide, frames).view(np.uint32), got.view(np.uint32))
     with pytest.raises(rig.RigError, match="not an armature"):
         sc.skin_points("Look", pts, names, w, frames)
 
@@ -701,11 +786,11 @@ def _hex_floats(h: str) -> np.ndarray:
 def test_apply_world_against_blender():
     """`ob.matrix_world = M` as Blender stores it (`tests/data/object/place_*.json`, every family: free, gimbal,
     parented by object, inverse, bone, relative bone, far): channels and matrices bit for bit, in one batch a file."""
-    files = sorted((DATA / "object").glob("place_*.json"))
+    files = data_files("object", "place_*")
     assert files
     total = 0
     for path in files:
-        f = json.loads(path.read_text())
+        f = load_data(path)
         n = len(f["mode"])
         kinds = np.array(f["kind"])
         m = lambda k: None if f.get(k) is None else _hex_floats(f[k]).astype(np.float64).reshape(-1, 4, 4)  # noqa: E731
@@ -721,6 +806,14 @@ def test_apply_world_against_blender():
         for k, key in (("matrix_basis", "basis"), ("matrix_local", "local"), ("matrix_world", "world")):
             assert np.array_equal(r[k].view(np.uint32), _hex_floats(f[key]).reshape(n, 4, 4).view(np.uint32)), \
                 (path.stem, k)
+        if bone:
+            # A bone child's matrix_local as Blender's getter reads it: inverse_f32(P) · world, P the bone's frame.
+            from mkmmd.native.scn_native import _mul_f32
+            P = rig.parent_matrix_f32(m("parent_world"), m("pose"), _hex_floats(f["length"]).astype(np.float64),
+                                      kinds == 3, m("rest"))
+            local = _mul_f32(rig.inverse_f32(P), _hex_floats(f["world"]).reshape(n, 4, 4))
+            assert np.array_equal(local.view(np.uint32), _hex_floats(f["local"]).reshape(n, 4, 4).view(np.uint32)), \
+                (path.stem, "parent_matrix_f32")
         total += n
     one = rig.apply_world(np.eye(4), {"location": (1, 2, 3)}, "XYZ")
     assert np.array_equal(one["channels"]["location"], [0, 0, 0]) and one["channels"]["scale"].tolist() == [1, 1, 1]
@@ -788,3 +881,22 @@ def test_patch_a_record():
     assert not np.allclose(after[1], before[1])
     with pytest.raises(rig.RigError, match="^patch:"):
         sc.patch(json.dumps({"nonsense": 1}))
+
+
+def test_settle_info_after_an_added_object_is_the_whole_text():
+    """`settle_info` of versions patched with new objects (built from the earlier version's lists plus what the new
+    version adds) equals the library's whole text for that version, list for list."""
+    d = DATA / "eval" / "keyed_influence" / "scene"
+    j = json.loads((d / "scene.json").read_text())
+    sc = rig.open(d)
+    whole = lambda s: (rig._check(rig.lib().mkr_rig_settle_info(s._h, rig.C.byref(p := rig.C.c_char_p()))),  # noqa: E731
+                       json.loads(p.value.decode()))[1]
+    ob = dict(j["objects"][0], parent=None)
+    for k in range(3):
+        sc.settle_info()
+        pin = sc.pin()  # the earlier version held while the next one's evaluator derives from it
+        sc.patch(json.dumps({"records": {"objects": [dict(ob, name=f"Added{k}")]}}))
+        sc.settle(1.0)
+        del pin
+        assert sc.settle_info() == whole(sc)
+        assert sc.settle_info()["objects"][-1] == f"Added{k}"

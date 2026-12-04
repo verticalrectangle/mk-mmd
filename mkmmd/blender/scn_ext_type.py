@@ -1311,9 +1311,13 @@ def _text(ctx, coll, spec, place, cache):
     if number is not None:
         info["value_keys"] = len(number["keys"])
     capture = {"mk_states": _states(ob.name, nt, strings[0], number, bool(reveal))}
-    if kin is not None:
-        capture["mk_kinetic"] = {"mk_capture": "mkmmd.blender.screentype_capture:capture",   # the maker runs it
-                                 "args": _kinetic(ob.name, nt, P, kin, M)}
+    if kin is not None:                     # the maker runs the capture: a screen word's prototypes, a world word's mesh
+        args = _kinetic(ob.name, nt, P, kin, M)
+        if SR.screen_spec(spec) is not None:
+            capture["mk_kinetic"] = {"mk_capture": "mkmmd.blender.screentype_capture:capture", "args": args}
+        else:                               # the world capture reads no value ranges
+            args.pop("ranges", None)
+            capture["mk_kinetic"] = {"mk_capture": "mkmmd.blender.worldtype_capture:capture", "args": args}
     return ob, info, capture
 
 
@@ -1326,10 +1330,21 @@ NEUTRAL = {"Pop": 1.0, "SquashX": 1.0, "SquashY": 1.0, "Rot": 0.0, "Yaw": 0.0, "
 def _kinetic(obname, nt, P, kin, M):
     """What the part maker needs to capture a kinetic word's prototypes (the screen encoding, mkmmd/native/screentype.py):
     the object and its tree, the Value nodes' rest values and defaults, and the tree's constants (the text's own frame:
-    `basis` is the object's matrix_basis; the stage parents it after)."""
+    `basis` is the object's matrix_basis; the stage parents it after), and `ranges`: [min, max] of the values each keyed
+    Value node takes (as `_key_kinetic` keys them)."""
     values = {n.name: float(n.outputs[0].default_value) for n in nt.nodes if n.bl_idname == "ShaderNodeValue"}
     o, w, b, out = kin.get("orbit"), kin.get("wobble"), P.get("backing"), P.get("outline")
-    return {"object": obname, "tree": nt.name, "defaults": values,
+    keyed = {NODE_NAMES[ch]: [float(v) * (P["tracking"] if ch == "tracking" else 1.0) for _, v in kin[ch]]
+             for ch in FX.KEYED if ch in kin}
+    if "tint" in kin:
+        keyed[NODE_NAMES["tint"]] = [float(v) for _, v in kin["tint"]["keys"]]
+    if o:
+        keyed[RG.ORBIT] = [float(v) for _, v in o["keys"]]
+    if w:
+        keyed[RG.WOB_AMP] = [float(v) for _, v in w["amp"]]
+        keyed[RG.WOB_PHASE] = [float(v) for _, v in w["phase"]]
+    ranges = {k: [min(v), max(v)] for k, v in keyed.items() if k in values and v}
+    return {"object": obname, "tree": nt.name, "defaults": values, "ranges": ranges,
             "neutral": {k: v for k, v in NEUTRAL.items() if k in values},
             "constants": {"em": P["em"], "align_x": P["align_x"], "tx": P["tx"], "ty": P["ty"],
                           "tracking": P["tracking"], "pivot": list(P["pivot"]),

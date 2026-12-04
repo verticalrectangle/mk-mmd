@@ -399,7 +399,8 @@ def make(out, kind, name, build, args=(), kw=None, table=None, files=(), palette
     else:
         before, sel0 = snapshot(), _selection()
         value = build(*args, **(kw or {}))
-        bpy.context.view_layer.update()
+        if kind not in ("model", "cast"):              # a model keeps what its import stored (Blender's cast stage
+            bpy.context.view_layer.update()            # evaluates nothing after it): no evaluation before the dump
     root = next((x for x in _ids(value) if isinstance(x, bpy.types.Object)), None)
     ids = [] if root is not None else list(dict.fromkeys(_ids(value)))
     if root is None and (file_kind or not ids):         # files, or a value alone (a measure): no scene in it
@@ -522,8 +523,15 @@ def _extras(out, meta, value):
         meta["captures"] = caps
     if ev:
         meta["meshes_eval"] = ev
-    if states or caps or ev:
-        write_meta(out, meta)
+    lit_path = os.path.join(out, "lit.json")
+    if os.path.exists(lit_path):                       # for the merge (parts._capture): the capture's images and the
+        with open(lit_path) as fh:                     # filepath of each (absolute, as the capture's `file` of a FILE
+            lit_doc = json.load(fh)                    # image), its materials' mmd_tools ids
+        ims = [bpy.data.images[n] for n in sorted(lit_doc.get("images") or {})]
+        meta["images"] = {im.name: os.path.normpath(bpy.path.abspath(im.filepath, library=im.library))
+                          if im.filepath else "" for im in ims}
+        meta["material_ids"] = NP.material_ids(lit_doc)
+    write_meta(out, meta)
 
 
 def _evaluated(out, meta):

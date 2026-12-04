@@ -24,4 +24,25 @@
   `mk gpu run -- CMD`, and check `mk gpu status` before a big job. Several jobs at once fill the card and spill into RAM.
 - Keep test outputs on disk (a work folder of your own), not in `/tmp` or `/dev/shm`: both are RAM here. Delete your big
   scratch when you are done with it.
+- The build runs on two backends ([docs/native_build.md](docs/native_build.md)): Blender's, the reference, and the
+  native one (`mk build --native`: the stages in mk's process on a scene file, `mkr/mkr-rig` evaluating it, no Blender).
+  - Stage code (`mkmmd/blender/build/`, its helpers, `ops_core.py`, `ops_sample.py`) is written against `mkmmd/scn`'s
+    verbs through `ctx.sc`, never `bpy`, `bmesh` or `mathutils` (`from mkmmd.scn import xf` for vectors and matrices).
+    Handles are data, verbs compute: a walk over frames is one `sc.sample`, then numpy over the arrays; keys go through
+    `sc.key`; sets, props, models, motions and type through `sc.part`. Blender tooling lives in the group's
+    `mkmmd/blender/scn_ext_<group>.py`, with a native twin in `mkmmd/native/scn_ext_<group>.py` for what computes.
+  - Float32 arithmetic that mathutils did is done with `xf` (`xf.matvec`, `xf.matmul`, ...), never float64 numpy;
+    a float64 product that feeds a stored value or a choice goes through `mkmmd.core.exact`. One last bit lost
+    changes the build's bytes and misses the solvers' caches.
+  - What the native side cannot do for a project is declared in the stage module's `native_refuses(ctx)` (the bake's
+    in `mkmmd/native/bake.py`), from the tables alone, as one sentence; never a silent fallback or guess.
+  - Proving a stage change: through Blender's backend every stage's scene file and the bake stay byte for byte
+    (`MK_STAGE_DUMPS=DIR mk build`, then `mkr-rig diff` per stage and `python -m mkmmd.bakediff OLD.bake NEW.bake`);
+    natively the stage alone from Blender's scene before it (`python -m mkmmd.native.build PROJECT SCENE OUT --stage
+    NAME`) within 1e-5 of Blender's by `mkr-rig diff --tol 1e-5`, every difference left proven to a named cause (bones
+    under IK, the chaotic hair solve). Rust in `mkr/mkr-rig` follows docs/native_build.md's rules: Blender's behaviour
+    is learned from its numbers, as recorded cases, never from its source.
+- `mk check` and `mk q` read the scene the last build left: after a native build its scene file
+  (`build/<name>.scene/`), answered in this process with no Blender in seconds (`mk serve` is not needed); after a
+  Blender build the .blend. `mk check SCENE` / `mk q SCENE EXPR` name either explicitly.
 - Run `uv run --with pytest pytest -q` (or `pytest -q` in the tool env) before pushing.

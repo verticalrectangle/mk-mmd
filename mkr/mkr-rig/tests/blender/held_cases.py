@@ -11,6 +11,8 @@ amplitude, period] (Blender's codes: interpolation CONSTANT 0, LINEAR 1, BEZIER 
 VECTOR 2, ALIGNED 3, AUTO_CLAMPED 4) as Blender stores them before and after `hold_all(fc, windows)`. A strip clock
 case also has "strip": [frame_start, frame_end, action_frame_start, action_frame_end] and its "before" is the clock
 `_clock` keyed.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py held` after it.
 """
 
 import json

@@ -7,6 +7,8 @@ Seeded: writes the same cases again. Each OUTDIR/<group>.json is {"cases": [case
  "keys": [[frame, value, left_x, left_y, right_x, right_y, interpolation], ...],
  "frames": [...], "values": [...]} with the keys as Blender stores them (handles after its own recalculation) and
 `values[i] = fcurve.evaluate(frames[i])`.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py fcurve` after it.
 """
 
 import json

@@ -285,7 +285,7 @@ def _one(ctx, coll, spec, cache):
     ob, info, _states = ctx.sc.part("text", name, f"{EXT}:make_text", ctx.sc, ctx, coll, spec, place,
                            table={"spec": spec, "place": place, "haze": haze_set},
                            files=ctx.files(spec, *_font_files(ctx, spec.get("font"))), palette=ctx.palette,
-                           makers=[f"{EXT}:make_text", "mkmmd.blender.screentype_capture:capture"])
+                           makers=[f"{EXT}:make_text", _capture(spec)])
     if parent is not None:                          # the part is made where it stands in its owner: the owner carries it
         ob.parent = parent
         if inverse is not None:
@@ -315,20 +315,81 @@ def _measure_fn(ctx, coll, cache, spec):
 
     return measure
 
+def _capture(spec):
+    """The maker's capture of a kinetic word (scn_ext_type.make_text names it): a screen word's prototypes and per-island
+    matrices (screentype_capture), a world word's by-frame object-space mesh (worldtype_capture)."""
+    return ("mkmmd.blender.screentype_capture:capture" if SR.screen_spec(spec) is not None
+            else "mkmmd.blender.worldtype_capture:capture")
+
+
 def native_refuses(ctx):
-    """Why the native build cannot build this project's text (from the tables alone), or None: a word that drips away
-    (a hand-written `kinetic.drip`, or lyrics / calls with `leave = "drip"`): its letters fall by Blender's Random Value
-    numbers, which nothing records yet. A bad table is the stage's own error, not a refusal."""
+    """Why the native build cannot build this project's text (from the tables alone), or None: a text with both `value`
+    and `reveal` (their states are captured apart, not as a product), and a screen word that the native screen type
+    refuses (`mkmmd.native.screentype.refuses`: drip, an orbit tracking an object, bend with tracking / wobble /
+    weight), each look a word of the entry can take (`_looks`).
+    Drip is refused on any text (its letters fall by Blender's Random Value numbers). A bad table is the stage's own
+    error, not a refusal."""
+    from ...native import screentype as ST
     try:
-        specs = SR.resolve_entries(ctx.data.get("text", []))
-    except T.TextError:
+        for s in SR.resolve_entries(ctx.data.get("text", [])):
+            for _asp, v in SR.per_output(s, _outputs(ctx)):
+                name = v.get("name", "?")
+                if v.get("value") is not None and v.get("reveal") is not None:
+                    return f"text {name!r}: value and reveal together (their states are captured apart, not as a product)"
+                screen = SR.screen_spec(v) is not None
+                for kin, outline, reveal in _looks(v):
+                    why = ST.refuses(kin, outline, reveal) if screen else ST.refuses({"drip": kin.get("drip")})
+                    if why:
+                        return f"text {name!r}: {why}"
+    except ValueError:                                # TextError, LyricsError, WobbleError: the stage reports them
         return None
-    for s in specs:
-        for v in [s] + [x for x in (s.get("aspect") or {}).values() if isinstance(x, dict)]:
-            kin, lyr, calls = (v.get(k) if isinstance(v.get(k), dict) else {} for k in ("kinetic", "lyrics", "calls"))
-            if kin.get("drip") or lyr.get("leave") == "drip" or calls.get("leave") == "drip":
-                return f"text {s.get('name', '?')!r}: drip (letters falling by Blender's random numbers)"
     return None
+
+
+def _looks(v):
+    """[(kin, outline, reveal)]: what `screentype.refuses` reads of each look a kinetic word of the entry `v` can take,
+    from its tables (lyrics and calls: as core.wordtype._expand gives its words: the entry's look, the `punch` and
+    `write` tables' looks; Tracking with a spread, as every call's; Weight from a weight table; the ring layout's
+    tracked centre and bend; Reveal for the `type` style); a plain text's own `kinetic` (Weight and Tracking when their
+    keys vary). [] for a text that is not kinetic."""
+    from ...core import calltype as CT
+    from ...core import typering as TR
+    lyrics, calls = v.get("lyrics"), v.get("calls")
+    if lyrics is None and calls is None:
+        kin = FX.kinetic_spec(v)
+        outline = FX.outline_spec(v)
+        if kin is None:
+            if outline is None and FX.backing_spec(v) is None:
+                return []
+            kin = {}
+        kin = {k: x for k, x in kin.items() if k not in ("weight", "tracking") or len({y for _, y in x}) > 1}
+        return [(kin, outline is not None, v.get("reveal") is not None)]
+    if not isinstance(lyrics if lyrics is not None else calls, dict):
+        return []
+    lyr = lyrics if lyrics is not None else {k: calls[k] for k in CT.LOOK if k in calls}
+    lay = lyr.get("layout", "same")
+    lay = lay if isinstance(lay, dict) else {"kind": lay}
+    ring = lay.get("kind") == "ring"
+    spread = lyr.get("spread", True)                   # core.wordtype: Tracking keys 1 + k * spread (0.07..0.34 em)
+    k = 0.0 if spread is False else float((spread if isinstance(spread, dict) else {}).get("scale", 1.0))
+    tracking = k * 0.34 > 1e-9                         # at or under _is_const's 1e-9 at the largest spread: constant
+    styles = lyr.get("style")
+    typed = "type" in (styles if isinstance(styles, (list, tuple)) else [styles])
+    base = {"drip": lyr.get("leave") == "drip",
+            "orbit": {"track": ring and TR.is_target(lay.get("center"))},
+            "bend": ring and lay.get("bend", True)}
+    out = []
+    for look in [None] + [lyr.get(k) for k in ("punch", "write") if isinstance(lyr.get(k), dict)]:
+        mine = lambda key: look is not None and key in look        # noqa: E731
+        outline = None if v.get("knockout") else (look["outline"] if mine("outline") else v.get("outline"))
+        kin = dict(base, wobble=(look["wobble"] if mine("wobble") else lyr.get("wobble")) not in (None, False))
+        if (look.get("weight") if look is not None else None) is not None or lyr.get("weight") is not None:
+            kin["weight"] = True
+        if tracking:
+            kin["tracking"] = True
+        reveal = typed or (look is not None and ("type" == look.get("style") or bool(look.get("reveal"))))
+        out.append((kin, FX.outline_spec({"outline": outline}) is not None, reveal))
+    return out
 
 
 def _outputs(ctx):

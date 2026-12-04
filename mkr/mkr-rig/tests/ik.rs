@@ -1,5 +1,6 @@
 #![cfg(feature = "ik")]
-//! The IK solver against Blender's (`tests/data/ik/*.json`, written by `tests/blender/ik_cases.py`).
+//! The IK solver against Blender's (`tests/data/ik/*.json`, the synthetic cases `tests/blender/ik_cases.py` writes;
+//! `ik_scene_chains`: a project's chains, `ik_cases.py SCENE.blend`, from `$MK_TRUTHDATA/ik`, skipped without it).
 //!
 //! The aim: every bone within 2e-4 of Blender's matrix and each chain's end within 0.1 mm of Blender's. A case over
 //! it passes only when the difference is Blender's own rounding (an armature far from the world's origin: Blender
@@ -8,6 +9,8 @@
 //!
 //! `IK_CASES=DIR` reads another folder of cases (`ik_cases.py ... --all DIR`: every chain of the scene);
 //! `IK_CASE=NAME` runs one case and prints its matrices; `IK_VERBOSE=1` prints every case.
+
+mod common;
 
 use mkr_rig::ik::{self, Bone, Constraint, Goal, Joint, Pole, RootParent};
 use mkr_rig::math::{DMat3, DMat4, DVec3, mat4_rows};
@@ -207,16 +210,14 @@ fn compare(case: &Case, ours: &[DMat4]) -> Diff {
     d
 }
 
-fn load() -> Vec<(String, Case)> {
-    let dir = std::env::var_os("IK_CASES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ik"));
-    let mut files: Vec<_> = std::fs::read_dir(&dir).expect("tests/data/ik").map(|e| e.unwrap().path()).collect();
+fn load(dir: &std::path::Path) -> Vec<(String, Case)> {
+    let mut files: Vec<_> =
+        common::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).map(|e| e.unwrap().path()).collect();
     files.sort();
     let mut out = Vec::new();
     for f in files.into_iter().filter(|f| f.extension().is_some_and(|e| e == "json")) {
         let stem = f.file_stem().unwrap().to_string_lossy().into_owned();
-        let cases: Vec<Case> = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+        let cases: Vec<Case> = serde_json::from_slice(&common::read(&f).unwrap()).unwrap();
         for c in cases {
             out.push((c.kind.clone().unwrap_or_else(|| stem.clone()), c));
         }
@@ -237,7 +238,25 @@ struct Row {
 
 #[test]
 fn ik_against_blender() {
-    let mut cases = load();
+    let dir = std::env::var_os("IK_CASES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ik"));
+    against_blender(&dir);
+}
+
+/// A rigged model's IK chains on frames of a project (`ik_cases.py SCENE.blend`), from `$MK_TRUTHDATA/ik`; skipped
+/// without it.
+#[test]
+fn ik_scene_chains() {
+    let Some(root) = std::env::var_os("MK_TRUTHDATA") else {
+        eprintln!("skipped: MK_TRUTHDATA is not set (a project's IK chains are kept outside the repository)");
+        return;
+    };
+    against_blender(&std::path::PathBuf::from(root).join("ik"));
+}
+
+fn against_blender(dir: &std::path::Path) {
+    let mut cases = load(dir);
     if let Ok(n) = std::env::var("IK_CASE") {
         cases.retain(|(_, c)| c.name == n);
     }

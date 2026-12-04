@@ -243,6 +243,28 @@ pub fn trees(parents: &[Option<usize>], constraints: &[Constraint]) -> Result<Ve
 /// The pose matrices after IK of a tree's bones (as [`Tree::bones`]), armature space. `root_parent` is the root
 /// bone's parent (`None` when the root has none); `iterations` the tree's ([`Tree::iterations`]).
 pub fn solve(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal], iterations: u32) -> Result<Vec<DMat4>> {
+    Ok(solve_into(root_parent, bones, goals, iterations, &mut Scratch::default())?.to_vec())
+}
+
+/// A solver's memory, reused from tree to tree and frame to frame ([`solve_into`]): the segments, the tasks, the
+/// Jacobian, the decomposition's matrices and the poses.
+#[derive(Default)]
+pub struct Scratch {
+    segs: Vec<Seg>,
+    tasks: Vec<Task>,
+    jac: Jacobian,
+    svd: Svd,
+    out: Vec<DMat4>,
+}
+
+/// [`solve`] in `scratch` (the same arithmetic): no allocation once it has grown to the largest tree.
+pub fn solve_into<'s>(
+    root_parent: Option<&RootParent>,
+    bones: &[Bone],
+    goals: &[Goal],
+    iterations: u32,
+    scratch: &'s mut Scratch,
+) -> Result<&'s [DMat4]> {
     ensure!(!bones.is_empty(), "an IK tree without bones");
     for (i, b) in bones.iter().enumerate() {
         match b.parent {
@@ -259,9 +281,14 @@ pub fn solve(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal], i
     if goals.iter().any(|g| g.use_stretch) && bones.iter().any(|b| b.joint.stretch > 0.0) {
         bail!("IK stretch (use_stretch with a bone's ik_stretch > 0) is not implemented");
     }
-    let mut s = Solver::new(root_parent, bones, goals);
-    s.run(iterations);
-    Ok(s.poses(bones))
+    let segs = std::mem::take(&mut scratch.segs);
+    let tasks = std::mem::take(&mut scratch.tasks);
+    let mut s = Solver::new(root_parent, bones, goals, segs, tasks);
+    s.run(iterations, &mut scratch.jac, &mut scratch.svd);
+    s.poses(bones, &mut scratch.out);
+    scratch.segs = s.segs;
+    scratch.tasks = s.tasks;
+    Ok(&scratch.out)
 }
 
 // ------------------------------------------------------------------------------------------------- the segments
@@ -765,8 +792,9 @@ fn tail(m: &DMat4, length: f64) -> DVec3 {
 }
 
 impl Solver {
-    fn new(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal]) -> Solver {
-        let mut segs: Vec<Seg> = Vec::with_capacity(bones.len());
+    fn new(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal], mut segs: Vec<Seg>, mut tasks: Vec<Task>) -> Solver {
+        segs.clear();
+        tasks.clear();
         for b in bones {
             let (p_pose, p_rest, p_len) = match b.parent {
                 Some(p) => (bones[p].pose, bones[p].rest, Some(bones[p].length)),
@@ -798,7 +826,6 @@ impl Solver {
         let scale = if total == 0.0 { 1.0 } else { 1.0 / total };
         let inv = root_rot.inverse();
         let local = |p: DVec3| inv * (p - origin) * scale;
-        let mut tasks = Vec::new();
         let mut pole = None;
         let mut blend = 1.0;
         for g in goals {
@@ -870,16 +897,17 @@ impl Solver {
         self.root_rot = q * self.root_rot;
     }
 
-    fn run(&mut self, iterations: u32) {
+    fn run(&mut self, iterations: u32, jac: &mut Jacobian, svd: &mut Svd) {
         if self.tasks.is_empty() || self.dofs == 0 {
             return;
         }
         self.aim_pole();
         let rows = 3 * self.tasks.len();
-        let mut jac = Jacobian::new(rows, self.dofs);
+        jac.reset(rows, self.dofs);
         for s in &self.segs {
             for k in 0..s.kind.dofs() {
                 jac.weight[s.col + k] = s.weight[k];
+                jac.weight_sqrt[s.col + k] = s.weight[k].sqrt();
             }
         }
         for it in 0..iterations {
@@ -900,7 +928,7 @@ impl Solver {
                     let seg = &self.segs[i];
                     let p = seg.g_head - end;
                     for k in 0..seg.kind.dofs() {
-                        let d = p.cross(seg.axis(k) * task.weight) * jac.weight[seg.col + k].sqrt();
+                        let d = p.cross(seg.axis(k) * task.weight) * jac.weight_sqrt[seg.col + k];
                         for r in 0..3 {
                             jac.set(3 * t + r, seg.col + k, d[r]);
                         }
@@ -910,7 +938,7 @@ impl Solver {
             }
             let mut norm: f64 = 0.0;
             loop {
-                jac.invert();
+                jac.invert(svd);
                 // clamp into the limits: hold at once what does not move, else the one that moves least
                 let mut locked = false;
                 let mut least: Option<(usize, usize, f64, [f64; 3])> = None;
@@ -924,7 +952,7 @@ impl Solver {
                             if clamp[k] && !self.segs[i].locked[k] {
                                 let d = delta[k].abs();
                                 if d < EPS {
-                                    self.lock(&mut jac, i, k, &delta);
+                                    self.lock(jac, i, k, &delta);
                                     locked = true;
                                 } else if least.is_none_or(|l| d < l.2) {
                                     least = Some((i, k, d, delta));
@@ -934,7 +962,7 @@ impl Solver {
                     }
                 }
                 if let Some((i, k, d, delta)) = least {
-                    self.lock(&mut jac, i, k, &delta);
+                    self.lock(jac, i, k, &delta);
                     locked = true;
                     norm = norm.max(d);
                 }
@@ -964,8 +992,8 @@ impl Solver {
     }
 
     /// The bones' pose matrices after the solve, armature space.
-    fn poses(&self, bones: &[Bone]) -> Vec<DMat4> {
-        let mut out: Vec<DMat4> = Vec::with_capacity(bones.len());
+    fn poses(&self, bones: &[Bone], out: &mut Vec<DMat4>) {
+        out.clear();
         for (i, (b, s)) in bones.iter().zip(&self.segs).enumerate() {
             let mut basis = s.basis;
             if i == 0 && self.pole.is_some() {
@@ -990,7 +1018,6 @@ impl Solver {
             m.z_axis = with_len(m.z_axis, size.z);
             out.push(m);
         }
-        out
     }
 }
 
@@ -1003,18 +1030,39 @@ fn slerp_identity(m: &DMat3, t: f64) -> DMat3 {
 
 /// The tasks' Jacobian (rows: 3 a position task; columns: the degrees of freedom), the error, and the step the
 /// selectively damped least squares of Buss and Kim (2005) takes.
+#[derive(Default)]
 struct Jacobian {
     rows: usize,
     cols: usize,
     j: Vec<f64>,
     e: Vec<f64>,
     weight: Vec<f64>,
+    /// `weight`'s square roots.
+    weight_sqrt: Vec<f64>,
     dtheta: Vec<f64>,
+    /// `invert`'s columns' sizes and one singular direction's step.
+    norms: Vec<f64>,
+    tmp: Vec<f64>,
+}
+
+/// Fills `v` with `n` copies of `x`, reusing its memory.
+fn refill(v: &mut Vec<f64>, n: usize, x: f64) {
+    v.clear();
+    v.resize(n, x);
 }
 
 impl Jacobian {
-    fn new(rows: usize, cols: usize) -> Jacobian {
-        Jacobian { rows, cols, j: vec![0.0; rows * cols], e: vec![0.0; rows], weight: vec![1.0; cols], dtheta: vec![0.0; cols] }
+    /// A `rows` x `cols` Jacobian of zeros, the error 0, the weights 1.
+    fn reset(&mut self, rows: usize, cols: usize) {
+        self.rows = rows;
+        self.cols = cols;
+        refill(&mut self.j, rows * cols, 0.0);
+        refill(&mut self.e, rows, 0.0);
+        refill(&mut self.weight, cols, 1.0);
+        refill(&mut self.weight_sqrt, cols, 1.0);
+        refill(&mut self.dtheta, cols, 0.0);
+        refill(&mut self.norms, cols, 0.0);
+        refill(&mut self.tmp, cols, 0.0);
     }
 
     fn set(&mut self, r: usize, c: usize, v: f64) {
@@ -1034,16 +1082,16 @@ impl Jacobian {
     }
 
     /// The step: SDLS over the singular vectors of the Jacobian.
-    fn invert(&mut self) {
+    fn invert(&mut self, svd: &mut Svd) {
         let (m, n) = (self.rows, self.cols);
-        let (u, sigma, v) = svd(&self.j, m, n);
+        let transposed = svd.run(&self.j, m, n);
+        let (u, sigma, v) = if transposed { (&svd.v, &svd.sigma, &svd.w) } else { (&svd.w, &svd.sigma, &svd.v) };
         let k = sigma.len();
         // each column's size: the sum over tasks of its 3-row blocks' lengths
-        let norms: Vec<f64> = (0..n)
-            .map(|c| (0..m / 3).map(|t| (0..3).map(|r| self.get(3 * t + r, c).powi(2)).sum::<f64>().sqrt()).sum())
-            .collect();
+        for c in 0..n {
+            self.norms[c] = (0..m / 3).map(|t| (0..3).map(|r| self.get(3 * t + r, c).powi(2)).sum::<f64>().sqrt()).sum();
+        }
         self.dtheta.iter_mut().for_each(|x| *x = 0.0);
-        let mut tmp = vec![0.0; n];
         for i in 0..k {
             let s = sigma[i];
             if s <= SINGULAR {
@@ -1056,16 +1104,16 @@ impl Jacobian {
             let mut max_d: f64 = 0.0;
             for c in 0..n {
                 let vc = v[c * k + i];
-                big_m += vc.abs() * norms[c];
-                tmp[c] = vc * alpha;
-                max_d = max_d.max(tmp[c].abs() * self.weight[c].sqrt());
+                big_m += vc.abs() * self.norms[c];
+                self.tmp[c] = vc * alpha;
+                max_d = max_d.max(self.tmp[c].abs() * self.weight_sqrt[c]);
             }
             big_m /= s;
             let gamma = if big_n < big_m { MAX_STEP * big_n / big_m } else { MAX_STEP };
             let damp = if gamma < max_d { gamma / max_d } else { 1.0 };
             for c in 0..n {
                 let dd = (damp / self.weight[c]).min(1.0);
-                self.dtheta[c] += STEP_SHARE * dd * tmp[c];
+                self.dtheta[c] += STEP_SHARE * dd * self.tmp[c];
             }
         }
         let mut max_a: f64 = 0.0;
@@ -1080,69 +1128,87 @@ impl Jacobian {
     }
 }
 
-/// The thin singular value decomposition of the `m` x `n` row-major matrix `a`: `u` (`m` x k), the singular values
-/// (k = min(m, n)) and `v` (`n` x k), both row-major, by one-sided Jacobi rotations.
-fn svd(a: &[f64], m: usize, n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    if m < n {
-        let mut t = vec![0.0; n * m];
-        for r in 0..m {
-            for c in 0..n {
-                t[c * m + r] = a[r * n + c];
-            }
-        }
-        let (u, s, v) = svd(&t, n, m);
-        return (v, s, u);
-    }
-    // columns of w turn until orthogonal; v accumulates the turns
-    let mut w = a.to_vec();
-    let mut v = vec![0.0; n * n];
-    for i in 0..n {
-        v[i * n + i] = 1.0;
-    }
-    for _sweep in 0..60 {
-        let mut off: f64 = 0.0;
-        for p in 0..n {
-            for q in p + 1..n {
-                let (mut alpha, mut beta, mut gamma) = (0.0, 0.0, 0.0);
-                for r in 0..m {
-                    let (x, y) = (w[r * n + p], w[r * n + q]);
-                    alpha += x * x;
-                    beta += y * y;
-                    gamma += x * y;
-                }
-                if gamma == 0.0 || gamma.abs() <= 1e-15 * (alpha * beta).sqrt() {
-                    continue;
-                }
-                off = off.max(gamma.abs() / (alpha * beta).sqrt());
-                let zeta = (beta - alpha) / (2.0 * gamma);
-                let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
-                let c = 1.0 / (1.0 + t * t).sqrt();
-                let s = c * t;
-                for r in 0..m {
-                    let (x, y) = (w[r * n + p], w[r * n + q]);
-                    w[r * n + p] = c * x - s * y;
-                    w[r * n + q] = s * x + c * y;
-                }
-                for r in 0..n {
-                    let (x, y) = (v[r * n + p], v[r * n + q]);
-                    v[r * n + p] = c * x - s * y;
-                    v[r * n + q] = s * x + c * y;
-                }
-            }
-        }
-        if off <= 1e-15 {
-            break;
-        }
-    }
-    let mut sigma = vec![0.0; n];
-    for c in 0..n {
-        let len = (0..m).map(|r| w[r * n + c].powi(2)).sum::<f64>().sqrt();
-        sigma[c] = len;
-        if len > 0.0 {
+/// The thin singular value decomposition of an `m` x `n` row-major matrix, by one-sided Jacobi rotations, in reused
+/// memory: `u` (`m` x k), the singular values (k = min(m, n)) and `v` (`n` x k), both row-major.
+#[derive(Default)]
+struct Svd {
+    w: Vec<f64>,
+    v: Vec<f64>,
+    sigma: Vec<f64>,
+}
+
+impl Svd {
+    /// Decomposes `a`. `false`: `u` is `w`, `v` is `v`; `true` (`m < n`: the transpose decomposed): `u` is `v`, `v`
+    /// is `w`.
+    fn run(&mut self, a: &[f64], m: usize, n: usize) -> bool {
+        if m < n {
+            refill(&mut self.w, n * m, 0.0);
             for r in 0..m {
-                w[r * n + c] /= len;
+                for c in 0..n {
+                    self.w[c * m + r] = a[r * n + c];
+                }
+            }
+            Self::jacobi(&mut self.w, &mut self.v, &mut self.sigma, n, m);
+            true
+        } else {
+            self.w.clear();
+            self.w.extend_from_slice(a);
+            Self::jacobi(&mut self.w, &mut self.v, &mut self.sigma, m, n);
+            false
+        }
+    }
+
+    /// `w` (`m` x `n`, `m >= n`) into `u` (in place) and `sigma`; `v` accumulates the turns.
+    fn jacobi(w: &mut [f64], v: &mut Vec<f64>, sigma: &mut Vec<f64>, m: usize, n: usize) {
+        // columns of w turn until orthogonal; v accumulates the turns
+        refill(v, n * n, 0.0);
+        for i in 0..n {
+            v[i * n + i] = 1.0;
+        }
+        for _sweep in 0..60 {
+            let mut off: f64 = 0.0;
+            for p in 0..n {
+                for q in p + 1..n {
+                    let (mut alpha, mut beta, mut gamma) = (0.0, 0.0, 0.0);
+                    for r in 0..m {
+                        let (x, y) = (w[r * n + p], w[r * n + q]);
+                        alpha += x * x;
+                        beta += y * y;
+                        gamma += x * y;
+                    }
+                    if gamma == 0.0 || gamma.abs() <= 1e-15 * (alpha * beta).sqrt() {
+                        continue;
+                    }
+                    off = off.max(gamma.abs() / (alpha * beta).sqrt());
+                    let zeta = (beta - alpha) / (2.0 * gamma);
+                    let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
+                    let c = 1.0 / (1.0 + t * t).sqrt();
+                    let s = c * t;
+                    for r in 0..m {
+                        let (x, y) = (w[r * n + p], w[r * n + q]);
+                        w[r * n + p] = c * x - s * y;
+                        w[r * n + q] = s * x + c * y;
+                    }
+                    for r in 0..n {
+                        let (x, y) = (v[r * n + p], v[r * n + q]);
+                        v[r * n + p] = c * x - s * y;
+                        v[r * n + q] = s * x + c * y;
+                    }
+                }
+            }
+            if off <= 1e-15 {
+                break;
+            }
+        }
+        refill(sigma, n, 0.0);
+        for c in 0..n {
+            let len = (0..m).map(|r| w[r * n + c].powi(2)).sum::<f64>().sqrt();
+            sigma[c] = len;
+            if len > 0.0 {
+                for r in 0..m {
+                    w[r * n + c] /= len;
+                }
             }
         }
     }
-    (w, sigma, v)
 }

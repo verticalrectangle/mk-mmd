@@ -1,6 +1,8 @@
 #![cfg(feature = "fcurve")]
 //! `fcurve` against Blender's `FCurve.evaluate`: the cases `tests/blender/fcurve_cases.py` wrote.
 
+mod common;
+
 use mkr_rig::fcurve::{Curve, Extrapolation, Interpolation, Key, ValueKind};
 use serde::Deserialize;
 
@@ -25,11 +27,11 @@ struct File {
 
 fn cases() -> Vec<Case> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fcurve");
-    let mut paths: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = common::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
     paths.sort();
     let mut out = Vec::new();
     for p in paths {
-        let f: File = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let f: File = serde_json::from_slice(&common::read(&p).unwrap()).unwrap();
         out.extend(f.cases);
     }
     assert!(out.len() > 50, "fcurve cases missing from {}", dir.display());

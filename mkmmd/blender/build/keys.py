@@ -240,24 +240,33 @@ def _glitched(ctx):
 DRAWN = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD", "VOLUME", "GPENCIL", "GREASEPENCIL"}
 
 
-def _riders(sc, objs):
-    """`objs` and every object that rides on them: parented under one (bones included), deformed or carried by one (a
-    modifier whose object or target is one: an armature, a hook, a surface deform) or held by a Child Of / Armature
-    constraint on one, and so on from those."""
+def _carried(sc):
+    """{object: the objects that ride on it directly}: parented under it (bones included), deformed or carried by it (a
+    modifier whose object or target is it: an armature, a hook, a surface deform) or held by a Child Of / Armature
+    constraint on it. One pass over the scene, shared by every member."""
+    out = {}
+    for o in sc.objects:
+        on = [o.parent]
+        for m in o.modifiers:
+            on += [getattr(m, "object", None), getattr(m, "target", None)]
+        for c in o.constraints:
+            if c.type in ("CHILD_OF", "ARMATURE"):
+                on += [getattr(c, "target", None)] + [t.target for t in getattr(c, "targets", ())]
+        for t in on:
+            if t is not None:
+                out.setdefault(t, []).append(o)
+    return out
+
+
+def _riders(carried, objs):
+    """`objs` and every object that rides on them (`_carried`), and so on from those."""
     hers = set(objs)
-    grew = True
-    while grew:
-        grew = False
-        for o in sc.objects:
-            if o in hers:
-                continue
-            if o.parent in hers \
-                    or any(getattr(m, "object", None) in hers or getattr(m, "target", None) in hers for m in o.modifiers) \
-                    or any(c.type in ("CHILD_OF", "ARMATURE") and (getattr(c, "target", None) in hers
-                                                                  or any(t.target in hers for t in getattr(c, "targets", ())))
-                           for c in o.constraints):
+    todo = list(objs)
+    while todo:
+        for o in carried.get(todo.pop(), ()):
+            if o not in hers:
                 hers.add(o)
-                grew = True
+                todo.append(o)
     return hers
 
 
@@ -266,7 +275,7 @@ def _cast_shown(ctx):
     frames outside her spans (see the module docstring)."""
     sc = ctx.sc
     frames = np.array([int(f) for f in ctx.frames], np.int64)
-    out = {}
+    out, carried = {}, None
     for spec in ctx.data.get("cast") or []:
         spans = CN.shows(spec)                               # validated by the cast stage
         if spans is None:
@@ -279,8 +288,10 @@ def _cast_shown(ctx):
         outside = np.ones(len(frames), bool)
         for f0, f1 in on:
             outside &= ~((f0 <= frames) & (frames < f1))
-        n = 0
-        for ob in sorted(_riders(sc, [root, arm]), key=lambda o: o.name):
+        writes = []                                          # one `key_many` a member (her riders are distinct)
+        if carried is None:
+            carried = _carried(sc)
+        for ob in sorted(_riders(carried, [root, arm]), key=lambda o: o.name):
             if ob.type not in DRAWN and not (ob.type == "EMPTY" and ob.instance_type != "NONE"):
                 continue
             was = _base_values(sc, ob, "hide_render", 0, frames) >= 0.5
@@ -288,7 +299,8 @@ def _cast_shown(ctx):
                 continue                                     # never drawn anyway
             hide = was | outside
             at = np.concatenate([[0], np.flatnonzero(hide[1:] != hide[:-1]) + 1]) if len(frames) else np.zeros(0, int)
-            K.key_prop(ob, "hide_render", frames[at].tolist(), hide[at].astype(float).tolist(), interp="CONSTANT")
-            n += 1
-        out[spec["name"]] = n
+            writes.append((ob, "hide_render", 0, frames[at].tolist(), hide[at].astype(float).tolist(),
+                           {"interp": "CONSTANT"}))
+        sc.key_many(writes)
+        out[spec["name"]] = len(writes)
     return out

@@ -19,7 +19,7 @@ use crate::scene::{self, Constraint, Generic, Scene};
 use crate::values::quote;
 
 /// A scalar input: an animated slot, or the value the scene stores.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Src {
     slot: u32,
     value: f64,
@@ -27,6 +27,11 @@ pub(super) struct Src {
 
 impl Src {
     const STORED: u32 = u32::MAX;
+
+    /// The same source with another stored value (a derived evaluator's: `Evaluator::derive`).
+    pub(super) fn with_value(self, value: f64) -> Src {
+        Src { value, ..self }
+    }
 
     #[inline]
     pub fn get(&self, slots: &[f64]) -> f64 {
@@ -106,6 +111,7 @@ pub(super) enum ObjParent {
     Bone { object: usize, arm: usize, bone: usize },
 }
 
+#[derive(Clone)]
 pub(super) struct ObjectNode {
     /// Evaluated (else its saved `matrix_world` holds: not in the scene, or a parent kind not implemented).
     pub live: bool,
@@ -132,6 +138,7 @@ pub(super) enum RotSrc {
     AxisAngle([Src; 4]),
 }
 
+#[derive(Clone)]
 pub(super) struct BoneNode {
     pub parent: Option<usize>,
     pub rest: BoneRest,
@@ -166,12 +173,14 @@ pub(super) struct IkCon {
     pub influence: Inf,
 }
 
+#[derive(Clone)]
 pub(super) struct Arm {
     /// Index into `Scene::objects`.
     pub object: usize,
     /// `pose_position` `REST`: every bone at its rest, no constraints, no IK.
     pub rest_position: bool,
-    pub bones: Vec<BoneNode>,
+    /// Shared by the evaluators derived from one another (an arm built again has new ones).
+    pub bones: std::sync::Arc<Vec<BoneNode>>,
     pub iks: Vec<IkCon>,
 }
 
@@ -183,6 +192,9 @@ pub(super) struct Built {
     /// Per object: in the scene but outside Blender's depsgraph (disabled in viewports and needed by nothing): none
     /// of its animation applies, every property of it holds as saved.
     pub outside: Vec<bool>,
+    /// Per object: evaluated as its record and parent kind have it, before the depsgraph's membership
+    /// ([`flags`]) is decided: what [`extend`] starts from.
+    pub pre_live: Vec<bool>,
 }
 
 struct Ctx<'s> {
@@ -193,14 +205,19 @@ struct Ctx<'s> {
     arm_of: HashMap<usize, usize>,
     /// Per arm, its index in `Scene::armatures`.
     datas: Vec<usize>,
-    /// Per arm, bone name to index.
-    bone_index: Vec<HashMap<&'s str, usize>>,
+    /// Per arm, bone name to index (made on first use: a derive reads a few arms').
+    bone_index: Vec<std::cell::OnceCell<HashMap<&'s str, usize>>>,
     unsupported: Vec<Unsupported>,
     /// Animated constraint settings read per frame: (object, path).
     consumed: std::cell::RefCell<Vec<(String, String)>>,
 }
 
-impl Ctx<'_> {
+impl<'s> Ctx<'s> {
+    /// Arm `arm`'s bones by name.
+    fn bones(&self, arm: usize) -> &HashMap<&'s str, usize> {
+        self.bone_index[arm].get_or_init(|| self.scene.armatures[self.datas[arm]].bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect())
+    }
+
     fn unsupported(&mut self, what: String, why: impl Into<String>) {
         self.unsupported.push(Unsupported { what, why: why.into() });
     }
@@ -224,7 +241,7 @@ impl Ctx<'_> {
             return Ok(Some(Target::Object(o)));
         }
         let &arm = self.arm_of.get(&o).ok_or_else(|| anyhow!("{what}: armature '{name}' is not in the scene"))?;
-        let &bone = self.bone_index[arm]
+        let &bone = self.bones(arm)
             .get(subtarget)
             .ok_or_else(|| anyhow!("{what}: armature '{name}' has no bone '{subtarget}'"))?;
         Ok(Some(Target::Bone { arm, bone, head_tail }))
@@ -588,11 +605,26 @@ pub(super) fn layout_armatures(scene: &Scene) -> Vec<usize> {
     (0..scene.objects.len()).filter(|&i| scene.objects[i].in_scene && scene.objects[i].kind == "ARMATURE").collect()
 }
 
-pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Result<Built> {
+/// An object's channels in the order of `ObjectNode::ch`.
+pub(super) fn object_channels(ob: &scene::Object) -> [(&'static str, &[f64]); 9] {
+    [
+        ("location", &ob.location),
+        ("rotation_euler", &ob.rotation_euler),
+        ("rotation_quaternion", &ob.rotation_quaternion),
+        ("rotation_axis_angle", &ob.rotation_axis_angle),
+        ("scale", &ob.scale),
+        ("delta_location", &ob.delta_location),
+        ("delta_rotation_euler", &ob.delta_rotation_euler),
+        ("delta_rotation_quaternion", &ob.delta_rotation_quaternion),
+        ("delta_scale", &ob.delta_scale),
+    ]
+}
+
+/// Names to indices, for the nodes' targets.
+fn ctx<'s>(scene: &'s Scene, anim: &'s Animation<'s>, armatures: &[usize]) -> Result<Ctx<'s>> {
     let object_index: HashMap<&str, usize> = scene.objects.iter().enumerate().map(|(i, o)| (o.name.as_str(), i)).collect();
     let arm_of: HashMap<usize, usize> = armatures.iter().enumerate().map(|(a, &o)| (o, a)).collect();
     let mut datas = Vec::new();
-    let mut bone_index = Vec::new();
     for &o in armatures {
         let ob = &scene.objects[o];
         let data = ob.data.as_deref().ok_or_else(|| anyhow!("armature object '{}' has no data", ob.name))?;
@@ -602,33 +634,55 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
         if pose.bones.len() != arm.bones.len() || pose.bones.iter().zip(&arm.bones).any(|(p, b)| p.name != b.name) {
             bail!("armature object '{}': its pose bones are not its data's bones in order", ob.name);
         }
-        bone_index.push(arm.bones.iter().enumerate().map(|(i, b)| (b.name.as_str(), i)).collect::<HashMap<_, _>>());
         datas.push(d);
     }
-    let mut cx = Ctx {
-        scene,
-        anim,
-        object_index,
-        arm_of,
-        datas: datas.clone(),
-        bone_index,
-        unsupported: Vec::new(),
-        consumed: Default::default(),
-    };
+    let bone_index = vec![std::cell::OnceCell::new(); datas.len()];
+    Ok(Ctx { scene, anim, object_index, arm_of, datas, bone_index, unsupported: Vec::new(), consumed: Default::default() })
+}
+
+pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Result<Built> {
+    let mut cx = ctx(scene, anim, armatures)?;
+    let datas = cx.datas.clone();
 
     // Armatures and their bones.
-    let mut arms = Vec::new();
+    let mut arms = Vec::with_capacity(armatures.len());
     for (a, &o) in armatures.iter().enumerate() {
+        arms.push(arm_node(&mut cx, scene, a, o, datas[a], None)?);
+    }
+
+    // Objects.
+    let mut objects = Vec::with_capacity(scene.objects.len());
+    for (o, ob) in scene.objects.iter().enumerate() {
+        objects.push(object_node(&mut cx, scene, o, ob)?);
+    }
+    let pre_live: Vec<bool> = objects.iter().map(|n| n.live).collect();
+    let outside = flags(scene, &mut cx, anim, &mut objects, &arms);
+    animated_settings(scene, &mut cx, anim, 0, &|_| false);
+    Ok(Built { objects, arms, unsupported: cx.unsupported, outside, pre_live })
+}
+
+/// An armature's node (`a` in the layout, object `o`, data `d` in `Scene::armatures`): its bones and IK constraints.
+/// `reuse`: an earlier node of it and its bones whose pose bone changed since (the others' nodes and IKs are taken
+/// from it: a bone's node reads its data bone and pose bone, the store's slots of its paths, and of its targets
+/// their indices and rotation modes only).
+fn arm_node(cx: &mut Ctx, scene: &Scene, a: usize, o: usize, d: usize, reuse: Option<(&Arm, &[bool])>) -> Result<Arm> {
         let ob = &scene.objects[o];
-        let data = &scene.armatures[datas[a]];
+        let data = &scene.armatures[d];
         let pose = ob.pose.as_ref().unwrap();
         let owner = object_owner(&ob.name);
         let mut bones = Vec::with_capacity(data.bones.len());
         let mut iks = Vec::new();
         for (b, (db, pb)) in data.bones.iter().zip(&pose.bones).enumerate() {
+            if let Some((was, changed)) = reuse {
+                if !changed[b] {
+                    bones.push(was.bones[b].clone());
+                    iks.extend(was.iks.iter().filter(|k| k.owner == b).cloned());
+                    continue;
+                }
+            }
             let parent = match &db.parent {
                 None => None,
-                Some(p) => Some(*cx.bone_index[a].get(p.as_str()).ok_or_else(|| anyhow!("bone '{}': no parent '{p}'", db.name))?),
+                Some(p) => Some(*cx.bones(a).get(p.as_str()).ok_or_else(|| anyhow!("bone '{}': no parent '{p}'", db.name))?),
             };
             if parent.is_some_and(|p| p >= b) {
                 bail!("armature '{}': bone '{}' comes before its parent", data.name, db.name);
@@ -690,12 +744,11 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
                 has_constraints: !pb.constraints.is_empty(),
             });
         }
-        arms.push(Arm { object: o, rest_position: data.pose_position == "REST", bones, iks });
-    }
+        Ok(Arm { object: o, rest_position: data.pose_position == "REST", bones: std::sync::Arc::new(bones), iks })
+}
 
-    // Objects.
-    let mut objects = Vec::with_capacity(scene.objects.len());
-    for (o, ob) in scene.objects.iter().enumerate() {
+/// An object's node, before the depsgraph's membership ([`flags`]).
+fn object_node(cx: &mut Ctx, scene: &Scene, o: usize, ob: &scene::Object) -> Result<ObjectNode> {
         let owner = object_owner(&ob.name);
         let saved = mat4_rows(&ob.matrix_world);
         let mut node = ObjectNode {
@@ -710,17 +763,7 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
             hide: None,
         };
         let what = format!("object '{}'", ob.name);
-        let channels: [(&str, &[f64]); 9] = [
-            ("location", &ob.location),
-            ("rotation_euler", &ob.rotation_euler),
-            ("rotation_quaternion", &ob.rotation_quaternion),
-            ("rotation_axis_angle", &ob.rotation_axis_angle),
-            ("scale", &ob.scale),
-            ("delta_location", &ob.delta_location),
-            ("delta_rotation_euler", &ob.delta_rotation_euler),
-            ("delta_rotation_quaternion", &ob.delta_rotation_quaternion),
-            ("delta_scale", &ob.delta_scale),
-        ];
+        let channels = object_channels(ob);
         let mut k = 0;
         for (path, values) in channels {
             for (i, &v) in values.iter().enumerate() {
@@ -730,8 +773,7 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
         }
         if !ob.in_scene {
             // Not evaluated; its channels are a driver's to read.
-            objects.push(node);
-            continue;
+            return Ok(node);
         }
         if cx.anim.slot(&owner, "rotation_mode", 0).is_some() {
             cx.unsupported(what.clone(), "an animated rotation_mode (its saved mode is used)");
@@ -745,7 +787,7 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
                 Ok(ParentKind::Object) => node.parent = Some(ObjParent::Object(pi)),
                 Ok(ParentKind::Bone) => {
                     let &arm = cx.arm_of.get(&pi).ok_or_else(|| anyhow!("{what}: bone parent '{p}' is not an armature of the scene"))?;
-                    match cx.bone_index[arm].get(ob.parent_bone.as_str()) {
+                    match cx.bones(arm).get(ob.parent_bone.as_str()) {
                         Some(&bone) => node.parent = Some(ObjParent::Bone { object: pi, arm, bone }),
                         // Blender then parents to the armature object.
                         None => node.parent = Some(ObjParent::Object(pi)),
@@ -775,15 +817,19 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
         if ob.props.0.get("rigid_body").is_some_and(|v| !v.is_null()) {
             cx.unsupported(what.clone(), "a rigid body (its simulated matrix is not computed)");
         }
-        objects.push(node);
-    }
+        Ok(node)
+}
+
+/// Which objects the depsgraph leaves out (their nodes then not live) or decides per frame (`hide`); per object,
+/// whether it is in the scene but outside.
+fn flags(scene: &Scene, cx: &mut Ctx, anim: &Animation, objects: &mut [ObjectNode], arms: &[Arm]) -> Vec<bool> {
 
     // Measured (`tests/blender/eval_cases.py`, hidden_and_excluded): an object disabled in viewports (its own
     // `hide_viewport`), or whose every collection is disabled in viewports (`Collection.hide_viewport`) or excluded
     // from the view layer (or under one that is), is not in the depsgraph: its saved matrix holds -- unless an
     // evaluated object needs it (as its parent, a constraint's or a driver's target), when Blender evaluates it
     // whole. Hidden in the view layer (the eye) and hidden from renders change nothing.
-    let by_collection = disabled_objects(scene, &mut cx);
+    let by_collection = disabled_objects(scene, cx);
     let disabled: Vec<bool> = scene.objects.iter().zip(&by_collection).map(|(o, &c)| o.hide_viewport || c).collect();
     // Measured: an object whose `hide_viewport` is keyed is evaluated on the frames where the key is false and not on
     // those where it is true (held true throughout: never). Unless something needs it, it is decided per frame.
@@ -860,9 +906,16 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
             }
         }
     }
+    outside
+}
 
-    // Animated constraint settings other than the influence: not read per frame.
-    for slot in anim.slots() {
+/// Animated constraint settings other than the influence: not read per frame (the slots from `from` on, and those
+/// `pick` takes).
+fn animated_settings(scene: &Scene, cx: &mut Ctx, anim: &Animation, from: usize, pick: &dyn Fn(&crate::anim::Slot) -> bool) {
+    for (s, slot) in anim.slots().iter().enumerate() {
+        if s < from && !pick(slot) {
+            continue;
+        }
         let owner = &scene.anim[slot.owner].owner;
         if owner.collection != "objects" || owner.embedded.is_some() {
             continue;
@@ -875,5 +928,83 @@ pub(super) fn build(scene: &Scene, anim: &Animation, armatures: &[usize]) -> Res
             );
         }
     }
-    Ok(Built { objects, arms, unsupported: cx.unsupported, outside })
+}
+
+/// The bone a `pose.bones["name"]...` path names.
+fn bone_of_path(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("pose.bones[\"")?;
+    let mut name = String::new();
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => name.push(chars.next()?),
+            '"' => return Some(name),
+            _ => name.push(c),
+        }
+    }
+    None
+}
+
+/// The object nodes of a version of a scene that appends objects to the version `old` was built for and may change
+/// some of its objects' records (`anim` the new version's store, `from_slot` its first slot the old store did not
+/// have, `owners` the animation data of the changed objects): the old nodes as they were before the depsgraph's
+/// membership (`pre_live`), the nodes of the new objects and of the objects `objects_of` built again, the armatures
+/// `arms_of` (layout indices, with their bones whose pose bone changed) built again in `arms` (the other bones'
+/// nodes kept when no slot is new), the membership decided again over all. `None` when that changes
+/// the membership (evaluated, decided per frame, outside: `outside`) of an old object other than a rebuilt one that
+/// is not an armature, or anything is noted: the caller then builds whole.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn extend(
+    scene: &Scene,
+    anim: &Animation,
+    armatures: &[usize],
+    arms: &mut std::sync::Arc<Vec<Arm>>,
+    arms_of: &[(usize, Vec<bool>)],
+    old: &[ObjectNode],
+    pre_live: &[bool],
+    outside: &[bool],
+    from_slot: usize,
+    objects_of: &[usize],
+    owners: &[usize],
+) -> Result<Option<Built>> {
+    let mut cx = ctx(scene, anim, armatures)?;
+    // Per rebuilt armature (its object's name): the bones built again, whose animated settings are looked at again.
+    let mut rebuilt_bones: HashMap<&str, std::collections::HashSet<&str>> = HashMap::new();
+    if !arms_of.is_empty() {
+        let new = std::sync::Arc::make_mut(arms);
+        for (a, changed) in arms_of {
+            let (a, d) = (*a, cx.datas[*a]);
+            let ob = &scene.objects[armatures[a]];
+            // Its bones' slots are the old ones when none of the new slots is its.
+            let reuse = anim.slots()[from_slot..].iter().all(|s| scene.anim[s.owner].owner != object_owner(&ob.name));
+            let was = new[a].clone();
+            new[a] = arm_node(&mut cx, scene, a, armatures[a], d, reuse.then_some((&was, changed.as_slice())))?;
+            let bones = ob.pose.as_ref().unwrap().bones.iter().enumerate();
+            rebuilt_bones.insert(&ob.name, bones.filter(|(b, _)| !reuse || changed[*b]).map(|(_, pb)| pb.name.as_str()).collect());
+        }
+    }
+    let n = old.len();
+    let mut objects: Vec<ObjectNode> = old.iter().zip(pre_live).map(|(x, &live)| ObjectNode { live, hide: None, ..x.clone() }).collect();
+    for &o in objects_of {
+        objects[o] = object_node(&mut cx, scene, o, &scene.objects[o])?;
+    }
+    for o in n..scene.objects.len() {
+        objects.push(object_node(&mut cx, scene, o, &scene.objects[o])?);
+    }
+    let pre: Vec<bool> = objects.iter().map(|x| x.live).collect();
+    let now = flags(scene, &mut cx, anim, &mut objects, arms);
+    // The rebuilt objects' slots: their own, and their rebuilt bones' (the others' read what they read before).
+    let pick = |slot: &crate::anim::Slot| {
+        owners.contains(&slot.owner)
+            && match bone_of_path(&slot.path) {
+                None => true,
+                Some(b) => rebuilt_bones.get(scene.anim[slot.owner].owner.name.as_str()).is_some_and(|s| s.contains(b.as_str())),
+            }
+    };
+    animated_settings(scene, &mut cx, anim, from_slot, &pick);
+    let free = |o: usize| objects_of.contains(&o) && !armatures.contains(&o);
+    if !cx.unsupported.is_empty() || (0..n).any(|o| !free(o) && (objects[o].live != old[o].live || objects[o].hide != old[o].hide || now[o] != outside[o])) {
+        return Ok(None);
+    }
+    Ok(Some(Built { objects, arms: Vec::new(), unsupported: Vec::new(), outside: now, pre_live: pre }))
 }

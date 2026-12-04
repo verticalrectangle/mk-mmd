@@ -1,6 +1,7 @@
 """Native `xf` against mathutils' 32-bit BITS (tests/blender_scn_xf_bits.py records them): every operation made exact
 replays every recorded case to the bit (a zero's sign aside), and its array form in `xf` (the same function in and out
 of Blender) gives the same bits on the whole family at once."""
+import gzip
 import json
 import pathlib
 
@@ -11,7 +12,8 @@ from mkmmd.scn import _xf as X
 from mkmmd.scn import xf
 
 HERE = pathlib.Path(__file__).parent / "data"
-OPS = [o for part in ("mat", "ops") for o in json.loads((HERE / f"scn_xf_bits_{part}.json").read_text())["ops"]]
+OPS = [o for part in ("mat", "ops")
+       for o in json.loads(gzip.decompress((HERE / f"scn_xf_bits_{part}.json.gz").read_bytes()))["ops"]]
 M = lambda a: X.Matrix(np.asarray(a, np.float64))                                         # noqa: E731
 V = lambda a: X.Vector(np.asarray(a, np.float64))                                         # noqa: E731
 Q = lambda a: X.Quaternion(np.asarray(a, np.float64))                                     # noqa: E731
@@ -69,6 +71,8 @@ EXACT = {
     "rotation": (lambda f, a, v: list(X.Matrix.Rotation(float(a[0]), 4 if f == "any" else 3, V(v))),
                  lambda f, a, v: xf.rotation(v, a[..., 0]) if f != "any" else None),
     "rotation_axis": (lambda f, a, i: list(X.Matrix.Rotation(float(a[0]), 4, "XYZ"[int(i[0])])), None),
+    "track_quat": (lambda f, v: list(V(v).to_track_quat(*f.split(","))),
+                   lambda f, v: xf.track_quat(v, *f.split(","))),
 }
 
 
@@ -101,5 +105,24 @@ def test_array_form(o):
 
 
 def test_recorded_ops_covered():
-    """Every recorded operation is exact but to_track_quat (being fitted)."""
-    assert {o["op"] for o in OPS} - set(EXACT) <= {"track_quat"}
+    """Every recorded operation is exact."""
+    assert {o["op"] for o in OPS} <= set(EXACT)
+
+
+def test_zero_signs():
+    """Zeros keep mathutils' sign (tests/blender_scn_xf_zeros.py: entries of +0, -0, +-1): sums start from +0.0, so a
+    sum of zeros of mixed sign is +0.0. Compared bit for bit, the sign of zero included, value and array forms."""
+    exact = lambda got, ref: np.array_equal(np.asarray(got, np.float32).ravel().view(np.int32),      # noqa: E731
+                                            np.asarray(ref, np.float32).ravel().view(np.int32))
+    f = lambda x: np.array(x, np.float32)                                                    # noqa: E731
+    bad = []
+    for k, r in enumerate(json.loads(gzip.decompress((HERE / "scn_xf_zeros.json.gz").read_bytes()))):
+        a, b, v, p3, q1, q2 = (f(r[n]) for n in ("a", "b", "v", "p3", "q1", "q2"))
+        checks = [(list(M(a) @ M(b)), r["mm"]), (list(M(a) @ V(v)), r["mv"]), ([V(v).dot(V(a[0]))], [r["dot"]]),
+                  (list(Q(q1) @ Q(q2)), r["qq"]), (list(Q(q1) @ V(p3)), r["qv"]),
+                  (xf.quat_mul(q1[None], q2[None]), r["qq"]), (xf.quat_vec(q1[None], p3[None]), r["qv"])]
+        if len(a) == 4:
+            checks += [(list(M(a) @ V(p3)), r["mp"]), (xf.matvec(a[None], p3[None]), r["mp"]),
+                       (xf.matmul(a[None], b[None]), r["mm"])]
+        bad += [k for got, ref in checks if not exact(got, ref)]
+    assert not bad, bad[:5]

@@ -269,12 +269,13 @@ def _seg_seg(p1, q1, p2, q2):
 
 
 def _capsule_gaps(A, B, lo, hi):
-    """Least distance (m, K) from the segments A-B (K, 3) to the boxes lo..hi (m, 3): the distance from a point of a
-    segment to a box is convex along it, so a ternary search finds its minimum."""
-    a, b = np.zeros((len(lo), len(A))), np.ones((len(lo), len(A)))
+    """Least distance (m, K) from the segments A-B (K, 3), or one set per box (m, K, 3), to the boxes lo..hi (m, 3):
+    the distance from a point of a segment to a box is convex along it, so a ternary search finds its minimum."""
+    A, B = (A[None], B[None]) if A.ndim == 2 else (A, B)
+    a, b = np.zeros((len(lo), A.shape[1])), np.ones((len(lo), A.shape[1]))
 
     def gap(t):                                                                           # (m, K) at shares t of each
-        return _to_boxes(A[None] + t[..., None] * (B - A)[None], lo, hi)
+        return _to_boxes(A + t[..., None] * (B - A), lo, hi)
     for _ in range(SEARCH_ITERS):
         t1, t2 = a + (b - a) / 3.0, b - (b - a) / 3.0
         left = gap(t1) <= gap(t2)                                                         # the minimum is in [a, t2]
@@ -306,23 +307,76 @@ def _box_gaps(C, Rk, h, lo, hi):
     return np.where(apart, d, 0.0)
 
 
+def _box_gaps_rows(Ws, fr, lo, hi):
+    """`_box_gaps` of many frames at once (box row n against the boxes of `Ws[fr[n]]`: (C, Rk, h) per frame), the
+    same arithmetic row by row: each frame's own corners and axes, then every row's pairs together."""
+    V, AX, RB = [], [], []
+    for C, Rk, h in Ws:
+        V.append(C[:, None] + np.einsum("kij,knj->kni", Rk, SIGNS[None] * h[:, None]))
+        ax = np.concatenate([np.broadcast_to(np.eye(3)[None], Rk.shape), Rk.transpose(0, 2, 1),
+                             np.cross(np.eye(3)[None, :, None], Rk.transpose(0, 2, 1)[:, None]).reshape(-1, 9, 3)], 1)
+        n = np.linalg.norm(ax, axis=2, keepdims=True)
+        ax = np.where(n > 1e-9, ax / np.maximum(n, 1e-12), 0.0)
+        AX.append(ax)
+        RB.append(np.einsum("kj,kaj->ka", h, np.abs(np.einsum("kai,kij->kaj", ax, Rk))))
+    C = np.stack([w[0] for w in Ws])[fr]                                                 # (m, K, 3)
+    Rk = np.stack([w[1] for w in Ws])[fr]                                                # (m, K, 3, 3)
+    h = np.stack([w[2] for w in Ws])[fr]
+    V, ax, rb = np.stack(V)[fr], np.stack(AX)[fr], np.stack(RB)[fr]
+    U = (lo + hi)[:, None] / 2.0 + SIGNS[None] * ((hi - lo) / 2.0)[:, None]               # (m, 8, 3)
+    d = _to_boxes(V, lo, hi).min(2)
+    loc = np.einsum("mkji,mknj->mkni", Rk, U[:, None] - C[:, :, None])
+    d = np.minimum(d, np.linalg.norm(loc - np.clip(loc, -h[:, :, None], h[:, :, None]), axis=-1).min(2))
+    gap = np.abs(np.einsum("mki,mkai->mka", C - ((lo + hi) / 2.0)[:, None], ax))
+    ra = np.einsum("mi,mkai->mka", (hi - lo) / 2.0, np.abs(ax))
+    apart = (gap > ra + rb + 1e-12).any(2)
+    # an edge pair is no nearer than the boxes' bounds are: measured only where that could lower d (apart pairs)
+    near = np.linalg.norm(np.maximum(np.maximum(V.min(2) - hi[:, None], lo[:, None] - V.max(2)), 0.0), axis=-1)
+    i, k = np.nonzero(apart & (near < d))
+    if len(i):
+        ev, eu = V[i, k][:, EDGES], U[i][:, EDGES]                                        # (n, 12, 2, 3) each
+        d[i, k] = np.minimum(d[i, k], _seg_seg(ev[:, :, None, 0], ev[:, :, None, 1],
+                                               eu[:, None, :, 0], eu[:, None, :, 1]).min((1, 2)))
+    return np.where(apart, d, 0.0)
+
+
 def body_gaps(W, lo, hi):
     """Gaps (m, K) in metres between m axis-aligned boxes lo..hi (m, 3) and every shape of world geometry `W`
     (geom.world of a model's own bodies, the K shapes in labels order): the least distance from the box to the shape's
     core less its radius (a sphere's or capsule's, a box's rounding), exact. Negative: the shape reaches into the box
     (when their cores overlap the gap is minus the radius, not the depth)."""
+    return body_gaps_rows([W], np.zeros(len(lo), int), lo, hi)
+
+
+def body_gaps_rows(Ws, fr, lo, hi):
+    """`body_gaps` of many frames at once: box row n (lo, hi (n, 3)) against the shapes of world geometry
+    `Ws[fr[n]]` (one `geom.world` per frame), the same values row by row."""
+    W = Ws[0]
     if "cylinder" in W:
         raise CheckError("clearance: a cylinder is a scene collider, never a model's body")
+    one = len(Ws) == 1
     out = []
     if "sphere" in W:
         Cs, Rs = W["sphere"]
-        out.append(_to_boxes(np.broadcast_to(Cs[None], (len(lo),) + Cs.shape), lo, hi) - Rs[None])
+        if one:
+            Cs, Rs = np.broadcast_to(Cs[None], (len(lo),) + Cs.shape), Rs[None]
+        else:
+            Cs, Rs = np.stack([w["sphere"][0] for w in Ws])[fr], np.stack([w["sphere"][1] for w in Ws])[fr]
+        out.append(_to_boxes(Cs, lo, hi) - Rs)
     if "capsule" in W:
         A, B, Rc = W["capsule"]
-        out.append(_capsule_gaps(A, B, lo, hi) - Rc[None])
+        if one:
+            Rc = Rc[None]
+        else:
+            A, B, Rc = (np.stack([w["capsule"][j] for w in Ws])[fr] for j in range(3))
+        out.append(_capsule_gaps(A, B, lo, hi) - Rc)
     if "box" in W:
         C, Rk, half, rnd = W["box"]
-        out.append(_box_gaps(C, Rk, np.maximum(half - rnd[:, None], 0.0), lo, hi) - rnd[None])
+        if one:
+            out.append(_box_gaps(C, Rk, np.maximum(half - rnd[:, None], 0.0), lo, hi) - rnd[None])
+        else:
+            rows = [(w["box"][0], w["box"][1], np.maximum(w["box"][2] - w["box"][3][:, None], 0.0)) for w in Ws]
+            out.append(_box_gaps_rows(rows, fr, lo, hi) - np.stack([w["box"][3] for w in Ws])[fr])
     return np.concatenate(out, 1) if out else np.zeros((len(lo), 0))
 
 
@@ -365,13 +419,12 @@ class Clearance(Metric):
         live = (boxes[:, :, 1] - boxes[:, :, 0]).max(2) > 0               # (F, m): the object has geometry then
         if not live.any():
             raise CheckError(f"clearance: none of {len(names)} object(s) has geometry on the frames checked")
-        best, where = np.inf, None
-        for k in np.flatnonzero(live.any(1)):
-            js = np.flatnonzero(live[k])
-            g = body_gaps(geom.world(P, Rs[k], ps[k]), boxes[k, js, 0], boxes[k, js, 1])
-            j, i = np.unravel_index(int(np.argmin(g)), g.shape)
-            if g[j, i] < best:
-                best, where = float(g[j, i]), (names[js[j]], int(frames[k]), labels[i])
+        ks, js = np.nonzero(live)                          # every (frame, object) with geometry, frame by frame
+        fk = np.unique(ks)
+        g = body_gaps_rows([geom.world(P, Rs[k], ps[k]) for k in fk], np.searchsorted(fk, ks), boxes[ks, js, 0],
+                           boxes[ks, js, 1])
+        n, i = np.unravel_index(int(np.argmin(g)), g.shape)   # the first least: the earliest frame's, as frame by frame
+        best, where = float(g[n, i]), (names[js[n]], int(frames[ks[n]]), labels[i])
         return round(best, 4), {"object": where[0], "at_frame": where[1], "body": where[2], "objects": len(names),
                                 "object_frames": int(live.sum())}
 

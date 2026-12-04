@@ -53,6 +53,7 @@
 //! curve's spacing and galloping from there. Nothing allocates per frame.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, ensure, Result};
 use serde_json::Value;
@@ -67,30 +68,35 @@ use crate::shapes;
 #[derive(Debug, Clone)]
 pub struct Animation<'a> {
     keys: &'a scene::Keys,
-    slots: Vec<Slot>,
-    writes: Vec<Write>,
+    /// Tells a thread's values computed ahead ([`State`]) of this store from another's.
+    id: u64,
+    slots: Arc<Vec<Slot>>,
+    writes: Arc<Vec<Write>>,
     /// Per slot: its value as saved (what holds when nothing writes it).
-    stored: Vec<f64>,
+    stored: Arc<Vec<f64>>,
     /// Action curves (`..n_action`, in write order), then driver curves with keys.
-    curves: Vec<CurveRef>,
+    curves: Arc<Vec<CurveRef>>,
     n_action: usize,
-    beziers: Vec<std::sync::Arc<fcurve::Curve>>,
+    /// Action curves appended after the others by [`Animation::append`] (indices into `curves`), evaluated right
+    /// after `..n_action`.
+    appended: Arc<Vec<u32>>,
+    beziers: Arc<Vec<std::sync::Arc<fcurve::Curve>>>,
     /// Slots set to their stored value before the curves (those no curve writes).
-    reset: Vec<u32>,
+    reset: Arc<Vec<u32>>,
     /// Drivers whose variables are properties, in dependency order.
-    drivers: Vec<CDriver>,
+    drivers: Arc<Vec<CDriver>>,
     /// Drivers that read a transform (or a property such a driver drives), in dependency order.
-    deferred: Vec<CDriver>,
-    transform: Vec<TransformDriver>,
+    deferred: Arc<Vec<CDriver>>,
+    transform: Arc<Vec<TransformDriver>>,
     /// Every driver variable and where its value comes from ([`Animation::driver_variables`]).
-    variables: Vec<DriverVariable>,
+    variables: Arc<Vec<DriverVariable>>,
     max_vars: usize,
-    by_owner: HashMap<Owner, usize>,
-    by_slot: HashMap<(usize, String, usize), usize>,
-    unsupported: Vec<Unsupported>,
-    ignored: Vec<String>,
+    by_owner: Arc<HashMap<Owner, usize>>,
+    by_slot: Arc<HashMap<(usize, String, usize), usize>>,
+    unsupported: Arc<Vec<Unsupported>>,
+    ignored: Arc<Vec<String>>,
     /// The animation data whose NLA runs.
-    groups: Vec<NlaGroup>,
+    groups: Arc<Vec<NlaGroup>>,
 }
 
 /// An animation data whose NLA runs: its stack, its channels, which curve each layer plays for each channel.
@@ -122,6 +128,12 @@ struct NChannel {
 
 const NONE: u32 = u32::MAX;
 
+/// A new identity for a store or a part (what a thread's values computed ahead were made for).
+fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The [`Unsupported`] reason the store gives each [`TransformDriver`] (the evaluator, which runs them, drops it).
 pub const DEFERRED: &str = "reads a transform: the evaluator runs it (`transform_drivers`)";
 
@@ -132,6 +144,8 @@ pub struct Part {
     action: Vec<u32>,
     groups: Vec<u32>,
     drivers: Vec<u32>,
+    /// Its identity (0: the empty part); a clone keeps it.
+    id: u64,
 }
 
 impl Part {
@@ -157,6 +171,26 @@ pub struct State {
     cursor: Vec<u32>,
     plans: Vec<nla::Plan>,
     scratch: Vec<f64>,
+    ahead: Ahead,
+}
+
+/// How many frames a thread walking frames in order evaluates the action curves for at once: each curve's keys are
+/// read once for all of them, from the cache, instead of once a frame.
+const AHEAD: usize = 8;
+
+/// The action curves' values (as stored in their slots) computed ahead, for a thread walking frames in order: the
+/// same function of the frame as a frame evaluated alone (a curve's value does not depend on its cursor).
+#[derive(Debug, Clone, Default)]
+struct Ahead {
+    /// What they are of: the store's identity and the part's (`u64::MAX`: the whole store's action curves); `(0, 0)`
+    /// none.
+    of: (u64, u64),
+    /// The frame asked last (of `of`).
+    last: Option<f64>,
+    /// The frames computed, and per frame `j` the list's values in its order (`values[j * n + k]`).
+    frames: Vec<f64>,
+    n: usize,
+    values: Vec<f64>,
 }
 
 /// A driver the evaluator finishes: it reads a transform (`TRANSFORMS`, `ROTATION_DIFF`, `LOC_DIFF`), or a property
@@ -255,6 +289,8 @@ struct CurveRef {
     /// The curve's first row in the handle arrays (for a curve with Bezier keys).
     ext: u32,
     flags: u8,
+    /// Its F-curve (`Scene::fcurves`): what a derived store ([`Animation::derive`]) recompiles.
+    fcurve: u32,
 }
 
 /// What a curve's record and keys give the store, whatever slot it writes: made once per record
@@ -366,23 +402,25 @@ impl<'a> Animation<'a> {
     pub fn new(scene: &'a Scene) -> Result<Animation<'a>> {
         let mut a = Animation {
             keys: &scene.keys,
-            slots: Vec::new(),
-            writes: Vec::new(),
-            stored: Vec::new(),
-            curves: Vec::new(),
+            id: next_id(),
+            slots: Arc::default(),
+            writes: Arc::default(),
+            stored: Arc::default(),
+            curves: Arc::default(),
             n_action: 0,
-            beziers: Vec::new(),
-            reset: Vec::new(),
-            drivers: Vec::new(),
-            deferred: Vec::new(),
-            transform: Vec::new(),
-            variables: Vec::new(),
+            appended: Arc::default(),
+            beziers: Arc::default(),
+            reset: Arc::default(),
+            drivers: Arc::default(),
+            deferred: Arc::default(),
+            transform: Arc::default(),
+            variables: Arc::default(),
             max_vars: 0,
-            by_owner: scene.anim.iter().enumerate().map(|(i, ad)| (ad.owner.clone(), i)).collect(),
-            by_slot: HashMap::new(),
-            unsupported: Vec::new(),
-            ignored: Vec::new(),
-            groups: Vec::new(),
+            by_owner: Arc::new(scene.anim.iter().enumerate().map(|(i, ad)| (ad.owner.clone(), i)).collect()),
+            by_slot: Arc::default(),
+            unsupported: Arc::default(),
+            ignored: Arc::default(),
+            groups: Arc::default(),
         };
         // The actions' curves: those played as they are first, the NLA stacks after.
         let mut stacks = Vec::new();
@@ -406,8 +444,8 @@ impl<'a> Animation<'a> {
             for &ci in &action.fcurves {
                 let fc = &scene.fcurves[ci];
                 let Some(slot) = a.action_curve(scene, oi, fc) else { continue };
-                match a.curve_ref(scene, fc, slot, curve_kind(fc)) {
-                    Ok(c) => a.curves.push(c),
+                match a.curve_ref(scene, ci, slot, curve_kind(fc)) {
+                    Ok(c) => Arc::make_mut(&mut a.curves).push(c),
                     Err(e) => {
                         let at = format!("curve on {who} '{}[{}]'", fc.data_path, fc.array_index);
                         a.note(&at, &format!("{e:#}: holds its stored value"));
@@ -418,13 +456,13 @@ impl<'a> Animation<'a> {
         a.n_action = a.curves.len();
         for (oi, stack) in stacks {
             let group = a.nla_group(scene, oi, stack)?;
-            a.groups.push(group);
+            Arc::make_mut(&mut a.groups).push(group);
         }
         let mut written = vec![false; a.slots.len()];
         for c in &a.curves[..a.n_action] {
             written[c.slot as usize] = true;
         }
-        for g in &a.groups {
+        for g in a.groups.iter() {
             for ch in &g.channels {
                 for &sl in &ch.slots[..ch.n as usize] {
                     written[sl as usize] = true;
@@ -439,7 +477,7 @@ impl<'a> Animation<'a> {
                 let fc = &scene.fcurves[d.fcurve];
                 let at = format!("driver of {who} on '{}[{}]'", fc.data_path, fc.array_index);
                 if fc.mute {
-                    a.ignored.push(format!("{at}: muted"));
+                    Arc::make_mut(&mut a.ignored).push(format!("{at}: muted"));
                     continue;
                 }
                 let prop = property(scene, &ad.owner, &fc.data_path, fc.array_index.max(0) as usize);
@@ -449,7 +487,7 @@ impl<'a> Animation<'a> {
             }
         }
         written.resize(a.slots.len(), false);
-        a.reset = (0..a.slots.len() as u32).filter(|&s| !written[s as usize]).collect();
+        a.reset = Arc::new((0..a.slots.len() as u32).filter(|&s| !written[s as usize]).collect());
         // Compile them.
         let mut compiled: Vec<(CDriver, Vec<TargetRef>)> = Vec::new();
         let mut refused = Vec::new();
@@ -465,7 +503,7 @@ impl<'a> Animation<'a> {
         }
         a.order_drivers(compiled)?;
         a.list_variables(&refused);
-        a.max_vars = a.drivers.iter().chain(&a.deferred).map(|d| d.vars.len()).max().unwrap_or(0);
+        a.max_vars = a.drivers.iter().chain(a.deferred.iter()).map(|d| d.vars.len()).max().unwrap_or(0);
         Ok(a)
     }
 
@@ -498,6 +536,7 @@ impl<'a> Animation<'a> {
             cursor: vec![0; self.curves.len()],
             plans: vec![nla::Plan::default(); self.groups.len()],
             scratch: vec![0.0; self.max_vars],
+            ahead: Ahead::default(),
         }
     }
 
@@ -512,18 +551,15 @@ impl<'a> Animation<'a> {
     pub fn eval_with(&self, state: &mut State, frame: f64, values: &mut [f64]) -> Result<()> {
         ensure!(values.len() == self.slots.len(), "anim: {} values for {} slots", values.len(), self.slots.len());
         ensure!(state.cursor.len() == self.curves.len(), "anim: a state of another store");
-        for &s in &self.reset {
+        for &s in self.reset.iter() {
             values[s as usize] = self.stored[s as usize];
         }
-        let (curves, cursors) = (&self.curves[..self.n_action], &mut state.cursor[..self.n_action]);
-        for (c, cursor) in curves.iter().zip(cursors.iter_mut()) {
-            let v = self.curve_value(c, cursor, frame);
-            values[c.slot as usize] = self.writes[c.slot as usize].apply(v);
-        }
+        let list = (0..self.n_action).chain(self.appended.iter().map(|&c| c as usize));
+        self.action(u64::MAX, list, self.n_action + self.appended.len(), state, frame, values);
         for (g, plan) in self.groups.iter().zip(state.plans.iter_mut()) {
             self.eval_group(g, plan, &mut state.cursor, frame, values);
         }
-        for d in &self.drivers {
+        for d in self.drivers.iter() {
             self.run_driver(d, state, frame, values, &[])?;
         }
         Ok(())
@@ -551,8 +587,12 @@ impl<'a> Animation<'a> {
         }
         let idx = |b: &[bool]| b.iter().enumerate().filter(|&(_, &x)| x).map(|(i, _)| i as u32).collect::<Vec<u32>>();
         Part {
+            id: next_id(),
             reset: self.reset.iter().copied().filter(|&s| need[s as usize]).collect(),
-            action: (0..self.n_action as u32).filter(|&c| need[self.curves[c as usize].slot as usize]).collect(),
+            action: (0..self.n_action as u32)
+                .chain(self.appended.iter().copied())
+                .filter(|&c| need[self.curves[c as usize].slot as usize])
+                .collect(),
             groups: (0..self.groups.len() as u32)
                 .filter(|&g| self.groups[g as usize].channels.iter().any(|ch| ch.slots[..ch.n as usize].iter().any(|&s| need[s as usize])))
                 .collect(),
@@ -567,12 +607,7 @@ impl<'a> Animation<'a> {
         for &s in &part.reset {
             values[s as usize] = self.stored[s as usize];
         }
-        for &c in &part.action {
-            let c = c as usize;
-            let cr = &self.curves[c];
-            let v = self.curve_value(cr, &mut state.cursor[c], frame);
-            values[cr.slot as usize] = self.writes[cr.slot as usize].apply(v);
-        }
+        self.action(part.id, part.action.iter().map(|&c| c as usize), part.action.len(), state, frame, values);
         for &g in &part.groups {
             let g = g as usize;
             self.eval_group(&self.groups[g], &mut state.plans[g], &mut state.cursor, frame, values);
@@ -581,6 +616,54 @@ impl<'a> Animation<'a> {
             self.run_driver(&self.drivers[d as usize], state, frame, values, &[])?;
         }
         Ok(())
+    }
+
+    /// The action curves `list` (`len` of them, indices into `curves`) on `frame` into their slots. A thread asking
+    /// frames that go up in equal steps gets them computed [`AHEAD`] frames at a time ([`Ahead`]): each value is the
+    /// one this frame alone gives, in the same arithmetic.
+    fn action(&self, part: u64, list: impl Iterator<Item = usize> + Clone, len: usize, state: &mut State, frame: f64, values: &mut [f64]) {
+        let State { cursor, ahead: a, .. } = state;
+        let of = (self.id, part);
+        if a.of != of {
+            a.of = of;
+            a.last = None;
+            a.frames.clear();
+        }
+        let step = a.last.map(|l| frame - l);
+        a.last = Some(frame);
+        if let Some(j) = a.frames.iter().position(|f| f.to_bits() == frame.to_bits()) {
+            for (c, &v) in list.zip(&a.values[j * a.n..(j + 1) * a.n]) {
+                values[self.curves[c].slot as usize] = v;
+            }
+            return;
+        }
+        a.frames.clear();
+        match step {
+            Some(s) if s > 0.0 && s.is_finite() && len > 0 => {
+                a.frames.push(frame);
+                a.frames.extend((1..AHEAD).map(|j| frame + s * j as f64));
+                a.n = len;
+                a.values.resize(AHEAD * len, 0.0);
+                for (k, c) in list.clone().enumerate() {
+                    let cr = &self.curves[c];
+                    let w = self.writes[cr.slot as usize];
+                    let cur = &mut cursor[c];
+                    for (j, &f) in a.frames.iter().enumerate() {
+                        a.values[j * len + k] = w.apply(self.curve_value(cr, cur, f));
+                    }
+                }
+                for (c, &v) in list.zip(&a.values[..len]) {
+                    values[self.curves[c].slot as usize] = v;
+                }
+            }
+            _ => {
+                for c in list {
+                    let cr = &self.curves[c];
+                    let v = self.curve_value(cr, &mut cursor[c], frame);
+                    values[cr.slot as usize] = self.writes[cr.slot as usize].apply(v);
+                }
+            }
+        }
     }
 
     /// The drivers the evaluator finishes ([`TransformDriver`]), in the order to run them.
@@ -675,12 +758,12 @@ impl<'a> Animation<'a> {
         // Made only when noted (most curves are not).
         let at = || format!("{} '{}[{}]'", owner_label(owner), fc.data_path, fc.array_index);
         if fc.mute {
-            self.ignored.push(format!("curve on {}: muted", at()));
+            Arc::make_mut(&mut self.ignored).push(format!("curve on {}: muted", at()));
             return None;
         }
         if fc.keys[1] == 0 {
             if fc.modifiers.is_empty() {
-                self.ignored.push(format!("curve on {}: no keys", at()));
+                Arc::make_mut(&mut self.ignored).push(format!("curve on {}: no keys", at()));
             } else {
                 self.note(&format!("curve on {}", at()), "modifiers on a curve without keys: not evaluated");
             }
@@ -810,9 +893,9 @@ impl<'a> Animation<'a> {
                 let ch = channels.iter().find(|c| c.column <= col && col < c.column + c.n as u32).unwrap();
                 let slot = ch.slots[(col - ch.column) as usize] as usize;
                 let fc = &scene.fcurves[ci];
-                match self.curve_ref(scene, fc, slot, curve_kind(fc)) {
+                match self.curve_ref(scene, ci, slot, curve_kind(fc)) {
                     Ok(c) => {
-                        self.curves.push(c);
+                        Arc::make_mut(&mut self.curves).push(c);
                         table[l * width + col as usize] = (self.curves.len() - 1) as u32;
                     }
                     Err(e) => {
@@ -835,8 +918,8 @@ impl<'a> Animation<'a> {
                 if fc.keys[1] == 0 {
                     continue;
                 }
-                let c = self.curve_ref(scene, fc, NONE as usize, curve_kind(fc))?;
-                self.curves.push(c);
+                let c = self.curve_ref(scene, ci, NONE as usize, curve_kind(fc))?;
+                Arc::make_mut(&mut self.curves).push(c);
                 controls[l][k] = (self.curves.len() - 1) as u32;
             }
         }
@@ -844,7 +927,7 @@ impl<'a> Animation<'a> {
     }
 
     fn note(&mut self, what: &str, why: &str) {
-        self.unsupported.push(Unsupported { what: what.to_string(), why: why.to_string() });
+        Arc::make_mut(&mut self.unsupported).push(Unsupported { what: what.to_string(), why: why.to_string() });
     }
 
     /// A resolved property's write and stored value; `None` (noted) when the path names nothing.
@@ -852,7 +935,7 @@ impl<'a> Animation<'a> {
         match prop {
             Prop::Known(w, stored) => Some((w, stored)),
             Prop::Missing(why) => {
-                self.ignored.push(format!("{at}: {why}"));
+                Arc::make_mut(&mut self.ignored).push(format!("{at}: {why}"));
                 None
             }
             Prop::Unknown(why, stored) => {
@@ -868,14 +951,15 @@ impl<'a> Animation<'a> {
             return s;
         }
         let s = self.slots.len();
-        self.slots.push(Slot { owner, path: path.to_string(), index });
-        self.writes.push(write);
-        self.stored.push(stored);
-        self.by_slot.insert(key, s);
+        Arc::make_mut(&mut self.slots).push(Slot { owner, path: path.to_string(), index });
+        Arc::make_mut(&mut self.writes).push(write);
+        Arc::make_mut(&mut self.stored).push(stored);
+        Arc::make_mut(&mut self.by_slot).insert(key, s);
         s
     }
 
-    fn curve_ref(&mut self, scene: &Scene, fc: &scene::FCurve, slot: usize, kind: ValueKind) -> Result<CurveRef> {
+    fn curve_ref(&mut self, scene: &Scene, ci: usize, slot: usize, kind: ValueKind) -> Result<CurveRef> {
+        let fc = &*scene.fcurves[ci];
         // What the curve's record and keys give, made once per record (shared by the scene's versions).
         let fresh;
         let compile = || (kind, CompiledCurve::new(scene, fc, kind).map_err(|e| format!("{e:#}")));
@@ -887,13 +971,117 @@ impl<'a> Animation<'a> {
         let c = made.1.as_ref().map_err(|e| anyhow!("{e}"))?;
         let bezier = match &c.bezier {
             Some(b) => {
-                self.beziers.push(b.clone());
+                Arc::make_mut(&mut self.beziers).push(b.clone());
                 (self.beziers.len() - 1) as u32
             }
             None => NO_BEZIER,
         };
         let ext = fc.ext.unwrap_or(0) as u32;
-        Ok(CurveRef { first: c.first, last: c.last, start: fc.keys[0] as u32, len: fc.keys[1] as u32, slot: slot as u32, bezier, ext, flags: c.flags })
+        Ok(CurveRef {
+            first: c.first,
+            last: c.last,
+            start: fc.keys[0] as u32,
+            len: fc.keys[1] as u32,
+            slot: slot as u32,
+            bezier,
+            ext,
+            flags: c.flags,
+            fcurve: ci as u32,
+        })
+    }
+
+    /// The store of `scene`, a version of this store's scene that differs from it only in the F-curves `curves`
+    /// (their keys, handles, extrapolation: each keeps its path, flags and whether it has keys) and in the stored
+    /// values of the datablocks whose animation data is `owners` (`Scene::anim` indices, the same in both): what the
+    /// store derived from anything else is shared, those curves are compiled again (the same slots, the same places)
+    /// and those owners' slots read their stored values again. `None` when it cannot be carried over: a changed
+    /// curve the store refused or ignored, or that no longer compiles, a slot whose property is no longer stored the
+    /// same way. The caller then builds the store whole.
+    pub(crate) fn derive<'b>(&self, scene: &'b Scene, curves: &[usize], owners: &[usize]) -> Option<Animation<'b>> {
+        let mut a = Animation {
+            keys: &scene.keys,
+            id: next_id(),
+            slots: self.slots.clone(),
+            writes: self.writes.clone(),
+            stored: self.stored.clone(),
+            curves: self.curves.clone(),
+            n_action: self.n_action,
+            appended: self.appended.clone(),
+            beziers: self.beziers.clone(),
+            reset: self.reset.clone(),
+            drivers: self.drivers.clone(),
+            deferred: self.deferred.clone(),
+            transform: self.transform.clone(),
+            variables: self.variables.clone(),
+            max_vars: self.max_vars,
+            by_owner: self.by_owner.clone(),
+            by_slot: self.by_slot.clone(),
+            unsupported: self.unsupported.clone(),
+            ignored: self.ignored.clone(),
+            groups: self.groups.clone(),
+        };
+        if !curves.is_empty() {
+            let mut changed = vec![false; scene.fcurves.len()];
+            for &c in curves {
+                changed[c] = true;
+            }
+            let mut found = vec![false; scene.fcurves.len()];
+            let places: Vec<usize> = (0..a.curves.len()).filter(|&i| changed[a.curves[i].fcurve as usize]).collect();
+            for i in places {
+                let old = a.curves[i];
+                let c = a.curve_ref(scene, old.fcurve as usize, old.slot as usize, curve_kind(&scene.fcurves[old.fcurve as usize])).ok()?;
+                Arc::make_mut(&mut a.curves)[i] = c;
+                found[old.fcurve as usize] = true;
+            }
+            // A curve with keys the store does not play was refused or ignored: its reason may have changed.
+            if curves.iter().any(|&c| !found[c] && scene.fcurves[c].keys[1] > 0) {
+                return None;
+            }
+        }
+        for &oi in owners {
+            let owner = &scene.anim[oi].owner;
+            for s in 0..a.slots.len() {
+                if a.slots[s].owner != oi {
+                    continue;
+                }
+                let Prop::Known(w, stored) = property(scene, owner, &a.slots[s].path, a.slots[s].index) else { return None };
+                if w != a.writes[s] {
+                    return None;
+                }
+                Arc::make_mut(&mut a.stored)[s] = stored;
+            }
+        }
+        Some(a)
+    }
+
+    /// This store (of `scene`) with the animation data `scene.anim[from..]` taken in: each of a datablock this store
+    /// has none of, with at most an action (no NLA, no drivers). Its action's curves are compiled and appended, their
+    /// slots appended; nothing this store had moves. `None` when that is not so, when a curve does not compile, or
+    /// when taking them in notes something unsupported: the caller then builds the store whole (which numbers the
+    /// slots otherwise: the same slots, by key, with the same values).
+    pub(crate) fn append(&mut self, scene: &'a Scene, from: usize) -> Option<()> {
+        self.id = next_id();
+        let notes = self.unsupported.len();
+        for oi in from..scene.anim.len() {
+            let ad = &scene.anim[oi];
+            if !ad.nla_tracks.is_empty() || ad.use_tweak_mode || !ad.drivers.is_empty() || self.by_owner.contains_key(&ad.owner) {
+                return None;
+            }
+            Arc::make_mut(&mut self.by_owner).insert(ad.owner.clone(), oi);
+            let Some(name) = &ad.action else { continue };
+            let action = scene.action(name).ok()?;
+            if action.use_cyclic && action.use_frame_range {
+                return None;
+            }
+            for &ci in &action.fcurves {
+                let fc = &scene.fcurves[ci];
+                let Some(slot) = self.action_curve(scene, oi, fc) else { continue };
+                let c = self.curve_ref(scene, ci, slot, curve_kind(fc)).ok()?;
+                Arc::make_mut(&mut self.appended).push(self.curves.len() as u32);
+                Arc::make_mut(&mut self.curves).push(c);
+            }
+        }
+        (self.unsupported.len() == notes).then_some(())
     }
 
     /// A driver compiled, with the transforms it reads; `None` when Blender would not run it.
@@ -976,8 +1164,8 @@ impl<'a> Animation<'a> {
                 DMap::Generator(c, m.bool("use_additive")?)
             }
             (true, []) => {
-                let c = self.curve_ref(scene, fc, slot, curve_kind(fc))?;
-                self.curves.push(c);
+                let c = self.curve_ref(scene, d.fcurve, slot, curve_kind(fc))?;
+                Arc::make_mut(&mut self.curves).push(c);
                 DMap::Keys(self.curves.len() - 1)
             }
             (_, ms) => {
@@ -1027,7 +1215,7 @@ impl<'a> Animation<'a> {
     /// file resolved them (a variable without a number there left out); in (anim, driver, variable) order.
     fn list_variables(&mut self, refused: &[(usize, usize, &scene::Driver)]) {
         let mut out = Vec::new();
-        for d in &self.drivers {
+        for d in self.drivers.iter() {
             for (k, v) in d.vars.iter().enumerate() {
                 let source = match *v {
                     Var::Slot(s) => VarSource::Slot(s as usize),
@@ -1060,7 +1248,7 @@ impl<'a> Animation<'a> {
             }
         }
         out.sort_by_key(|v| (v.anim, v.driver, v.var));
-        self.variables = out;
+        self.variables = Arc::new(out);
     }
 
     /// Topological order of the drivers among themselves; those reading transforms (or their slots) deferred.
@@ -1125,10 +1313,10 @@ impl<'a> Animation<'a> {
                 deferred_slot.insert(d.slot, ());
                 self.note(&d.what, DEFERRED);
                 let reads = d.vars.iter().filter_map(|v| if let Var::Slot(s) = v { Some(*s as usize) } else { None }).collect();
-                self.transform.push(TransformDriver { slot: d.slot as usize, what: d.what.clone(), targets, reads });
-                self.deferred.push(d);
+                Arc::make_mut(&mut self.transform).push(TransformDriver { slot: d.slot as usize, what: d.what.clone(), targets, reads });
+                Arc::make_mut(&mut self.deferred).push(d);
             } else {
-                self.drivers.push(d);
+                Arc::make_mut(&mut self.drivers).push(d);
             }
         }
         Ok(())

@@ -13,6 +13,8 @@ Seeded: writes the same cases again. Each OUTDIR/<group>.json is {"cases": [case
 A frame is the 32-bit scene time Blender evaluates (`frame + subframe`); a strip's control curves are recorded at
 every case frame and at the strip's ends; `stored` is the channel's value before any evaluation; `default` is given
 for a custom property (its UI default, 0 without one), the one default a property's path does not tell.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py nla` after it.
 """
 
 import json

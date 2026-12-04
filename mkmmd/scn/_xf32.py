@@ -48,6 +48,33 @@ def _same_as_libm(np_fn, c_fn, n):
     want = (_map1 if n == 1 else _map2)(c_fn, *args)
     return bool(np.array_equal(got.view(np.int32), want.view(np.int32)))
 
+# Blender's single-precision sine and cosine on inputs where they are NOT the correctly rounded value (so a different
+# C library shows): (input bits, result bits), glibc's as Blender 4.2.3 uses it on the build machine (its Quaternion
+# from an axis and an angle: 7,000 recorded cases, 100 %).
+_SIN_CHECK = ((0xc01feaa9, 0xbf1979d2), (0x3fa63322, 0x3f76903f), (0x3e437d7d, 0x3e424e0d), (0x3e0f6ab6, 0x3e0ef2cd),
+              (0xc03a67aa, 0xbe6877a1), (0xbe7178f6, 0xbe6f3da3))
+_COS_CHECK = ((0x3fe6d86c, 0xbe6c1fa0), (0xbf53de3a, 0x3f2d3822), (0x3fe45742, 0xbe58954a), (0x3fb00e2f, 0x3e46c836),
+              (0xc010fd66, 0xbf23dfaf), (0xbf9db2f7, 0x3eaa2714))
+
+
+def _libm_check():
+    """Whether this machine's sinf/cosf give Blender's bits on the recorded inputs; if not, warn once: the operations
+    through them (Quaternion(axis, angle), Matrix.Rotation, slerp, to_axis_angle, rotation_difference,
+    to_track_quat, the rotation-mode changes) are then within one float step of Blender's, not its bits."""
+    bits = lambda u: np.array([u], np.uint32).view(F32)[0].item()                       # noqa: E731
+    bad = [hex(x) for f, cases in ((_SINF, _SIN_CHECK), (_COSF, _COS_CHECK)) for x, y in cases
+           if np.array([f(bits(x))], F32).view(np.uint32)[0] != y]
+    if bad:
+        import warnings
+        warnings.warn(f"mkmmd.scn._xf32: this C library's sinf/cosf differ from Blender's on {len(bad)} of 12 "
+                      f"recorded inputs ({', '.join(bad[:3])}...): rotations built from angles are within one float "
+                      f"step of Blender's, not its bits", RuntimeWarning, stacklevel=2)
+    return not bad
+
+
+LIBM_IS_BLENDERS = _libm_check()
+
+
 
 def sinf(a):
     """The C library's sinf, element by element."""
@@ -398,9 +425,10 @@ def inverted(M):
 
 
 def _sum64(p, axis):
-    """Products (float32) summed in 64 bits in index order along `axis`."""
+    """Products (float32) summed in 64 bits in index order along `axis`, from +0.0 (as mathutils: a sum of zeros of
+    mixed sign is +0.0, never -0.0; recorded zero-sign cases, PerformKeep's report)."""
     p = np.moveaxis(np.asarray(p, F32).astype(np.float64), axis, 0)
-    s = p[0].copy()
+    s = 0.0 + p[0]
     for k in range(1, len(p)):
         s = s + p[k]
     return s
@@ -909,7 +937,7 @@ def matmul_s(A, B):
 def matvec_s(M, v):
     if len(M) == 4 and len(M[0]) == 4 and len(v) == 3:
         p = _rl([M[i][t] * v[t] for i in range(3) for t in range(3)])
-        return list(_rl([((p[3 * i] + p[3 * i + 1]) + p[3 * i + 2]) + M[i][3] for i in range(3)]))
+        return list(_rl([(((0.0 + p[3 * i]) + p[3 * i + 1]) + p[3 * i + 2]) + M[i][3] for i in range(3)]))
     k = len(v)
     p = _rl([row[t] * v[t] for row in M for t in range(k)])
     return list(_rl([_sum(p[n:n + k]) for n in range(0, len(p), k)]))
@@ -1049,24 +1077,31 @@ inverted = _one(inverted, inverted_s, (2,), lambda r: (np.array(r[0], F32), np.b
 _TRACKS = {"X": (0, 1.0), "Y": (1, 1.0), "Z": (2, 1.0), "-X": (0, -1.0), "-Y": (1, -1.0), "-Z": (2, -1.0)}
 
 
-def track_quat_s(v, track="Z", up="Y"):
-    """Vector.to_track_quat(track, up) of one 3D vector (list), mathutils' 32-bit form (r4: 18 pairs x 1,600 recorded,
-    directions in the track/up plane, square to the up axis and random: 100 %): v negated for a negative track,
-    l = sqrtf((x x + y y) + z z), co = v_t / l; the arc about the unit (`normalized_32`) cross of the track axis and v,
-    h = 0.5f acosf(co), q1 = (cosf h, axis sinf h); its matrix (`quat_to_mat3`), z = its last row, the twist
+def track_quat_s(v, track="Z", up="Y", exact_only=False):
+    """Vector.to_track_quat(track, up) of one 3D vector (list), mathutils' 32-bit form (r4: 18 pairs x 1,200 recorded
+    random and square to the up axis: 100 %): v negated for a negative track, l = sqrtf((x x + y y) + z z),
+    co = v_t / l; the arc about the unit (`normalized_32`) cross of the track axis and v, h = 0.5f acosf(co),
+    q1 = (cosf h, axis sinf h); its matrix (`quat_to_mat3`), z = its last row, the twist
     g = 0.5f atan2f(z . (track x up), z_up), q2 = (cosf g, v (sinf g / l)) (32-bit quotient, v not unit),
-    q = q2 @ q1 (`quat_mul`); an up axis that is the track's own: q1 alone."""
+    q = q2 @ q1 (`quat_mul`); an up axis that is the track's own: q1 alone.
+    NOT matched: a twist of exactly a half turn (z . (track x up) == 0 with z_up <= 0: directions exactly in the
+    track/up plane facing away, exact axes; the way round depends on zeros' signs not found yet) and |v| < 1e-4
+    (Blender's answer there is not this form); `exact_only=True` returns None for those."""
     ti, ts = _TRACKS[track]
     ui = _AX[up]
     v = [x * ts for x in v]
     ln = _r(_m.sqrt(_r(_r(_r(v[0] * v[0]) + _r(v[1] * v[1])) + _r(v[2] * v[2]))))
     if ln == 0:
         return [1.0, 0.0, 0.0, 0.0]
+    if exact_only and ln < 1e-4:
+        return None
     co = _r(v[ti] / ln)
     t = [0.0, 0.0, 0.0]
     t[ti] = 1.0
     c = [_r(t[1] * v[2] - t[2] * v[1]), _r(t[2] * v[0] - t[0] * v[2]), _r(t[0] * v[1] - t[1] * v[0])]
     ax = normalized_32_s(c)
+    if exact_only and not any(ax):                       # along the track axis: Blender's fixed axes (not this form)
+        return None
     h = 0.5 * _ACOSF(max(-1.0, min(1.0, co)))
     s = _SINF(h)
     q1 = [_COSF(h), _r(ax[0] * s), _r(ax[1] * s), _r(ax[2] * s)]
@@ -1075,16 +1110,47 @@ def track_quat_s(v, track="Z", up="Y"):
     z = quat_to_mat3_s(q1)[2]
     k = 3 - ti - ui                                       # track x up = +-the third axis
     num = z[k] if (ui - ti) % 3 == 1 else -z[k]
+    if exact_only and num == 0 and z[ui] <= 0:
+        return None
     g = 0.5 * _ATAN2F(num, z[ui])
     sg = _r(_SINF(g) / ln)
     return quat_mul_s([_COSF(g), _r(v[0] * sg), _r(v[1] * sg), _r(v[2] * sg)], q1)
 
 
 def track_quat(v, track="Z", up="Y"):
-    """`track_quat_s` over (..., 3) float32 directions -> (..., 4)."""
-    v = np.asarray(v, F32)
-    out = [track_quat_s(x, track, up) for x in v.reshape(-1, 3).tolist()]
-    return np.array(out, F32).reshape(v.shape[:-1] + (4,))
+    """Vector.to_track_quat over (..., 3) float32 directions -> (..., 4), vectorised (`track_quat_s`'s form, the same
+    bits); the rows that form does not cover (|v| < 1e-4, along the track axis, an exact half-turn twist) go through the
+    value type's own answer, so every row equals `Vector(v).to_track_quat(track, up)` natively."""
+    ti, ts = _TRACKS[track]
+    ui = _AX[up]
+    shape = np.shape(v)[:-1]
+    v = (np.asarray(v, F32).reshape(-1, 3) * F32(ts)).astype(F32)
+    x, y, z = v[:, 0], v[:, 1], v[:, 2]
+    ln = np.sqrt((x * x + y * y) + z * z).astype(F32)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        co = (v[:, ti] / ln).astype(F32)
+    t = np.zeros(3, F32)
+    t[ti] = 1
+    ax = normalized_32(cross(np.broadcast_to(t, v.shape), v))
+    h = (F32(0.5) * acosf(np.clip(co, F32(-1), F32(1)))).astype(F32)
+    q1 = np.concatenate([cosf(h)[:, None], ax * sinf(h)[:, None]], -1).astype(F32)
+    bad = (ln < F32(1e-4)) | (ax == 0).all(-1)
+    if ti == ui:
+        q = q1
+    else:
+        zr = quat_to_mat3(q1)[:, 2, :]
+        k = 3 - ti - ui
+        num = zr[:, k] if (ui - ti) % 3 == 1 else -zr[:, k]
+        bad |= (num == 0) & (zr[:, ui] <= 0)
+        g = (F32(0.5) * atan2f(num, zr[:, ui])).astype(F32)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            sg = (sinf(g) / ln).astype(F32)
+        q = quat_mul(np.concatenate([cosf(g)[:, None], v * sg[:, None]], -1).astype(F32), q1)
+    if bad.any():
+        from mkmmd.scn import _xf                                    # the value type's answer (no import cycle here)
+        for i in np.flatnonzero(bad):
+            q[i] = _xf.Vector(v[i].astype(np.float64) * ts).to_track_quat(track, up)
+    return q.reshape(shape + (4,))
 
 
 rotation_difference = _one(rotation_difference, rotation_difference_s, (1, 1))

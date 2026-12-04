@@ -1,22 +1,27 @@
 //! The by-frame meshes: an object baked whole on every frame it shows (specs/bake.md (c)), made here from the frame's
 //! values by the pieces that make them (`curvemesh::Tube` for a bevelled curve, `meshcache` for a mesh played from a
-//! point cache), stored as the bake stores them:
+//! point cache, `ribbonmesh::Ribbon` for a ribbon's surface, an evaluated mesh's dump for a mesh whose modifiers give
+//! the same mesh on every frame), stored as the bake stores them:
 //!
 //! - bake.bin (`bake.py` `Flex`, `_mesh_arrays`): per geometry its vertices `[v, 6]` (position, unit normal, in the
 //!   world, glTF's axes: `(p W₃ᵀ + t) Aᵀ`, `n W₃⁻¹ Aᵀ` normalised) and triangles `[t, 4]` (three vertex indices and
-//!   the material index, as floats). Vertex normals (`POINT` domain): a vertex each; corner normals (`CORNER`): a
-//!   vertex per triangle corner. Nothing on a frame the object is `hide_render`; an empty geometry on a frame its
-//!   matrix is scaled to nothing. A frame whose arrays both equal the last stored geometry's shows that one; else a
-//!   triangle array equal to the last stored one is shared, the vertices stored anew.
+//!   the material slot, as floats, in Blender's triangle order). Vertex normals (`POINT` domain): a vertex each;
+//!   corner normals (`CORNER`): a vertex per triangle corner. Nothing on a frame the object is `hide_render`; an
+//!   empty geometry on a frame its matrix is scaled to nothing or its mesh is empty. A frame whose arrays both equal
+//!   the last stored geometry's shows that one; else a triangle array equal to the last stored one is shared, the
+//!   vertices stored anew.
 //! - lit.bin (`bake_lit.py` `_Flex`, `_geom`): per geometry `position`, `normal` (object space, glTF's axes; the
-//!   normal normalised), triangles (u32, grouped by material) and slot runs; Blender's corners of one vertex with the
-//!   same normal one vertex (`CORNER`), vertices in Blender's order then their first corner's. Nothing on a frame
-//!   the object is not shown (`hide_render`, or `always`) or is scaled to nothing. A frame whose arrays all equal the
-//!   last stored geometry's shows that one; else each array equal to the last one's is shared. The geometries of
-//!   one object are one part of lit.bin (arrays 16-byte aligned from the part's start).
+//!   normal normalised), the attributes its materials read (a ribbon's `attr:mk_pv`, `attr:mk_s`: Blender's values,
+//!   by source name), triangles (u32, grouped by material slot, stable) and slot runs `[slot, first, count]` (the
+//!   slot as the object's merged list numbers it: slots in the order the frames first show them); Blender's corners
+//!   of one vertex with the same normal one vertex (`CORNER`), with the same face (`FACE`), vertices in Blender's
+//!   order then their first corner's. Nothing on a frame the object is not shown (`hide_render`, or `always`), is
+//!   scaled to nothing or has an empty mesh (a ribbon before it grows). A frame whose arrays and slots all equal the
+//!   last stored geometry's shows that one; else each array equal to the last one's is shared. The geometries of one
+//!   object are one part of lit.bin (arrays 16-byte aligned from the part's start).
 //!
-//! An object neither piece makes (text, another modifier, a mesh without its dump, materials that read more than
-//! positions and normals) keeps the source bake's geometry and frames ([`Make::Copy`]).
+//! An object no piece makes (text with keyed states, another modifier, a mesh without its dump, materials that read
+//! more than the piece gives) keeps the source bake's geometry and frames ([`Make::Copy`]).
 
 use std::sync::Arc;
 
@@ -27,6 +32,7 @@ use super::plan::Src;
 use crate::curvemesh::{self, Tube};
 use crate::math::{DMat3, DMat4, DVec3};
 use crate::meshcache::{Mesh, MeshCache, Normals, NormalsDomain, Settings, Values};
+use crate::ribbonmesh::{self, Ribbon};
 
 /// bake.py's cap: floats one object may add to bake.bin.
 pub const BAKE_BIN_CAP: usize = 50_000_000;
@@ -34,6 +40,8 @@ pub const BAKE_BIN_CAP: usize = 50_000_000;
 pub const LIT_CAP: usize = 256_000_000;
 /// The mesh cache's animated settings, in [`Make::Cache`]'s `values` order.
 pub const CACHE_VALUES: [&str; 6] = ["frame_start", "frame_scale", "eval_frame", "eval_time", "eval_factor", "factor"];
+/// A ribbon tree's inputs, in [`Make::Ribbon`]'s `inputs` order.
+pub const RIBBON_INPUTS: [&str; 3] = ["Grow", "Tail", "Thick"];
 
 /// How a by-frame object's mesh is made.
 #[derive(Debug, Clone)]
@@ -43,8 +51,33 @@ pub enum Make {
     /// A mesh played from a point cache: its dump, its modifier's settings (the file's path as found), the settings
     /// the frames animate ([`CACHE_VALUES`]).
     Cache { mesh: Arc<Mesh>, settings: Settings, values: [Src; 6] },
-    /// Neither: the source bake's geometry and frames lists are kept (why). `lit_frames`: its lit `frames`.
+    /// A ribbon's surface (`ribbonmesh`) from its tree's inputs ([`RIBBON_INPUTS`]); `attrs`: the arrays its
+    /// materials read besides position and normal, in bake_lit's order.
+    Ribbon { ribbon: Arc<Ribbon>, inputs: [Src; 3], attrs: Vec<RibbonAttr> },
+    /// A mesh whose modifiers make the same mesh on every frame: the dump of its evaluated mesh, and per triangle
+    /// (`tri_corners`) its material slot.
+    Dump { mesh: Arc<Mesh>, slots: Arc<Vec<u32>> },
+    /// None: the source bake's geometry and frames lists are kept (why). `lit_frames`: its lit `frames`.
     Copy { why: String, lit_frames: Option<Vec<i64>> },
+}
+
+/// An array of a ribbon's lit geometry besides position and normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RibbonAttr {
+    /// `attr:mk_pv`: a vertex's profile point (`Ribbon::pv`), 3 floats.
+    Pv,
+    /// `attr:mk_s`: the centre line's `mk_s` carried to the vertex (`Ribbon::vertex_s`), 1 float.
+    S,
+}
+
+impl RibbonAttr {
+    /// The lit record's key and the floats a vertex.
+    pub fn key(self) -> (&'static str, usize) {
+        match self {
+            RibbonAttr::Pv => ("attr:mk_pv", 3),
+            RibbonAttr::S => ("attr:mk_s", 1),
+        }
+    }
 }
 
 /// A by-frame object.
@@ -69,7 +102,16 @@ impl ByFrame {
         match &self.make {
             Make::Tube { tube, .. } => 1 + 4 * tube.points(),
             Make::Cache { .. } => 6,
-            Make::Copy { .. } => 0,
+            Make::Ribbon { .. } => 3,
+            Make::Dump { .. } | Make::Copy { .. } => 0,
+        }
+    }
+
+    /// The lit arrays besides position and normal: key and floats a vertex.
+    fn lit_attrs(&self) -> Vec<(&'static str, usize)> {
+        match &self.make {
+            Make::Ribbon { attrs, .. } => attrs.iter().map(|a| a.key()).collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -100,22 +142,60 @@ pub(crate) struct FrameMesh {
     lit: bool,
     pos: Vec<f32>,
     nor: Vec<f32>,
+    /// The lit arrays besides position and normal ([`ByFrame::lit_attrs`]'s order).
+    attrs: Vec<Vec<f32>>,
     tri: Vec<u32>,
+    /// `[slot, first triangle, count]` per slot with triangles (the object's own slot numbers).
+    slots: Vec<[u32; 3]>,
     ties: usize,
+    /// The bake.bin form, the lit form: the frame before's, which this `Work` made from the same inputs (and matrix).
+    bb_again: bool,
+    lit_again: bool,
 }
 
 /// A thread's scratch for one object ([`Maker::work`]).
 pub(crate) struct Work {
     tube: Option<curvemesh::Work>,
+    ribbon: Option<ribbonmesh::Work>,
     normals: Option<crate::meshcache::NormalsWork>,
     p: Vec<[f32; 3]>,
     n: Vec<[f32; 3]>,
     cn: Vec<DVec3>,
     t: Vec<[u32; 3]>,
+    /// Per triangle its material slot (ribbons; a dump's are its own).
+    mat: Vec<u32>,
+    /// Per vertex its `mk_s` (a ribbon whose materials read it).
+    s: Vec<f32>,
     points: Vec<[f64; 4]>,
     /// Per corner (or vertex) its vertex in the stored mesh; per stored vertex its first corner (or vertex).
     rank: Vec<u32>,
     first: Vec<u32>,
+    /// Lit triangles' slot counts.
+    count: Vec<u32>,
+    /// A tube's or ribbon's last evaluation: its inputs (bits) and `(vertices, triangles, ties)`; `p`, `n`, `t`,
+    /// `mat`, `s` hold its arrays still, so equal inputs need no evaluation.
+    last_inputs: Vec<u64>,
+    last: Option<(usize, usize, usize)>,
+    /// The frame (index) this work made last, its matrix (bits), inputs (bits), and the forms it gave (`FrameMesh::bb`,
+    /// `lit`).
+    prev_k: Option<usize>,
+    prev_matrix: [u64; 16],
+    prev_inputs: Vec<u64>,
+    prev_bb: bool,
+    prev_lit: bool,
+}
+
+impl Work {
+    /// The last evaluation's sizes when it had these inputs; else none, and `inputs` taken as the next one's.
+    fn same_inputs(&mut self, inputs: &[f64]) -> Option<(usize, usize, usize)> {
+        if self.last.is_some() && self.last_inputs.len() == inputs.len() && self.last_inputs.iter().zip(inputs).all(|(&a, b)| a == b.to_bits()) {
+            return self.last;
+        }
+        self.last = None;
+        self.last_inputs.clear();
+        self.last_inputs.extend(inputs.iter().map(|x| x.to_bits()));
+        None
+    }
 }
 
 /// What a frame gives one object, read off its scratch row: matrix, hide_render, lit shown, inputs.
@@ -128,17 +208,57 @@ pub(crate) struct Row<'a> {
     pub inputs: &'a [f64],
 }
 
-/// The static per-mesh data of a cache: vertex → corners (ascending), corner → vertex.
-struct CacheParts<'a> {
-    player: MeshCache<'a>,
-    normals: Normals,
+/// The static per-mesh data of a mesh with corners (a cache's base mesh, an evaluated dump): vertex → corners
+/// (ascending), corner → face; a cache's playback and normals.
+struct MeshParts<'a> {
+    mesh: &'a Mesh,
+    player: Option<MeshCache<'a>>,
+    normals: Option<Normals>,
     domain: NormalsDomain,
     corners_of: Vec<u32>,
     corners_at: Vec<u32>,
+    corner_face: Vec<u32>,
+}
+
+impl<'a> MeshParts<'a> {
+    fn new(mesh: &'a Mesh) -> MeshParts<'a> {
+        let nv = mesh.vertex_count();
+        let mut count = vec![0u32; nv + 1];
+        for &v in &mesh.corner_verts {
+            count[v as usize + 1] += 1;
+        }
+        for v in 0..nv {
+            count[v + 1] += count[v];
+        }
+        let mut fill = count.clone();
+        let mut corners_at = vec![0u32; mesh.corner_verts.len()];
+        for (c, &v) in mesh.corner_verts.iter().enumerate() {
+            corners_at[fill[v as usize] as usize] = c as u32;
+            fill[v as usize] += 1;
+        }
+        let mut corner_face = vec![0u32; mesh.corner_verts.len()];
+        for (f, w) in mesh.face_offsets.windows(2).enumerate() {
+            corner_face[w[0] as usize..w[1] as usize].fill(f as u32);
+        }
+        MeshParts {
+            mesh,
+            player: None,
+            normals: None,
+            domain: mesh.normals_domain,
+            corners_of: count,
+            corners_at,
+            corner_face,
+        }
+    }
 }
 
 fn gl3(p: [f64; 3]) -> [f64; 3] {
     [p[0], p[2], -p[1]]
+}
+
+/// [`gl3`] as bake_lit computes it, `p @ AXES3.T`: a sum from +0, so a zero is never −0.
+fn gl3_sum(p: [f64; 3]) -> [f64; 3] {
+    gl3(p).map(|x| x + 0.0)
 }
 
 fn unit(n: [f64; 3]) -> [f64; 3] {
@@ -146,16 +266,16 @@ fn unit(n: [f64; 3]) -> [f64; 3] {
     [n[0] / l, n[1] / l, n[2] / l]
 }
 
-/// What makes one by-frame object's frames: the object, and a point cache's playback and normals.
+/// What makes one by-frame object's frames: the object, and a mesh's corners (a point cache's playback and normals).
 pub(crate) struct Maker<'a> {
     bf: &'a ByFrame,
-    cache: Option<CacheParts<'a>>,
+    parts: Option<MeshParts<'a>>,
 }
 
 impl<'a> Maker<'a> {
     /// `fps` the scene's. A copied object ([`Make::Copy`]) is an `Err`.
     pub(crate) fn new(bf: &'a ByFrame, fps: f64) -> Result<Maker<'a>> {
-        let cache = match &bf.make {
+        let parts = match &bf.make {
             Make::Cache { mesh, settings, .. } => {
                 let file = crate::meshcache::PointCache::open(&settings.file, settings.format)?;
                 let player = MeshCache::new(mesh, settings.clone(), file, fps)?;
@@ -164,64 +284,106 @@ impl<'a> Maker<'a> {
                 if domain == NormalsDomain::Face {
                     bail!("by-frame mesh '{}': face normals (flat shading) are not implemented", bf.name);
                 }
-                let nv = mesh.vertex_count();
-                let mut count = vec![0u32; nv + 1];
-                for &v in &mesh.corner_verts {
-                    count[v as usize + 1] += 1;
-                }
-                for v in 0..nv {
-                    count[v + 1] += count[v];
-                }
-                let mut fill = count.clone();
-                let mut corners_at = vec![0u32; mesh.corner_verts.len()];
-                for (c, &v) in mesh.corner_verts.iter().enumerate() {
-                    corners_at[fill[v as usize] as usize] = c as u32;
-                    fill[v as usize] += 1;
-                }
-                Some(CacheParts { player, normals, domain, corners_of: count, corners_at })
+                let mut p = MeshParts::new(mesh);
+                p.player = Some(player);
+                p.normals = Some(normals);
+                p.domain = domain;
+                Some(p)
             }
-            Make::Tube { .. } => None,
+            Make::Dump { mesh, slots } => {
+                ensure!(slots.len() == mesh.tri_corners.len(), "by-frame mesh '{}': {} triangle slots for {} triangles",
+                    bf.name, slots.len(), mesh.tri_corners.len());
+                ensure!(mesh.rest_corner_normals.len() == 3 * mesh.corner_count(),
+                    "by-frame mesh '{}': its dump has no corner normals", bf.name);
+                if bf.bake_bin && mesh.normals_domain == NormalsDomain::Face {
+                    bail!("by-frame mesh '{}': face normals (flat shading) in bake.bin are not implemented", bf.name);
+                }
+                Some(MeshParts::new(mesh))
+            }
+            Make::Tube { .. } | Make::Ribbon { .. } => None,
             Make::Copy { .. } => bail!("'{}' is copied, not made", bf.name),
         };
-        Ok(Maker { bf, cache })
+        Ok(Maker { bf, parts })
     }
 
     /// A thread's scratch.
     pub(crate) fn work(&self) -> Work {
-        let (bf, cache) = (self.bf, &self.cache);
-        Work {
-            tube: match &bf.make {
-                Make::Tube { tube, .. } => Some(tube.work()),
-                _ => None,
-            },
-            normals: cache.as_ref().map(|c| c.normals.work()),
-            p: match (&bf.make, cache) {
-                (Make::Tube { tube, .. }, _) => vec![[0.0; 3]; tube.max_vertices()],
-                (_, Some(c)) => vec![[0.0; 3]; c.player.mesh().vertex_count()],
-                _ => Vec::new(),
-            },
-            n: match &bf.make {
-                Make::Tube { tube, .. } => vec![[0.0; 3]; tube.max_vertices()],
-                _ => Vec::new(),
-            },
-            cn: cache.as_ref().map_or(Vec::new(), |c| vec![DVec3::ZERO; c.player.mesh().corner_count()]),
-            t: match (&bf.make, cache) {
-                (Make::Tube { tube, .. }, _) => vec![[0; 3]; tube.max_triangles()],
-                (_, Some(c)) => vec![[0; 3]; c.normals.triangle_count()],
-                _ => Vec::new(),
-            },
-            points: match &bf.make {
-                Make::Tube { tube, .. } => vec![[0.0; 4]; tube.points()],
-                _ => Vec::new(),
-            },
+        let (bf, parts) = (self.bf, &self.parts);
+        let mut w = Work {
+            tube: None,
+            ribbon: None,
+            normals: parts.as_ref().and_then(|c| c.normals.as_ref()).map(|n| n.work()),
+            p: Vec::new(),
+            n: Vec::new(),
+            cn: Vec::new(),
+            t: Vec::new(),
+            mat: Vec::new(),
+            s: Vec::new(),
+            points: Vec::new(),
             rank: Vec::new(),
             first: Vec::new(),
+            count: Vec::new(),
+            last_inputs: Vec::new(),
+            last: None,
+            prev_k: None,
+            prev_matrix: [0; 16],
+            prev_inputs: Vec::new(),
+            prev_bb: false,
+            prev_lit: false,
+        };
+        match (&bf.make, parts) {
+            (Make::Tube { tube, .. }, _) => {
+                w.tube = Some(tube.work());
+                w.p = vec![[0.0; 3]; tube.max_vertices()];
+                w.n = vec![[0.0; 3]; tube.max_vertices()];
+                w.t = vec![[0; 3]; tube.max_triangles()];
+                w.points = vec![[0.0; 4]; tube.points()];
+            }
+            (Make::Ribbon { ribbon, attrs, .. }, _) => {
+                w.ribbon = Some(ribbon.work());
+                w.p = vec![[0.0; 3]; ribbon.max_vertices()];
+                w.n = vec![[0.0; 3]; ribbon.max_vertices()];
+                w.t = vec![[0; 3]; ribbon.max_triangles()];
+                w.mat = vec![0; ribbon.max_triangles()];
+                if attrs.contains(&RibbonAttr::S) {
+                    w.s = vec![0.0; ribbon.max_vertices()];
+                }
+            }
+            (Make::Cache { .. }, Some(c)) => {
+                let mesh = c.mesh;
+                w.p = vec![[0.0; 3]; mesh.vertex_count()];
+                w.cn = vec![DVec3::ZERO; mesh.corner_count()];
+                w.t = vec![[0; 3]; c.normals.as_ref().expect("a cache's normals").triangle_count()];
+            }
+            (Make::Dump { mesh, slots }, Some(_)) => {
+                // the same mesh on every frame: Blender's positions, corner normals and triangles
+                w.p = mesh.positions.clone();
+                w.cn = mesh.rest_corner_normals.chunks_exact(3).map(|n| DVec3::new(n[0] as f64, n[1] as f64, n[2] as f64)).collect();
+                w.t = mesh.tri_corners.clone();
+                w.mat = slots.to_vec();
+            }
+            _ => {}
         }
+        w
     }
 
     /// The object's mesh on one frame (`r`), in both forms as far as each is wanted, into `fm`.
-    pub(crate) fn frame(&self, r: &Row, w: &mut Work, fm: &mut FrameMesh) -> Result<()> {
-        frame_mesh(self.bf, self.cache.as_ref(), r, w, fm)
+    pub(crate) fn frame(&self, k: usize, r: &Row, w: &mut Work, fm: &mut FrameMesh) -> Result<()> {
+        // the frame before made here from the same inputs (a point cache's are the frame too): its forms again
+        let matrix = r.matrix.to_cols_array().map(f64::to_bits);
+        let inputs_same = !matches!(self.bf.make, Make::Cache { .. })
+            && w.prev_k == Some(k.wrapping_sub(1))
+            && w.prev_inputs.len() == r.inputs.len()
+            && w.prev_inputs.iter().zip(r.inputs).all(|(&a, b)| a == b.to_bits());
+        let again = (inputs_same && w.prev_bb && matrix == w.prev_matrix, inputs_same && w.prev_lit);
+        w.prev_k = None;
+        frame_mesh(self.bf, self.parts.as_ref(), r, w, fm, again)?;
+        w.prev_k = Some(k);
+        w.prev_matrix = matrix;
+        w.prev_inputs.clear();
+        w.prev_inputs.extend(r.inputs.iter().map(|x| x.to_bits()));
+        (w.prev_bb, w.prev_lit) = (fm.bb, fm.lit);
+        Ok(())
     }
 }
 
@@ -229,10 +391,13 @@ impl<'a> Maker<'a> {
 pub(crate) struct Store {
     made: Made,
     /// The last stored lit geometry; per stored lit geometry its arrays' offsets in the part and their lengths
-    /// (pos, nor floats; tri u32s).
+    /// (floats or u32s; position, normal, the attributes, triangles) and its slot runs.
     lit_last: Option<usize>,
-    lit_at: Vec<[usize; 3]>,
-    lit_counts: Vec<[usize; 3]>,
+    lit_at: Vec<Vec<usize>>,
+    lit_counts: Vec<Vec<usize>>,
+    lit_slots: Vec<Vec<[u32; 3]>>,
+    /// The object's merged slot list: its own slots in the order the frames first show them.
+    lit_mats: Vec<u32>,
     bb_size: usize,
 }
 
@@ -243,6 +408,8 @@ impl Store {
             lit_last: None,
             lit_at: Vec::new(),
             lit_counts: Vec::new(),
+            lit_slots: Vec::new(),
+            lit_mats: Vec::new(),
             bb_size: 0,
         }
     }
@@ -254,7 +421,9 @@ impl Store {
             made.ties += fm.ties;
             made.tie_frames += 1;
         }
-        if fm.bb {
+        if fm.bb && fm.bb_again {
+            made.bb_frames[k] = made.bb_frames[k - 1];
+        } else if fm.bb {
             let same = made.bb_geoms.last().is_some_and(|&[vi, _, ti, _]| made.bb_verts[vi] == fm.bb_v && made.bb_tris[ti] == fm.bb_t);
             if same {
                 made.bb_frames[k] = made.bb_geoms.len() as i64 - 1;
@@ -279,7 +448,87 @@ impl Store {
                 }
             }
         }
-        continue_lit(bf, made, fm, k, &mut self.lit_last, &mut self.lit_at, &mut self.lit_counts)
+        if !fm.lit {
+            return Ok(());
+        }
+        if fm.lit_again {
+            made.lit_frames[k] = made.lit_frames[k - 1];
+            return Ok(());
+        }
+        // the slots as the object's merged list numbers them
+        for s in &mut fm.slots {
+            s[0] = match self.lit_mats.iter().position(|&m| m == s[0]) {
+                Some(i) => i as u32,
+                None => {
+                    self.lit_mats.push(s[0]);
+                    self.lit_mats.len() as u32 - 1
+                }
+            };
+        }
+        self.continue_lit(bf, k, fm)
+    }
+
+    /// The lit section's part of frame k: shared with the last stored geometry when all its arrays and slots are
+    /// equal, else a new geometry whose arrays equal to the last one's are shared.
+    fn continue_lit(&mut self, bf: &ByFrame, k: usize, fm: &FrameMesh) -> Result<()> {
+        let made = &mut self.made;
+        let keys = bf.lit_attrs();
+        let mut arrays: Vec<&[u8]> = vec![bytemuck::cast_slice(&fm.pos), bytemuck::cast_slice(&fm.nor)];
+        arrays.extend(fm.attrs.iter().map(|a| bytemuck::cast_slice::<f32, u8>(a)));
+        arrays.push(bytemuck::cast_slice(&fm.tri));
+        let part = &mut made.lit_part;
+        let eq: Vec<bool> = match self.lit_last {
+            None => vec![false; arrays.len()],
+            Some(g) => arrays
+                .iter()
+                .enumerate()
+                .map(|(a, x)| {
+                    let (off, len) = (self.lit_at[g][a], self.lit_counts[g][a]);
+                    4 * len == x.len() && &part[off..off + x.len()] == *x
+                })
+                .collect(),
+        };
+        if eq.iter().all(|&e| e) && self.lit_slots[self.lit_last.unwrap()] == fm.slots {
+            made.lit_frames[k] = made.lit_geoms.len() as i64 - 1;
+            return Ok(());
+        }
+        let mut offs = vec![0usize; arrays.len()];
+        for (a, o) in offs.iter_mut().enumerate() {
+            if eq[a] {
+                *o = self.lit_at[self.lit_last.unwrap()][a];
+                continue;
+            }
+            let pad = (16 - part.len() % 16) % 16;
+            part.extend(std::iter::repeat_n(0u8, pad));
+            *o = part.len();
+            part.extend_from_slice(arrays[a]);
+        }
+        let nv = fm.pos.len() / 3;
+        let nt = fm.tri.len() / 3;
+        let spec = |off: usize, comp: usize| {
+            J::Obj(vec![("offset".into(), J::int(off as u64)), ("comp".into(), J::int(comp as u64)), ("type".into(), J::str("f32"))])
+        };
+        let mut attributes = vec![("position".to_string(), spec(offs[0], 3)), ("normal".to_string(), spec(offs[1], 3))];
+        for (i, (key, comp)) in keys.iter().enumerate() {
+            attributes.push((key.to_string(), spec(offs[2 + i], *comp)));
+        }
+        let slots = fm.slots.iter().map(|s| J::Arr(s.iter().map(|&x| J::int(x as u64)).collect())).collect();
+        made.lit_geoms.push(J::Obj(vec![
+            ("vertices".into(), J::int(nv as u64)),
+            ("attributes".into(), J::Obj(attributes)),
+            ("triangles".into(), J::Obj(vec![("offset".into(), J::int(offs[arrays.len() - 1] as u64)), ("count".into(), J::int(nt as u64))])),
+            ("slots".into(), J::Arr(slots)),
+        ]));
+        self.lit_counts.push(arrays.iter().map(|x| x.len() / 4).collect());
+        self.lit_at.push(offs);
+        self.lit_slots.push(fm.slots.clone());
+        self.lit_last = Some(self.lit_at.len() - 1);
+        made.lit_frames[k] = made.lit_geoms.len() as i64 - 1;
+        if part.len() > LIT_CAP {
+            bail!("by-frame mesh '{}': over lit.bin's cap ({} MB): left out by Blender's bake, not implemented",
+                bf.name, LIT_CAP / 1_000_000);
+        }
+        Ok(())
     }
 
     pub(crate) fn finish(self) -> Made {
@@ -287,93 +536,17 @@ impl Store {
     }
 }
 
-/// The lit section's part of frame k: shared with the last stored geometry when all its arrays are equal, else a
-/// new geometry whose arrays equal to the last one's are shared.
-fn continue_lit(
-    bf: &ByFrame,
-    made: &mut Made,
-    fm: &FrameMesh,
-    k: usize,
-    last: &mut Option<usize>,
-    at: &mut Vec<[usize; 3]>,
-    counts: &mut Vec<[usize; 3]>,
-) -> Result<()> {
-    if !fm.lit {
-        return Ok(());
-    }
-    let part = &mut made.lit_part;
-    let read_f32 = |part: &[u8], off: usize, len: usize| -> Vec<f32> {
-        bytemuck::cast_slice::<u8, f32>(&part[off..off + 4 * len]).to_vec()
-    };
-    let same = |part: &[u8], j: usize, a: usize| -> bool {
-        match *last {
-            None => false,
-            Some(g) => {
-                let (off, len) = (at[g][a], counts[g][a]);
-                let want = match a {
-                    0 => fm.pos.len(),
-                    1 => fm.nor.len(),
-                    _ => fm.tri.len(),
-                };
-                if len != want {
-                    return false;
-                }
-                let _ = j;
-                match a {
-                    0 => read_f32(part, off, len) == fm.pos,
-                    1 => read_f32(part, off, len) == fm.nor,
-                    _ => bytemuck::cast_slice::<u8, u32>(&part[off..off + 4 * len]) == fm.tri.as_slice(),
-                }
-            }
-        }
-    };
-    let eq = [same(part, 0, 0), same(part, 0, 1), same(part, 0, 2)];
-    if eq == [true; 3] {
-        made.lit_frames[k] = made.lit_geoms.len() as i64 - 1;
-        return Ok(());
-    }
-    let mut offs = [0usize; 3];
-    for (a, o) in offs.iter_mut().enumerate() {
-        if eq[a] {
-            *o = at[last.unwrap()][a];
-            continue;
-        }
-        let pad = (16 - part.len() % 16) % 16;
-        part.extend(std::iter::repeat_n(0u8, pad));
-        *o = part.len();
-        match a {
-            0 => part.extend_from_slice(bytemuck::cast_slice(&fm.pos)),
-            1 => part.extend_from_slice(bytemuck::cast_slice(&fm.nor)),
-            _ => part.extend_from_slice(bytemuck::cast_slice(&fm.tri)),
-        }
-    }
-    let nv = fm.pos.len() / 3;
-    let nt = fm.tri.len() / 3;
-    let spec = |off: usize| J::Obj(vec![("offset".into(), J::int(off as u64)), ("comp".into(), J::int(3)), ("type".into(), J::str("f32"))]);
-    made.lit_geoms.push(J::Obj(vec![
-        ("vertices".into(), J::int(nv as u64)),
-        ("attributes".into(), J::Obj(vec![("position".into(), spec(offs[0])), ("normal".into(), spec(offs[1]))])),
-        ("triangles".into(), J::Obj(vec![("offset".into(), J::int(offs[2] as u64)), ("count".into(), J::int(nt as u64))])),
-        ("slots".into(), J::Arr(vec![J::Arr(vec![J::int(0), J::int(0), J::int(nt as u64)])])),
-    ]));
-    at.push(offs);
-    counts.push([fm.pos.len(), fm.nor.len(), fm.tri.len()]);
-    *last = Some(at.len() - 1);
-    made.lit_frames[k] = made.lit_geoms.len() as i64 - 1;
-    if part.len() > LIT_CAP {
-        bail!("by-frame mesh '{}': over lit.bin's cap ({} MB): left out by Blender's bake, not implemented",
-            bf.name, LIT_CAP / 1_000_000);
-    }
-    Ok(())
-}
-
 /// Frame k's mesh of one object, in both forms, as far as each is wanted.
-fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, fm: &mut FrameMesh) -> Result<()> {
+///
+/// `again`: the frame before's bake.bin form, lit form, are this one's where this frame wants them (`Maker::frame`).
+fn frame_mesh(bf: &ByFrame, parts: Option<&MeshParts>, r: &Row, w: &mut Work, fm: &mut FrameMesh, again: (bool, bool)) -> Result<()> {
     fm.bb = false;
     fm.lit = false;
     fm.ties = 0;
+    fm.bb_again = false;
+    fm.lit_again = false;
     let want_bb = bf.bake_bin && !r.hide;
-    let want_lit = bf.lit && r.watch;
+    let mut want_lit = bf.lit && r.watch;
     if !want_bb && !want_lit {
         return Ok(());
     }
@@ -388,18 +561,43 @@ fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, f
         }
         return Ok(());
     }
-    // the mesh in object space: positions per vertex, normals per vertex (POINT) or corner (CORNER), triangles of
-    // vertices (POINT) or corners (CORNER)
-    let (nv, nt, point_domain) = match (&bf.make, cache) {
+    // the mesh in object space: positions per vertex, normals per vertex (POINT) or corner (CORNER, FACE), triangles
+    // of vertices (POINT) or corners (CORNER, FACE), each one's material slot (`w.mat`, none: slot 0)
+    let (nv, nt, point_domain, slotted) = match (&bf.make, parts) {
         (Make::Tube { tube, .. }, _) => {
-            let depth = r.inputs[0];
-            for (p, c) in w.points.iter_mut().zip(r.inputs[1..].chunks_exact(4)) {
-                *p = [c[0], c[1], c[2], c[3]];
-            }
-            ensure!(tube.material() == 0, "by-frame curve '{}': a material index other than 0 is not implemented", bf.name);
-            let s = tube.eval(&w.points, depth, w.tube.as_mut().expect("a tube's work"), &mut w.p, &mut w.n, &mut w.t)?;
-            fm.ties = s.ties;
-            (s.vertices, s.triangles, true)
+            let (nv, nt, ties) = match w.same_inputs(r.inputs) {
+                Some(last) => last,
+                None => {
+                    let depth = r.inputs[0];
+                    for (p, c) in w.points.iter_mut().zip(r.inputs[1..].chunks_exact(4)) {
+                        *p = [c[0], c[1], c[2], c[3]];
+                    }
+                    ensure!(tube.material() == 0, "by-frame curve '{}': a material index other than 0 is not implemented", bf.name);
+                    let s = tube.eval(&w.points, depth, w.tube.as_mut().expect("a tube's work"), &mut w.p, &mut w.n, &mut w.t)?;
+                    w.last = Some((s.vertices, s.triangles, s.ties));
+                    (s.vertices, s.triangles, s.ties)
+                }
+            };
+            fm.ties = ties;
+            (nv, nt, true, false)
+        }
+        (Make::Ribbon { ribbon, attrs, .. }, _) => {
+            let (nv, nt, _) = match w.same_inputs(r.inputs) {
+                Some(last) => last,
+                None => {
+                    let [grow, tail, thick] = [0, 1, 2].map(|i| r.inputs[i] as f32);
+                    let rw = w.ribbon.as_mut().expect("a ribbon's work");
+                    let s = ribbon.eval(grow, tail, thick, rw, &mut w.p, &mut w.n, &mut w.t, &mut w.mat)?;
+                    if attrs.contains(&RibbonAttr::S) {
+                        ribbon.vertex_s(rw, &mut w.s[..s.vertices]);
+                    }
+                    w.last = Some((s.vertices, s.triangles, 0));
+                    (s.vertices, s.triangles, 0)
+                }
+            };
+            // an empty mesh: an empty geometry in bake.bin, nothing in the lit section
+            want_lit &= nv > 0;
+            (nv, nt, true, true)
         }
         (Make::Cache { values, settings, .. }, Some(c)) => {
             let mut v: Values = settings.values;
@@ -408,20 +606,29 @@ fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, f
                     v.set(name, r.inputs[i])?;
                 }
             }
-            c.player.positions(r.frame, &v, &mut w.p)?;
-            c.normals.corner_normals(&w.p, w.normals.as_mut().expect("normals work"), &mut w.cn)?;
-            c.normals.triangles(&w.p, &mut w.t)?;
-            (w.p.len(), c.normals.triangle_count(), c.domain == NormalsDomain::Point)
+            let normals = c.normals.as_ref().expect("a cache's normals");
+            c.player.as_ref().expect("a cache's player").positions(r.frame, &v, &mut w.p)?;
+            normals.corner_normals(&w.p, w.normals.as_mut().expect("normals work"), &mut w.cn)?;
+            normals.triangles(&w.p, &mut w.t)?;
+            (w.p.len(), normals.triangle_count(), c.domain == NormalsDomain::Point, false)
+        }
+        (Make::Dump { .. }, Some(c)) => {
+            want_lit &= !w.t.is_empty();
+            (w.p.len(), w.t.len(), c.domain == NormalsDomain::Point, true)
         }
         _ => unreachable!("copied objects are not made"),
     };
-    let cv: &[u32] = cache.map_or(&[], |c| &c.player.mesh().corner_verts);
+    let slot = |w: &Work, ti: usize| if slotted { w.mat[ti] } else { 0 };
+    let cv: &[u32] = parts.map_or(&[], |c| &c.mesh.corner_verts);
     // corner normal as Blender holds it (float32)
     let cnorm = |w: &Work, c: usize| -> [f32; 3] {
         let n = w.cn[c];
         [n.x as f32, n.y as f32, n.z as f32]
     };
-    if want_bb {
+    if want_bb && again.0 {
+        fm.bb = true;
+        fm.bb_again = true;
+    } else if want_bb {
         fm.bb = true;
         fm.bb_v.clear();
         fm.bb_t.clear();
@@ -439,14 +646,14 @@ fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, f
         };
         if point_domain {
             for v in 0..nv {
-                let n = match cache {
+                let n = match parts {
                     None => w.n[v],
                     Some(c) => cnorm(w, c.corners_at[c.corners_of[v] as usize] as usize),
                 };
                 push(w.p[v], n, &mut fm.bb_v);
             }
-            for t in &w.t[..nt] {
-                fm.bb_t.extend_from_slice(&[t[0] as f32, t[1] as f32, t[2] as f32, 0.0]);
+            for (ti, t) in w.t[..nt].iter().enumerate() {
+                fm.bb_t.extend_from_slice(&[t[0] as f32, t[1] as f32, t[2] as f32, slot(w, ti) as f32]);
             }
         } else {
             for (ti, t) in w.t[..nt].iter().enumerate() {
@@ -454,27 +661,28 @@ fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, f
                     push(w.p[cv[c as usize] as usize], cnorm(w, c as usize), &mut fm.bb_v);
                 }
                 let b = (3 * ti) as f32;
-                fm.bb_t.extend_from_slice(&[b, b + 1.0, b + 2.0, 0.0]);
+                fm.bb_t.extend_from_slice(&[b, b + 1.0, b + 2.0, slot(w, ti) as f32]);
             }
         }
     }
-    if want_lit {
+    if want_lit && again.1 {
+        fm.lit = true;
+        fm.lit_again = true;
+    } else if want_lit {
         fm.lit = true;
         fm.pos.clear();
         fm.nor.clear();
         fm.tri.clear();
+        fm.slots.clear();
         // _split: corners of one vertex with the same data are one vertex, vertices in Blender's order then their
         // first corner's
         w.first.clear();
-        match cache {
+        match parts {
             None => {
-                // POINT: a vertex each (all the tube's vertices are in faces)
-                for v in 0..nv {
-                    w.first.push(v as u32);
-                }
-                for t in &w.t[..nt] {
-                    fm.tri.extend_from_slice(t);
-                }
+                // POINT: a vertex each (all the tube's and the ribbon's vertices are in faces)
+                w.first.extend(0..nv as u32);
+                w.rank.clear();
+                w.rank.extend(0..nv as u32);
             }
             Some(c) => {
                 w.rank.resize(cv.len(), 0);
@@ -482,11 +690,16 @@ fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, f
                     let start = w.first.len();
                     for &corner in &c.corners_at[c.corners_of[v] as usize..c.corners_of[v + 1] as usize] {
                         let key = |cc: u32| cnorm(w, cc as usize).map(|x| (x + 0.0).to_bits());
-                        let id = if point_domain {
-                            (w.first.len() > start).then_some(start)
-                        } else {
-                            let kc = key(corner);
-                            (start..w.first.len()).find(|&i| key(w.first[i]) == kc)
+                        let id = match c.domain {
+                            NormalsDomain::Point => (w.first.len() > start).then_some(start),
+                            NormalsDomain::Face => {
+                                let f = c.corner_face[corner as usize];
+                                (start..w.first.len()).find(|&i| c.corner_face[w.first[i] as usize] == f)
+                            }
+                            NormalsDomain::Corner => {
+                                let kc = key(corner);
+                                (start..w.first.len()).find(|&i| key(w.first[i]) == kc)
+                            }
                         };
                         let id = match id {
                             Some(i) => i,
@@ -498,20 +711,56 @@ fn frame_mesh(bf: &ByFrame, cache: Option<&CacheParts>, r: &Row, w: &mut Work, f
                         w.rank[corner as usize] = id as u32;
                     }
                 }
-                for t in &w.t[..nt] {
-                    fm.tri.extend_from_slice(&[w.rank[t[0] as usize], w.rank[t[1] as usize], w.rank[t[2] as usize]]);
-                }
             }
         }
+        // the triangles grouped by slot (stable), and the slots' runs
+        let tri = |w: &Work, ti: usize| w.t[ti].map(|x| w.rank[x as usize]);
+        if slotted {
+            let ns = w.mat[..nt].iter().max().map_or(0, |&m| m as usize + 1);
+            w.count.clear();
+            w.count.resize(ns, 0);
+            for &m in &w.mat[..nt] {
+                w.count[m as usize] += 1;
+            }
+            let mut start = 0;
+            for (s, &n) in w.count.iter().enumerate() {
+                if n > 0 {
+                    fm.slots.push([s as u32, start, n]);
+                    start += n;
+                }
+            }
+            for &[s, _, _] in &fm.slots {
+                for ti in (0..nt).filter(|&ti| w.mat[ti] == s) {
+                    fm.tri.extend_from_slice(&tri(w, ti));
+                }
+            }
+        } else {
+            for ti in 0..nt {
+                fm.tri.extend_from_slice(&tri(w, ti));
+            }
+            fm.slots.push([0, 0, nt as u32]);
+        }
         for &f in &w.first {
-            let (p, nrm) = match cache {
+            let (p, nrm) = match parts {
                 None => (w.p[f as usize], w.n[f as usize]),
                 Some(_) => (w.p[cv[f as usize] as usize], cnorm(w, f as usize)),
             };
-            let q = gl3([p[0] as f64, p[1] as f64, p[2] as f64]);
-            let m = gl3(unit([nrm[0] as f64, nrm[1] as f64, nrm[2] as f64]));
+            // bake_lit's sum leaves no −0; a tube's exact zeros are float noise in Blender's (±5e-7 on the bench's
+            // cables), so their sign is moot there and kept
+            let (q, m) = ([p[0] as f64, p[1] as f64, p[2] as f64], unit([nrm[0] as f64, nrm[1] as f64, nrm[2] as f64]));
+            let (q, m) = if matches!(bf.make, Make::Tube { .. }) { (gl3(q), gl3(m)) } else { (gl3_sum(q), gl3_sum(m)) };
             fm.pos.extend_from_slice(&[q[0] as f32, q[1] as f32, q[2] as f32]);
             fm.nor.extend_from_slice(&[m[0] as f32, m[1] as f32, m[2] as f32]);
+        }
+        if let Make::Ribbon { ribbon, attrs, .. } = &bf.make {
+            fm.attrs.resize_with(attrs.len(), Vec::new);
+            for (a, out) in attrs.iter().zip(&mut fm.attrs) {
+                out.clear();
+                match a {
+                    RibbonAttr::Pv => out.extend(w.first.iter().flat_map(|&f| ribbon.pv(f as usize))),
+                    RibbonAttr::S => out.extend(w.first.iter().map(|&f| w.s[f as usize])),
+                }
+            }
         }
     }
     Ok(())

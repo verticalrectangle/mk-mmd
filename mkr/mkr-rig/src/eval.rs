@@ -54,6 +54,8 @@ mod build;
 mod ik;
 mod order;
 
+use std::sync::Arc;
+
 use anyhow::{Result, anyhow, bail};
 
 use crate::anim::{self, Animation};
@@ -67,7 +69,7 @@ use crate::frame::{Frame, Layout, Unsupported};
 use crate::math::{DMat4, DQuat, DVec3, RotationMode};
 use glam::Mat4;
 use crate::object::{self, BoneParent, Parent};
-use crate::scene::Scene;
+use crate::scene::{self, Scene};
 use crate::shapes;
 use crate::values::Values;
 
@@ -125,28 +127,35 @@ struct Driver {
 pub struct Evaluator<'a> {
     scene: &'a Scene,
     anim: Animation<'a>,
-    values: Values,
-    layout: Layout,
-    unsupported: Vec<Unsupported>,
-    objects: Vec<ObjectNode>,
-    arms: Vec<Arm>,
-    trees: Vec<Tree>,
-    drivers: Vec<Driver>,
-    graph: Graph,
+    values: Arc<Values>,
+    layout: Arc<Layout>,
+    unsupported: Arc<Vec<Unsupported>>,
+    objects: Arc<Vec<ObjectNode>>,
+    arms: Arc<Vec<Arm>>,
+    trees: Arc<Vec<Tree>>,
+    drivers: Arc<Vec<Driver>>,
+    graph: Arc<Graph>,
     /// The steps a frame runs: all, or a scope's.
-    steps: Vec<Step>,
+    steps: Arc<Vec<Step>>,
     /// A scope's part of the property store (`None`: the whole store, and the non-matrix outputs).
-    part: Option<anim::Part>,
+    part: Arc<Option<anim::Part>>,
     /// Objects outside Blender's depsgraph (their `hide_render` holds as saved) and shape-key datablocks only such
     /// objects use (their blocks hold as saved).
-    held_objects: Vec<usize>,
-    held_keys: Vec<usize>,
+    held_objects: Arc<Vec<usize>>,
+    held_keys: Arc<Vec<usize>>,
     /// Per object: its index in `kept` (`u32::MAX`: none).
-    kept_of: Vec<u32>,
+    kept_of: Arc<Vec<u32>>,
     /// The objects a keyed `hide_viewport` hides on some frames (and nothing evaluated needs).
-    kept: Vec<Kept>,
+    kept: Arc<Vec<Kept>>,
+    /// Per object: evaluated as its record has it, before the depsgraph's membership; in the scene but outside it
+    /// (what [`Evaluator::derive`] decides again from).
+    pre_live: Arc<Vec<bool>>,
+    outside: Arc<Vec<bool>>,
     /// The scene's first frame: a hidden object's last shown frame is looked for no earlier.
     frame_start: i64,
+    /// Per object: its 64-bit basis is read on a frame (its own constraints' spaces, or a constraint's target in its
+    /// `LOCAL` space); else its `ObjectSpaces::Free` is not formed.
+    basis_read: Arc<Vec<bool>>,
 }
 
 /// An object a keyed `hide_viewport` hides on some frames. Blender does not evaluate it on such a frame and keeps
@@ -197,6 +206,16 @@ impl Cut {
     pub fn size(&self) -> (usize, (usize, usize, usize)) {
         (self.steps.len(), self.part.size())
     }
+
+    /// The objects whose `matrix_world` it computes.
+    pub fn objects(&self) -> impl Iterator<Item = usize> + '_ {
+        self.steps.iter().filter_map(|s| if let Step::Object(o) = *s { Some(o) } else { None })
+    }
+
+    /// The bones whose matrix it computes: (armature in `Frame::bones`, bone).
+    pub fn bones(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.steps.iter().filter_map(|s| if let Step::Bone(a, b) = *s { Some((a, b)) } else { None })
+    }
 }
 
 /// A thread's scratch: the property store's key cursors and what a frame's later steps read of its earlier ones.
@@ -213,6 +232,8 @@ pub struct State {
     /// An IK tree's bones and goals, reused.
     ik_bones: Vec<crate::ik::Bone>,
     ik_goals: Vec<crate::ik::Goal>,
+    /// The IK solver's memory, reused.
+    ik: crate::ik::Scratch,
     /// A driver's targets, reused.
     targets: Vec<shapes::Target>,
     kept: Vec<KeptCache>,
@@ -232,6 +253,7 @@ impl<'a> Evaluator<'a> {
         unsupported.extend(values.unsupported().iter().cloned());
         unsupported.extend(built.unsupported);
         let outside = built.outside;
+        let pre_live = built.pre_live;
         for &o in &layout.armatures {
             if outside[o] {
                 unsupported.push(Unsupported {
@@ -242,66 +264,34 @@ impl<'a> Evaluator<'a> {
                 });
             }
         }
-        let held_objects: Vec<usize> = (0..outside.len()).filter(|&o| outside[o]).collect();
-        let held_keys = (0..scene.shape_keys.len())
-            .filter(|&k| {
-                let Some(user) = &scene.shape_keys[k].user else { return false };
-                let mut users = scene.objects.iter().enumerate().filter(|(_, o)| o.in_scene && o.data.as_deref() == Some(user.name.as_str()));
-                let mut any = false;
-                users.all(|(o, _)| {
-                    any = true;
-                    outside[o]
-                }) && any
-            })
-            .collect();
+        let (held_objects, held_keys) = held(scene, &outside);
         let (objects, arms) = (built.objects, built.arms);
         let trees = order::trees(&arms)?;
         let drivers = Self::drivers(scene, &anim, &layout.armatures, &arms, &mut unsupported);
         let mut ev = Evaluator {
             scene,
             anim,
-            values,
-            layout,
-            unsupported,
-            objects,
-            arms,
-            trees,
-            drivers,
-            graph: Graph::empty(),
-            steps: Vec::new(),
-            part: None,
-            held_objects,
-            held_keys,
-            kept_of: Vec::new(),
-            kept: Vec::new(),
+            values: Arc::new(values),
+            layout: Arc::new(layout),
+            unsupported: Arc::new(unsupported),
+            objects: Arc::new(objects),
+            arms: Arc::new(arms),
+            trees: Arc::new(trees),
+            drivers: Arc::new(drivers),
+            graph: Arc::new(Graph::empty()),
+            steps: Arc::default(),
+            part: Arc::new(None),
+            held_objects: Arc::new(held_objects),
+            held_keys: Arc::new(held_keys),
+            kept_of: Arc::default(),
+            kept: Arc::default(),
+            pre_live: Arc::new(pre_live),
+            outside: Arc::new(outside),
             frame_start: scene.scene.frame_start as i64,
+            basis_read: Arc::default(),
         };
         ev.check_trees();
-        let reads = ev.reads();
-        let deps: Vec<DriverDeps> = ev
-            .anim
-            .transform_drivers()
-            .iter()
-            .zip(&ev.drivers)
-            .map(|(t, d)| DriverDeps {
-                slot: t.slot,
-                targets: if d.run { d.targets.iter().map(|x| x.target()).collect() } else { Vec::new() },
-                reads: t.reads.clone(),
-            })
-            .collect();
-        let r = Reads { objects: &reads.0, bones: &reads.1, trees: &reads.2 };
-        ev.graph = order::graph(&ev.objects, &ev.arms, &ev.trees, &deps, &r, &|s| ev.step_name(s))?;
-        ev.steps = ev.graph.steps();
-        ev.kept_of = vec![u32::MAX; ev.objects.len()];
-        for o in 0..ev.objects.len() {
-            let n = &ev.objects[o];
-            let Some(hide) = n.hide.filter(|_| n.live) else { continue };
-            let steps = ev.graph.closure(&[o]);
-            let part = ev.anim.part(ev.slots_of(&steps, &reads));
-            let hide_part = ev.anim.part(hide.slot());
-            ev.kept_of[o] = ev.kept.len() as u32;
-            ev.kept.push(Kept { object: o, hide, hide_part, steps, part });
-        }
+        ev.finish()?;
         if strict {
             if let Some(u) = ev.unsupported.first() {
                 bail!("{}: {}", u.what, u.why);
@@ -314,11 +304,379 @@ impl<'a> Evaluator<'a> {
     /// depend on) and nothing else; every other entry of the `Frame` keeps what it holds. `Err` for a name the scene
     /// does not have.
     pub fn scoped(scene: &'a Scene, strict: bool, scope: &Scope) -> Result<Evaluator<'a>> {
-        let mut ev = Self::new(scene, strict)?;
-        let cut = ev.cut(scope)?;
-        ev.steps = cut.steps;
-        ev.part = Some(cut.part);
-        Ok(ev)
+        Self::new(scene, strict)?.scope(scope)
+    }
+
+    /// [`Evaluator::scoped`] from this evaluator, without building one: everything but the steps and the store's
+    /// part shared (`Arc`), the cut of this evaluator's order (as [`Evaluator::cut`]). Bit for bit the evaluator
+    /// `scoped` builds for this evaluator's scene.
+    pub fn scope(&self, scope: &Scope) -> Result<Evaluator<'a>> {
+        let cut = self.cut(scope)?;
+        Ok(Evaluator {
+            scene: self.scene,
+            anim: self.anim.clone(),
+            values: self.values.clone(),
+            layout: self.layout.clone(),
+            unsupported: self.unsupported.clone(),
+            objects: self.objects.clone(),
+            arms: self.arms.clone(),
+            trees: self.trees.clone(),
+            drivers: self.drivers.clone(),
+            graph: self.graph.clone(),
+            steps: Arc::new(cut.steps),
+            part: Arc::new(Some(cut.part)),
+            held_objects: self.held_objects.clone(),
+            held_keys: self.held_keys.clone(),
+            kept_of: self.kept_of.clone(),
+            kept: self.kept.clone(),
+            pre_live: self.pre_live.clone(),
+            outside: self.outside.clone(),
+            frame_start: self.frame_start,
+            basis_read: self.basis_read.clone(),
+        })
+    }
+
+    /// This evaluator for `scene`, a later version of its scene (`set_keys`, `Scene::patch`), without building it
+    /// again where that is proven to give the evaluator built whole. `None` (the caller builds whole) when the
+    /// versions differ in anything but
+    /// - F-curves' keys, handles, extrapolation and rounding flags (each curve keeping its path, its other settings
+    ///   and whether it has keys): those curves are compiled again in their places of the property store;
+    /// - objects' channels (location, rotations, scale, deltas) and saved `matrix_world` (every other field the same,
+    ///   and no driver variable naming the object, whose stored value a variable may hold): their nodes' stored
+    ///   channels and saved matrices, and their slots' stored values, are read again;
+    /// - appended records (empties without data, actions, F-curves, collections, and the animation data of new
+    ///   objects: an action at most), objects' collections, the collections and the view layers: the new objects'
+    ///   nodes are built, their action curves compiled and appended to the store (their slots appended: the slot list
+    ///   is the whole build's by key, not by place), the depsgraph's membership is decided again over every object
+    ///   and must leave each old one as it was, the values' tables and the order are built again (no old node
+    ///   depends on a new one: old records keep their references), and nothing new may be noted; a new name the old
+    ///   evaluator noted (a target it did not find) is `None`;
+    /// - old objects' parents, constraints and poses (bones' channels, constraints, IK settings; `props` may differ in
+    ///   the keys mirroring typed fields): their nodes built again, a changed pose's armature built again (bones whose
+    ///   pose bone is unchanged keep their nodes), the store re-reading their stored values, the membership decided
+    ///   again (every other object as it was), the IK trees again (noting what the old ones noted), the values'
+    ///   tables shared when no object or slot is new and no rebuilt stack a curve names moved, the order again. `None`
+    ///   when the old evaluator quoted such an object, a SINGLE_PROP variable names it, or the evaluator is scoped.
+    ///
+    /// Records are compared, not trusted: a record replaced by an equal one changes nothing. Shared by `Arc` with
+    /// this evaluator: the nodes, the IK trees, the transform drivers, the store's tables, and (with no appended or
+    /// regrouped records) the order, the values' tables and the kept objects. A scoped evaluator keeps its steps and
+    /// part; a [`Cut`] of this evaluator is a cut of the derived one. Its frames are bit for bit those of the
+    /// evaluator built whole for `scene` (`tests/scene_patch.rs`).
+    pub fn derive<'b>(&self, scene: &'b Scene) -> Option<Evaluator<'b>> {
+        fn prefix<T: PartialEq>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
+            a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y) || **x == **y)
+        }
+        fn same<T: PartialEq>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
+            a.len() == b.len() && prefix(a, b)
+        }
+        let old = self.scene;
+        if !(same(&old.armatures, &scene.armatures)
+            && same(&old.meshes, &scene.meshes)
+            && same(&old.shape_keys, &scene.shape_keys)
+            && same(&old.curves, &scene.curves)
+            && same(&old.cameras, &scene.cameras)
+            && same(&old.lights, &scene.lights)
+            && same(&old.worlds, &scene.worlds)
+            && same(&old.materials, &scene.materials)
+            && prefix(&old.actions, &scene.actions)
+            && prefix(&old.anim, &scene.anim)
+            && old.scene == scene.scene
+            && old.fcurves.len() <= scene.fcurves.len()
+            && old.objects.len() <= scene.objects.len()
+            && old.collections.len() <= scene.collections.len())
+        {
+            return None;
+        }
+        let grown = scene.objects.len() > old.objects.len()
+            || scene.anim.len() > old.anim.len()
+            || scene.actions.len() > old.actions.len()
+            || scene.fcurves.len() > old.fcurves.len();
+        let mut regroup = !same(&old.collections, &scene.collections) || !same(&old.view_layers, &scene.view_layers);
+        // Old curves: only what `set_keys` writes may differ.
+        let mut curves = Vec::new();
+        for (i, (a, b)) in old.fcurves.iter().zip(&scene.fcurves).enumerate() {
+            if Arc::ptr_eq(a, b) || a == b {
+                continue;
+            }
+            if (a.keys[1] > 0) != (b.keys[1] > 0) {
+                return None;
+            }
+            let mut x = (**b).clone();
+            x.keys = a.keys;
+            x.ext = a.ext;
+            x.extrapolation.clone_from(&a.extrapolation);
+            x.discrete = a.discrete;
+            x.integer = a.integer;
+            if x != **a {
+                return None;
+            }
+            curves.push(i);
+        }
+        // Old objects: their channels, saved matrix and collections (`objects`: their stored values read again), or
+        // their parent, constraints and pose (`rebuilt`: their nodes and their armatures' built again).
+        let quoted = |n: &str| {
+            let q = format!("'{n}'");
+            self.unsupported.iter().any(|u| u.what.contains(&q) || u.why.contains(&q)) || self.anim.ignored().iter().any(|s| s.contains(&q))
+        };
+        let mut objects = Vec::new();
+        let mut rebuilt = Vec::new();
+        let mut arms_of = Vec::new();
+        for (o, (a, b)) in old.objects.iter().zip(&scene.objects).enumerate() {
+            if Arc::ptr_eq(a, b) || a == b {
+                continue;
+            }
+            // `props` mirrors typed fields: the channels and matrices (read by nothing: a path to a channel reads the
+            // typed field, the matrices are not animatable) and the parent's (rebuilt with the node).
+            let mut props: Vec<&str> = b.props.0.iter().filter(|(k, v)| a.props.0.get(*k) != Some(*v)).map(|(k, _)| k.as_str()).collect();
+            props.extend(a.props.0.keys().filter(|k| !b.props.0.contains_key(*k)).map(|k| k.as_str()));
+            if props.iter().any(|k| !MIRRORED.contains(k) && !PARENT.contains(k)) {
+                return None;
+            }
+            let pose = a.pose != b.pose;
+            if pose && !a.pose.as_ref().zip(b.pose.as_ref()).is_some_and(|(p, q)| rebuildable(p, q)) {
+                return None;
+            }
+            let structural = pose
+                || a.parent != b.parent
+                || a.parent_type != b.parent_type
+                || a.parent_bone != b.parent_bone
+                || a.parent_vertices != b.parent_vertices
+                || a.matrix_parent_inverse != b.matrix_parent_inverse
+                || a.constraints != b.constraints;
+            let channels = !(a.location == b.location
+                && a.rotation_euler == b.rotation_euler
+                && a.rotation_quaternion == b.rotation_quaternion
+                && a.rotation_axis_angle == b.rotation_axis_angle
+                && a.scale == b.scale
+                && a.delta_location == b.delta_location
+                && a.delta_rotation_euler == b.delta_rotation_euler
+                && a.delta_rotation_quaternion == b.delta_rotation_quaternion
+                && a.delta_scale == b.delta_scale
+                && a.matrix_world == b.matrix_world);
+            if a.collections != b.collections {
+                regroup = true;
+            }
+            if !others_same(a, b) {
+                return None;
+            }
+            // A driver variable naming it may hold a stored value of it.
+            let vars = scene.anim.iter().flat_map(|ad| &ad.drivers).flat_map(|d| &d.variables);
+            let names = |v: &scene::DriverVar| v.targets.iter().any(|t| t.id.as_ref().is_some_and(|id| id.name == b.name));
+            if (channels || !props.is_empty()) && vars.clone().any(names) {
+                return None;
+            }
+            if structural {
+                // What it noted, or a path of it the store did not find, may be another.
+                if vars.filter(|v| v.kind == "SINGLE_PROP").any(names) || quoted(&b.name) {
+                    return None;
+                }
+                if let (true, Some(p), Some(q)) = (pose, &a.pose, &b.pose) {
+                    let changed = p.bones.iter().zip(&q.bones).map(|(x, y)| x != y).collect();
+                    arms_of.push((self.layout.armatures.iter().position(|&x| x == o)?, changed));
+                }
+                rebuilt.push(o);
+            } else if channels {
+                objects.push(o);
+            }
+        }
+        let owner = |o: &usize| scene.anim.iter().position(|ad| ad.owner.collection == "objects" && ad.owner.embedded.is_none() && ad.owner.name == scene.objects[*o].name);
+        let owners: Vec<usize> = objects.iter().chain(&rebuilt).filter_map(owner).collect();
+        let mut anim = self.anim.derive(scene, &curves, &owners)?;
+        let mut nodes = self.objects.clone();
+        if !objects.is_empty() {
+            let n = Arc::make_mut(&mut nodes);
+            for &o in &objects {
+                let ob = &scene.objects[o];
+                let mut k = 0;
+                for (_, values) in build::object_channels(ob) {
+                    for &v in values {
+                        n[o].ch[k] = n[o].ch[k].with_value(v);
+                        k += 1;
+                    }
+                }
+                n[o].saved = crate::math::mat4_rows(&ob.matrix_world);
+            }
+        }
+        if !(grown || regroup) && rebuilt.is_empty() {
+            return Some(Evaluator {
+                scene,
+                anim,
+                values: self.values.clone(),
+                layout: self.layout.clone(),
+                unsupported: self.unsupported.clone(),
+                objects: nodes,
+                arms: self.arms.clone(),
+                trees: self.trees.clone(),
+                drivers: self.drivers.clone(),
+                graph: self.graph.clone(),
+                steps: self.steps.clone(),
+                part: self.part.clone(),
+                held_objects: self.held_objects.clone(),
+                held_keys: self.held_keys.clone(),
+                kept_of: self.kept_of.clone(),
+                kept: self.kept.clone(),
+                pre_live: self.pre_live.clone(),
+                outside: self.outside.clone(),
+                frame_start: self.frame_start,
+                basis_read: self.basis_read.clone(),
+            });
+        }
+        // A scope's closure may hold a rebuilt node's new dependencies.
+        if !rebuilt.is_empty() && self.part.is_some() {
+            return None;
+        }
+        // Appended, regrouped and rebuilt records.
+        let new_objects = &scene.objects[old.objects.len()..];
+        if new_objects.iter().any(|o| o.kind != "EMPTY" || o.data.is_some() || o.pose.is_some()) {
+            return None;
+        }
+        let names = new_objects.iter().map(|o| &o.name).chain(scene.actions[old.actions.len()..].iter().map(|a| &a.name));
+        if names.chain(scene.collections[old.collections.len()..].iter().map(|c| &c.name)).any(|n| quoted(n)) {
+            return None;
+        }
+        let from_slot = anim.len();
+        anim.append(scene, old.anim.len())?;
+        let mut arms = self.arms.clone();
+        let armatures = &self.layout.armatures;
+        let built =
+            build::extend(scene, &anim, armatures, &mut arms, &arms_of, &nodes, &self.pre_live, &self.outside, from_slot, &rebuilt, &owners).ok()??;
+        // The values' tables read the objects' kinds, data, `hide_render` and constraint stacks (an animated
+        // influence: its constraint's place in its stack, its stored influence), the shape keys, cameras and curves,
+        // and the slots: with no new object or slot, and no rebuilt object whose animation names a constraint unless
+        // its stacks only grew at their ends (the old evaluator found every named constraint: at the same place,
+        // the same record), they are the old ones.
+        let grew = |a: &[scene::Constraint], b: &[scene::Constraint]| a.len() <= b.len() && a == &b[..a.len()];
+        let reads_stack = |&o: &usize| {
+            let (a, b) = (&old.objects[o], &scene.objects[o]);
+            let stacks_grew = grew(&a.constraints, &b.constraints)
+                && a.pose.as_ref().zip(b.pose.as_ref()).is_none_or(|(p, q)| p.bones.iter().zip(&q.bones).all(|(x, y)| grew(&x.constraints, &y.constraints)));
+            !stacks_grew && owner(&o).is_some_and(|ad| paths(scene, &scene.anim[ad]).any(|p| p.contains("constraints[")))
+        };
+        let (values, layout) = if !grown && anim.len() == from_slot && !rebuilt.iter().any(reads_stack) {
+            (self.values.clone(), self.layout.clone())
+        } else {
+            let values = Values::new(scene, &anim).ok()?;
+            if values.unsupported() != self.values.unsupported() {
+                return None;
+            }
+            let mut layout = values.layout().clone();
+            layout.armatures.clone_from(armatures);
+            (Arc::new(values), Arc::new(layout))
+        };
+        // Rebuilt armatures: the trees again, and what the old and the new trees note must be the same.
+        let trees = if arms_of.is_empty() {
+            self.trees.clone()
+        } else {
+            let mut was = (*self.trees).clone();
+            was.iter_mut().for_each(|t| t.solve = true);
+            let (_, noted) = self.trees_noted(old, self.anim.clone(), self.arms.clone(), was);
+            let (trees, now) = self.trees_noted(scene, anim.clone(), arms.clone(), order::trees(&arms).ok()?);
+            if noted != now {
+                return None;
+            }
+            trees
+        };
+        let (held_objects, held_keys) = held(scene, &built.outside);
+        let mut ev = Evaluator {
+            scene,
+            anim,
+            values,
+            layout,
+            unsupported: self.unsupported.clone(),
+            objects: Arc::new(built.objects),
+            arms,
+            trees,
+            drivers: self.drivers.clone(),
+            graph: Arc::new(Graph::empty()),
+            steps: Arc::default(),
+            part: Arc::new(None),
+            held_objects: Arc::new(held_objects),
+            held_keys: Arc::new(held_keys),
+            kept_of: Arc::default(),
+            kept: Arc::default(),
+            pre_live: Arc::new(built.pre_live),
+            outside: Arc::new(built.outside),
+            frame_start: self.frame_start,
+            basis_read: Arc::default(),
+        };
+        ev.finish().ok()?;
+        if self.part.is_some() {
+            ev.steps = self.steps.clone();
+            ev.part = self.part.clone();
+        }
+        Some(ev)
+    }
+
+    /// `trees` of the armatures `arms` and what [`Evaluator::check_trees`] notes of them (and turns off).
+    fn trees_noted<'s>(&self, scene: &'s Scene, anim: Animation<'s>, arms: Arc<Vec<Arm>>, trees: Vec<Tree>) -> (Arc<Vec<Tree>>, Arc<Vec<Unsupported>>) {
+        let mut ev = Evaluator {
+            scene,
+            anim,
+            values: self.values.clone(),
+            layout: self.layout.clone(),
+            unsupported: Arc::default(),
+            objects: self.objects.clone(),
+            arms,
+            trees: Arc::new(trees),
+            drivers: self.drivers.clone(),
+            graph: self.graph.clone(),
+            steps: self.steps.clone(),
+            part: self.part.clone(),
+            held_objects: self.held_objects.clone(),
+            held_keys: self.held_keys.clone(),
+            kept_of: self.kept_of.clone(),
+            kept: self.kept.clone(),
+            pre_live: self.pre_live.clone(),
+            outside: self.outside.clone(),
+            frame_start: self.frame_start,
+            basis_read: self.basis_read.clone(),
+        };
+        ev.check_trees();
+        (ev.trees, ev.unsupported)
+    }
+
+    /// The order and the kept objects, from the nodes.
+    fn finish(&mut self) -> Result<()> {
+        let reads = self.reads();
+        let deps: Vec<DriverDeps> = self
+            .anim
+            .transform_drivers()
+            .iter()
+            .zip(self.drivers.iter())
+            .map(|(t, d)| DriverDeps {
+                slot: t.slot,
+                targets: if d.run { d.targets.iter().map(|x| x.target()).collect() } else { Vec::new() },
+                reads: t.reads.clone(),
+            })
+            .collect();
+        let r = Reads { objects: &reads.0, bones: &reads.1, trees: &reads.2 };
+        self.graph = Arc::new(order::graph(&self.objects, &self.arms, &self.trees, &deps, &r, &|s| self.step_name(s))?);
+        self.steps = Arc::new(self.graph.steps());
+        let mut kept_of = vec![u32::MAX; self.objects.len()];
+        let mut kept = Vec::new();
+        for o in 0..self.objects.len() {
+            let n = &self.objects[o];
+            let Some(hide) = n.hide.filter(|_| n.live) else { continue };
+            let steps = self.graph.closure(&[o]);
+            let part = self.anim.part(self.slots_of(&steps, &reads));
+            let hide_part = self.anim.part(hide.slot());
+            kept_of[o] = kept.len() as u32;
+            kept.push(Kept { object: o, hide, hide_part, steps, part });
+        }
+        self.kept_of = Arc::new(kept_of);
+        self.kept = Arc::new(kept);
+        let mut basis_read: Vec<bool> = self.objects.iter().map(|n| !n.constraints.is_empty()).collect();
+        let cons = self.objects.iter().flat_map(|n| &n.constraints).chain(self.arms.iter().flat_map(|a| a.bones.iter().flat_map(|b| &b.constraints)));
+        for con in cons {
+            if let Some(Target::Object(t)) = con.target {
+                if con.target_space != Space::World {
+                    basis_read[t] = true;
+                }
+            }
+        }
+        self.basis_read = Arc::new(basis_read);
+        Ok(())
     }
 
     /// What a scope needs of this evaluator's frame ([`Evaluator::eval_cut`]): the closure of its objects', bones'
@@ -561,7 +919,7 @@ impl<'a> Evaluator<'a> {
     /// (curves, NLA stacks, drivers) for a scope (`None` for the whole store).
     pub fn work(&self) -> ([usize; 4], Option<(usize, usize, usize)>) {
         let mut n = [0; 4];
-        for s in &self.steps {
+        for s in self.steps.iter() {
             n[match s {
                 Step::Object(_) => 0,
                 Step::Bone(..) => 1,
@@ -569,7 +927,7 @@ impl<'a> Evaluator<'a> {
                 Step::Driver(_) => 3,
             }] += 1;
         }
-        (n, self.part.as_ref().map(|p| p.size()))
+        (n, self.part.as_ref().as_ref().map(|p| p.size()))
     }
 
     pub fn new_frame(&self) -> Frame {
@@ -592,6 +950,7 @@ impl<'a> Evaluator<'a> {
             arm32: self.arms.iter().map(|a| Self::world32(&self.objects[a.object].saved)).collect(),
             ik_bones: Vec::new(),
             ik_goals: Vec::new(),
+            ik: Default::default(),
             targets: Vec::new(),
             kept: vec![
                 KeptCache { checked: i64::MIN, last: None, at: None, matrix: DMat4::IDENTITY, space: ObjectSpaces::Free(DMat4::IDENTITY) };
@@ -608,12 +967,39 @@ impl<'a> Evaluator<'a> {
 
     /// One frame (whole, or the scope's), with a thread's scratch. Allocates nothing but what `ik::solve` returns.
     pub fn eval_with(&self, st: &mut State, frame: f64, out: &mut Frame) -> Result<()> {
+        self.eval_store(st, frame, out)?;
+        self.eval_after_store(None, st, frame, out)
+    }
+
+    /// A frame's property store alone into `out.slots` (whole, or the scope's): where [`Evaluator::eval_with`]
+    /// begins.
+    pub fn eval_store(&self, st: &mut State, frame: f64, out: &mut Frame) -> Result<()> {
         out.frame = frame;
-        match &self.part {
-            None => self.anim.eval_with(&mut st.anim, frame, &mut out.slots)?,
-            Some(p) => self.anim.eval_part(p, &mut st.anim, frame, &mut out.slots)?,
+        match &*self.part {
+            None => self.anim.eval_with(&mut st.anim, frame, &mut out.slots),
+            Some(p) => self.anim.eval_part(p, &mut st.anim, frame, &mut out.slots),
         }
-        self.run(st, &self.steps, frame, out, true)?;
+    }
+
+    /// The rest of [`Evaluator::eval_with`] after [`Evaluator::eval_store`]: the steps (every one, or `cut`'s: every
+    /// other matrix keeps what `out` holds), the outputs that are not matrices ([`Evaluator::eval_outputs`]), the
+    /// curves' hooks.
+    pub fn eval_after_store(&self, cut: Option<&Cut>, st: &mut State, frame: f64, out: &mut Frame) -> Result<()> {
+        let steps: &[Step] = match cut {
+            Some(c) => &c.steps,
+            None => &self.steps,
+        };
+        self.run(st, steps, frame, out, true)?;
+        if self.part.is_some() {
+            return Ok(());
+        }
+        self.eval_outputs(out)?;
+        self.values.hooks(&self.layout.armatures, out)
+    }
+
+    /// `hide_render`, shape keys, cameras, influences and the curves' points before their hooks, from `out.slots`
+    /// (a transform driver's slot as the steps left it); nothing for a scoped evaluator.
+    pub fn eval_outputs(&self, out: &mut Frame) -> Result<()> {
         if self.part.is_some() {
             return Ok(());
         }
@@ -621,15 +1007,15 @@ impl<'a> Evaluator<'a> {
         let r = self.values.eval(&slots, out);
         out.slots = slots;
         r?;
-        for &o in &self.held_objects {
+        for &o in self.held_objects.iter() {
             out.hide_render[o] = self.scene.objects[o].hide_render;
         }
-        for &k in &self.held_keys {
+        for &k in self.held_keys.iter() {
             for (v, b) in out.shape_keys[k].iter_mut().zip(&self.scene.shape_keys[k].blocks) {
                 *v = b.value;
             }
         }
-        self.values.hooks(&self.layout.armatures, out)
+        Ok(())
     }
 
     fn object_channels(&self, n: &ObjectNode, s: &[f64]) -> object::Channels {
@@ -661,7 +1047,10 @@ impl<'a> Evaluator<'a> {
     }
     /// `steps` on `frame` (the slots they read already in `out`); `kept`: hide kept objects on their hidden frames.
     fn run(&self, st: &mut State, steps: &[Step], frame: f64, out: &mut Frame, kept: bool) -> Result<()> {
-        for &step in steps {
+        for (i, &step) in steps.iter().enumerate() {
+            if let Some(&next) = steps.get(i + 2) {
+                self.prefetch(next, out);
+            }
             match step {
                 Step::Object(o) => self.object(st, o, out, kept)?,
                 Step::Bone(a, b) => self.bone(st, a, b, out)?,
@@ -670,6 +1059,30 @@ impl<'a> Evaluator<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Asks the cache for a later step's node and what it writes (its memory is read once a frame: from the
+    /// last-level cache, else).
+    #[inline]
+    fn prefetch(&self, step: Step, out: &Frame) {
+        #[cfg(target_arch = "x86_64")]
+        {
+            use std::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+            let lines = |p: *const u8, bytes: usize| {
+                for k in (0..bytes).step_by(64) {
+                    // SAFETY: a prefetch is a hint: it reads nothing and faults on nothing.
+                    unsafe { _mm_prefetch::<_MM_HINT_T0>(p.wrapping_add(k) as *const i8) };
+                }
+            };
+            match step {
+                Step::Object(o) => lines((&self.objects[o]) as *const ObjectNode as *const u8, std::mem::size_of::<ObjectNode>()),
+                Step::Bone(a, b) => {
+                    lines((&self.arms[a].bones[b]) as *const BoneNode as *const u8, std::mem::size_of::<BoneNode>());
+                    lines((&out.bones[a][b]) as *const DMat4 as *const u8, std::mem::size_of::<DMat4>());
+                }
+                _ => {}
+            }
+        }
     }
 
     fn aside(&self) -> Box<Aside> {
@@ -744,7 +1157,8 @@ impl<'a> Evaluator<'a> {
             return self.keep(st, self.kept_of[o] as usize, out);
         }
         let ch = self.object_channels(n, &out.slots);
-        let basis = object::matrix_basis(&ch);
+        // The 64-bit basis only where a space reads it (its trigonometry is the object's dearest part).
+        let basis = if self.basis_read[o] { object::matrix_basis(&ch) } else { DMat4::IDENTITY };
         let parent = n.parent.map(|p| match p {
             ObjParent::Object(i) => Parent::Object(out.matrix_world[i]),
             ObjParent::Bone { object, arm, bone } => {
@@ -1007,4 +1421,116 @@ fn solve(con: &Con, owner: &DMat4, target: &DMat4, slots: &[f64]) -> Result<DMat
             follow_path::follow_path(owner, target, f.path.as_ref(), &con, &time)
         }
     })
+}
+
+/// An object's `props` that mirror its typed channels and its matrices: read by nothing (a path to a channel reads
+/// the typed field; the matrices are not animatable).
+const MIRRORED: [&str; 12] = [
+    "location",
+    "rotation_euler",
+    "rotation_quaternion",
+    "rotation_axis_angle",
+    "scale",
+    "delta_location",
+    "delta_rotation_euler",
+    "delta_rotation_quaternion",
+    "delta_scale",
+    "matrix_world",
+    "matrix_basis",
+    "matrix_local",
+];
+
+/// An object's `props` that mirror its parent's typed fields (read by its node only).
+const PARENT: [&str; 3] = ["parent", "parent_type", "parent_bone"];
+
+/// The paths an animation data's curves and drivers write (its action's, its NLA strips' actions', its drivers').
+fn paths<'s>(scene: &'s Scene, ad: &'s scene::AnimData) -> impl Iterator<Item = &'s str> + 's {
+    let actions = ad.action.iter().chain(ad.nla_tracks.iter().flat_map(|t| &t.strips).filter_map(|s| s.action.as_ref()));
+    let curves = actions.filter_map(|a| scene.action(a).ok()).flat_map(|a| a.fcurves.iter().copied());
+    curves.chain(ad.drivers.iter().map(|d| d.fcurve)).map(|c| scene.fcurves[c].data_path.as_str())
+}
+
+/// Whether two records of an object are the same in every field [`Evaluator::derive`] does not take apart: all but
+/// the channels, the saved matrix, the collections, `props` (compared by the caller), the parent's fields, the
+/// constraints and the pose. Every field is named: a new one must be placed here.
+fn others_same(a: &scene::Object, b: &scene::Object) -> bool {
+    let scene::Object {
+        name,
+        kind,
+        data,
+        parent: _,
+        parent_type: _,
+        parent_bone: _,
+        parent_vertices: _,
+        in_scene,
+        collections: _,
+        material_slots,
+        rotation_mode,
+        location: _,
+        rotation_euler: _,
+        rotation_quaternion: _,
+        rotation_axis_angle: _,
+        scale: _,
+        delta_location: _,
+        delta_rotation_euler: _,
+        delta_rotation_quaternion: _,
+        delta_scale: _,
+        matrix_parent_inverse: _,
+        matrix_world: _,
+        hide_render,
+        hide_viewport,
+        constraints: _,
+        modifiers,
+        pose,
+        custom,
+        custom_ranges,
+        custom_defaults,
+        props: _,
+    } = a;
+    *name == b.name
+        && *kind == b.kind
+        && *data == b.data
+        && *in_scene == b.in_scene
+        && *material_slots == b.material_slots
+        && *rotation_mode == b.rotation_mode
+        && *hide_render == b.hide_render
+        && *hide_viewport == b.hide_viewport
+        && *modifiers == b.modifiers
+        && pose.is_some() == b.pose.is_some()
+        && *custom == b.custom
+        && *custom_ranges == b.custom_ranges
+        && *custom_defaults == b.custom_defaults
+}
+
+/// Whether a pose `q` replacing `p` is one [`Evaluator::derive`] builds its armature again for: the same bones by
+/// name, with the same rotation modes (what drivers and other constraints' targets read of them) and ID properties
+/// (what the store reads of them besides their channels); their channels, constraints and IK settings may differ.
+fn rebuildable(p: &scene::Pose, q: &scene::Pose) -> bool {
+    p.bones.len() == q.bones.len()
+        && p.bones.iter().zip(&q.bones).all(|(a, b)| {
+            a.name == b.name
+                && a.rotation_mode == b.rotation_mode
+                && a.custom == b.custom
+                && a.custom_ranges == b.custom_ranges
+                && a.custom_defaults == b.custom_defaults
+                && a.mmd_bone == b.mmd_bone
+        })
+}
+
+/// The objects outside the depsgraph (their `hide_render` holds as saved), and the shape-key datablocks only such
+/// objects use.
+fn held(scene: &Scene, outside: &[bool]) -> (Vec<usize>, Vec<usize>) {
+    let held_objects: Vec<usize> = (0..outside.len()).filter(|&o| outside[o]).collect();
+    let held_keys = (0..scene.shape_keys.len())
+        .filter(|&k| {
+            let Some(user) = &scene.shape_keys[k].user else { return false };
+            let mut users = scene.objects.iter().enumerate().filter(|(_, o)| o.in_scene && o.data.as_deref() == Some(user.name.as_str()));
+            let mut any = false;
+            users.all(|(o, _)| {
+                any = true;
+                outside[o]
+            }) && any
+        })
+        .collect::<Vec<usize>>();
+    (held_objects, held_keys)
 }

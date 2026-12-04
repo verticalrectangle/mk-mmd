@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .model_base import EULER, IDProps, Nested, RecList, Struct, mutating
+from .model_base import EULER, IDProps, Nested, RecList, Struct, mutating, resolve
 from .model_rna import Computed, NotInScene, NotModelled, f32, num_in, num_out, scalar, table, unique_in
 
 GEOMETRY = "sc.geometry"
@@ -527,6 +527,9 @@ class Constraint(Struct):
         super()._store(name, raw)
         if name in ("subtarget", "pole_target", "pole_subtarget"):
             self._validate()
+        elif name == "inverse_matrix" and "set_inverse_pending" in self._rec["props"]:
+            # recorded (StagesMid's childof.py, Blender 4.2.3): assigning the inverse clears a pending Set Inverse
+            self._rec["props"]["set_inverse_pending"] = False
 
     def _validate(self):
         r = self._rec
@@ -987,9 +990,10 @@ class Camera(ID):
         super()._store(name, raw)
         if name in self.DERIVED:
             g = self._rec["props"]
-            lens = num_in(g["lens"])
-            ax = f32(2.0 * math.atan(num_in(g["sensor_width"]) / (2.0 * lens)))
-            ay = f32(2.0 * math.atan(num_in(g["sensor_height"]) / (2.0 * lens)))
+            lens = np.float32(num_in(g["lens"]))
+            # Blender's steps, each in float32: (sensor * 0.5) / lens, atan, times 2 (StagesMid's bed_e golden)
+            ax = f32(float(np.float32(2) * np.arctan((np.float32(num_in(g["sensor_width"])) * np.float32(0.5)) / lens)))
+            ay = f32(float(np.float32(2) * np.arctan((np.float32(num_in(g["sensor_height"])) * np.float32(0.5)) / lens)))
             g["angle_x"], g["angle_y"] = ax, ay
             g["angle"] = ay if g["sensor_fit"] == "VERTICAL" else ax
 
@@ -1419,7 +1423,7 @@ class SceneID(ID):
             if rec is None:
                 raise NotInScene(f"Scene.{name}")
             if self.HOOKED and self._sc.before_read is not None:
-                self._sc._reading(self._rec)
+                self._sc._reading(self._rec, attr=name)
             return self._sc._handle(rec, Nested, st)
         return super().__getattr__(name)
 
@@ -1500,28 +1504,167 @@ class Render(Struct):
         self._rec.setdefault("render", {})[name] = raw
 
 
+class NodeTree:
+    """A material's or a world's `node_tree` as an embedded owner of animation data (Blender's dump files its
+    drivers under the datablock with `embedded: "node_tree"`): `animation_data(_create/_clear)`, `driver_add`,
+    `driver_remove`, `path_resolve`, and `nodes["N"].inputs[i]` / `.outputs[i]` `.default_value` on the graph record
+    (a material's `lit["tree"]`, a world's `tree`). Its changes are its datablock's."""
+
+    __slots__ = ("_sc", "_id")
+    EMBEDDED = "node_tree"
+    ID_TYPE = "NODETREE"
+
+    def __init__(self, sc, idb):
+        object.__setattr__(self, "_sc", sc)
+        object.__setattr__(self, "_id", idb)
+
+    KIND = property(lambda self: self._id.KIND)
+    name = property(lambda self: self._id.name)
+    _rec = property(lambda self: self._id._rec)
+    id_data = property(lambda self: self._id)
+
+    def __eq__(self, o):
+        return isinstance(o, NodeTree) and o._id._rec is self._id._rec
+
+    def __hash__(self):
+        return hash(("node_tree", id(self._id._rec)))
+
+    def _tree(self):
+        idb = self._id
+        t = idb.lit.get("tree") if isinstance(idb, Material) and idb.lit is not None else idb._rec.get("tree")
+        if t is None:
+            raise NotInScene(f"{type(idb).__name__} '{idb.name}'.node_tree: no graph record (a material's lit)")
+        return t
+
+    @property
+    def nodes(self):
+        return _TreeNodes(self._sc, self._id, self._tree()["nodes"])
+
+    @property
+    def animation_data(self):
+        return self._sc._anim_of(self)
+
+    def animation_data_create(self):
+        return self._sc._anim_create(self)
+
+    def animation_data_clear(self):
+        self._sc._anim_clear(self)
+
+    def driver_add(self, path, index=-1):
+        return self._sc._driver_add(self, path, index)
+
+    def driver_remove(self, path, index=-1):
+        return self._sc._driver_remove(self, path, index)
+
+    def path_resolve(self, path, coerce=True):
+        return resolve(self, path)
+
+
+class _TreeNodes:
+    __slots__ = ("_sc", "_id", "_recs")
+
+    def __init__(self, sc, idb, recs):
+        self._sc, self._id, self._recs = sc, idb, recs
+
+    def __len__(self):
+        return len(self._recs)
+
+    def __iter__(self):
+        return (_TreeNode(self._sc, self._id, r) for r in self._recs)
+
+    def __getitem__(self, k):
+        if isinstance(k, str):
+            for r in self._recs:
+                if r["name"] == k:
+                    return _TreeNode(self._sc, self._id, r)
+            raise KeyError(f'bpy_prop_collection[key]: key "{k}" not found')
+        return _TreeNode(self._sc, self._id, self._recs[k])
+
+    def get(self, k, default=None):
+        try:
+            return self[k]
+        except KeyError:
+            return default
+
+
+class _TreeNode:
+    __slots__ = ("_sc", "_id", "_rec")
+
+    def __init__(self, sc, idb, rec):
+        self._sc, self._id, self._rec = sc, idb, rec
+
+    name = property(lambda self: self._rec["name"])
+    type = property(lambda self: self._rec["type"])
+    inputs = property(lambda self: [_TreeSocket(self._sc, self._id, s) for s in self._rec["inputs"]])
+    outputs = property(lambda self: [_TreeSocket(self._sc, self._id, s) for s in self._rec.get("outputs", [])])
+
+
+class _TreeSocket:
+    """A socket of the graph record: `default_value` its record's `value` (a float, or a list of components)."""
+
+    __slots__ = ("_sc", "_id", "_rec")
+
+    def __init__(self, sc, idb, rec):
+        self._sc, self._id, self._rec = sc, idb, rec
+
+    name = property(lambda self: self._rec["name"])
+    identifier = property(lambda self: self._rec["identifier"])
+
+    @property
+    def default_value(self):
+        v = self._rec["value"]
+        if v is None:
+            raise NotInScene(f"socket '{self._rec['name']}'.default_value: a socket without a value")
+        return list(v) if isinstance(v, list) else v
+
+    @default_value.setter
+    def default_value(self, v):
+        self._sc._changed(self._id._rec)
+        old = self._rec["value"]
+        self._rec["value"] = [f32(x) for x in v] if isinstance(old, list) else f32(v)
+
+
 class World(ID):
     """A world: its settings by name (`props`), `use_nodes`, `color`; its node graph is the record's `tree` (bake_lit's
-    graph format), not handles (NotModelled: `node_tree`)."""
+    graph format), reached through `node_tree` (an embedded owner of drivers)."""
 
     __slots__ = ()
     STRUCT = "World"
     ID_TYPE = "WORLD"
     KIND = "worlds"
     TOP = frozenset({"use_nodes", "color"})
-    REFUSED = {"node_tree": "a world's graph is the scene file's `tree` record (bake_lit's format), not handles"}
+
+    @property
+    def node_tree(self):
+        return NodeTree(self._sc, self)
 
 
 class Material(ID):
-    """A material as the scene file keeps it: its name, `use_nodes`, ID properties (its settings and graph are the
-    parts' captures: NotModelled here)."""
+    """A material as the scene file keeps it: its name, `use_nodes`, ID properties; its settings and graph are the
+    parts' captures (`lit`): `diffuse_color` is `lit["settings"]["diffuse_color"]`, `node_tree` an embedded owner
+    of drivers on `lit["tree"]`."""
 
     __slots__ = ()
     STRUCT = "Material"
     ID_TYPE = "MATERIAL"
     KIND = "materials"
     PROPS = None
-    REFUSED = {"node_tree": "a material's graph is the part's capture, not handles"}
+
+    @property
+    def node_tree(self):
+        return NodeTree(self._sc, self)
+
+    @property
+    def diffuse_color(self):
+        lit = self.lit
+        if lit is None or "diffuse_color" not in lit.get("settings", {}):
+            raise NotInScene(f"Material '{self.name}'.diffuse_color: no lit record (the part's capture)")
+        return list(lit["settings"]["diffuse_color"])
+
+    @diffuse_color.setter
+    def diffuse_color(self, v):
+        self.diffuse_color  # refused as the read is
+        self.lit["settings"]["diffuse_color"] = [f32(x) for x in v]
 
     @property
     def lit(self):

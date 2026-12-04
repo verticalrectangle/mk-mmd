@@ -14,6 +14,8 @@ Numbers are Blender's 32-bit floats written in their shortest form (read them ba
 Curves are built as mk's `keys.set_fcurve` builds them (`fcurves.new`, `keyframe_points.add`, `foreach_set` of `co`,
 `interpolation` and for Bezier keys both handle types AUTO_CLAMPED, then `update()`), or by `keyframe_points.insert`,
 or with other handle types and stored handles set before the update.
+
+The repository keeps it trimmed and compacted: run `python mkr/mkr-rig/tests/trim_cases.py handles` after it.
 """
 
 import json

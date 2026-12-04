@@ -277,27 +277,30 @@ def length_of(span, h):
     return span + 8.0 * h * h / (3.0 * max(span, 1e-6))
 
 
-def hang(A, B, h, whip, n=POINTS):
-    """(n, 3) the thread from A to B with a sag `h` (m at its middle, along gravity square to the chord: MR.sag_points)
-    and a whip `whip` (m at its middle, the same way: + down) over it, and the unit vector the sag goes."""
+def hangs(A, B, h, whip, n=POINTS):
+    """(F, n, 3) the threads from A to B [F, 3] with a sag `h` [F] (m at the middle, along gravity square to the chord:
+    MR.sags) and a whip `whip` [F] (m at the middle, the same way: + down) over each, and the unit vectors [F, 3] the
+    sags go. Row by row the bits of one thread at a time (3-vector dots as `a @ b`: MR._dot)."""
     A, B = np.asarray(A, float), np.asarray(B, float)
-    d = float(np.linalg.norm(B - A))
-    c = _unit(B - A)
-    g = _unit(np.array([0.0, 0.0, -1.0]) + c[2] * c, (1.0, 0.0, 0.0))     # gravity square to the chord
-    P = MR.sag_points(A, B, length_of(d, h), n, side=(1.0, 0.0, 0.0)) if h > 0 else A + np.linspace(0, 1, n)[:, None] * (B - A)
+    d = B - A
+    dist = np.sqrt(MR._dot(d, d))
+    c = MR._units(d, (1.0, 0.0, 0.0))
+    g = MR._units(np.array([0.0, 0.0, -1.0]) + c[:, 2:3] * c, (1.0, 0.0, 0.0))     # gravity square to the chord
+    P = MR.sags(A, B, dist + 8.0 * h * h / (3.0 * np.maximum(dist, 1e-6)), n, side=(1.0, 0.0, 0.0))   # length_of
     u = np.linspace(0.0, 1.0, n)[:, None]
-    return P + 4.0 * u * (1.0 - u) * whip * g, g
+    return P + 4.0 * u * (1.0 - u) * np.asarray(whip, float)[:, None, None] * g[:, None, :], g
 
 
-def ball_side(C, toward):
-    """The unit vector from the ball's middle to where the thread leaves it: square to the way the thread goes
-    (`toward`), on its upper side (yarn comes off the top of a ball held in the paws)."""
-    d = _unit(np.asarray(toward, float) - np.asarray(C, float), (0.0, -1.0, 0.0))
+def ball_sides(C, toward):
+    """[F, 3] the unit vectors from the balls' middles `C` [F, 3] to where the thread leaves them: square to the way the
+    thread goes (to `toward` [F, 3]), on the upper side (yarn comes off the top of a ball held in the paws)."""
+    d = MR._units(np.asarray(toward, float) - np.asarray(C, float), (0.0, -1.0, 0.0))
     up = np.array([0.0, 0.0, 1.0])
-    s = up - (up @ d) * d
-    if np.linalg.norm(s) < 1e-6:
-        s = np.array([1.0, 0.0, 0.0]) - d[0] * d
-    return _unit(s)
+    s = up - MR._dot(up, d)[:, None] * d
+    flat = np.sqrt(MR._dot(s, s)) < 1e-6
+    if flat.any():
+        s[flat] = np.array([1.0, 0.0, 0.0]) - d[flat, 0:1] * d[flat]
+    return MR._units(s, (1.0, 0.0, 0.0))
 
 
 def _rot(axis, ang):
@@ -309,30 +312,48 @@ def _rot(axis, ang):
                      [z * x * C - y * s, z * y * C + x * s, c + z * z * C]])
 
 
-def quat(R):
-    """(w, x, y, z) of a rotation matrix."""
-    R = np.asarray(R, float)
-    tr = R[0, 0] + R[1, 1] + R[2, 2]
-    if tr > 0:
-        s = math.sqrt(tr + 1.0) * 2.0
-        q = (0.25 * s, (R[2, 1] - R[1, 2]) / s, (R[0, 2] - R[2, 0]) / s, (R[1, 0] - R[0, 1]) / s)
-    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-        s = math.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2]) * 2.0
-        q = ((R[2, 1] - R[1, 2]) / s, 0.25 * s, (R[0, 1] + R[1, 0]) / s, (R[0, 2] + R[2, 0]) / s)
-    elif R[1, 1] > R[2, 2]:
-        s = math.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2]) * 2.0
-        q = ((R[0, 2] - R[2, 0]) / s, (R[0, 1] + R[1, 0]) / s, 0.25 * s, (R[1, 2] + R[2, 1]) / s)
-    else:
-        s = math.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1]) * 2.0
-        q = ((R[1, 0] - R[0, 1]) / s, (R[0, 2] + R[2, 0]) / s, (R[1, 2] + R[2, 1]) / s, 0.25 * s)
-    q = np.asarray(q, float)
-    return q / np.linalg.norm(q)
+def quats(Rs):
+    """(n, 4) quaternions (w, x, y, z) of rotation matrices (n, 3, 3), each on the side of the one before (no flips)."""
+    R = np.asarray(Rs, float)
+    q = np.empty((len(R), 4))
+    tr = (R[:, 0, 0] + R[:, 1, 1]) + R[:, 2, 2]
+    a = tr > 0
+    b = ~a & (R[:, 0, 0] > R[:, 1, 1]) & (R[:, 0, 0] > R[:, 2, 2])
+    c = ~a & ~b & (R[:, 1, 1] > R[:, 2, 2])
+    for k, m in ((-1, a), (0, b), (1, c), (2, ~a & ~b & ~c)):
+        if not m.any():
+            continue
+        M = R[m]
+        if k < 0:
+            s = np.sqrt(tr[m] + 1.0) * 2.0
+            q[m] = np.stack([0.25 * s, (M[:, 2, 1] - M[:, 1, 2]) / s, (M[:, 0, 2] - M[:, 2, 0]) / s,
+                             (M[:, 1, 0] - M[:, 0, 1]) / s], 1)
+            continue
+        i, j = (k + 1) % 3, (k + 2) % 3                  # the largest diagonal entry k: q[1 + k] = s / 4
+        lo, hi = min(i, j), max(i, j)                     # 1 + R[k, k] - the other two in index order (`quat`'s)
+        s = np.sqrt(((1.0 + M[:, k, k]) - M[:, lo, lo]) - M[:, hi, hi]) * 2.0
+        q[m, 0] = (M[:, j, i] - M[:, i, j]) / s
+        q[m, 1 + k] = 0.25 * s
+        q[m, 1 + i] = (M[:, i, k] + M[:, k, i]) / s
+        q[m, 1 + j] = (M[:, j, k] + M[:, k, j]) / s
+    q = q / np.sqrt(((q[:, 0] * q[:, 0] + q[:, 1] * q[:, 1]) + q[:, 2] * q[:, 2]) + q[:, 3] * q[:, 3])[:, None]
+    dots = ((q[1:, 0] * q[:-1, 0] + q[1:, 1] * q[:-1, 1]) + q[1:, 2] * q[:-1, 2]) + q[1:, 3] * q[:-1, 3]
+    flip = np.concatenate([[False], np.logical_xor.accumulate(dots < 0.0)])   # each against the one before as flipped
+    q[flip] = -q[flip]
+    return q
+
+
+def _unit3(x, y, z, fallback):
+    """`_unit` of one 3-vector as floats."""
+    n = math.sqrt((x * x + y * y) + z * z)
+    return (x / n, y / n, z / n) if n > 1e-9 else fallback
 
 
 def plan(P, ts, A, C, step=0.0):
     """The yarn at the poses' times `ts` (clip seconds, sorted) from the tie's world point `A` (n, 3) and the ball's
     resting middle `C` (n, 3) there: {points (n, POINTS, 3), ball (n, 3), radius (n,), rot (n, 3, 3), sag, span,
-    length, jerk, twang, paid (m paid out since the first pose: + unwound), snaps [{t, pose, took_m}]}."""
+    length, jerk, twang, paid (m paid out since the first pose: + unwound), snaps [{t, pose, took_m}]}. The ball's
+    turn and size run pose after pose (each pose's size moves where the thread leaves it); the rest is array forms."""
     ts = np.asarray(ts, float)
     A, C = np.asarray(A, float), np.asarray(C, float)
     n = len(ts)
@@ -340,38 +361,37 @@ def plan(P, ts, A, C, step=0.0):
     sn = snaps(P, ts, h)
     r0 = 0.5 * P["ball"]["size"]
     jk = jerk(ts, sn, step)
-    pts = np.empty((n, POINTS, 3))
-    ball = np.empty((n, 3))
+    toward = MR._units(A - C, (0.0, 1.0, 0.0))
+    ball = C + jk[:, None] * toward
+    side = ball_sides(ball, A)
     rad = np.empty(n)
     rot = np.empty((n, 3, 3))
     span = np.empty(n)
     length = np.empty(n)
+    holds = P["ball"]["holds"]
     R = np.eye(3)
     r = r0
-    first = None
-    for i in range(n):
-        toward = _unit(A[i] - C[i], (0.0, 1.0, 0.0))
-        c = C[i] + jk[i] * toward
-        s = ball_side(c, A[i])
-        T = c + r * s
-        d = float(np.linalg.norm(A[i] - T))
+    first = last = None
+    for i, ((a0, a1, a2), (c0, c1, c2), (s0, s1, s2), tw_, hi) in enumerate(
+            zip(A.tolist(), ball.tolist(), side.tolist(), toward.tolist(), h.tolist())):
+        x, y, z = a0 - (c0 + r * s0), a1 - (c1 + r * s1), a2 - (c2 + r * s2)     # A - T, T where the thread leaves
+        d = math.sqrt((x * x + y * y) + z * z)
         span[i] = d
-        L = length_of(d, h[i])
+        L = length_of(d, hi)
         if first is None:
-            first, last = L, L
+            first = last = L
         paid = L - first
-        V = max(1.0 - max(paid, 0.0) / P["ball"]["holds"], LEAST)
+        V = max(1.0 - max(paid, 0.0) / holds, LEAST)
         r_new = r0 * V ** (1.0 / 3.0)
         dL = L - last
         if abs(dL) > 1e-9:                         # the ball turns its surface off with the yarn it pays out
-            axis = _unit(np.cross(s, _unit(A[i] - T, toward)), (1.0, 0.0, 0.0))
-            R = _rot(axis, float(np.clip(dL / max(r, 1e-6), -SPIN, SPIN))) @ R
+            u0, u1, u2 = _unit3(x, y, z, tuple(tw_))
+            axis = _unit3(s1 * u2 - s2 * u1, s2 * u0 - s0 * u2, s0 * u1 - s1 * u0, (1.0, 0.0, 0.0))
+            R = _rot(axis, min(max(dL / max(r, 1e-6), -SPIN), SPIN)) @ R
         last, r = L, r_new
-        ball[i], rad[i], rot[i], length[i] = c, r, R, L
+        rad[i], rot[i], length[i] = r, R, L
     tw = twang(ts, sn, span, step)
-    for i in range(n):
-        T = ball[i] + rad[i] * ball_side(ball[i], A[i])
-        pts[i], _ = hang(A[i], T, h[i], tw[i])
+    pts, _ = hangs(A, ball + rad[:, None] * ball_sides(ball, A), h, tw)
     return {"points": pts, "ball": ball, "radius": rad, "rot": rot, "sag": h, "span": span, "length": length,
             "jerk": jk, "twang": tw, "paid": length - length[0],
             "snaps": [{"t": e["t"], "pose": float(ts[i]), "took_m": round(b, 3)} for i, e, b in sn]}

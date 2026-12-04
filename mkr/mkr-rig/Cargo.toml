@@ -37,7 +37,7 @@ eval = ["frame", "anim", "values", "bone", "object", "conspace", "con_copy", "co
 curvemesh = ["scene"]
 meshcache = ["scene", "dep:memmap2"]
 ribbonmesh = ["curvemesh"]
-bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "skin", "clip", "dep:memmap2"]
+bakerows = ["frame", "anim", "scene", "truth", "eval", "curvemesh", "meshcache", "ribbonmesh", "skin", "clip", "dep:memmap2"]
 # Layer 3: two scene files compared; a mesh's evaluated vertices; the C interface Python calls.
 scenediff = ["scene"]
 skin = ["meshcache", "frame", "bone"]
@@ -63,3 +63,7 @@ rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 memmap2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The tests' recorded cases are kept gzipped (tests/common/mod.rs).
+flate2 = "1"

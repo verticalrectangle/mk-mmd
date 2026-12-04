@@ -1258,3 +1258,124 @@ def test_schema_fields_bone_collections_mmd_bone_hide(sc):
     pb = ob.pose.bones[0]
     pb._rec["mmd_bone"] = dict(table().record("pose_bone")["mmd_bone"], name_j="頭")
     assert pb.mmd_bone.name_j == "頭"
+
+
+def test_camera_angles_in_float32_steps(sc):
+    """Recorded (bed_e shots golden): lens 30, sensor 36 x 24: angle_y 0.7610128 in float32 (the float64 form gives
+    one step less)."""
+    cam = sc.cameras.new("c")
+    cam.sensor_width, cam.sensor_height, cam.lens = 36.0, 24.0, 30.0
+    assert np.float32(cam.angle_y) == np.float32(0.7610128)
+
+
+def test_child_of_inverse_assignment_clears_pending(sc):
+    """Recorded (Blender 4.2.3): a new Child Of has set_inverse_pending True, a setting leaves it, assigning
+    inverse_matrix clears it."""
+    e = sc.objects.new("e", None)
+    c = e.constraints.new("CHILD_OF")
+    assert c.set_inverse_pending is True
+    c.use_scale_x = False
+    assert c.set_inverse_pending is True
+    c.inverse_matrix = np.eye(4)
+    assert c.set_inverse_pending is False
+
+
+def test_read_values_reads_what_store_values_stores(sc):
+    slots = [("objects", "Rig", "location", 1), ("shape_keys", "FaceKeys", 'key_blocks["Smile"].value', 0),
+             ("objects", "Rig", 'pose.bones["tip"].constraints["IK"].influence', 0),
+             ("objects", "Rig", "hide_render", 0)]
+    rig = sc.objects["Rig"]
+    loc = rig.location  # a kept array: read through it
+    sc.store_values(slots, [0.25, 1.25, 0.5, 1.0])
+    g = sc.generation
+    assert sc.read_values(slots).tolist() == [0.25, 1.25, 0.5, 1.0]
+    loc[1] = 0.75
+    assert sc.read_values(slots[:1])[0] == 0.75
+    assert np.isnan(sc.read_values([("objects", "Rig", "mmd_root.nothing", 0), ("objects", "Nobody", "location", 0)])).all()
+    assert sc.generation == g + 1  # only the in-place write counted
+
+
+def test_read_hook_names_the_datablock_key(sc):
+    """A two-argument hook gets `attr`: the datablock record's top-level key the read is under (a nested record's
+    holder key); a change gets None; a one-argument hook keeps getting `who` only."""
+    got = []
+    sc.before_read = lambda who, attr: got.append((who, attr))
+    rig = sc.objects["Rig"]
+    rig.hide_render
+    rig.pose.bones["tip"].constraints["IK"].influence
+    rig["x"] = 1.0
+    rig.location = (1.0, 2.0, 3.0)
+    assert got[0] == (("objects", "Rig"), "hide_render")
+    assert (("objects", "Rig"), "pose:constraints") in got
+    assert got[-1] == (("objects", "Rig"), None)  # the change
+    got.clear()
+    rig.pose.bones["tip"].location
+    assert got[-1] == (("objects", "Rig"), "pose:location")
+    got.clear()
+    rig.data.bones["tip"].head_local
+    assert got[-1] == (("armatures", rig.data.name), "bones:head_local")
+    one = []
+    sc.before_read = lambda who: one.append(who)
+    rig.hide_render
+    assert one == [("objects", "Rig")]
+
+
+def test_material_node_tree_and_diffuse_color_drivers(sc, tmp_path):
+    """A material's `node_tree` owns drivers on its lit graph (written as Blender's dump: embedded "node_tree");
+    `diffuse_color` is the lit settings' and drivable on the material itself."""
+    m = sc.materials.new("mat")
+    m.lit = {"settings": {"diffuse_color": [0.5, 0.25, 0.125, 1.0]}, "tree": {"links": [], "nodes": [
+        {"name": "BSDF", "type": "BSDF_PRINCIPLED", "inputs": [{"name": "Base Color", "identifier": "Base Color",
+                                                                 "value": [0.1, 0.2, 0.3, 1.0]},
+                                                                {"name": "Metallic", "identifier": "Metallic",
+                                                                 "value": 0.5}],
+         "outputs": [{"name": "BSDF", "identifier": "BSDF", "value": None}]}]}}
+    nt = m.node_tree
+    assert nt.path_resolve('nodes["BSDF"].inputs[1].default_value') == 0.5
+    fc = nt.driver_add('nodes["BSDF"].inputs[0].default_value', 2)
+    assert fc.array_index == 2 and nt.animation_data.drivers[0] is fc
+    m.driver_add("diffuse_color", 0)
+    assert len(m.animation_data.drivers) == 1 and len(nt.animation_data.drivers) == 1
+    sc.write(tmp_path)
+    owners = [a["owner"] for a in Scene.read(tmp_path)._doc["anim"] if a["owner"]["collection"] == "materials"]
+    assert sorted(o["embedded"] or "" for o in owners if o["name"] == "mat") == ["", "node_tree"]
+    nt.nodes["BSDF"].inputs[1].default_value = 0.75
+    assert m.lit["tree"]["nodes"][0]["inputs"][1]["value"] == 0.75
+    with pytest.raises(NotInScene):
+        sc.materials.new("bare").diffuse_color
+
+
+def test_driver_target_on_the_scene(sc):
+    """A SINGLE_PROP target may be the scene (Blender's dump: {"id_type": "SCENE", "name": ...}); its value is
+    resolved on the scene's custom property."""
+    sc.scene["mk_breathe"] = 0.25
+    e = sc.objects.new("e", None)
+    e["q"] = 0.0
+    v = e.driver_add('["q"]').driver.variables.new()
+    t = v.targets[0]
+    t.id_type = "SCENE"
+    t.id = sc.scene
+    t.data_path = '["mk_breathe"]'
+    assert t._rec["id"] == {"id_type": "SCENE", "name": sc.scene.name} and t.id is sc.scene
+    sc._resolve_targets()
+    assert t._rec["value"] == 0.25
+
+
+def test_simple_expression_rule_matches_blender(sc, tmp_path):
+    """Recorded (native_model_simple_rule): Blender's is_simple_expression of SCRIPTED drivers with variables m, a;
+    the model's rule gives every recorded case (None nowhere), on read and in the written file."""
+    case = json.loads((ROOT / "tests/data/native_model_simple_rule.json").read_text())
+    e = sc.objects.new("e", None)
+    got = {}
+    for i, (ex, want) in enumerate(case.items()):
+        e[f"q{i}"] = 0.0
+        d = e.driver_add(f'["q{i}"]').driver
+        for n in ("m", "a"):
+            d.variables.new().name = n
+        d.expression = ex
+        got[ex] = d.is_simple_expression
+    assert got == case
+    d.expression = "m ** 2"
+    sc.write(tmp_path)
+    back = Scene.read(tmp_path).objects["e"].animation_data.drivers[-1].driver
+    assert back._rec["is_simple_expression"] is False

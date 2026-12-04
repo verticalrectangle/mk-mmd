@@ -48,7 +48,7 @@ __all__ = ["Vector", "Matrix", "Quaternion", "Euler", "BVHTree", "KDTree", "bvht
            "matvec", "matmul", "normalized3", "inverted", "normalized", "decompose", "to_quaternion", "to_euler",
            "quat_mul", "quat_vec", "quat_normalized", "quat_inverted", "quat_slerp", "quat_to_euler",
            "axis_angle_quat", "euler_to_quat", "euler_compat", "lerp", "angle", "rotation_difference", "rotation",
-           "quat_to_mat3", "quat_angle"]
+           "quat_to_mat3", "quat_angle", "track_quat"]
 
 
 def inverted(M):
@@ -63,7 +63,7 @@ def matvec(M, v):
     M = np.asarray(M, _F32)
     v = np.asarray(v, _F32)
     p = (M[..., :3, :3] * v[..., None, :]).astype(np.float64)        # each product rounded to 32 bits
-    s = ((p[..., 0] + p[..., 1]) + p[..., 2]) + M[..., :3, 3].astype(np.float64)
+    s = (((0.0 + p[..., 0]) + p[..., 1]) + p[..., 2]) + M[..., :3, 3].astype(np.float64)   # from +0.0, as mathutils
     return s.astype(_F32)
 
 
@@ -72,7 +72,7 @@ def matmul(A, B):
     A = np.asarray(A, _F32)
     B = np.asarray(B, _F32)
     p = (A[..., :, :, None] * B[..., None, :, :]).astype(np.float64)  # [i, k, j] = A[i, k] * B[k, j] in 32 bits
-    s = ((p[..., 0, :] + p[..., 1, :]) + p[..., 2, :]) + p[..., 3, :]
+    s = (((0.0 + p[..., 0, :]) + p[..., 1, :]) + p[..., 2, :]) + p[..., 3, :]          # from +0.0, as mathutils
     return s.astype(_F32)
 
 
@@ -105,3 +105,4 @@ rotation_difference = _xf32.rotation_difference
 rotation = _xf32.axis_angle_mat3
 quat_to_mat3 = _xf32.quat_to_mat3
 quat_angle = _xf32.quat_angle
+track_quat = _xf32.track_quat

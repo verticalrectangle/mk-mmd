@@ -147,13 +147,16 @@ def follow(ts, target, spring, lag=1.0, h=1.0 / 240.0):
     w = 2.0 * math.pi / (float(period) * float(lag))
     grid = np.arange(ts[0], ts[-1] + h, h)
     G = np.stack([np.interp(grid, ts, g2[:, j]) for j in range(g2.shape[1])], 1)
-    x, v = G[0].copy(), np.zeros(g2.shape[1])
     out = np.empty_like(G)
     a, b = h * w * w, h * 2.0 * zeta * w
-    for i in range(len(grid)):
-        v += a * (G[i] - x) - b * v
-        x = x + h * v
-        out[i] = x
+    for j in range(G.shape[1]):                                  # each column on its own, as floats: the same bits
+        col = G[:, j].tolist()
+        x, v, o = col[0], 0.0, [0.0] * len(col)
+        for i, g in enumerate(col):
+            v = v + (a * (g - x) - b * v)
+            x = x + h * v
+            o[i] = x
+        out[:, j] = o
     res = np.stack([np.interp(ts, grid, out[:, j]) for j in range(g2.shape[1])], 1)
     return res[:, 0] if flat else res
 
@@ -896,21 +899,25 @@ def _unit(v, fallback=(0.0, 0.0, 1.0)):
     return v / n if n > 1e-9 else np.asarray(fallback, float)
 
 
-def slerp(a, b, t):
-    """The unit vector a fraction `t` of the way from a to b on the great circle (t past 1 goes on past b; opposite
-    vectors turn through the horizontal, or x)."""
+def _slerp_rows(a, b, ts):
+    """[n, 3]: the unit vector a fraction `t` of the way from a to b on the great circle for each t of `ts` (t past 1
+    goes on past b; opposite vectors turn through the horizontal, or x). The turn is set up once; each row's arithmetic
+    is the one-at-a-time form's (`math` cos and sin, the products in its order)."""
     a, b = _unit(a), _unit(b)
+    n = len(ts)
     c = float(np.clip(a @ b, -1.0, 1.0))
     ang = math.acos(c)
     if ang < 1e-6:
-        return a.copy()
+        return np.repeat(a[None], n, 0)
     axis = np.cross(a, b)
     if np.linalg.norm(axis) < 1e-6:                               # opposite: through the horizontal
         side = np.array([1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
         axis = np.cross(a, side)
     k = _unit(axis)
-    th = ang * float(t)
-    return a * math.cos(th) + np.cross(k, a) * math.sin(th) + k * (k @ a) * (1.0 - math.cos(th))
+    th = [ang * float(t) for t in ts]
+    cs = np.array([math.cos(x) for x in th])[:, None]
+    sn = np.array([math.sin(x) for x in th])[:, None]
+    return a * cs + np.cross(k, a) * sn + k * (k @ a) * (1.0 - cs)
 
 
 def hang_path(ts, t_cut, start, shoulder, hang, spring=SWING):
@@ -925,11 +932,10 @@ def hang_path(ts, t_cut, start, shoulder, hang, spring=SWING):
     wd = w * math.sqrt(1.0 - zeta * zeta)
     tau = np.maximum(ts - t_cut, 0.0)
     e = np.exp(-zeta * w * tau) * (np.cos(wd * tau) + zeta / math.sqrt(1.0 - zeta * zeta) * np.sin(wd * tau))
-    out = np.empty((len(ts), 3))
-    for i, x in enumerate(1.0 - e):
-        r = (1.0 - min(max(x, 0.0), 1.0)) * np.linalg.norm(r0) + min(max(x, 0.0), 1.0) * np.linalg.norm(r1)
-        out[i] = shoulder + r * slerp(r0, r1, x)
-    return out
+    x = 1.0 - e
+    cl = np.array([min(max(v, 0.0), 1.0) for v in x.tolist()])
+    r = (1.0 - cl) * np.linalg.norm(r0) + cl * np.linalg.norm(r1)
+    return shoulder + r[:, None] * _slerp_rows(r0, r1, x)
 
 
 # ---- the threads
@@ -1024,8 +1030,9 @@ def cut_lower(B, C, tau, drape, floor_z=0.0, B_slide=None, radius=0.0015, n=24):
     pts = np.empty((n, 3))
     root = B if (tau < SLIDE or B_slide is None) else np.asarray(B_slide, float)
     pts[0] = root
+    S = _slerp_rows(up, dd, f[1:])
     for i in range(1, n):
-        pts[i] = pts[i - 1] + ds * slerp(up, dd, f[i])
+        pts[i] = pts[i - 1] + ds * S[i - 1]
     if tau >= SLIDE:
         drop = 0.5 * GRAVITY * (tau - SLIDE) ** 2
         pts[:, 2] -= drop

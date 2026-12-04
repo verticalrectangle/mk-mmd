@@ -29,7 +29,7 @@ pub const FORMAT: u32 = 1;
 /// a number (or the string `"inf"`, `"-inf"`, `"nan"`), a boolean, a string (an enum's identifier), a list (an
 /// array, a matrix row-major, an enum flag set), a datablock `{"id_type", "name"}` or `null`, or a nested object
 /// (a settings struct, as a camera's `dof`).
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(transparent)]
 pub struct Props(pub Map<String, Value>);
 
@@ -167,7 +167,7 @@ impl Generic for Props {
 }
 
 /// The scene's own settings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SceneInfo {
     pub name: String,
     pub frame_start: i32,
@@ -223,7 +223,7 @@ pub struct SceneInfo {
 }
 
 /// A scene's rigid body world.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct RigidBodyWorld {
     pub enabled: bool,
     /// The collection of its rigid bodies.
@@ -246,7 +246,7 @@ impl Generic for RigidBodyWorld {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Marker {
     pub name: String,
     pub frame: i32,
@@ -254,7 +254,7 @@ pub struct Marker {
 }
 
 /// A collection (the scene's master collection first) with its children and objects by name.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Collection {
     pub name: String,
     pub children: Vec<String>,
@@ -264,7 +264,7 @@ pub struct Collection {
     pub hide_select: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ViewLayer {
     pub name: String,
     #[serde(rename = "use")]
@@ -277,7 +277,7 @@ pub struct ViewLayer {
     pub hidden: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LayerCollection {
     pub exclude: bool,
     pub hide_viewport: bool,
@@ -286,7 +286,7 @@ pub struct LayerCollection {
 }
 
 /// A constraint of an object or a pose bone, in its stack's order.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Constraint {
     /// Blender's `type` (`IK`, `COPY_ROTATION`...).
     #[serde(rename = "type")]
@@ -311,7 +311,7 @@ impl Generic for Constraint {
 }
 
 /// An object's modifier, in its stack's order.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Modifier {
     #[serde(rename = "type")]
     pub kind: String,
@@ -341,7 +341,7 @@ impl Generic for Modifier {
 }
 
 /// An F-curve modifier: its generic properties (`type`, `mute`, `influence`, a Generator's `coefficients`...).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(transparent)]
 pub struct FModifier {
     pub props: Props,
@@ -363,7 +363,7 @@ impl Generic for FModifier {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Object {
     pub name: String,
     /// Blender's `type` (`MESH`, `EMPTY`, `ARMATURE`, `CAMERA`, `CURVE`...).
@@ -425,7 +425,7 @@ impl Generic for Object {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Pose {
     /// `LEGACY` or `ITASC`.
     pub ik_solver: String,
@@ -451,7 +451,7 @@ impl Pose {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PoseBone {
     pub name: String,
     pub rotation_mode: String,
@@ -515,7 +515,7 @@ impl PoseBone {
 }
 
 /// A bone collection of an armature.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct BoneCollection {
     pub name: String,
     pub parent: Option<String>,
@@ -527,7 +527,7 @@ pub struct BoneCollection {
 }
 
 /// Armature data: its bones at rest.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Armature {
     pub name: String,
     /// `POSE` or `REST`.
@@ -546,7 +546,7 @@ pub struct Armature {
     pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Bone {
     pub name: String,
     pub parent: Option<String>,
@@ -582,7 +582,7 @@ pub struct Bone {
     pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Mesh {
     pub name: String,
     pub shape_keys: Option<String>,
@@ -600,7 +600,7 @@ pub struct Mesh {
 }
 
 /// A shape key datablock (`Key`): its blocks' settings, not their vertex data.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ShapeKeys {
     pub name: String,
     /// The mesh, curve or lattice it belongs to.
@@ -618,7 +618,7 @@ pub struct ShapeKeys {
     pub custom_defaults: Props,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct KeyBlock {
     pub name: String,
     pub value: f64,
@@ -632,7 +632,7 @@ pub struct KeyBlock {
 }
 
 /// Curve data (`Curve`, `TextCurve`, `SurfaceCurve`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CurveData {
     pub name: String,
     /// The RNA type: `Curve`, `TextCurve`, `SurfaceCurve`.
@@ -663,7 +663,7 @@ impl Generic for CurveData {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Spline {
     /// `POLY`, `NURBS`, `BEZIER`.
     #[serde(rename = "type")]
@@ -684,7 +684,7 @@ impl Generic for Spline {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SplinePoint {
     /// `(x, y, z, w)`: `w` is the NURBS weight.
     pub co: [f64; 4],
@@ -694,7 +694,7 @@ pub struct SplinePoint {
     pub weight: f64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct BezierPoint {
     pub co: [f64; 3],
     pub handle_left: [f64; 3],
@@ -709,7 +709,7 @@ pub struct BezierPoint {
 
 /// Camera data, generically: `lens`, `sensor_width`, `sensor_height`, `sensor_fit`, `shift_x`, `shift_y`,
 /// `clip_start`, `clip_end`, `type`, `ortho_scale`, `dof` (nested)...
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Camera {
     pub name: String,
     pub props: Props,
@@ -732,7 +732,7 @@ impl Generic for Camera {
 }
 
 /// Light data, generically.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Light {
     pub name: String,
     pub props: Props,
@@ -755,7 +755,7 @@ impl Generic for Light {
 }
 
 /// An object's material slot.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MaterialSlot {
     /// `OBJECT` or `DATA`: where the slot takes its material from.
     pub link: String,
@@ -764,7 +764,7 @@ pub struct MaterialSlot {
 
 /// A world: every value generically, its node graph in the bake's GRAPH format (`None` without nodes) and the node
 /// groups (`{interface, tree}`), images and objects the graph uses.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct World {
     pub name: String,
     pub use_nodes: bool,
@@ -787,14 +787,14 @@ impl Generic for World {
 }
 
 /// A material by name (its settings and graph are the parts' captures).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Material {
     pub name: String,
     pub use_nodes: bool,
     pub custom: Props,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Action {
     pub name: String,
     pub id_root: String,
@@ -806,7 +806,7 @@ pub struct Action {
 }
 
 /// An F-curve (of an action, of an NLA strip, of a driver); its keys through [`Scene::keys`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct FCurve {
     pub data_path: String,
     pub array_index: i32,
@@ -849,6 +849,13 @@ impl Clone for Memo {
     }
 }
 
+/// Derived data: no part of a record's value.
+impl PartialEq for Memo {
+    fn eq(&self, _: &Memo) -> bool {
+        true
+    }
+}
+
 impl std::fmt::Debug for Memo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Memo")
@@ -873,7 +880,7 @@ pub struct Owner {
     pub embedded: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AnimData {
     pub owner: Owner,
     pub action: Option<String>,
@@ -887,7 +894,7 @@ pub struct AnimData {
     pub drivers: Vec<Driver>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct NlaTrack {
     pub name: String,
     pub mute: bool,
@@ -895,7 +902,7 @@ pub struct NlaTrack {
     pub strips: Vec<NlaStrip>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct NlaStrip {
     pub name: String,
     /// `CLIP`, `TRANSITION`, `META`, `SOUND`.
@@ -938,7 +945,7 @@ impl Generic for NlaStrip {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Driver {
     /// Its F-curve (path, index, keys and modifiers mapping the driver's value): an index into [`Scene::fcurves`].
     pub fcurve: usize,
@@ -955,7 +962,7 @@ pub struct Driver {
     pub variables: Vec<DriverVar>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DriverVar {
     pub name: String,
     /// `SINGLE_PROP`, `TRANSFORMS`, `ROTATION_DIFF`, `LOC_DIFF`, `CONTEXT_PROP`.
@@ -964,7 +971,7 @@ pub struct DriverVar {
     pub targets: Vec<DriverTarget>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DriverTarget {
     pub id: Option<IdRef>,
     pub data_path: String,

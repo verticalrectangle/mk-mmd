@@ -13,9 +13,10 @@ A part is a folder `mkmmd/blender/part_dump.py` writes from inside Blender (the 
 This module reads parts and merges them into a scene at the level of the scene file's JSON and its key arrays
 (`merge`), as Blender's append would: a name the scene already has takes the lowest free `.NNN` of its base (what
 Blender 4.2 gives a new or appended datablock, measured: `x`, `x.001`, `x.003` taken, a new `x` is `x.002`); node
-groups and images are shared by name (the cast stage's append and the library's builders reuse them); a part made by
-a library builder shares its materials by name too (its builder takes `bpy.data.materials.get(name)` before making
-one), a model's are made unique. The placement the stage gives the part's root moves the part's objects with it.
+groups are shared by name (the cast stage's append and the library's builders reuse them); a part made by a library
+builder shares its materials and images by name too (its builder takes `bpy.data.materials.get(name)` before making
+one), a model's materials are made unique and its images follow the cast stage's append (`_image_names`). The placement
+the stage gives the part's root moves the part's objects with it.
 
 `key` and `fresh` tell whether a part is what Blender would make now (its table, files, palette, the scene's clock,
 the versions, and the code Blender reached when it made it, hashed again from the source: `code_of`); `compare` and
@@ -72,6 +73,7 @@ NAMED = LISTED + ("collections", "materials", "node_groups", "images")
 SHARED = {"node_groups", "images"}
 ARRAYS = ("key_frame", "key_value", "key_interp", "key_ext_f32", "key_ext_u8")
 _SUFFIX = re.compile(r"^(.*)\.(\d{3,})$")
+_APPENDED = re.compile(r"(.*)\.\d{3}")                  # cast._append's test of an appended copy's name
 
 
 # ------------------------------------------------------------------------------------------------- the scene file
@@ -187,6 +189,69 @@ class Part:
         order = self.meta.get("order") or {}            # the order Blender made them in (part_dump: session_uid)
         return {k: ([n for n in order[k] if n in set(v)] + sorted(set(v) - set(order[k]), key=_order)
                     if k in order else sorted(v, key=_order)) for k, v in out.items()}
+
+
+def _capture(part):
+    """({image name: Blender's filepath}, {material name: mmd_tools' `material_id`, those >= 0}) of a part's capture,
+    the images in the order a merge names them: part.json's `images` and `material_ids` when the maker recorded them,
+    else lit.json's (a FILE image's path; any other none: never shared)."""
+    imgs, ids = part.meta.get("images"), part.meta.get("material_ids")
+    if isinstance(imgs, dict) and ids is not None:
+        return imgs, ids
+    p = part.folder / "lit.json"
+    if not p.exists():
+        return {}, {}
+    with open(p, encoding="utf-8") as fh:
+        lit = json.load(fh)
+    recs = lit.get("images") or {}
+    return ({n: recs[n]["file"] if recs[n].get("source") == "FILE" else None for n in sorted(recs)},
+            material_ids(lit))
+
+
+def material_ids(lit):
+    """{material: mmd_tools' `material_id`} of a capture's (lit.json's) materials with one (>= 0)."""
+    out = {}
+    for k, v in (lit.get("materials") or {}).items():
+        i = ((v.get("settings") or {}).get("mmd_material") or {}).get("material_id", -1)
+        if i >= 0:
+            out[k] = i
+    return out
+
+
+def _material_ids(ids, kind, mapping, scene_ids):
+    """{scene name: material_id} of a part's materials (`ids` {part name: id}) merged into a scene whose materials'
+    ids are `scene_ids`. A model's are renumbered after the scene's highest in their own order, as the cast stage's
+    append does (`cast._append`, mmd_tools' own import the same); any other part's stay."""
+    mt = mapping.get("materials", {})
+    named = {mt.get(n, n): i for n, i in ids.items()}
+    if kind != "model":
+        return named
+    top = max(scene_ids.values(), default=-1)
+    return {n: top + 1 + j for j, n in enumerate(sorted(named, key=lambda n: (named[n], n)))}
+
+
+def _image_names(imgs, scene_files, by_name):
+    """{part name: scene name} of a part's images (`imgs` {name: filepath}) merged into a scene whose images are
+    `scene_files` {name: filepath, None when not known}. A library part's builder takes an image by name: shared. A
+    model's import is appended from the cast stage's kept import (`cast._append`): each image takes the lowest free
+    number, and one whose new name is `<x>.NNN` where `x` was in the scene before with the same filepath is that one
+    (the appended copy remapped and removed, its name free again). Measured on the bench: a second member's `hair.png`
+    is the first's; Rin's `body_skin.png`, its name taken by Patchouli's file, is `body_skin.png.001`, and each further
+    Rin member's takes the next number."""
+    if by_name:
+        return {n: n for n in imgs}
+    have = set(scene_files)
+    out = {}
+    for n, f in imgs.items():
+        new = unique(n, have)
+        m = _APPENDED.fullmatch(new)
+        if m and f is not None and scene_files.get(m.group(1)) == f:
+            out[n] = m.group(1)
+            continue
+        have.add(new)
+        out[n] = new
+    return out
+
 
 
 def _name(x):
@@ -444,11 +509,13 @@ def merge(scene, part, name_map=None, placement=None):
     the part: name in the scene}}).
 
     Names: `name_map` {kind: {name: new}} first (a stage's own renames), then every datablock the scene already has a
-    name of takes the lowest free number of its base, in the part's order (`Part.names`); node groups, images, and a
-    library part's materials (`part.json` `materials: "by_name"`) are shared by name instead. `placement` (the
-    root's fields `PLACEMENT`, or `matrix_world` alone) puts the part's root where the stage puts it: its fields are
-    the root's, and every object of the part moves by the root's world matrix against the one it had when dumped (a
-    parent named there is looked up in the scene). The part's records are consumed (renamed and moved in place)."""
+    name of takes the lowest free number of its base, in the part's order (`Part.names`); node groups, and a library
+    part's materials and images (`part.json` `materials: "by_name"`), are shared by name instead; a model's images
+    are named as the cast stage's append names them (`_image_names`; the paths in the scene's `image_files`).
+    `placement` (the root's fields `PLACEMENT`, or `matrix_world` alone) puts the part's root where the stage puts it:
+    its fields are the root's, and every object of the part moves by the root's world matrix against the one it had
+    when dumped (a parent named there is looked up in the scene). The part's records are consumed (renamed and moved
+    in place)."""
     if not isinstance(scene, Scene):
         scene = Scene.read(scene)
     if not isinstance(part, Part):
@@ -472,6 +539,22 @@ def merge(scene, part, name_map=None, placement=None):
             have.add(new)
             if new != n:
                 mapping.setdefault(kind, {})[n] = new
+    imgs, ids = _capture(part)                          # in the bake's capture, not the fragment
+    have = taken.setdefault("images", set())
+    files = scene.doc.setdefault("image_files", {})     # the paths of the images parts brought (a scene's own: unknown)
+    for n, new in _image_names(imgs, {x: files.get(x) for x in have}, by_name).items():
+        if new not in have:
+            have.add(new)
+            files[new] = imgs[n]
+        if new != n:
+            mapping.setdefault("images", {})[n] = new
+    scene_ids = scene.doc.setdefault("material_ids", {})   # mmd_tools' ids of the materials parts brought
+    new_ids = _material_ids(ids, part.meta.get("kind"), mapping, scene_ids)
+    if part.meta.get("kind") == "model" and new_ids:
+        mapping["material_ids"] = new_ids               # {scene name: id}: the capture's records take them
+    for n, i in new_ids.items():
+        scene_ids.setdefault(n, i)
+    frag["images"] = list(imgs)
     rename(frag, mapping)
     root = mapping.get("objects", {}).get(part.meta.get("root"), part.meta.get("root"))
     if placement is not None and root is not None:
@@ -480,35 +563,58 @@ def merge(scene, part, name_map=None, placement=None):
     return scene, mapping
 
 
+def _f32(v):
+    """A placement channel as Blender stores it (float32), a parent's name as it is."""
+    if isinstance(v, (list, tuple)):
+        return [float(np.float32(x)) for x in v]
+    return float(np.float32(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else copy.deepcopy(v)
+
+
+def _world(scene, objs, r):
+    """An object record's world matrix from its own channels (its parent's stored world, its parent inverse)."""
+    L = _mat(r.get("matrix_parent_inverse", np.eye(4).ravel())) @ basis(r)
+    if r.get("parent"):
+        par = objs.get(r["parent"]) or next((o for o in scene.doc["objects"] if o["name"] == r["parent"]), None)
+        if par is None:
+            raise ValueError(f"merge: {r['name']}'s parent {r['parent']!r} is in neither the scene nor the part")
+        return _mat(par["matrix_world"]) @ L
+    return L
+
+
 def _place(scene, frag, root, root_world, placement):
-    """Put the root where `placement` says and move the part's objects with it: their world matrices (and their
-    generic `props`' copies: the root's channels, `matrix_basis`, `matrix_local`; everyone's `matrix_world` and
-    `dimensions`, which follow the world scale)."""
+    """Put the root where `placement` says (its channels as Blender stores them, float32) and move the part's objects
+    by the CHANGE of placement: their world matrices (and their generic `props`' copies: the root's channels,
+    `matrix_basis`, `matrix_local`; everyone's `matrix_world` and `dimensions`, which follow the world scale). A part
+    whose stored root world is not its channels' (an import Blender did not evaluate: a model) keeps its stored
+    matrices, as Blender's stage, which sets the channels without evaluating, leaves them."""
     objs = {o["name"]: o for o in frag["objects"]}
     r = objs[root]
+    stored = _mat(root_world if root_world is not None else r["matrix_world"])
+    W0 = _world(scene, objs, r)
     for k in PLACEMENT:
         if k in placement:
-            r[k] = copy.deepcopy(placement[k])
+            r[k] = _f32(placement[k])
     B = basis(r)
     L = _mat(r.get("matrix_parent_inverse", np.eye(4).ravel())) @ B
     if "location" in placement or "rotation_euler" in placement or "parent" in placement:
-        W = L
-        if r.get("parent"):
-            par = objs.get(r["parent"]) or next((o for o in scene.doc["objects"] if o["name"] == r["parent"]), None)
-            if par is None:
-                raise ValueError(f"merge: {root}'s parent {r['parent']!r} is in neither the scene nor the part")
-            W = _mat(par["matrix_world"]) @ L
+        W = _world(scene, objs, r)
     else:
         W = _mat(placement["matrix_world"])
+    evaluated = np.allclose(stored, W0, atol=1e-6)       # else not evaluated at its channels: its matrices stay
     p = r.get("props")
     if p is not None:
         for k in PLACEMENT:
             if k in placement and k in p:
                 v = placement[k]
-                p[k] = ({"id_type": "OBJECT", "name": v} if v else None) if k == "parent" else copy.deepcopy(v)
-        p["matrix_basis"] = [float(x) for x in B.ravel()]
-        p["matrix_local"] = [float(x) for x in L.ravel()]
-    D = W @ np.linalg.inv(_mat(root_world if root_world is not None else r["matrix_world"]))
+                p[k] = ({"id_type": "OBJECT", "name": v} if v else None) if k == "parent" else _f32(v)
+        if evaluated:
+            p["matrix_basis"] = [float(x) for x in B.ravel()]
+            p["matrix_local"] = [float(x) for x in L.ravel()]
+    if not evaluated:
+        return
+    if np.array_equal(W, W0):                            # placed where its maker placed it: nothing moves
+        return
+    D = W @ np.linalg.inv(W0)
     for o in frag["objects"]:
         old = _mat(o["matrix_world"])
         new = D @ old
@@ -661,13 +767,65 @@ def key(kind, table, code, files=(), palette=None, clock=None, versions=None, me
     return CA.key("part", FORMAT, kind, t, ids, code, palette or {}, clock or {}, versions or {})
 
 
+MEMO_FILE = ".code_memo.json"
+_MEMOS = {}                                             # parts folder -> its memo, read once a process
+
+
+def memo_of(parts_dir):
+    """The part cache's memo of code and file fingerprints ({"<file>|<mtime_ns>|<size>": {name: hash, "sha1": ...}},
+    `code_of`'s and `key`'s), read once a process from `<parts_dir>/.code_memo.json` and kept by `fresh`: a warm build
+    stats each module and file and reads nothing else; a file that changed is read again (its new size or time is a
+    new entry)."""
+    p = os.path.abspath(parts_dir)
+    if p not in _MEMOS:
+        try:
+            with open(os.path.join(p, MEMO_FILE), encoding="utf-8") as fh:
+                _MEMOS[p] = json.load(fh)
+        except (OSError, ValueError):
+            _MEMOS[p] = {}
+    return _MEMOS[p]
+
+
+def _entries(memo):
+    return len(memo) + sum(len(v) for v in memo.values())
+
+
+def save_memo(parts_dir, memo):
+    """Write the memo back (only the entries of each file as it is now), replacing the file in one step."""
+    now = {}
+    for k in memo:
+        path = k.rsplit("|", 2)[0]
+        if path not in now:
+            try:
+                st = os.stat(path)
+                now[path] = f"{path}|{st.st_mtime_ns}|{st.st_size}"
+            except OSError:
+                now[path] = None
+    keep = {k: v for k, v in memo.items() if now.get(k.rsplit("|", 2)[0]) == k}
+    out = os.path.join(parts_dir, MEMO_FILE)
+    tmp = f"{out}.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(keep, fh)
+        os.replace(tmp, out)
+    except OSError:
+        pass                                            # a read-only cache: the next build reads the code again
+
+
 def fresh(meta, table, files=(), palette=None, clock=None, versions=None, root=None, memo=None, parts_dir=None):
     """Whether the part `meta` (part.json) is what Blender would make now for `table`: its code read again from the
     source (`code_of` its `code_reach`) and the key made again equal its key, and every part it was made on top of
     (`deps` {"<kind>_<name>": key}: a motion made on its model) still the one in `parts_dir` with that key. `memo`:
-    `code_of`'s, kept by the caller between builds."""
+    `code_of`'s and `key`'s; with `parts_dir`, the part cache's own (`memo_of`, kept on disk between builds)."""
+    disk = parts_dir is not None and os.path.isdir(parts_dir)
+    if disk:
+        memo = memo_of(parts_dir)
+        n = _entries(memo)
     code = code_of(meta.get("code_reach") or [], root, memo)
-    if code is None or key(meta["kind"], table, code, files, palette, clock, versions, memo) != meta.get("key"):
+    k = None if code is None else key(meta["kind"], table, code, files, palette, clock, versions, memo)
+    if disk and _entries(memo) != n:
+        save_memo(parts_dir, memo)
+    if k is None or k != meta.get("key"):
         return False
     for dep, k in (meta.get("deps") or {}).items():
         p = os.path.join(parts_dir, dep, "part.json") if parts_dir else None

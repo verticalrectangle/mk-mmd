@@ -15,7 +15,11 @@ the world matrix applied, glTF axes):
   letter_pivot (L, 3) f32                with wobble: String to Curves' pivot of each letter
   letter_slope (L,) f64, s0 ()           with Tracking: a letter's x (Blender's, the tree's frame) per unit of Character
                                          Spacing, and the spacing at rest
-  mats (s,) str                          the object's material of each slot
+  mats (s,) str, world (4, 4)            the object's material of each slot, its matrix_world
+  quads (q, 4), quad_rows (q, 2) i64     every quad's corners (drawn vertices, loop order) and its two triangles' rows
+  P_weight, weight_at (2,)               with an outline and a Weight range (`ranges`): the mesh at the range's top and
+                                         the two Weights; `weight_welds` instead when the welds differ there
+  reveal<c>:<array>, letters ()          with Reveal: the arrays above of the word typed to its first c letters
 The scene is left as it was: the object's tree is swapped for a tagged copy while capturing, then put back and the copy
 removed."""
 import os
@@ -100,12 +104,25 @@ def _evaluated(ob, draw):
         out["li"] = li[src] if li is not None else np.zeros(len(src), np.int32)
         cp = _point(me, "mk_cp")
         out["cp"] = cp[src] if cp is not None else np.zeros(len(src), np.int32)
+        # every quad: its corners' drawn vertices in loop order and the rows of its two drawn triangles (Blender splits
+        # a quad along one diagonal or the other as its shape changes: mkmmd.native.screentype `split_quads`)
+        tot = np.zeros(len(me.polygons), np.int32)
+        me.polygons.foreach_get("loop_total", tot)
+        start = np.zeros(len(me.polygons), np.int32)
+        me.polygons.foreach_get("loop_start", start)
+        cpoly = np.repeat(np.arange(len(tot)), tot)
+        tpoly = cpoly[np.asarray(g["tri_loops"])[:, 0]]
+        quads = np.flatnonzero(tot == 4)
+        rows = np.argsort(tpoly, kind="stable")[np.searchsorted(np.sort(tpoly, kind="stable"), quads)[:, None]
+                                                + np.arange(2)[None]]
+        out["quads"] = np.asarray(g["corner"])[start[quads][:, None] + np.arange(4)[None]].astype(np.int64)
+        out["quad_rows"] = rows.astype(np.int64)
         return out, li, piv
     finally:
         ev.to_mesh_clear()
 
 
-def capture_kinetic(ob, neutral, constants):
+def capture_kinetic(ob, neutral, constants, ranges=None):
     """The arrays of the module docstring for the object `ob`."""
     mod = next(m for m in ob.modifiers if m.type == "NODES")
     nt0 = mod.node_group
@@ -136,6 +153,19 @@ def capture_kinetic(ob, neutral, constants):
             d = raw1["co"][:, 0].astype(np.float64) - raw0["co"][:, 0]
             out["letter_slope"] = np.array([d[li == j + 1].mean() for j in range(L)])
             out["s0"] = np.float64(s0)
+        _weighted(ob, nt, out, constants, ranges)
+        if "Reveal" in nt.nodes and L > 1:
+            # the typewriter: the word with its first c letters (Reveal (c - 1) / (L - 1): scn_ext_type._reveal), each
+            # count a rest mesh of its own (the outline is grown round the letters shown)
+            for c in range(1, L):
+                nt.nodes["Reveal"].outputs[0].default_value = (c - 1) / (L - 1)
+                got, _, _ = _evaluated(ob, True)
+                if got is None:
+                    continue
+                _weighted(ob, nt, got, constants, ranges)
+                out.update({f"reveal{c}:{k}": v for k, v in got.items() if k not in ("mats", "world")})
+            nt.nodes["Reveal"].outputs[0].default_value = float(neutral.get("Reveal", 1.0))
+            out["letters"] = np.int64(L)
         return out
     finally:
         mod.node_group = nt0
@@ -144,7 +174,25 @@ def capture_kinetic(ob, neutral, constants):
         bpy.data.node_groups.remove(nt)
 
 
-def capture(folder, object, tree=None, defaults=None, neutral=None, constants=None):  # noqa: A002 (the maker's key)
-    out = capture_kinetic(bpy.data.objects[object], neutral or {}, constants or {})
+def _weighted(ob, nt, out, constants, ranges):
+    """With an outline and a keyed Weight: `out`'s mesh at the top of the Weight range (P_weight, weight_at), the
+    outline's reach being Weight + width (every outline point moves on its own line as Weight changes); when its welds
+    (vertex or triangle count) differ there, `weight_welds` instead and the native bake refuses the word."""
+    if "Weight" not in nt.nodes or not constants.get("outline") or not (ranges or {}).get("Weight"):
+        return
+    w0 = float(nt.nodes["Weight"].outputs[0].default_value)
+    top = float(max(ranges["Weight"]))
+    nt.nodes["Weight"].outputs[0].default_value = top
+    moved, _, _ = _evaluated(ob, True)
+    nt.nodes["Weight"].outputs[0].default_value = w0
+    if moved is not None and moved["P"].shape == out["P"].shape and moved["tris"].shape == out["tris"].shape:
+        out["P_weight"] = moved["P"]
+        out["weight_at"] = np.array([w0, top], np.float64)
+    else:
+        out["weight_welds"] = np.array([len(out["P"]), 0 if moved is None else len(moved["P"])])
+
+
+def capture(folder, object, tree=None, defaults=None, neutral=None, constants=None, ranges=None):  # noqa: A002
+    out = capture_kinetic(bpy.data.objects[object], neutral or {}, constants or {}, ranges)
     np.savez(os.path.join(folder, "kinetic.npz"), **out)
     return {"letters": int(out["li"].max(initial=0)), "vertices": int(len(out["P"]))}

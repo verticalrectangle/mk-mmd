@@ -2,6 +2,8 @@
 //! Ribbon surfaces against Blender's (tests/blender/ribbonmesh_cases.py): each node alone on a poly spline, then the
 //! whole tree; and (ignored) every by-frame geometry of the beds' ribbons against their golden bakes.
 
+mod common;
+
 use mkr_rig::ribbonmesh::*;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -67,13 +69,13 @@ fn data() -> std::path::PathBuf {
 }
 
 fn family(name: &str) -> Vec<Case> {
-    let f: File = serde_json::from_slice(&std::fs::read(data().join(format!("{name}.json"))).unwrap()).unwrap();
+    let f: File = serde_json::from_slice(&common::read(data().join(format!("{name}.json"))).unwrap()).unwrap();
     f.cases
 }
 
 /// Every case of the files `<prefix>*.json`.
 fn prefixed(prefix: &str) -> Vec<Case> {
-    let mut names: Vec<String> = std::fs::read_dir(data())
+    let mut names: Vec<String> = common::read_dir(data())
         .unwrap()
         .filter_map(|e| e.unwrap().file_name().into_string().ok())
         .filter(|n| n.starts_with(prefix) && n.ends_with(".json"))
@@ -94,7 +96,7 @@ fn vecs(v: &serde_json::Value) -> Vec<V3> {
 fn chain(c: &Case) -> Vec<Point> {
     let v = vecs(&c.attrs["v"]);
     let f = floats(&c.attrs["f"]);
-    c.points.iter().enumerate().map(|(i, &p)| Point { p, f: v[i], w: f[i] }).collect()
+    c.points.iter().enumerate().map(|(i, &p)| Point { p, f: v[i], w: f[i], s: 0.0 }).collect()
 }
 
 /// Values compared: how many, how many bit-equal, the largest difference.
@@ -298,7 +300,7 @@ fn tree_cases() {
 /// The CPU time this thread has run (ns), from /proc.
 #[cfg(feature = "anim")]
 fn thread_cpu_ns() -> u64 {
-    std::fs::read_to_string("/proc/thread-self/schedstat")
+    common::read_to_string("/proc/thread-self/schedstat")
         .ok()
         .and_then(|s| s.split_whitespace().next().and_then(|x| x.parse().ok()))
         .unwrap_or(0)
@@ -313,12 +315,12 @@ fn le32(b: &[u8]) -> impl Iterator<Item = u32> + '_ {
 /// A mesh dump's array (`mkmmd/blender/mesh_dump.py`) as f32.
 #[cfg(feature = "anim")]
 fn dump_array(dir: &Path, name: &str) -> Vec<f32> {
-    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("mesh.json")).unwrap()).unwrap();
+    let meta: serde_json::Value = serde_json::from_slice(&common::read(dir.join("mesh.json")).unwrap()).unwrap();
     let a = &meta["arrays"][name];
     assert_eq!(a["dtype"], "<f4", "{name}");
     let off = a["offset"].as_u64().unwrap() as usize;
     let n: usize = a["shape"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).product();
-    let bin = std::fs::read(dir.join("mesh.bin")).unwrap();
+    let bin = common::read(dir.join("mesh.bin")).unwrap();
     le32(&bin[off..off + 4 * n]).map(f32::from_bits).collect()
 }
 
@@ -334,13 +336,13 @@ fn bed() {
     use mkr_rig::scene::{Owner, Scene};
     let bed = std::path::PathBuf::from(std::env::var_os("RIBBON_BED").expect("RIBBON_BED"));
     let golden = std::path::PathBuf::from(std::env::var_os("RIBBON_GOLDEN").expect("RIBBON_GOLDEN"));
-    let info: serde_json::Value = serde_json::from_slice(&std::fs::read(bed.join("ribbons.json")).unwrap()).unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&common::read(bed.join("ribbons.json")).unwrap()).unwrap();
     let scene = Scene::read(golden.join("dumps/23_save")).unwrap();
     let anim = Animation::new(&scene).unwrap();
     let mut values = vec![0.0; anim.len()];
-    let bake: serde_json::Value = serde_json::from_slice(&std::fs::read(golden.join("bake/bake.json")).unwrap()).unwrap();
-    let bin = std::fs::read(golden.join("bake/bake.bin")).unwrap();
-    let lit = std::fs::read(golden.join("bake/lit.bin")).unwrap();
+    let bake: serde_json::Value = serde_json::from_slice(&common::read(golden.join("bake/bake.json")).unwrap()).unwrap();
+    let bin = common::read(golden.join("bake/bake.bin")).unwrap();
+    let lit = common::read(golden.join("bake/lit.bin")).unwrap();
     let f32s = |b: &[u8], off: usize, n: usize| -> Vec<f32> { le32(&b[off..off + 4 * n]).map(f32::from_bits).collect() };
     let frame0 = bake["frame0"].as_f64().unwrap();
     let mut cpu = 0u64;

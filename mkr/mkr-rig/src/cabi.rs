@@ -43,7 +43,7 @@ use crate::handles::{self, CurveRange, Ends, HandleType, Smoothing};
 use crate::held;
 use crate::math::{DMat4, DVec3, mat4_rows, rows_mat4};
 use crate::object;
-use crate::meshcache::{Mesh, Normals};
+use crate::meshcache::{Mesh, MeshCache, Normals};
 use crate::skin::{ArmatureSpec, BoneSpec, ModifierSpec, SceneSkin, Spec as SkinSpec};
 use crate::skin::bvh::Bvh;
 use crate::scene::{self, Generic, Keys, Scene, Shared};
@@ -136,7 +136,12 @@ impl Versions {
     fn push(&self, scene: Scene) -> u64 {
         let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
         let version = made.last().map_or(0, |m| m.0 + 1);
-        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), cuts: Mutex::default(), scene: Arc::new(scene), version });
+        // The version before this one is held until this one's whole evaluator derives from it (one back at most:
+        // it lets go of its own).
+        let prev = self.current();
+        prev.from.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let from = Mutex::new(Some(prev));
+        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), cuts: Mutex::default(), scene: Arc::new(scene), version, from, kept: OnceLock::new() });
         made.retain(|(_, w)| w.strong_count() > 0);
         made.push((version, Arc::downgrade(&core)));
         *self.current.write().unwrap_or_else(|e| e.into_inner()) = core;
@@ -154,11 +159,17 @@ struct SceneCore {
     cuts: Mutex<HashMap<(Vec<u32>, Vec<u32>), Arc<Cut>>>,
     scene: Arc<Scene>,
     version: u64,
+    /// The version current before this one, until `whole` is built: its whole evaluator and cuts derive this one's
+    /// when the change between them allows (`Evaluator::derive`).
+    from: Mutex<Option<Arc<SceneCore>>>,
+    /// When `whole` derived from `from`'s: that version and how many of its settle_info slots, objects and
+    /// variables this version's lists begin with ([`mkr_rig_settle_info_since`]).
+    kept: OnceLock<(u64, [usize; 3])>,
 }
 
 impl SceneHandle {
     fn new(scene: Scene) -> SceneHandle {
-        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), cuts: Mutex::default(), scene: Arc::new(scene), version: 0 });
+        let core = Arc::new(SceneCore { whole: OnceLock::new(), settle: OnceLock::new(), cuts: Mutex::default(), scene: Arc::new(scene), version: 0, from: Mutex::new(None), kept: OnceLock::new() });
         let made = Mutex::new(vec![(0, Arc::downgrade(&core))]);
         SceneHandle(Arc::new(Versions { current: RwLock::new(core), made }))
     }
@@ -171,7 +182,21 @@ impl SceneCore {
         }
         // SAFETY: the evaluator borrows the scene the `Arc` keeps alive; `whole` is dropped before `scene`.
         let sc: &'static Scene = unsafe { &*Arc::as_ptr(&self.scene) };
-        let ev = Evaluator::new(sc, false)?;
+        let prev = self.from.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let derived = prev.as_ref().and_then(|p| Some((p, p.whole.get()?.derive(sc)?)));
+        let ev = match derived {
+            Some((p, ev)) => {
+                // A cut of the previous evaluator is a cut of the derived one.
+                let cuts = p.cuts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                let mut mine = self.cuts.lock().unwrap_or_else(|e| e.into_inner());
+                for (k, c) in cuts {
+                    mine.entry(k).or_insert(c);
+                }
+                let _ = self.kept.set((p.version, kept_prefix(sc, &ev, &p.scene, p.whole.get().unwrap())));
+                ev
+            }
+            None => Evaluator::new(sc, false)?,
+        };
         // Two threads may both build it: one is kept.
         let _ = self.whole.set(ev);
         Ok(self.whole.get().unwrap())
@@ -455,6 +480,72 @@ pub unsafe extern "C" fn mkr_rig_settle_info(scene: *const SceneHandle, out: *mu
     })
 }
 
+/// A settle_info slot entry, borrowed.
+type SlotKey<'a> = (&'a str, &'a str, Option<&'a str>, &'a str, usize);
+fn slot_key<'a>(sc: &'a Scene, s: &'a crate::anim::Slot) -> SlotKey<'a> {
+    let o = &sc.anim[s.owner].owner;
+    (o.collection.as_str(), o.name.as_str(), o.embedded.as_deref(), s.path.as_str(), s.index)
+}
+
+/// A settle_info variable entry, borrowed.
+type VarKey<'a> = (&'a str, &'a str, Option<&'a str>, &'a str, i32, usize);
+fn var_key<'a>(sc: &'a Scene, v: &crate::anim::DriverVariable) -> VarKey<'a> {
+    let ad = &sc.anim[v.anim];
+    let fc = &sc.fcurves[ad.drivers[v.driver].fcurve];
+    (ad.owner.collection.as_str(), ad.owner.name.as_str(), ad.owner.embedded.as_deref(), fc.data_path.as_str(), fc.array_index, v.var)
+}
+
+/// How many settle_info slots, objects and variables of (`old`, `oev`) begin those of (`sc`, `ev`).
+fn kept_prefix(sc: &Scene, ev: &Evaluator, old: &Scene, oev: &Evaluator) -> [usize; 3] {
+    [
+        ev.anim().slots().iter().zip(oev.anim().slots()).take_while(|(a, b)| slot_key(sc, a) == slot_key(old, b)).count(),
+        sc.objects.iter().zip(&old.objects).take_while(|(a, b)| a.name == b.name).count(),
+        ev.anim().driver_variables().iter().zip(oev.anim().driver_variables()).take_while(|(a, b)| var_key(sc, a) == var_key(old, b)).count(),
+    ]
+}
+thread_local! {
+    static SINCE: RefCell<CString> = RefCell::new(CString::default());
+}
+
+/// [`mkr_rig_settle_info`] of the current version as a change from version `base` (the version its whole evaluator
+/// derived from, or one still held with its evaluator built): `{"version", "base", "slots_from", "slots",
+/// "objects_from", "objects", "variables_from", "variables"}`: each list is `base`'s first `*_from` entries followed
+/// by these (`settle_info`'s lists, bit for bit). Otherwise `"base": null` and the whole lists (every `*_from` 0).
+/// The text is the calling thread's, valid until its next call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_settle_info_since(scene: *const SceneHandle, base: u64, out: *mut *const c_char) -> i32 {
+    guard(|| {
+        ensure!(!scene.is_null() && !out.is_null(), "settle_info_since: a null pointer");
+        let versions = &unsafe { &*scene }.0;
+        let core = versions.current();
+        let ev = core.whole()?;
+        let derived = core.kept.get().filter(|(b, _)| *b == base).map(|(b, k)| (*b, *k));
+        let found = derived.or_else(|| {
+            let made = versions.made.lock().unwrap_or_else(|e| e.into_inner());
+            let old = made.iter().find(|(v, _)| *v == base).and_then(|(_, w)| w.upgrade())?;
+            drop(made);
+            let oev = old.whole.get().filter(|_| old.version != core.version)?;
+            Some((old.version, kept_prefix(&core.scene, ev, &old.scene, oev)))
+        });
+        let sc = &core.scene;
+        let (slots, vars) = (ev.anim().slots(), ev.anim().driver_variables());
+        let [ks, ko, kv] = found.map_or([0; 3], |f| f.1);
+        let js: Vec<serde_json::Value> = slots[ks..].iter().map(|s| { let (c, n, e, p, i) = slot_key(sc, s); json!([c, n, e, p, i]) }).collect();
+        let jo: Vec<&str> = sc.objects[ko..].iter().map(|o| o.name.as_str()).collect();
+        let jv: Vec<serde_json::Value> = vars[kv..].iter().map(|v| { let (c, n, e, p, i, x) = var_key(sc, v); json!([c, n, e, p, i, x]) }).collect();
+        let text = CString::new(
+            json!({"version": core.version, "base": found.map(|f| f.0), "slots_from": ks, "slots": js,
+                "objects_from": ko, "objects": jo, "variables_from": kv, "variables": jv})
+            .to_string(),
+        )?;
+        SINCE.with(|r| {
+            *r.borrow_mut() = text;
+            unsafe { *out = r.borrow().as_ptr() };
+        });
+        Ok(())
+    })
+}
+
 /// Every slot of the property store (`[S]` f64, [`mkr_rig_settle_info`]'s order) and every object's `matrix_world`
 /// (`[N, 16]` f64, row-major) on `frame`: the whole evaluator, one frame.
 #[unsafe(no_mangle)]
@@ -652,7 +743,8 @@ pub struct Sampler {
 struct Built {
     // Declared before `_core`: dropped first, while the scene it borrows lives.
     ev: Evaluator<'static>,
-    outs: Vec<Out>,
+    /// Shared by the evaluators derived for later versions (same structure, same outputs).
+    outs: Arc<Vec<Out>>,
     _core: Arc<SceneCore>,
 }
 
@@ -662,11 +754,19 @@ impl Sampler {
         let core = self.versions.current();
         let mut b = self.built.lock().unwrap_or_else(|e| e.into_inner());
         if !Arc::ptr_eq(&b._core, &core) {
-            let (nb, _) = Built::new(core, &self.req, self.strict)?;
-            ensure!(
-                nb.outs.len() == b.outs.len() && nb.outs.iter().zip(&b.outs).all(|(x, y)| x.row() == y.row()),
-                "sample: the scene's new version changes this request's outputs: make a new sampler"
-            );
+            // SAFETY: as `Built::new`: `ev` borrows the scene `_core` keeps alive and is dropped first.
+            let sc: &'static Scene = unsafe { &*Arc::as_ptr(&core.scene) };
+            let nb = match b.ev.derive(sc) {
+                Some(ev) => Built { ev, outs: b.outs.clone(), _core: core },
+                None => {
+                    let (nb, _) = Built::new(core, &self.req, self.strict)?;
+                    ensure!(
+                        nb.outs.len() == b.outs.len() && nb.outs.iter().zip(b.outs.iter()).all(|(x, y)| x.row() == y.row()),
+                        "sample: the scene's new version changes this request's outputs: make a new sampler"
+                    );
+                    nb
+                }
+            };
             *b = Arc::new(nb);
         }
         Ok(b.clone())
@@ -699,8 +799,14 @@ impl Built {
             Ok((slots, names))
         };
         let (ev, (slots, slot_names)) = if scoped {
-            // The slots' indices come from the store before the scope is cut (the whole store's layout).
-            let found = if req.slots.is_empty() { Default::default() } else { resolve(&crate::anim::Animation::new(sc)?)? };
+            // The slots' indices come from the store before the scope is cut (the whole store's layout). Not strict:
+            // cut from the version's whole evaluator (built once a version), not built again.
+            let whole = if strict { None } else { Some(core.whole()?) };
+            let found = match (req.slots.is_empty(), whole) {
+                (true, _) => Default::default(),
+                (false, Some(w)) => resolve(w.anim())?,
+                (false, None) => resolve(&crate::anim::Animation::new(sc)?)?,
+            };
             let mut scope = Scope { objects: req.objects.clone(), slots: found.0.clone(), ..Scope::default() };
             for a in &req.armatures {
                 match &a.bones {
@@ -708,7 +814,11 @@ impl Built {
                     Some(bs) => scope.bones.extend(bs.iter().map(|b| (a.name.clone(), b.clone()))),
                 }
             }
-            (Evaluator::scoped(sc, strict, &scope)?, found)
+            let ev = match whole {
+                Some(w) => w.scope(&scope)?,
+                None => Evaluator::scoped(sc, strict, &scope)?,
+            };
+            (ev, found)
         } else {
             let ev = Evaluator::new(sc, strict)?;
             let found = resolve(ev.anim())?;
@@ -775,7 +885,7 @@ impl Built {
         }
         let unsupported: Vec<String> = ev.unsupported().iter().map(|u| format!("{}: {}", u.what, u.why)).collect();
         let info = json!({"outputs": info, "unsupported": unsupported, "scoped": scoped});
-        Ok((Built { ev, outs, _core: core }, info))
+        Ok((Built { ev, outs: Arc::new(outs), _core: core }, info))
     }
 
     /// Every frame into `outs` (one pointer per output, each `frames.len() * row` scalars).
@@ -926,8 +1036,54 @@ pub unsafe extern "C" fn mkr_rig_mesh_counts(mesh_dir: *const u8, mesh_dir_len: 
 pub struct SkinHandle {
     sk: SceneSkin,
     normals: OnceLock<std::result::Result<Normals, String>>,
-    mesh: Mesh,
+    // Declared before `mesh`: dropped first, while the mesh it borrows lives.
+    cache: Option<CachePlay>,
+    mesh: Box<Mesh>,
     scene: Arc<Versions>,
+}
+
+/// A mesh whose shown stack is one Mesh Cache modifier: its playback replaces the skin's positions (the only order
+/// with a recorded case: `tests/meshcache.rs`, the cache alone; shape keys under an overwrite at factor 1 are
+/// replaced whole, a blend over them is `MeshCache::positions`' `Err`).
+struct CachePlay {
+    player: MeshCache<'static>,
+    object: String,
+    modifier: String,
+}
+
+impl CachePlay {
+    /// The modifier's numbers on a frame of `ev`: its animated ones from the frame's slots, the others as stored.
+    fn slots(&self, ev: &Evaluator) -> Vec<(usize, &'static str)> {
+        let owner = scene::Owner { collection: "objects".into(), name: self.object.clone(), embedded: None };
+        let name = self.modifier.replace('\\', "\\\\").replace('"', "\\\"");
+        // `meshcache::Values`' animatable numbers.
+        ["frame_start", "frame_scale", "eval_frame", "eval_time", "eval_factor", "factor"]
+            .iter()
+            .filter_map(|p| ev.anim().slot(&owner, &format!("modifiers[\"{name}\"].{p}"), 0).map(|s| (s, *p)))
+            .collect()
+    }
+}
+
+/// `out`'s world positions (when it has them) and `bound_box` again from its `positions`, as `Skin::deform` makes
+/// them.
+fn refit(out: &mut crate::skin::Evaluated, world: &DMat4) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for p in &out.positions {
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    if !out.world.is_empty() {
+        for (w, p) in out.world.iter_mut().zip(&out.positions) {
+            *w = world.transform_point3(DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64));
+        }
+    }
+    let (x, y, z) = ([lo[0], hi[0]], [lo[1], hi[1]], [lo[2], hi[2]]);
+    out.bound_box = [
+        [x[0], y[0], z[0]], [x[0], y[0], z[1]], [x[0], y[1], z[1]], [x[0], y[1], z[0]],
+        [x[1], y[0], z[0]], [x[1], y[0], z[1]], [x[1], y[1], z[1]], [x[1], y[1], z[0]],
+    ];
 }
 
 /// The counts of a [`SkinHandle`]'s mesh, as [`mkr_rig_skin_counts`] writes them.
@@ -956,11 +1112,31 @@ pub unsafe extern "C" fn mkr_rig_skin(
         let core = versions.current();
         let object = unsafe { text(object, object_len, "skin: the object")? };
         let dir = unsafe { text(mesh_dir, mesh_dir_len, "skin: the mesh folder")? };
-        let mesh = Mesh::read(dir)?;
+        let mesh = Box::new(Mesh::read(dir)?);
         let ev = core.whole()?;
-        let sk = SceneSkin::new(&core.scene, ev.layout(), object, &mesh).with_context(|| format!("skin: mesh object '{object}'"))?;
+        let mut spec = SkinSpec::from_scene(&core.scene, object).with_context(|| format!("skin: mesh object '{object}'"))?;
+        let shown: Vec<&ModifierSpec> = spec.modifiers.iter().filter(|m| m.show_viewport).collect();
+        let cache = match shown.iter().find(|m| m.kind == "MESH_CACHE") {
+            None => None,
+            Some(m) => {
+                let kinds: Vec<&str> = shown.iter().map(|m| m.kind.as_str()).collect();
+                ensure!(kinds.len() == 1, "skin: mesh object '{object}': a Mesh Cache modifier among {kinds:?}: no recorded case of that stack");
+                let name = m.name.clone();
+                let ob = core.scene.object(object)?;
+                let rec = ob.modifiers.iter().find(|r| r.name == name).ok_or_else(|| anyhow!("skin: '{object}': no modifier '{name}'"))?;
+                let settings = crate::meshcache::Settings::from_modifier(rec)?;
+                let file = crate::meshcache::PointCache::open(&settings.file, settings.format)
+                    .with_context(|| format!("skin: '{object}': its mesh cache"))?;
+                let fps = core.scene.scene.fps as f64 / core.scene.scene.fps_base;
+                // SAFETY: the player borrows the boxed mesh, which the handle keeps and drops after it.
+                let m: &'static Mesh = unsafe { &*(mesh.as_ref() as *const Mesh) };
+                Some(CachePlay { player: MeshCache::new(m, settings, file, fps)?, object: object.to_string(), modifier: name })
+            }
+        };
+        spec.modifiers.retain(|m| m.kind != "MESH_CACHE");
+        let sk = SceneSkin::with_spec(&core.scene, ev.layout(), object, &mesh, &spec).with_context(|| format!("skin: mesh object '{object}'"))?;
         ensure!(sk.skin.vertex_count() == mesh.vertex_count(), "skin: '{object}': the skin's vertices are not the mesh dump's");
-        unsafe { put(out, SkinHandle { sk, normals: OnceLock::new(), mesh, scene: versions }) }
+        unsafe { put(out, SkinHandle { sk, normals: OnceLock::new(), cache, mesh, scene: versions }) }
     })
 }
 
@@ -1044,6 +1220,10 @@ pub unsafe extern "C" fn mkr_rig_skin_eval(
         };
         let core = h.scene.current();
         let ev = core.whole()?;
+        let cache = match &h.cache {
+            None => None,
+            Some(cp) => Some((cp, cp.slots(ev), object_index(&core.scene, &cp.object)?)),
+        };
         let threads = rayon::current_num_threads().max(1);
         let run = n.div_ceil(threads * 4).max(1);
         frames.par_chunks(run).enumerate().try_for_each(|(c, chunk)| -> Result<()> {
@@ -1054,6 +1234,14 @@ pub unsafe extern "C" fn mkr_rig_skin_eval(
                 let fi = c * run + j;
                 ev.eval_with(&mut st, f, &mut fr)?;
                 h.sk.deform_frame(&fr, &mut work, &mut out)?;
+                if let Some((cp, slots, o)) = &cache {
+                    let mut v = cp.player.settings.values;
+                    for &(s, p) in slots {
+                        v.set(p, fr.slots[s])?;
+                    }
+                    cp.player.positions(f, &v, &mut out.positions)?;
+                    refit(&mut out, &fr.matrix_world[*o]);
+                }
                 // SAFETY: frame `fi`'s rows of each output, written by this frame only; lengths checked above.
                 unsafe {
                     if let Some(p) = pos {
@@ -1438,7 +1626,10 @@ pub unsafe extern "C" fn mkr_rig_skin_points(
             tri_faces: Vec::new(),
         };
         let skin = crate::skin::Skin::new(&mesh, &spec).with_context(|| format!("skin_points: '{arm}'"))?;
-        let ev = Evaluator::scoped(sc, false, &Scope { armatures: vec![arm.to_string()], ..Scope::default() })?;
+        // Only the bones the groups name (and what they depend on): the modifier reads no other.
+        let pose = aob.pose.as_ref().ok_or_else(|| anyhow!("skin_points: '{arm}' has no pose"))?;
+        let bones = mesh.vertex_groups.iter().filter(|g| pose.bones.iter().any(|b| &b.name == *g)).map(|g| (arm.to_string(), g.clone())).collect();
+        let ev = core.whole()?.scope(&Scope { objects: vec![arm.to_string()], bones, ..Scope::default() })?;
         let o = object_index(sc, arm)?;
         let slot = ev.layout().armatures.iter().position(|&x| x == o).ok_or_else(|| anyhow!("skin_points: '{arm}' is not an armature of the scene"))?;
         let threads = rayon::current_num_threads().max(1);
@@ -1981,6 +2172,48 @@ pub unsafe extern "C" fn mkr_rig_inverse_f32(m: *const f32, n: usize, out: *mut 
         for (i, a) in ms.iter().enumerate() {
             let inv = object::inverse_f32(&glam::Mat4::from_cols_array(a).transpose());
             unsafe { std::ptr::copy_nonoverlapping(rows_f32(&inv).as_ptr(), out.add(i * 16), 16) };
+        }
+        Ok(())
+    })
+}
+
+/// The frame `n` bones put their children in, Blender's 32-bit bits (`object::parent_matrix_f32`): `armature` the
+/// armature object's `matrix_world`, `bone_matrix` the `pose_bone.matrix`, `bone_length`, `bone_relative`
+/// (`use_relative_parent`, u8) and `bone_matrix_local` (read only where `bone_relative`; may be null when none is):
+/// matrices `[n, 16]` f64 row-major of Blender's 32-bit values; `out` `[n, 16]` f32 row-major.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_parent_matrix_f32(
+    n: usize,
+    armature: *const f64,
+    bone_matrix: *const f64,
+    bone_length: *const f64,
+    bone_relative: *const u8,
+    bone_matrix_local: *const f64,
+    out: *mut f32,
+) -> i32 {
+    guard(|| {
+        let arm = unsafe { slice(armature as *const [f64; 16], n, "parent_matrix_f32: armature")? };
+        let bm = unsafe { slice(bone_matrix as *const [f64; 16], n, "parent_matrix_f32: bone_matrix")? };
+        let blen = unsafe { slice(bone_length, n, "parent_matrix_f32: bone_length")? };
+        let brel = unsafe { slice(bone_relative, n, "parent_matrix_f32: bone_relative")? };
+        let bl = if brel.iter().any(|&r| r != 0) {
+            unsafe { slice(bone_matrix_local as *const [f64; 16], n, "parent_matrix_f32: bone_matrix_local")? }
+        } else {
+            &[]
+        };
+        ensure!(n == 0 || (!out.is_null() && out.is_aligned()), "parent_matrix_f32: a null or misaligned out");
+        for i in 0..n {
+            let p = object::Parent::Bone {
+                armature: mat4_rows(&arm[i]),
+                bone: object::BoneParent {
+                    matrix: mat4_rows(&bm[i]),
+                    length: blen[i],
+                    use_relative_parent: brel[i] != 0,
+                    matrix_local: if brel[i] != 0 { mat4_rows(&bl[i]) } else { DMat4::IDENTITY },
+                },
+            };
+            let m = object::parent_matrix_f32(&p);
+            unsafe { std::ptr::copy_nonoverlapping(rows_f32(&m).as_ptr(), out.add(i * 16), 16) };
         }
         Ok(())
     })

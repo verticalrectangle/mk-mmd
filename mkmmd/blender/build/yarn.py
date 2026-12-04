@@ -20,7 +20,6 @@ from ...core import palette as PAL
 from ...core import paper_theatre as PT
 from ...core import yarn as YN
 from ...scn import Request, xf
-from .. import keys as K
 from .. import scene as S
 from . import BuildError, targets
 
@@ -118,24 +117,16 @@ def _curve(ctx, name, coll, parent, mat, radius):
     return o
 
 
-def _quats(Rs):
-    """(n, 4) quaternions (w, x, y, z) of rotations (n, 3, 3), each on the side of the one before (no flips)."""
-    out = np.array([YN.quat(R) for R in Rs])
-    for i in range(1, len(out)):
-        if out[i] @ out[i - 1] < 0.0:
-            out[i] = -out[i]
-    return out
-
-
 def _shown_keys(ctx, P, objs):
-    """Hide the yarn's objects on every frame outside its `shows` windows (CONSTANT, keyed where it changes)."""
+    """The writes (`sc.key_many`) hiding the yarn's objects on every frame outside its `shows` windows (CONSTANT, keyed
+    where it changes)."""
     if not P["shows"]:
-        return
+        return []
     frames = np.arange(ctx.start, ctx.end + 1)
     show = YN.shown(P, (frames - ctx.frame0) / ctx.fps)
     at = np.concatenate([[0], np.flatnonzero(show[1:] != show[:-1]) + 1])
-    for ob in objs:
-        K.set_fcurve(ob, "hide_render", 0, frames[at].astype(float), (~show[at]).astype(float), interp="CONSTANT")
+    return [(ob, "hide_render", 0, frames[at].astype(float), (~show[at]).astype(float), {"interp": "CONSTANT"})
+            for ob in objs]
 
 
 def _walk(ctx, P, req):
@@ -199,19 +190,23 @@ def build_one(ctx, P, coll, W, req):
     res = YN.plan(P, ts, A, C, P["step"])
 
     cu = thread.data
-    for q in range(YN.POINTS):
-        for c in range(3):
-            K.set_fcurve(cu, f"splines[0].points[{q}].co", c, keys, res["points"][:, q, c], interp=interp)
+    o = {"interp": interp}
+    pts = res["points"]
+    w = [(cu, f"splines[0].points[{q}].co", c, keys, pts[:, q, c], o) for q in range(YN.POINTS) for c in range(3)]
     if P["width"]:
         from ...core import perform as PF
-        K.set_fcurve(cu, "bevel_depth", 0, keys, PF.eased_keys(ts, P["width"]), interp=interp)
-    K.key_vec(ball, "location", keys, res["ball"], interp=interp)
-    K.key_vec(ball, "rotation_quaternion", keys, _quats(res["rot"]), interp=interp)
-    K.key_vec(ball, "scale", keys, np.repeat(res["radius"][:, None], 3, 1), interp=interp)
+        w.append((cu, "bevel_depth", 0, keys, PF.eased_keys(ts, P["width"]), o))
+
+    def vec(ob, path, v):
+        w.extend((ob, path, c, keys, v[:, c], o) for c in range(v.shape[1]))
+
+    vec(ball, "location", res["ball"])
+    vec(ball, "rotation_quaternion", YN.quats(res["rot"]))
+    vec(ball, "scale", np.repeat(res["radius"][:, None], 3, 1))
     if bow is not None:
-        K.key_vec(bow, "location", keys, tied, interp=interp)
-        K.key_vec(bow, "rotation_quaternion", keys, _quats(tie), interp=interp)
-    _shown_keys(ctx, P, objs)
+        vec(bow, "location", np.asarray(tied, float))
+        vec(bow, "rotation_quaternion", YN.quats(tie))
+    sc.key_many(w + _shown_keys(ctx, P, objs))                    # every key of the yarn in one write
     on = YN.shown(P, ts)
     sel = on if on.any() else np.ones(n, bool)
     return {"objects": [o.name for o in [root, *objs]], "materials": mats, "poses": n,

@@ -545,6 +545,7 @@ fn bake(args: &[String]) -> Result<()> {
     use mkr_rig::bakerows::{Inputs, Plan, Report, TruthFrames};
     use std::collections::HashMap;
 
+    mkr_rig::bakerows::keep_memory();
     let t_start = Instant::now();
     let (mut pos, mut bones, mut truth_dir, mut meshes, mut remap, mut clip) = (Vec::new(), None, None, None, Vec::new(), false);
     let mut it = args.iter();
@@ -577,7 +578,8 @@ fn bake(args: &[String]) -> Result<()> {
     let anim = Animation::new(&scene)?;
     let t_anim = t.elapsed().as_secs_f64();
     let t = Instant::now();
-    let inputs = Inputs { anim: Some(&anim), bone_names: names, meshes, remap };
+    let mut inputs = Inputs { anim: Some(&anim), bone_names: names, meshes, remap, ..Inputs::default() };
+    mkr_rig::bakerows::read_members_in(std::path::Path::new(src), &mut inputs)?;
     let plan = Plan::from_bake(src, &scene, &inputs)?;
     let t_plan = t.elapsed().as_secs_f64();
     let t = Instant::now();
@@ -600,12 +602,15 @@ fn bake(args: &[String]) -> Result<()> {
         "read: scene {t_scene:.2} s, property store {t_anim:.2} s, plan (bake.json) {t_plan:.2} s, frame source {t_source:.2} s"
     );
     println!(
-        "compute {:.2} s, {} frames evaluated ({} for the clip alone) (summed over threads: frames {:.2} s, rows {:.2} s, \
+        "compute {:.2} s, {} frames evaluated ({} for the clip alone) (CPU summed over threads: frames {:.2} s, rows {:.2} s, \
          joints' writes {:.2} s, by-frame meshes {:.2} s, storing them {:.2} s); write {:.2} s (of which lit.bin {:.2} s); \
          static copy {:.2} s; bake.bin {} bytes, {} per-frame marks",
         report.compute_s, report.evals, report.extra, report.frames_cpu_s, report.rows_cpu_s, report.joints_write_cpu_s,
         report.by_frame_s, report.by_frame_store_s, report.write_s, report.lit_s, report.copy_s, report.bytes, report.marks
     );
+    if let Some((made, share)) = report.cuts {
+        println!("frames cut to what each shows: {made} cuts, {:.1} % of the evaluator's steps run", 100.0 * share);
+    }
     for f in &report.families {
         println!(
             "  {:28} {:4} arrays: {} per frame, {} held once, {} left out, {} copied",
@@ -630,10 +635,29 @@ fn bake(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// The rows from `frames`, the world held in the plan's freezes (`bakerows::Frozen`); [`walk`] does the rest.
+#[cfg(feature = "bakerows")]
+fn bake_with<F: mkr_rig::bakerows::Frames>(
+    plan: &mkr_rig::bakerows::Plan,
+    scene: &Scene,
+    inputs: &mkr_rig::bakerows::Inputs,
+    frames: &F,
+    src: &std::path::Path,
+    out: &std::path::Path,
+    clip: bool,
+) -> Result<mkr_rig::bakerows::Report> {
+    if plan.freezes.is_empty() {
+        return walk(plan, scene, inputs, frames, src, out, clip);
+    }
+    let slots = inputs.anim.map_or(&[][..], |a| a.slots());
+    let held = mkr_rig::bakerows::Frozen::new(frames, scene, slots, plan.freezes.clone())?;
+    walk(plan, scene, inputs, &held, src, out, clip)
+}
+
 /// The rows from `frames`, in one walk over them; with `clip`, the clip stage's search riding it (the `camera_clip`
 /// rows from its keys; `clip.json` and `clip.reach.npz` beside `out`).
 #[cfg(feature = "bakerows")]
-fn bake_with<F: mkr_rig::bakerows::Frames>(
+fn walk<F: mkr_rig::bakerows::Frames>(
     plan: &mkr_rig::bakerows::Plan,
     scene: &Scene,
     inputs: &mkr_rig::bakerows::Inputs,
@@ -648,7 +672,8 @@ fn bake_with<F: mkr_rig::bakerows::Frames>(
         return write(plan, scene, frames, src, out);
     }
     let t = Instant::now();
-    let meshes = Meshes::read(scene, inputs.meshes.as_deref())?;
+    let mut meshes = Meshes::read(scene, inputs.meshes.as_deref())?;
+    meshes.add_copies(scene, plan, src)?;
     let searcher = Searcher::new(scene, inputs, &meshes, frames, &plan.outputs)?;
     let (report, c) = write_with(plan, scene, frames, src, out, Some(searcher))?;
     let c = c.ok_or_else(|| anyhow!("the walk gave back no clip"))?;
@@ -669,8 +694,8 @@ fn bake_with<F: mkr_rig::bakerows::Frames>(
     );
     println!(
         "clip times: mesh dumps {:.2} s ({} read), things {:.2} s; riding the walk on {} threads (summed over threads: \
-         searches {:.2} s, of which made: {} skinned meshes {:.2} s, {} cached {:.2} s, {} curves {:.2} s); keys and \
-         rows {:.2} s, records {:.2} s; total {:.2} s with the walk",
+         searches {:.2} s, of which made: {} skinned meshes {:.2} s, {} cached {:.2} s, {} curves {:.2} s, {} ribbons \
+         {:.2} s); keys and rows {:.2} s, records {:.2} s; total {:.2} s with the walk",
         meshes.read_s,
         meshes.dumps,
         tm.build_s,
@@ -682,6 +707,8 @@ fn bake_with<F: mkr_rig::bakerows::Frames>(
         tm.make_cpu_s[1],
         tm.made[2],
         tm.make_cpu_s[2],
+        tm.made[3],
+        tm.make_cpu_s[3],
         report.clip_s,
         t_write.elapsed().as_secs_f64(),
         t.elapsed().as_secs_f64()
