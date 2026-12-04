@@ -402,7 +402,7 @@ class Sync:
         return s
 
     # ------------------------------------------------------------------------------------------- the frame change
-    def owe(self, frame, scope=None, walk=None):
+    def owe(self, frame, scope=None, walk=None, put=None):
         """A frame change happened on `frame` (`sample`, `goto`, `update`, a model part): the stored values are
         brought to it before anything reads or changes them (`stand`, the model's hook), as the scene was then (its
         version pinned: keys written after it wait for the next one, as in Blender). `scope`: None (every object
@@ -410,7 +410,8 @@ class Sync:
         (`view_layer.update()`: matrices and bounds only), or ("exit", walk names) (a walk that ended inside
         Blender's scope.only: the walk's objects and those outside it changed since the frame change owed before
         (written, or keys of their own or their data's curves written): their values and matrices; nothing for the
-        rest). A whole one replaces those owed before it."""
+        rest). A whole one replaces those owed before it; `put` (a whole one right after a walk inside scope.only
+        that ended on its frame: the walk's names): the keyed-hide objects it put back stay shown (`_put_back`)."""
         rs = self.scene().pin()
         self._load_mark(rs)
         changed = self.unevaluated | self._changed_objects()    # since each one's last evaluation (Port9's Key.004)
@@ -433,13 +434,14 @@ class Sync:
         elif isinstance(scope, tuple):
             d = _Debt(frame, rs, None if scope[1] is None else set(scope[1]), False)
         else:
-            d = _Debt(frame, rs, None if scope is None else set(scope), True)
+            d = _Debt(frame, rs, None if scope is None else set(scope), True,
+                      shown=self._put_back(rs, put) if put is not None else frozenset())
         self.unevaluated = changed if not d.values else set() if d.names is None else changed - d.names
         held = self._walk_debts(rs, walk) if walk is not None else []
         keep = self.debts
         if d.whole:                                # a whole one replaces the rest, but an object a keyed
             keep = []                              # hide_viewport hides on its frame keeps the last one showing it
-            hidden = self._hidden_at(rs, frame, self._hides_of(rs)) if self.debts else set()
+            hidden = (self._hidden_at(rs, frame, self._hides_of(rs)) if self.debts else set()) - d.shown
             for x in reversed(self.debts):
                 if not hidden:
                     break
@@ -674,7 +676,7 @@ class Sync:
         debts, self.debts = self.debts, []
         for d in debts:
             key = (d.frame, d.rs.version, self.mark)
-            if d.whole and self.settled == key:
+            if d.whole and self.settled == key and not d.shown:
                 continue
             self._take(d)
             self.settled = key if d.whole else None

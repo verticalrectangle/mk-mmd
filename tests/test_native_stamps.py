@@ -114,3 +114,12 @@ def test_kept_scene_carries_material_handover(tmp_path):
     back = Scene.read(str(tmp_path / "scene"))
     ST._scene_restore(back, ex)
     assert back.materials["strings"].lit == {"settings": {}, "tree": {"nodes": [{"name": "ring_mix"}]}}
+
+
+def test_stamps_follow_the_user_config_and_the_environment_over_it(tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text("native_stamps = true\n")
+    monkeypatch.setenv("MK_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.delenv(ST.SWITCH)
+    assert ST.on() is True
+    monkeypatch.setenv(ST.SWITCH, "0")                  # as `--verify-stamps` gives its whole build
+    assert ST.on() is False

@@ -59,12 +59,12 @@ SETUP = ""                        # the trace of what the build read before its 
 SYSTEM = ("/proc", "/sys", "/dev", "/run")
 QUIET_ENV = {"MK_STAGE_DUMPS", "MK_STAGE_DUMPS_SCENES", "MK_STAGE_DUMPER", "MK_STAGE_PROFILE", "MK_KEEP_JOBS",
              "MK_PART_TIMEOUT", "MK_NATIVE_STAMPS", "MK_NATIVE_KEEP",
-             "MK_NATIVE_FROM"}  # MK_* variables that change no result
+             "MK_NATIVE_FROM", "MK_BUILD"}  # MK_* variables that change no result
 KEEP_ALL = "MK_NATIVE_KEEP"       # "all": a keep after every stage (to prove each restore boundary); "check": each
                                   # keep made restored at once and compared with the live build (`restore_check`);
                                   # "all,check": both
 FROM = "MK_NATIVE_FROM"           # a stage: run from it as if its reads changed (restored from the keep before it)
-SWITCH = "MK_NATIVE_STAMPS"      # "1": stamps on (opt-in until proven on every bed and the bench)
+SWITCH = "MK_NATIVE_STAMPS"      # "1" / "0": stamps on / off, whatever the user config's `native_stamps` says
 SIDECARS = (".scene", ".bake", ".wear", ".cloth")   # what a native build makes beside its out
 KEEP_FLOOR = 3.0                  # CPU seconds since the last keep below which a stage's result is not kept
 KEEP_RATIO = 5.0                  # ... nor below this many times the last keep's CPU seconds
@@ -811,8 +811,9 @@ def _cpu():
 
 
 def on():
-    """Whether native builds keep and use stamps (SWITCH)."""
-    return os.environ.get(SWITCH, "0") == "1"
+    """Whether native builds keep and use stamps: the user config's `native_stamps` (off by default), SWITCH over it."""
+    from .. import config as CFG
+    return CFG.load()["native_stamps"]
 
 
 def start(job, project=None, force=False):

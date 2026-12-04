@@ -121,7 +121,7 @@ def test_the_clip_without_the_bake_is_refused_natively(proj, monkeypatch, ran):
 def blender(monkeypatch):
     """`mk build` in auto mode, Blender's build stood in for: the jobs it was given."""
     from mkmmd.cli import build as CB
-    monkeypatch.setattr(CB, "BACKEND", "auto")
+    monkeypatch.setenv("MK_BUILD", "auto")
     jobs = []
 
     def run(op, job, **kw):
@@ -129,6 +129,12 @@ def blender(monkeypatch):
         return {"stages": {}, "log": []}
     monkeypatch.setattr(CB.bridge, "run", run)
     return jobs
+
+
+def test_a_backend_the_user_config_misnames_is_refused(proj, capsys, monkeypatch):
+    monkeypatch.setenv("MK_BUILD", "fast")
+    code, out = cli(["build", "--project", str(proj)], capsys)
+    assert code != 0 and "MK_BUILD" in out["error"] and "'fast'" in out["error"]
 
 
 def test_auto_builds_natively_what_the_native_side_takes(proj, ran, blender, capsys):

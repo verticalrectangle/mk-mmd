@@ -20,8 +20,9 @@ STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "fligh
 BUILDING = STAGES[:-3]                     # what --until names; clip, save and bake follow
 PEAK_FILE = "build_memory.json"            # in the project's cache: the last build's peak (one Blender's resident memory)
 MARGIN = 2e9                               # bytes to spare beyond two Blenders at that peak
-BACKEND = "blender"                        # without --native / --blender: "blender", or "auto" (native unless the
-#                                            native side refuses the project: `_native`); the director flips it
+BACKENDS = ("blender", "auto", "native")   # the user config's `build` (MK_BUILD), without --native / --blender:
+#                                            Blender; native unless the native side refuses the project (`_native`);
+#                                            native, a refused stage failing the build
 
 HELP = """Build the project's scene from mk.toml in one Blender session and save it to [project] blend.
 
@@ -95,10 +96,10 @@ def add(sub):
     p.add_argument("--force", action="store_true", help="build even when nothing it reads changed since the last build")
     p.add_argument("--native", action="store_true",
                    help="build in this process on the native scene, no Blender (mkmmd.native.build): the scene file "
-                        "<blend minus .blend>.scene/ instead of the .blend; with MK_NATIVE_STAMPS=1 a stage whose "
-                        "reads did not change since the last native build is restored, not run (the report's "
-                        "\"stamps\" says which ran and why; --force runs every stage); a stage the native side "
-                        "refuses fails the build")
+                        "<blend minus .blend>.scene/ instead of the .blend; with stamps on (native_stamps in the "
+                        "user config, or MK_NATIVE_STAMPS=1) a stage whose reads did not change since the last "
+                        "native build is restored, not run (the report's \"stamps\" says which ran and why; --force "
+                        "runs every stage); a stage the native side refuses fails the build")
     p.add_argument("--verify-stamps", action="store_true",
                    help="--native: after the build, build the project whole (no stamps) into a scratch out and "
                         "compare it with what this build left (scene file at tolerance 0, bakediff at 0, the files "
@@ -115,7 +116,9 @@ def run(args):
         raise UsageError("set [project] blend in mk.toml or pass --out")
     if args.native and args.blender:
         raise UsageError("--native or --blender, not both")
-    backend = "native" if args.native else "blender" if args.blender else BACKEND
+    backend = "native" if args.native else "blender" if args.blender else CFG.load()["build"]
+    if backend not in BACKENDS:
+        raise UsageError(f"build in the user config (or MK_BUILD) is one of {', '.join(BACKENDS)}: not {backend!r}")
     if backend != "blender":
         res = _native(args, proj, out, auto=backend == "auto")
         if res is not None:

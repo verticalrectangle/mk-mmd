@@ -306,19 +306,19 @@ class Scene(scn.Scene):
         walk = None
         if F:                                      # the walk's objects and frames (SpeedKeep's held debts: an object
             walk = (keep_in if scoped else None, fr)   # a keyed hide_viewport hides keeps its last shown frame)
-        to = keep if then is None else then
-        if then == "last" or (F and scoped and float(fr[-1]) == float(to)):
-            # the walk ended on its last frame inside Blender's scope.only, and no frame change follows it (a
-            # frame_set to the frame the walk ended on animates nothing again: bed_b/d wire's wings stay as scope.only
-            # put them back): what it evaluated took that frame's values; leaving the scope, the objects outside it
-            # changed since their last evaluation are evaluated there, the rest keep all
-            # (recorded: ~/mk-scratch/native/nativekeep/cases/scope.json)
-            if F:
-                self._stand_on(fr[-1])
-                self._owe(("exit", SY.depends(self.m, req.objects())), walk)
+        if then == "last":                         # the walk ended on its last frame inside Blender's scope.only:
+            if F:                                  # what it evaluated took that frame's values; leaving the scope,
+                self._stand_on(fr[-1])             # the objects outside it changed since their last evaluation are
+                self._owe(("exit", SY.depends(self.m, req.objects())), walk)   # evaluated there, the rest keep all
+                #                                    (recorded: ~/mk-scratch/native/nativekeep/cases/scope.json)
             return out
+        to = keep if then is None else then
         self._stand_on(to)
-        self._owe(walk=walk)                       # stored values follow lazily (`stand`)
+        # the frame change after a scoped walk ending on that frame: every value again (bed_b/d wire: crayon1's keyed
+        # grow), but the keyed-hide objects scope.only put back stay shown (the wings: hide_viewport False, drivers
+        # and matrices of the frame) -- inferred from the goldens, not recorded
+        back = keep_in if F and scoped and float(fr[-1]) == float(to) else None
+        self.sync.owe(self.frame_current, None, walk=walk, put=back)   # stored values follow lazily (`stand`)
         return out
 
     def _stand_on(self, frame):

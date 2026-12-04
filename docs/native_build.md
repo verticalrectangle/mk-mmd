@@ -44,7 +44,8 @@ stage in a minute or two.
 - `mk build --native` builds in mk's process with no Blender (`mkmmd/native/build.py`). A stage the native side
   refuses fails the build.
 - `mk build --blender` builds in Blender, as before: the reference.
-- Without either, the backend is `BACKEND` in `mkmmd/cli/build.py`: `"blender"` today, `"auto"` at the cutover. In
+- Without either, the backend is `build` in the user config (`~/.config/mk/config.toml`, or `MK_BUILD`): `"blender"`
+  (the default), `"native"` (as `--native`) or `"auto"`. In
   auto, before anything is built, `mkmmd.native.build.refusal(job)` asks every stage the job runs for
   `native_refuses(ctx) -> str | None` (a function of the stage's module; `mkmmd.native.bake`'s for the bake) on the
   build's context over the empty start scene: tables only, about a second for a small project. An answer makes `mk
@@ -85,7 +86,8 @@ the .blend or there is no .blend, else the .blend. `mk build --native --bake` ba
 whole build, [the part maker](#the-part-maker)); frames or layers mkr does not draw (`mk render` hands those to
 Blender, which draws from a .blend: after a native build it says so and asks for `mk build --blender`).
 
-**The native build's stamp** (`mkmmd/native/stamps.py`) is opt-in today (`MK_NATIVE_STAMPS=1`): per stage it records
+**The native build's stamp** (`mkmmd/native/stamps.py`) is opt-in (`native_stamps = true` in the user config, or
+`MK_NATIVE_STAMPS=1`; `MK_NATIVE_STAMPS=0` turns it off whatever the config says): per stage it records
 what the stage read (the mk.toml paths, files, code) and keeps some stages' results, so the next build runs the first
 stage whose reads changed and the stages after it, and nothing when nothing changed; `mk build --native
 --verify-stamps` builds whole beside it and compares at tolerance 0. Off, a native build always builds every stage.
@@ -116,7 +118,7 @@ uses, and every `AssembleError`). A job that does not say gets Blender's walk.
 | 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench on every frame against Blender's own evaluation (the truth dump) | done: every bone and object IK does not move is Blender's to the bit on the bench's 3101 frames; IK bones within 5.4e-4 near the origin |
 | 2 | **The walks**: the bake's rows and by-frame meshes, the clip search, the bend fit, the checks, read from the evaluator instead of Blender's frame changes | the bake's arrays against a Blender bake's (`bakediff`); mkr's frames | done for every kind but those [refused](#when-mk-build-builds-natively): one walk a bake (`mkr-rig bake --clip`) |
 | 3 | **The stages** on a scene interface with two backends, the assets taken from a part cache | each stage's scene against the one Blender's stages make (`mkr-rig diff`), the bake, frames | every stage ported; every stage runs natively but cloth; project A and the bench build end to end with no Blender |
-| 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | open: `BACKEND` is still `"blender"` |
+| 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | open: `build` is `"blender"` by default; `build = "auto"` in the user config is the cutover for one machine |
 
 The rules every piece of `mkr-rig` follows:
 
@@ -1151,7 +1153,7 @@ native numbers on a loaded one.
   with a `reveal`, three screen-type cases, point rings.
 - **The IK floor and chaotic solves** ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)): a native
   build is not Blender's to the bit wherever IK reaches, and its hair is another run of the same solve.
-- **The build stamp is opt-in natively** (`MK_NATIVE_STAMPS=1`) until its restores are proved on every bed and the
+- **The build stamp is opt-in natively** (`native_stamps`, `MK_NATIVE_STAMPS=1`) until its restores are proved on every bed and the
   bench. A member build under the native bake join bakes whole (`"member": {"name", "bake": "whole (native)"}`);
   Blender's walk (`--baker blender`) keeps its per-member partial. A real per-member native bake would be the same
   rule of live objects computed on the scene file, a scoped `mkr-rig bake --scope NAMES --from LAST_BAKE`

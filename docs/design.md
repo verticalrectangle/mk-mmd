@@ -187,6 +187,8 @@ collections|actions|objects` lists names; `--summary` prints min, max and mean.
 | `player` | `MK_PLAYER` | none: the system's opener (`mk play`) |
 | `vaapi_device` | `MK_VAAPI_DEVICE` | `/dev/dri/renderD128`: the GPU `mk post --encoder vaapi` encodes on |
 | `blender_memory` | `MK_BLENDER_MEMORY` | `0.6`: the share of the RAM one Blender job may hold, in a systemd scope of its own ([The bridge](#the-bridge)); `0` or `"off"`: no scope |
+| `build` | `MK_BUILD` | `blender`: the backend of `mk build` without `--native` or `--blender` ([native_build.md](native_build.md#when-mk-build-builds-natively)): `blender`, `auto` (native unless the native side refuses the project, which `mk build` says in one line before building in Blender) or `native` (a stage the native side refuses fails the build) |
+| `native_stamps` | `MK_NATIVE_STAMPS` (`1` or `0`) | `false`: a native build records what each stage read and, the next time, restores the stages whose reads did not change instead of running them ([native_build.md](native_build.md#when-mk-build-builds-natively)) |
 
 Environment only: `MK_CONFIG` (the config file, default `~/.config/mk/config.toml`), `MK_CACHE` (the user scratch folder:
 job folders, serve sockets, samples, look output outside a project, reference downloads; default `~/.cache/mk`),
@@ -746,9 +748,10 @@ same.
 
 **Two backends.** The stages run either in Blender or in mk's own process on the native backend, with no Blender
 ([native_build.md](native_build.md)): `mk build --native` builds natively (a stage the native side refuses fails the
-build), `--blender` in Blender; without either the build follows `BACKEND` in `mkmmd/cli/build.py` (Blender now; at
-the cutover, native unless a stage's `native_refuses` answers from the tables, which `mk build` reports in one line
-before building in Blender). A native build saves a scene file, `<[project] blend minus .blend>.scene/`, instead of the
+build), `--blender` in Blender; without either the build follows `build` in the user config
+([Configuration](#configuration): `blender` by default; `auto` is native unless a stage's `native_refuses` answers from
+the tables, which `mk build` reports in one line before building in Blender). A native build saves a scene file,
+`<[project] blend minus .blend>.scene/`, instead of the
 .blend, takes sets, props, cast models, motions and type from the part cache (`<project>/.mk/cache/parts/`, or
 `$MK_PARTS`; one Blender makes what is missing), and writes the same bake folder. `mk check`, `mk q` and `mk build
 --bake` read whichever of the two the last build saved (`mkmmd.native.build.last_build`). The bake of either backend
