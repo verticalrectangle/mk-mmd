@@ -163,7 +163,7 @@ uses, and every `AssembleError`). A job that does not say gets Blender's walk.
 
 | Layer | What | Proof | State |
 |---|---|---|---|
-| 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench on every frame against Blender's own evaluation (the truth dump) | done: every bone and object IK does not move is Blender's to the bit on the bench's 3101 frames; IK bones within 5.4e-4 near the origin |
+| 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench on every frame against Blender's own evaluation (the truth dump) | done: every bone and object is Blender's to the bit on the bench's 3101 frames, those IK moves included |
 | 2 | **The walks**: the bake's rows and by-frame meshes, the clip search, the bend fit, the checks, read from the evaluator instead of Blender's frame changes | the bake's arrays against a Blender bake's (`bakediff`); mkr's frames | done for every kind but those [refused](#when-mk-build-builds-natively): one walk a bake (`mkr-rig bake --clip`) |
 | 3 | **The stages** on a scene interface with two backends, the assets taken from a part cache | each stage's scene against the one Blender's stages make (`mkr-rig diff`), the bake, frames | every stage ported; every stage runs natively but cloth; project A and the bench build end to end with no Blender |
 | 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | open: `build` is `"blender"` by default; `build = "auto"` in the user config is the cutover for one machine |
@@ -736,22 +736,25 @@ evaluator:
 | `bone`, `conspace` | a pose bone's matrix from its parent and channels; constraint spaces; the influence blend | bit for bit |
 | `object` | an object's matrix: channels, deltas, object and bone parents; the write direction of an assigned world matrix; cameras' projections | bit for bit |
 | `con_copy`, `con_track` | Copy Transforms, Rotation, Location, Transformation; Limit Rotation, Damped, Locked Track, Track To | bit for bit (52,600 cases) |
-| `ik` | Blender's standard IK (selectively damped least squares, its stopping rule, locks, limits, the pole, the influence inside the solve) | 1.4e-4 a matrix entry near the origin |
+| `ik` | Blender's standard IK (selectively damped least squares, its stopping rule, locks, limits, the pole, the influence inside the solve), in Blender's operation order | bit for bit (five productions) |
 | `shapes`, `curve`, `values` | drivers' variables and shape key values; curve points and hooks; outputs that are not matrices | 4.6e-6 |
-| `handles` | `FCurve.update()`'s handle recalculation (every handle type, auto smoothing) | 1.3e-5 |
+| `handles` | `FCurve.update()`'s handle recalculation (every handle type, auto smoothing), Blender's own steps in its 32-bit floats | bit for bit |
 | `eval` | the evaluator: a dependency order at bone granularity (objects, bones, IK trees) built once; a frame allocates nothing; scoped to a cut of what is asked | 1.8e-6 |
 
 **Blender's bits.** Blender computes a frame in 32-bit floats in an order of its own; the evaluator follows it
 operation by operation wherever the result is not iterative: an F-curve's value (a linear segment multiplied before
 divided, extrapolation slope first, the Bezier value in 32 bits with only its parameter solved in 64), an object's
 matrix, a bone's rest and pose matrices, the constraint spaces (a bone with any constraint, muted too, goes to world
-space and back), the copy and track constraints. On the bench (3101 frames, 9.6 M bone matrices) and two other
-productions, every bone and object IK does not move is Blender's bit for bit, and so are cameras, `hide_render`,
-shape keys and influences.
+space and back), the copy and track constraints. On the bench (3101 frames, 15.2 M bone matrices) every bone and
+object is Blender's bit for bit, and so are cameras, `hide_render`, shape keys and influences; on four other
+productions every bone is (11.7 M matrices).
 
-**What differs: IK.** An iterative solve stops where its last step fell under a threshold, so two correct solvers part
-by up to that step; ours is 64-bit, Blender's 32-bit. The bench's IK bones are within 5.4e-4 near the origin and
-1.1e-3 at 400 m, the objects riding them within 8e-6 and 9.3e-5 ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)).
+**IK too.** An iterative solve stops where its last step fell under a threshold, so two solvers agree to the bit only
+when every operation of every iteration does. `ik` runs Blender's solve in Blender's order: its 32-bit steps around
+the solve and its 64-bit core, Eigen's sums and Jacobi SVD as Blender's x86-64 build computes them
+([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)). What is not Blender's on those productions
+is named by the check: F-curve noise modifiers (one production; `Unsupported`), and on one production 1 % of the
+values of the objects riding bones under IK, one float32 step (3e-7) off with every bone equal (cause not found).
 
 `mkr-rig check SCENE TRUTH [--frames A:B[:STEP]] [--worst N]` evaluates a scene file on all cores and compares every
 value with a truth dump by family (bones and objects split by whether IK moves them and by distance from the origin,
@@ -1064,20 +1067,17 @@ with the curve's extrapolation and auto smoothing; keys already in order and the
 without the normalising). Several windows read off the curve as it was are written in one pass, each old key copied
 once. `hold_rows` holds every curve in one parallel pass, each curve's keys kept until the caller has sized the scene
 file's key columns by their counts, then `write_rows` writes them in (`mkr_rig_hold_rows`, `mkr_rig_held_take`: the
-library owns the rows between the two calls). The handles' CONT_ACCEL solve, about half of the time on the bench,
-reuses its buffers per thread, takes each segment's third once, and after its first round solves again only the
-stretches (between held slopes) holding a slope whose state changed and checks again only their rows and the next
-one either side, every other row's verdict kept: the same operations on each key as a full pass, the same bits.
+library owns the rows between the two calls). The handles' solve reuses its buffers per thread.
 Proof (`tests/blender/held_cases.py` runs the stage's own `hold_all` in Blender; constant, linear, Bezier and mixed
 curves, every handle type, integer and boolean curves,
 windows on, between, over and past keys, strip clocks): counts, frames, interpolation, handle types, easing exact;
-values within 4.3e-6 of the range, handles within 7.6e-6; 61 synthetic cases (CONT_ACCEL with mixed handle types, none
-of the build's kind) refused.
+values and handles Blender's numbers (within the cases' printed decimals), 115 cases.
 
 ## Exactness: what is Blender's to the bit, and what is not
 
-The aim is Blender's bits wherever Blender's arithmetic is not iterative: a stage's solver inputs are cache keys, so
-one last bit lost re-solves a grip (12 to 33 s) or moves a chaotic solve. What is left differs for a named cause:
+The aim is Blender's bits: a stage's solver inputs are cache keys, so one last bit lost re-solves a grip (12 to 33 s)
+or moves a chaotic solve. Every solve of the bench gets Blender's key, and the beds' hair is Blender's. What still
+differs has a named cause:
 
 | What | Against Blender | Why |
 |---|---|---|
@@ -1086,11 +1086,11 @@ one last bit lost re-solves a grip (12 to 33 s) or moves a chaotic solve. What i
 | Mesh Cache positions, the bake's rows and bake.json | bit for bit; a row within one float32 step (numpy's inverse against glam's) | |
 | xf values and their array forms (inverse, products, normalisation, every rotation operation, BVH and KD queries) | bit for bit on recorded cases | `mkmmd/scn/_xf32.py`, `_xf_bvh.py` |
 | bones under IK | bit for bit on the bench (3101 frames, 130 trees) and four test projects (every IK'd bone value, members 400 m out too) | Blender's 32-bit steps around the solve (setup, the goal from world space, the influence's blends, the write-back) and its 64-bit solve in its own operation order: Eigen's fixed-size 3x3 sums as its x86-64-v2 build sums them (no fused multiply-add) and Eigen's `JacobiSVD` ported; proved iteration by iteration against Blender's solver sources built standalone |
-| what rides IK bones | bit for bit where the bones under IK are | |
-| **hair (strand solves)** | another valid run, not Blender's | CHAOTIC: Blender's exact inputs give the cached result to the bit; the native inputs are Blender's but the columns of bones under IK (the IK floor); ONE float32 step (3e-7 m) on one knee moves the guitarist's hair up to 0.78 m from a contact 500 frames in (the hair lands on the other side of it). So a strand result is a deterministic function of its input, and the native build's hair must be deterministic (the same input solved alone and in a batch: equal bits) and valid (root pins, stretch, floor margins), not Blender's; the equality proof is the FED build (strands answered from Blender's results): on the bench it draws Blender's frames (0 to 40 pixels of 2 million over 2/255) |
-| the strap's point cache | 6.1e-7 m at the worst vertex | not chaotic: inherits the skinned points under IK |
-| **key handles** | 1 ulp (float32) on some Bezier handles at non-integer frames; the stepped closing key's right handle on some curves | Blender's smoothing order in `FCurve.update`, not recorded |
-| curve meshes' normals | within 7e-5 (1.6e-3 at fold vertices); caps at height ties triangulated otherwise | Blender's float32 Newell sums are noise there; the ring's float32 bits |
+| what rides IK bones | bit for bit on the bench and three productions; on a fourth 155 of 15,523 values one float32 step (3e-7) off, the bones equal | cause not found |
+| **hair, cables, straps (the solves)** | Blender's: every solve gets Blender's input key, so its result is the same cached result | A solve is chaotic and cached under a hash of its input arrays: one float32 step (3e-7 m) on one knee moved the guitarist's hair up to 0.78 m, 500 frames on. On the bench the 25 solves (17 strand passes, 2 cables, 6 straps) and the 98 grips of a native build have the keys of Blender's build of the same code, and the bake's joints are Blender's within 2.3e-10 on every frame a member shows (project A's within 1.8e-15). What kept them apart until both were Blender's bits: the bones under IK, and Bezier handles one float32 step off on 351 keys of the bench |
+| the strap's point cache | bit for bit; its normals in the bake within 3.2e-6 | the solve gets Blender's key |
+| key handles | bit for bit (every key of every curve of the bench's Blender build, 29.7 M, and of another production, 4.4 M) | `handles` follows Blender's computation step for step |
+| curve meshes' normals | within 7e-5 (1.6e-3 at fold vertices; the bench: 2.2e-3 near the origin, 3.9e-2 on a thread 400 m out, where a tube's vertices are within three float32 steps, 9.2e-5); caps at height ties triangulated otherwise | Blender's float32 Newell sums are noise there; the ring's float32 bits |
 | deformed custom normals | 0.013 % of corners above 1e-4 | open fans (span rounding; one-sharp-edge fans) |
 | bend tables | a fit, not Blender's tables; 0.01 % of corner-frames over 1 degree on the bench | fans with candidate edges about as good: rounding-step ties |
 | `sc.view` (`world_to_camera_view`) | within 9.5e-7 | the order of Blender's float32 arithmetic not recorded |
@@ -1153,8 +1153,8 @@ read in a fraction of a second.
   own space, deformed ones in a tree of the frame's mesh only on frames a ray crosses their bounds. Objects with no
   native mesh cannot stop a ray and are named per row (`left_out`).
 - **Proof** (project A, nine `[[check]]`s and fifteen `mk q` expressions over 240 frames): natively the same nine
-  verdicts, and the same values but on IK bones (a contact 50.3315 against 50.3307 mm); the sample arrays bit for bit
-  but bones under IK, `sample`'s tails and `screen` (9.5e-7).
+  verdicts and values, the contacts on bones under IK too, and fourteen of the expressions' values; `screen` within
+  9.5e-7 (`sc.view`).
 - Tests: `tests/test_native_checks.py`.
 
 ## How a change is proved
@@ -1190,6 +1190,12 @@ tolerated or "structure", the proven cause, who proved and who approved it): not
 | C | vehicles (a car leaving the road), a model with rig.json folds on a motion strip, three ribbons, fractional start frames | 2 s at 30 fps |
 | D | B without `[look] breathe`: the native gate for motion, ribbons, text, the truck and the dragonfly | 120 |
 | E | screen-type words (lyric lines and calls, slam, flow, torn backing, glow), two outputs | 180 |
+
+Natively (2026-12-05): every stage of the five passes from the golden's scene before it, with one accepted class
+(project A: twelve stored values of a hidden mesh's shape keys after the sim stage's walks, which Blender's stored
+values do not follow). Built whole natively, C and E pass every stage and the bake (`bakediff` SAME within 1e-5); A, B
+and D pass every stage and differ in the bake alone, in curve tubes' normals
+([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)).
 
 **What counts as the same**: every stage's `scene.json` and every key array byte for byte, the bake's files byte for
 byte (bake.json after the normaliser) and `bakediff`. The normaliser takes out what two golden builds of the same code
@@ -1241,9 +1247,9 @@ frame is "over" unless it is a few fans of a large mesh: the max is printed for 
 
 ### Frames
 
-mkr's frames of a native build against the golden's: `mk render --engine mkr --no-blender` in each copy, compared
-pixel by pixel. On project A with every solver fed Blender's inputs, 0 to 166 pixels of 2.07 M differ by more than
-2/255, on IK edges; unfed, only what the strand solves move (hair, ear tips, a hem).
+mkr's frames of a native build against Blender's build of the same code: `mk render --engine mkr --no-blender` in each
+copy, compared pixel by pixel. On the bench, six frames at 1080x1920: five the same in every pixel, one pixel of the
+sixth apart.
 
 ## Measured speeds
 
@@ -1274,8 +1280,9 @@ other native numbers on a loaded one.
 | screen-type maps, one production's 150 words | 0.83 CPU s | ≈350 CPU s (evaluating 216, drawing 76, fitting 58) | loaded |
 | screen type through the assembler, project E's 20 words | 0.19 CPU s | the golden's bake stage 31.5 of its 32.3 s on the words (wall) | loaded |
 | `held`, 66,000 curves of 30 keys, two windows | 113-131 ms on 12 cores | the stage's Python 30 s (45 s on the bench's real curves) | wall, warm |
-| the stepped stage, the bench's 11,389 curves | 1.0 s wall in the build; one stage alone 5.4 CPU s, 1.1-1.2 s wall; its hold (`rig.hold`, one thread) 24.2 G instructions, 31.3 G before the one-pass hold and the CONT_ACCEL solve's cuts | 38-84 s | the build quiet; one stage at load 15-20 |
-| the sim stage, the bench (every solve a cache hit) | 5.8 s wall, 18.9 CPU s in the build: sampling about 3.1, key writes 1.5 (26 M keys; their handles, one thread, 17 % fewer instructions since the CONT_ACCEL solve's cuts), straps 2.4 | 140 s | the build quiet; the parts at load 6-12 |
+| key handles, 60,000 curves of 30 keys | 29-31 ms on 12 cores, 143 ms on one thread | | wall, loaded |
+| the stepped stage, the bench's 11,389 curves | 1.0 s wall in the build; one stage alone 5.4 CPU s, 1.1-1.2 s wall | 38-84 s | the build quiet; one stage at load 15-20 |
+| the sim stage, the bench (every solve a cache hit) | 5.8 s wall, 18.9 CPU s in the build: sampling about 3.1, key writes 1.5 (26 M keys and their handles), straps 2.4 | 140 s | the build quiet; the parts at load 6-12 |
 | the bench's pose and perform, where their time goes | pose 8.8 s, perform 4.5 s wall in the build; waiting for the scene after writes about a quarter of pose (the per-call cost of keeping it in step: 9,000 reads, not the changes; a member's arms rigged before its reads: 280 samplers built 1.0 s -> 247 0.4 s, samples 2.2 -> 1.3 s, pose 14.6 -> 13.4 inclusive); a hand's finger keys 1.5 s and perform's bone keys 0.7 s inclusive (one `key_many` each); perform's gaze samples 1.9 s over 13 calls (a frame change each: see perform above) | 30 s, 46 s | the build quiet; the parts by `timed.py` on a loaded machine (inclusive CPU, inflated) |
 | a structural patch, the bench | 0.4-0.6 ms; the evaluator after it 0.036-0.05 s | (the whole text and open 0.12-0.18 s) | CPU, one thread, load 25-40 |
 | the backend after a frame change, the bench: `world` / a stored read | 0.2-0.25 / 0.4-0.5 ms | | CPU, load 30-50 |
@@ -1294,8 +1301,10 @@ other native numbers on a loaded one.
 
 - **Refused stages and bake kinds** ([the table](#when-mk-build-builds-natively)): cloth, dripping words, a `value`
   with a `reveal`, three screen-type cases, point rings.
-- **The IK floor and chaotic solves** ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)): a native
-  build is not Blender's to the bit wherever IK reaches, and its hair is another run of the same solve.
+- **What is not Blender's to the bit** ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)): curve
+  tubes' normals, deformed custom normals, the bend tables (a fit), `sc.view`, and what the bake places 100 m and more
+  from the origin (within three float32 steps). A solve stays chaotic: a project whose native inputs were one float32
+  step from Blender's would get another run of its hair; the bench's and the beds' are Blender's.
 - **A breathing project gains nothing from the native stamp**: the breathe stage's probe build (`ctx.breath_probe`, a
   handle of the native scene) cannot be kept, so no stage's result is kept and every build that finds a change runs
   from the start; and the probe's scratch file (`.mk/cache/breathe/result.json`, read before the stages) is not as the
