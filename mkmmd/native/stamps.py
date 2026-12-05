@@ -663,6 +663,26 @@ class _Derived:
 _DERIVED = _Derived()
 
 
+class behalf:
+    """What a short path makes in place of a stage it keeps (mkmmd.native.shortpath: the cameras' rows of the bake,
+    the clip keys the look path puts on after the save), as `with behalf():`: what it writes is the build's
+    (`Build.written`: the kept traces' stamps of it are taken as the path leaves it, `Build.short_finish`), what it
+    reads is no read of the stage running now (the kept stage's trace, a whole build's, stands for it). A class, not
+    a generator: no code of contextlib's runs in the stage."""
+
+    def __enter__(self):
+        global _CUR
+        self.cur, _CUR = _CUR, (Trace() if _ACTIVE is not None else _CUR)
+        return self
+
+    def __exit__(self, *exc):
+        global _CUR
+        _CUR = self.cur
+        if _MON and _ACTIVE is not None:
+            sys.monitoring.restart_events()   # the code it ran is noted again in the stage that goes on
+        return False
+
+
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_TRUNC
 _HOOKED = []
 _stat0, _lstat0 = os.stat, os.lstat
@@ -1015,10 +1035,9 @@ class Build:
         if not self.unchanged and self.old is not None and self.first > 0:
             kept = [i for i, s in enumerate(self.stages[:self.first]) if s in self.old["keeps"]
                     and os.path.isdir(self.old["keeps"][s]["folder"])]
-            self.base = kept[-1] if kept else None
         self.short = self.short_why = None
         self._short_part = None
-        if not self.unchanged and self.old is not None and self.old.get("short") and not os.environ.get(FROM):
+        if not self.unchanged:
             self.short = self._short()
         self.times["check"] = round(_cpu() - c0, 2)
         if self.unchanged or dry or self.short:  # dry: the decision only (`explain`); short: `shortpath` builds
@@ -1042,17 +1061,38 @@ class Build:
     def _short(self):
         """A short path for what changed (mkmmd.native.shortpath): ("cameras", camera_change's) or ("looks",
         look_change's) when mkmmd.core.buildstamp's rule takes it, every other read of every stage as it was (`_first`
-        with the changed tables' reads left to the rule); else None."""
+        with the changed tables' reads left to the rule); else None, `short_why` saying why (each rule's failed
+        condition, or the read that was not as it was)."""
         from ..core import buildstamp as BS
-        rec = self.old["short"]
-        got = BS.camera_change(rec, self.project0, lambda: self._first(self.data0, ("shot",))[0] is None)
+        if self.old is None or os.environ.get(FROM):
+            self.short_why = self.why
+            return None
+        rec = self.old.get("short")
+        if not rec:
+            self.short_why = "the last build kept no record for them (a build without shots or save, or one that failed)"
+            return None
+        why, read = [], []
+        got = BS.camera_change(rec, self.project0, lambda: self._held(("shot",), read), why)
         if got is not None:
             return "cameras", got
         changed = tuple(BS.changed_tables(rec, self.data0) or ())
-        got = BS.look_change(rec, self.project0, lambda: self._first(self.data0, changed)[0] is None)
+        got = BS.look_change(rec, self.project0, lambda: self._held(changed, read), why)
         if got is not None:
             return "looks", got
+        read = iter(read)
+        self.short_why = "; ".join(f"{kind}: {w}" + (f" ({next(read, '')})" if w == "a read is not as it was" else "")
+                                   for kind, w in zip(("cameras", "looks"), why))
         return None
+
+    def _held(self, skip, read):
+        """Whether every read of every stage but those of the tables `skip` is as it was; else the one that is not
+        added to the list `read`."""
+        i, why = self._first(self.data0, skip)
+        if i is None:
+            return True
+        own = why.startswith(("mk.toml ", "file ", "folder ", "made file ", "not built ", "failed "))   # a stage's read
+        read.append(f"{self.stages[i]}: {why}" if own else why)   # (else the job, the stages or what they all read)
+        return False
 
     def _trim(self):
         """The last stamp as far as this build keeps it (the stages up to `base`), written now: a build that stops
@@ -1389,6 +1429,10 @@ class Build:
                     elif tr.stamps[p] is not None and _stamp(p) is None and tr.stamps[p][0] == "f":
                         del tr.stamps[p]            # read, then gone: the build's own scratch
                 tr.listings = {d: _names(d) for d in tr.dirs if not _under(d, self.roots) and not d.startswith(self.stem)}   # as the build leaves them
+            elif self._retrace:                     # a short path's restored or kept stage: what the path wrote, as
+                for p in tr.stamps:                 # it leaves it (`short_finish`)
+                    if p in written:
+                        tr.stamps[p] = _stamp(p)
         _fingerprints(traces, old.get("traces") or {})
         keeps = {s: k for s, k in (old.get("keeps") or {}).items()
                  if self.base is not None and self.stages.index(s) <= min(self.base, self._stale - 1)}
@@ -1482,19 +1526,28 @@ class Build:
     def resume(self, first, why, kept=()):
         """The stages from `stages[first]` on (a short path's clip, save and bake after it made its change) run traced
         as a build's stages, the ones before restored; `kept`: stages after it the short path made what they make by
-        itself (the look path's bake.json), their traces kept as they were."""
+        itself (the look path's bake.json, the cameras' rows of the bake: `behalf`), their traces kept as they were."""
         self.base, self.first, self.why, self._kept = first - 1, first, why, tuple(kept)
         self._since = _cpu()
         self._last_keep = 0.0
         self._start()
 
+    def runs(self, st):
+        """A stage the short path meant to keep runs after all (what it makes could not be made by itself): its
+        trace is this build's."""
+        self._kept = tuple(s for s in self._kept if s != st)
+
     _stale = 10 ** 9                          # the index of the first stage whose keep no longer holds (`short_finish`)
     _kept = ()                                # stages after `base` restored as they were (`resume`)
+    _retrace = False                          # the restored stages' stamps of what this build wrote taken again
 
     def short_finish(self, res, skip):
         """`finish` for a short path that made the scene and the bake of today's tables: the reads of the tables
-        `skip` (which the rule judged) take today's values in every restored stage's trace, and the keeps from
-        shots on go (their scenes hold what the short path made again) but the one the stages it ran made."""
+        `skip` (which the rule judged) take today's values in every restored stage's trace, as do their stamps of the
+        files the path wrote (the restored stages' results are those of a whole build reading them as the path left
+        them: the path's proof, `mk build --native --verify-stamps`), and the keeps from shots on go (their scenes
+        hold what the short path made again) but the one the stages it ran made. The stamp then watches what a
+        whole build's does, each read as it is now."""
         import copy
         data, copied = self.data0, False
         for st in [SETUP] + [s for i, s in enumerate(self.stages) if i <= self.base or s in self._kept]:
@@ -1509,6 +1562,7 @@ class Build:
                 _replay(data, tr.writes)
         self.traces.pop(SETUP, None)
         self._stale = self.stages.index("shots")
+        self._retrace = True
         return self.finish(res)
 
 

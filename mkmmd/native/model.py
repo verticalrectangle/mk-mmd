@@ -509,6 +509,28 @@ class Scene:
             out.add(i)
         return out
 
+    def fcurves_touched_since(self, mark):
+        """The F-curve indices made, or whose keys or settings were written, after `mark` (a removed curve's index
+        too: it stays in the table, in no action). The other records written are not asked: no record-to-datablock
+        map, so it costs what changed since `mark`, not the scene (a restored model's map is a walk of it all)."""
+        self.generation                         # in-place writes into values handed out found and logged
+        fc = self._fc_map()
+        out = {fc[id(r)] for r, _ in self._recent(self._fc_new, mark) if id(r) in fc}
+        rest = set()
+        for x, _ in self._recent(self._log, mark):
+            i = fc.get(id(x))
+            if i is None:
+                rest.add(id(x))
+            else:
+                out.add(i)
+        if rest:                                # other records written: those under a curve's modifiers count
+            mods = {}
+            for i, f in enumerate(self._doc["fcurves"]):
+                if f["modifiers"]:
+                    _own(f["modifiers"], i, mods)
+            out.update(mods[k] for k in rest if k in mods)
+        return out
+
     @staticmethod
     def _recent(log, mark):
         """The entries of `log` (kept in the order of their generations: a change moves its entry to the end) after

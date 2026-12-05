@@ -61,7 +61,7 @@ What is refused today, each from its module's `native_refuses`:
 | cloth | a cast member has a `[cloth.<cast>]` table switched on | Blender's cloth simulation, and the garment bound to the cloth by Surface Deform, which only Blender evaluates |
 | text | a word drips (`kinetic.drip`, or `leave = "drip"` on lyrics or calls) | its letters fall by Blender's Random Value numbers, which nothing records |
 | text | a `[[text]]` with both `value` and `reveal` | their states are captured apart, not as a product |
-| text | a screen word whose orbit tracks an object; a bent word with tracking, wobble or weight; an outline on a wobbling word | [Screen type](#screen-type): bent letters moving apart are no longer one shape, and Blender welds the outlines of letters that come within 1e-5 em of each other, so the outline's mesh changes as the letters move |
+| text | a screen word whose orbit tracks an object; a bent word with tracking, wobble or weight; an outline on a wobbling word | [Screen type](#screen-type): bent letters moving apart are no longer one shape; Blender grows a wobbling word's outline round each frame's turned letters, so on a very short rim edge a band turns with that frame's float32 rounding and the welds change with the letters' places: a letter and its outline are no rigid piece, which a record of rigid pieces cannot hold |
 | bake | a `[[ring]]` centred on a point | point rings are not baked natively |
 
 Native since the first cut of this page: `[look] breathe` (its probe is a second NATIVE build of the stages that make
@@ -109,15 +109,30 @@ clip.json takes their keys and what the search saw on their frames (its report m
 clip.reach.npz, the objects' reach over the live frames, stays), every shot camera's `clip_start` is keyed from it
 and the scene file saved. Without `walk.json`, with other shot cameras than the bake's, or when a camera's lit row is
 laid out otherwise, the whole bake runs (the log says why). Looks: every look normalised again (`shots.relook`), bake.json's records
-of the looks written (`bake.relook`), then the save, which writes the scene file once: every shot camera's clip keys
-from the last search's `clip.json` go on after its move to frame0 (`ctx.on_frame0`), where the bake would key them
-(the bake's rows stand). Each condition under which Blender's path builds whole has the stamp's
-rule decide instead (the report's `stamps.short` says why); the keeps after shots are dropped (they hold the old
-cameras or looks). The report's `stamps.short`, `cameras` or `looks` say which path ran; `--verify-stamps` compares
-it with a whole build. Measured on the bench (loaded machine): a lens, 19 s wall (replay 2.5, save 3.7, the
-camera-only bake 4.4: its walk 1.7, the splice 1.4, keys and save 0.9; the stamp's restore and checks the rest); a
-tone's colour, 14 CPU-s (relook 2.7, the one save, bake.json 1.8; the save is a whole write of the scene file, 4 to
-13 s wall with the machine's load), against the stages from shots on.
+of the looks written (`bake.relook`), then the save as in a whole build (what it keeps is what a whole build keeps
+after `save`, so a camera path can start from it), then every shot camera's clip keys from the last search's
+`clip.json` put on and the scene file saved again, as the bake keys and saves it (the bake's rows stand). Each
+condition under which Blender's path builds whole has the stamp's rule decide instead; the report's `stamps.short`
+then names, for each rule, the condition that failed or the read that was not as it was (`cameras: the tables
+changed are not [[shot]] alone: pose; looks: …`, `looks: a read is not as it was (bake: file …)`). The keeps after
+shots are dropped (they hold the old cameras or looks). The report's `stamps.short`, `cameras` or `looks` say which
+path ran; `--verify-stamps` compares it with a whole build.
+
+**What the stamp records after a path** is what it records after a whole build of the same mk.toml, not the path's
+history: per stage, the same files, tables and folders, each as it is now. The stages the path ran (clip and save,
+or save) are traced as a build's. The stages it kept or restored keep the traces of the build that made them, with
+their reads of the tables the rule judged taken at today's values and their stamps of every file the path wrote (the
+camera path's `clip.json`) taken as the path left it (`Build.short_finish`): their results are a whole build's
+reading those files, which `--verify-stamps` proves. What the path makes in place of a kept stage (the cameras' rows,
+the look path's clip keys: `stamps.behalf`) writes as the build, and its reads are none of the stage running then.
+So the next build compares as after a whole build: nothing changed is `unchanged`, an edit after a path takes its
+own path, and a file a kept stage read from outside the build, changed, runs that stage. Two kinds of watched file
+may still differ from a whole build's: a cache the bake reads under the tables' hash (`<cache>/points/<hash>.json`,
+read through the cut's plan: the kept trace names the file of the tables it was built from, with the same points),
+and the Python library's own files, which go to the stage that first imports them. Measured on the bench (load 3 to
+5): a lens, 9.5 s wall, 14 CPU-s (replay 1.7, save 2.1, the camera-only bake 2.6; the stamp's restore, check and
+record the rest); a tone's colour, 7.7 s wall, 9 CPU-s (relook 1.3, the save 3.0, bake.json 0.9, then the clip keys
+and the second save), against the stages from shots on.
 
 **Blender's backend bakes through the same assembler.** `mk build` in Blender writes its bake with the native bake
 too (`mkmmd/blender/build/bake_native.py`, `--baker native`, the CLI's default): Blender captures the built scene as
@@ -518,7 +533,14 @@ The evaluator runs on a parsed copy of the model's scene in `mkr-rig`; `Sync` se
 - anything structural (a new object, curve, constraint, collection link, a merged part): a PATCH of the parsed scene
   (`rig.Scene.patch`, below): the records marked changed, every datablock the evaluator was not sent, the new or
   written curves with their keys;
-- the whole text again only for a remove or rename, or when the read key arrays changed.
+- the whole text again only for a remove or rename, or when the read key arrays changed otherwise than by a part
+  merged. A merge (`Scene.part`) first brings the evaluator in step (`Sync.merging`), so the merge alone lies between
+  them: its records go as a patch with every collection and the view layers, and its curves' read keys are copied
+  after the keys already handed over (`_append_read`), not the whole text encoded and parsed again.
+
+Which objects a frame change or `update` evaluates for keys written (`keyed_objects`) comes from the curves made or
+written since the mark alone (`model.Scene.fcurves_touched_since`), with no map of every record to its datablock: a
+model read back from a keep pays for what changed since, not for a walk of the whole scene.
 
 Every lazy and every patched path is checked against the eager one: a run that pays every frame change at once saves
 the same bytes, and patch on or off gives identical trees on every stage of three projects. Counts and times are in
@@ -859,9 +881,18 @@ COMPUTES them from the channels (`mkmmd/native/screentype.py`).
   matrix and every keyed Value node from the evaluator in one sampler, the other nodes' defaults, the show window:
   one record per word, and `left_out` with the reason.
 - **Refused by name** (`refuses(...)` from the text's tables alone, so a build sends the word to Blender before
-  building; `ScreenTypeError` at bake time): Drip; an orbit that tracks an object; Weight with an outline; bend with
-  tracking, wobble or weight;
-  Reveal (the typewriter); a world matrix that moves in the window or mixes the depth into the plane.
+  building; `ScreenTypeError` at bake time): Drip; an orbit that tracks an object; bend with tracking, wobble or
+  weight; an outline on a wobbling word; at bake time a keyed Weight whose outline's welds change over its range,
+  letters whose outlines are welded into one piece at rest and move apart, a world matrix that moves in the window or
+  mixes the depth into the plane.
+- **An outline on a wobbling word** stays refused: Blender grows the outline round each frame's turned letters. Its
+  round corners are discs that keep their own axes (the native maps move each as a piece of its own, `_unwelded`), but
+  a band on a very short rim edge (a font's curve points some 4e-5 em apart, as in one heavy sans's "m") points where that
+  frame's float32 rounding of the turned rim sends it, and the welds (1e-5 em) change with the letters' places. On
+  eight recorded words (outlined, wobbling, 33 frames each) Blender's own letter-and-outline pieces are up to 2.5e-4 em
+  off any rigid motion, one band quad split the other way (0.14 em), and one word's triangle count changes from frame to
+  frame; the native maps hold four of the words within 1e-5 em of Blender's every corner, not the other four. Which
+  words have such edges is the font's curves, not the text's tables, so no table rule tells them apart.
 - **Proof**: three productions' words (336 words, 13,545 frames): native maps against the golden fit within the
   fit's own tolerance (1e-5) and against Blender's vertices within 1.7e-7, show and alpha equal; project E's 20 words
   through `words` from the golden scene: within 1.0006e-5 of the golden fit, none left out. Unit cases
@@ -1181,7 +1212,7 @@ other native numbers on a loaded one.
 | What | Native | Blender | Condition |
 |---|---|---|---|
 | **the bench, whole `mk build --native`** (no Blender process, parts and solver caches warm, stamps off) | **39-43 s wall, 77-78 CPU s.** Wall per stage: props 1.0, cast 1.8, pose 8.8, perform 4.5, shots 0.7, keys 0.7, sim 5.8, stepped 1.0, marionette 1.7, yarn 1.05, save 3.25, bake 6.1 | 591 s wall: sets 23, props 4, cast 8, pose 30, perform 46, sim 140, stepped 46, marionette 13, yarn 52, bake 225 | both: wall, quiet machine. Fifteen times, not a hundred: what is left is the stages' own Python and the scene kept in step after each of their writes (pose, perform), the solves' sampling and key writes (sim) and the walk with its assembler (bake) |
-| the bench after an edit, stamps on | nothing changed 0.6 s; one shot's lens 9.1 s (the camera path); a tone's colour 7.6 s (the look path); the first build of a project with stamps on 55 s | | wall, quiet machine; each result the same as a whole build of the same mk.toml (scene and bake, tolerance 0). The build that follows a camera path: [Known limits](#known-limits) |
+| the bench after an edit, stamps on | in order: the first build of the project with stamps on 50 s; nothing changed 0.7 s; one shot's lens 9.5 s (the camera path); nothing changed 0.56 s (unchanged); a tone's colour 7.7 s (the look path); nothing changed 0.57 s; the lens again 9.2 s (the camera path); nothing changed 0.54 s | | wall, load 3 to 5, frozen binaries; after the lens, the tone and the lens again, the scene, the bake and `clip.json` the same as a whole build of the same mk.toml (stamps off, another out folder; tolerance 0, `clip.json` byte for byte) |
 | project A, whole native build, nothing fed | CPU pose 13.0, perform 3.2, sim 6.4, bake 8.2; ≈34 CPU s for all stages but sets | pose 12.5, perform 3.6, sim 9.7, bake 23.4 (wall) | load 30-50; grip solves all cache hits |
 | project A, the last three stages | bake 8.0 s wall | bake stage 23.4 s | loaded |
 | the evaluator, the bench's 3101 frames | 1.5 s on 12 cores (8.5 s on one, half of it the 130 IK trees) | 69 s for the bake's walk; 186 s in a build's 78,569 frame changes | wall, load not recorded |
@@ -1209,6 +1240,7 @@ other native numbers on a loaded one.
 | the backend, the bench: a frame after a key write / after a new object | 70-87 / 100-113 ms (most of it the sampler's evaluator rebuilt) | | CPU, load 30-50 |
 | the backend, the bench: `sample` of 383 bones × 3101 frames / the save | 1.1-1.5 s / 2.1-2.7 s | | CPU, load 30-50 |
 | the native model, the bench: read / write | 0.34-0.46 s / 0.26 s (0.6 s with curves rewritten) | | wall |
+| the evaluator after a part merged, the bench (cast, props) | one patch a merge: cast 1 whole open in 6 merges, props 1 in 15; one-stage CPU cast 2.8 s, props 2.0 s (timed run) | (the whole text opened: 0.07-0.14 s) | CPU, one-stage timed runs, load not recorded |
 | the parts, the bench's 29: read / merge / check every key | 0.20-0.64 / 0.08-0.24 / 0.07-0.25 s | sets, props, cast stages 33.6 s | load 15 |
 | project A's set, props, cast stages, parts warm | 0.8, 2.5, 0.35 s | 48.4, 4.9, 1.3 s | wall, load 30-50 |
 | making parts cold (one Blender), project A | the set 40-46 CPU s, props 0.1-2.0, models 1.2-3.3; start 0.6-0.9 | | CPU, load 30-50 |
@@ -1228,11 +1260,6 @@ other native numbers on a loaded one.
   rule of live objects computed on the scene file, a scoped `mkr-rig bake --scope NAMES --from LAST_BAKE`
   (`mkr-rig time --scope` evaluates one member's objects in 3 to 10 % of a frame's cost), the clip search scoped with
   the last `clip.reach.npz`, and the static part assembled whole.
-- **The build after a camera path is not yet a short one.** The stamp a camera path writes keeps the last build's
-  bake trace as it was, with its read of `clip.json` as that file was before the path wrote it again. The next build
-  therefore runs the bake stage whole even with nothing changed (9.6 s on the bench), and a look change made then
-  builds by the stamp's rule from the shots stage on (26 s) instead of taking the look path (7.6 s). The results are
-  right, the stamp errs to the side of building. A look path leaves no such trace behind.
 - **State left after a walk**: the native frame change follows Blender's recorded rules, but some saved values differ
   after the last walk of a stage (driven slots excluded from the write-back, material node-tree driven values, an
   armature's saved box in cases not yet recorded).

@@ -184,7 +184,7 @@ def _merge_clip(path, part, cams, shots):
         seen[f"{f},{live[int(f)].index(mine[int(j)])}"] = v
     old["report"] = _report([v for k in old["keys"] for v in k["values"]], len(old["keys"]))
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(old, ensure_ascii=False))
+        fh.write(json.dumps(old, ensure_ascii=False) + "\n")   # as the search writes it (clip::walk `Clip::json`)
     return old["report"]
 
 

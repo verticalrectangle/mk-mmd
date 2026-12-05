@@ -91,7 +91,7 @@ class Sync:
         self.mark = None        # the model's mark it stands for
         self.samplers = {}      # request key -> rig.Sampler on self.rs
         self.buf = None         # {array: ndarray with room}: the read keys, then the written curves'
-        self.base = None        # (keys, ext rows) of the read arrays at the head of self.buf
+        self.merge = None       # (mark before, mark after) of the part merged last on an evaluator in step
         self.used = None        # (keys, ext rows) of self.buf handed over
         self.times = {"json": 0.0, "open": 0.0, "opens": 0, "set_keys": 0.0, "key_updates": 0, "syncs": 0}
         self.unsettled = {}     # what could not be written back, and why
@@ -195,6 +195,7 @@ class Sync:
         n0, m0 = K["key_frame"].shape[0], K["key_ext_f32"].shape[0]
         self.rs = None
         self.samplers = {}
+        self.buf = None                            # (the old one stays with the versions that use it)
         if own:
             self._room(n0, m0, sum(len(o) for _, o in own), sum(len(o) for _, o in own))
             self.used = (n0, m0)
@@ -238,18 +239,20 @@ class Sync:
         False when it cannot (a rename, a remove, a merge: reopened)."""
         m = self.m
         ch = m.changes_since(self.mark)
-        if ch["all"] or ch["removed"] or getattr(self, "_sent", None) is None:
+        merged = self.merge is not None and self.merge[0] == self.mark and m._all_gen <= self.merge[1]
+        if (ch["all"] and not merged) or ch["removed"] or getattr(self, "_sent", None) is None:
             return False
         K = m._keys
         sent = self._sent
-        if sent["K"] != (K["key_frame"].shape[0], K["key_ext_f32"].shape[0]):    # read keys merged in: reopened
+        grown = sent["K"] != (K["key_frame"].shape[0], K["key_ext_f32"].shape[0])
+        if grown and not merged:                   # read keys moved some other way: reopened
             return False
         t0 = time.perf_counter()
         doc, _ = self._doc()
         F = doc["fcurves"]
         docs = {k: {r["name"]: r for r in doc.get(k, ())} for k in PATCH_KINDS}   # (the document's lists: a part
         #                                                                          merged is not in `_by` yet)
-        recs, scene, owners = {}, False, set()
+        recs, scene, owners = {}, merged, set()     # a merge links into collections that are not marked
         for kind, name in ch["records"]:
             if kind == "scenes":
                 scene = True
@@ -301,13 +304,16 @@ class Sync:
         now = {_anim_key(a) for a in doc["anim"]}
         gone = [list(k) for k in sent["anim"] - now]
         own = [(i, m._own[id(F[i])]) for i in idx if id(F[i]) in m._own]
-        if own or self.used is not None:           # written keys: appended to the buffer handed over
+        read = [i for i in idx if grown and i >= sent["nfc"] and id(F[i]) not in m._own
+                and F[i]["keys"][0] >= sent["K"][0]] if grown else []   # a merged part's keys, read after the sent
+        if own or read or self.used is not None:   # written keys: appended to the buffer handed over
             if self.used is None:
                 self.used = sent["K"]
             n, mm = self.used
-            more = sum(len(o) for _, o in own)
+            more = sum(len(o) for _, o in own) + sum(F[i]["keys"][1] for i in read)
             self._room(n, mm, more, more)
             ranges = self._append(own)
+            ranges.update(self._append_read(F, read))
         else:                                      # the read arrays as they are
             ranges = {}
         fcs = [[i, dict(F[i], keys=[ranges[i][0], ranges[i][1]], ext=ranges[i][2]) if i in ranges else F[i]]
@@ -372,25 +378,19 @@ class Sync:
     def _room(self, n, mm, more, xmore):
         """A buffer holding the read keys and room for `more` keys and `xmore` handle rows after row `n` / `mm`
         (a new buffer when it lacks room: the old one stays with the versions that use it)."""
-        K = self.m._keys
-        n0, m0 = K["key_frame"].shape[0], K["key_ext_f32"].shape[0]
         b = self.buf
-        if b is not None and self.base == (n0, m0) and len(b["key_frame"]) >= n + more and \
-                len(b["key_ext_f32"]) >= mm + xmore:
+        if b is not None and len(b["key_frame"]) >= n + more and len(b["key_ext_f32"]) >= mm + xmore:
             return
         room, xroom = n + 2 * more + 65536, mm + 2 * xmore + 16384
         nb = {"key_frame": np.empty(room, np.float32), "key_value": np.empty(room, np.float32),
               "key_interp": np.empty(room, np.uint8), "key_ext_f32": np.empty((xroom, 7), np.float32),
               "key_ext_u8": np.empty((xroom, 3), np.uint8)}
-        if b is not None and self.base == (n0, m0):           # what was handed over stays where it is
-            for k in ("key_frame", "key_value", "key_interp"):
-                nb[k][:n] = b[k][:n]
-            for k in ("key_ext_f32", "key_ext_u8"):
-                nb[k][:mm] = b[k][:mm]
-        else:
-            for k in ARRAYS:
-                nb[k][:len(K[k])] = K[k]
-        self.buf, self.base = nb, (n0, m0)
+        src = self.m._keys if b is None else b           # what was handed over stays where it is
+        for k in ("key_frame", "key_value", "key_interp"):
+            nb[k][:n] = src[k][:n]
+        for k in ("key_ext_f32", "key_ext_u8"):
+            nb[k][:mm] = src[k][:mm]
+        self.buf = nb
 
     def _append(self, own):
         """The curves' keys appended after `self.used`: {index: (key start, count, handle row start or None)}."""
@@ -411,6 +411,38 @@ class Sync:
             mm += 0 if x is None else c
         self.used = (n, mm)
         return out
+
+    def _append_read(self, F, idx):
+        """The read keys of curves `idx` (a part merged after the evaluator's arrays were handed over) appended after
+        `self.used`, as `_append`."""
+        b, K = self.buf, self.m._keys
+        n, mm = self.used
+        out = {}
+        for i in idx:
+            s, c = F[i]["keys"]
+            e = F[i].get("ext")
+            for k in ("key_frame", "key_value", "key_interp"):
+                b[k][n:n + c] = K[k][s:s + c]
+            if e is not None:
+                for k in ("key_ext_f32", "key_ext_u8"):
+                    b[k][mm:mm + c] = K[k][e:e + c]
+            out[i] = (n, c, None if e is None else mm)
+            n += c
+            mm += 0 if e is None else c
+        self.used = (n, mm)
+        return out
+
+    def merging(self):
+        """A part is about to be merged (`scn_native.Scene.part`): the evaluator, when there is one, brought in step
+        first, so the merge alone stands between it and the model (`merged`; `_patch` hands it over)."""
+        if self.rs is not None:
+            self.scene()
+            return self.mark
+        return None
+
+    def merged(self, before):
+        """The part merged since `merging` answered `before`: appended records and keys only."""
+        self.merge = (before, self.m.mark()) if before is not None and before == self.mark else None
 
     def _views(self):
         n, mm = self.used
@@ -585,11 +617,13 @@ class Sync:
         objs = doc["objects"]
         if self.owed_mark is None:
             return {r["name"] for r in objs}
-        ch = m.changes_since(self.owed_mark)
-        if ch["all"] and not keys_only:
-            return {r["name"] for r in objs}
-        owners = set() if keys_only else set(ch["records"])
-        fcs = ch["keys"] | ch["fcurves_new"]
+        if keys_only:
+            owners, fcs = set(), m.fcurves_touched_since(self.owed_mark)
+        else:
+            ch = m.changes_since(self.owed_mark)
+            if ch["all"]:
+                return {r["name"] for r in objs}
+            owners, fcs = set(ch["records"]), ch["keys"] | ch["fcurves_new"]
         if not owners and not fcs:
             return set()
         if fcs:

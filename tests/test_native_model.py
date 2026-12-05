@@ -1408,3 +1408,37 @@ def test_simple_expression_rule_matches_blender(sc, tmp_path):
     sc.write(tmp_path)
     back = Scene.read(tmp_path).objects["e"].animation_data.drivers[-1].driver
     assert back._rec["is_simple_expression"] is False
+
+
+def _fc_index(sc, fc):
+    return next(i for i, r in enumerate(sc._doc["fcurves"]) if r is fc._rec)
+
+
+def test_fcurves_touched_since(sc, tmp_path):
+    act = sc.actions.new("touch")
+    sc.objects["Spinner"].animation_data_create().action = act
+    a, b = act.fcurves.new("location", index=0), act.fcurves.new("location", index=1)
+    for f in (a, b):
+        f.keyframe_points.add(2)
+    mark = sc.mark()
+    assert sc.fcurves_touched_since(mark) == set()
+    c = act.fcurves.new("location", index=2)                  # made after the mark
+    a.keyframe_points[0].co = (3.0, 1.0)                      # written after the mark
+    want = {_fc_index(sc, a), _fc_index(sc, c)}
+    assert sc.fcurves_touched_since(mark) == want
+    ch = sc.changes_since(mark)
+    assert ch["keys"] | ch["fcurves_new"] == want              # what the record-to-datablock map says too
+    gone = _fc_index(sc, c)
+    act.fcurves.remove(c)                                     # removed: its index names no curve of any action
+    assert sc.fcurves_touched_since(mark) == want and all(gone not in x["fcurves"] for x in sc._doc["actions"])
+    mod = b.modifiers.new("NOISE")
+    mark = sc.mark()
+    mod.strength = 2.0                                        # a curve's modifier written: the curve counts
+    assert sc.fcurves_touched_since(mark) == {_fc_index(sc, b)}
+    sc.write(tmp_path)
+    back = Scene.read(tmp_path)                               # a mark at the restored state: nothing before it
+    mark = back.mark()
+    assert back.fcurves_touched_since(mark) == set()
+    f = back.actions["touch"].fcurves.find("location", index=1)
+    f.keyframe_points[1].co = (9.0, 2.0)
+    assert back.fcurves_touched_since(mark) == {_fc_index(back, f)}

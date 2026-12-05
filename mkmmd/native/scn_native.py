@@ -1217,6 +1217,7 @@ class Scene(scn.Scene):
                          "rotation_euler": [0.0, 0.0, math.radians(float(table.get("yaw", 0.0)))],
                          "parent": table.get("parent")}
         m = self.m
+        in_step = self.sync.merging()                     # the evaluator in step: the merge goes over as a patch
         self.sync._doc()                                  # the model's pending writes into its doc
         before = {id(r) for r in m._doc["objects"]}
         scene = P.Scene(m._doc, {k: [m._keys[k]] for k in P.ARRAYS})
@@ -1241,6 +1242,7 @@ class Scene(scn.Scene):
             self.mesh_dirs[obn.get(obj, obj)] = os.path.join(folder, rel)
         m.absorb_keys({k: scene.array(k) for k in P.ARRAYS})
         m.reindex()
+        self.sync.merged(in_step)
         self._effects(meta.get("effects") or (), names)   # after the merged records are indexed (their actions)
         for r in m._doc["objects"]:              # its deformed meshes: their inputs as merged (`_as_merged`)
             if id(r) not in before and r["type"] == "MESH" and (

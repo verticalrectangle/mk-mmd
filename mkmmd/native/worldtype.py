@@ -28,7 +28,7 @@ shared.
 
 Refused by name (`refuses`, from a text's tables alone, so `mk build` sends the project to Blender first; `left_out` at
 bake time): what screen type refuses of a kinetic word (`screentype.refuses`, the same rule: drip, an orbit tracking an
-object, Weight with an outline, bend with tracking/wobble/weight, the typewriter on a
+object, Weight with an outline, an outline on a wobbling word, bend with tracking/wobble/weight, the typewriter on a
 kinetic word); `value` and `reveal` together (their states are captured apart); at bake time a kinetic word with depth
 and Yaw or Pitch (its sides are no longer flat), a mesh whose normals are per corner, a frame whose string or count has no
 captured state, a text part without its states or capture.

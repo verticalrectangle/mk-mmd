@@ -14,9 +14,10 @@ keep), so the build goes on as a build that ran every stage would: `cameras` mak
 again from what the shots stage read (shots.replay, the markers, the shot table, the scene camera with them), `looks`
 every shot's and window's look (shots.relook, every camera kept). Cameras: then clip and save run as in a whole build
 (`build.run`), and the bake holds the remade cameras' rows and clip search alone (mkmmd.native.camerabake). Looks:
-bake.json's records of the looks are written (bake.relook), and the save writes the scene file once, every shot
-camera's clip keys put on after its move to frame0 from the last search (`clip.json`) as the bake keys them. The
-scene file and the bake are
+bake.json's records of the looks are written (bake.relook), the save runs as in a whole build (what it keeps is what
+a whole build keeps after `save`: a camera path may start from it), then every shot camera's clip keys go on from the
+last search (`clip.json`) and the scene file is saved again, as the bake stage keys and saves it. The scene file and
+the bake are
 those of a whole build of the same mk.toml, to the bit (`mk build --native --verify-stamps`). A path that cannot be
 made (a camera reads what the shots stage never read, a look the built scene cannot answer) builds by the stamp's
 rule instead, saying why."""
@@ -86,8 +87,6 @@ def run(stamp, job, project=None):
             after, kept = [s for s in ("clip", "save") if s in stamp.stages], [s for s in ("bake",) if s in stamp.stages]
         else:                                      # the bake's records of the looks are written: the bake stands
             after, kept = ["save"], [s for s in ("clip", "bake") if s in stamp.stages]
-            if baked is not None:                  # the clip keys go on after the save's goto, before its one write
-                ctx.on_frame0 = [lambda: _clip_keys(ctx)]
         stamp.resume(stamp.stages.index(after[0]), _why(kind, got), kept)
         report, failed = NB.run(ctx, after, stamp=stamp)
         if kind == "cameras" and kept and failed is None:
@@ -95,6 +94,7 @@ def run(stamp, job, project=None):
             report.update(rep)
         if kind == "looks" and baked is not None and failed is None:
             report["bake"] = baked
+            report["keys_save"] = {"seconds": _clip_keys(ctx)}
         if failed is None:
             stamp.note(ctx)
     finally:
@@ -120,9 +120,11 @@ def _camera_bake(ctx, cams, stamp):
     t0, c0 = time.perf_counter(), NB._cpu()
     with contextlib.redirect_stdout(sys.stderr):  # the log's lines: stdout is the report's
         try:
-            rep = CB.run(ctx, cams)
+            with ST.behalf():                  # the cameras' rows in place of the bake kept: its writes noted
+                rep = CB.run(ctx, cams)
         except CB.Refused as e:
             ctx.log(f"bake: the cameras' rows alone could not be written ({e}): the whole bake")
+            stamp.runs("bake")
             return NB.run(ctx, ["bake"], stamp=stamp)
         ctx.cpu["bake"] = NB._cpu() - c0
         rep["seconds"] = round(time.perf_counter() - t0, 2)
@@ -143,15 +145,21 @@ def _relook_bake(ctx):
 
 def _clip_keys(ctx):
     """Every shot camera's clip_start keyed from the last bake's clip search (`<out folder>/clip.json`: the cameras did
-    not change), as the bake stage keys them on the scene the save left on frame0 (`build._bake`); the save writes the
-    scene file once, with them."""
+    not change) on the scene the save left on frame0 and the scene file saved again, as the bake stage keys and saves
+    it (`build._bake`), in place of the bake kept (`stamps.behalf`). Its seconds."""
+    t = time.perf_counter()
     out = ctx.path(ctx.out)
-    with open(os.path.join(os.path.dirname(NB.bake_path(out)), "clip.json"), encoding="utf-8") as fh:
-        keys = json.load(fh)["keys"]
-    sc = ctx.sc
-    for k in keys:
-        coll, name = k["owner"]
-        sc.key(getattr(sc, coll)[name], k["path"], k["index"], k["frames"], k["values"], interp=k["interp"])
+    scene = NB.scene_path(out)
+    with ST.behalf(), contextlib.redirect_stdout(sys.stderr):
+        with open(os.path.join(os.path.dirname(NB.bake_path(out)), "clip.json"), encoding="utf-8") as fh:
+            keys = json.load(fh)["keys"]
+        sc = ctx.sc
+        for k in keys:
+            coll, name = k["owner"]
+            sc.key(getattr(sc, coll)[name], k["path"], k["index"], k["frames"], k["values"], interp=k["interp"])
+        sc.save(scene)
+        os.utime(os.path.join(NB.bake_path(out), "bake.json"))   # newer than the scene file: not stale
+    return round(time.perf_counter() - t, 2)
 
 
 def _looks_check(f, SH):
