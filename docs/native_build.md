@@ -1044,8 +1044,8 @@ What each needed:
   the one-at-a-time numbers bit for bit).
 - **flight, wire**: the wire's film keys live in `library/props/dragonfly_films.py` (no Blender); `wire` needs
   `flight`'s `ctx.flights` from the same run or `--state-in`.
-- **yarn**: the pilot of the port; one `sample` a yarn; its ball's rolled rotation inherits the IK difference (one key
-  1.6e-5 off; with Blender's wrist matrices fed in, within 9.6e-7).
+- **yarn**: the pilot of the port; one `sample` a yarn; every F-curve it leaves is Blender's bit for bit on project A
+  (at tolerance 0 the stage's scene differs in stored bound boxes alone, 1.8e-7 at most).
 - **breathe**: native. The probe is not a measurement but a second build of the stages before breathe with the other
   palette (sets, props, cast, perform, ribbons, shots, lights, text, keys; pose and motion only when the project has a
   `[perform]` table), run as a subprocess from the build's start and joined at breathe; the stage compares the two
@@ -1193,8 +1193,9 @@ tolerated or "structure", the proven cause, who proved and who approved it): not
 
 Natively (2026-12-05): every stage of the five passes from the golden's scene before it, with one accepted class
 (project A: twelve stored values of a hidden mesh's shape keys after the sim stage's walks, which Blender's stored
-values do not follow). Built whole natively, C and E pass every stage and the bake (`bakediff` SAME within 1e-5); A, B
-and D pass every stage and differ in the bake alone, in curve tubes' normals
+values do not follow); at tolerance 0 project A's stages differ from the golden's in that class and in stored bound
+boxes alone (5.1e-6 at most), every key and handle the same. Built whole natively, C and E pass every stage and the
+bake (`bakediff` SAME within 1e-5); A, B and D pass every stage and differ in the bake alone, in curve tubes' normals
 ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)).
 
 **What counts as the same**: every stage's `scene.json` and every key array byte for byte, the bake's files byte for
