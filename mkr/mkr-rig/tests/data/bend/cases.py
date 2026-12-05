@@ -2,8 +2,7 @@
 girl base's body (CC0) with Blender's corner normals, inputs and outputs written as `<case>.json` (arrays: {offset,
 dtype, shape} into `<case>.bin`).
 
-    cd ~/mk-scratch/native/wt && PYTHONPATH=. uv run --project ~/Projects/mk-mmd --extra fast python \
-        mkr/mkr-rig/tests/data/bend/cases.py GIRL_DIR
+    PYTHONPATH=. uv run --extra fast python mkr/mkr-rig/tests/data/bend/cases.py GIRL_DIR      (at the repository's root)
 
 GIRL_DIR: tests/blender/bend_girl.py's output (Blender's dump of the body and its corner normals on eight shapes).
 

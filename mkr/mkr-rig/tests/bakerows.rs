@@ -462,7 +462,7 @@ fn bench_wear(scene: &Scene) -> (String, String) {
 }
 
 /// The bench: rerun with `cargo test --release -p mkr-rig --no-default-features --features bakerows --offline --test
-/// bakerows -- --ignored --nocapture`, then `cd ~/mk-scratch/native/wt && uv run python -m mkmmd.bakediff
+/// bakerows -- --ignored --nocapture`, then at the repository's root `uv run python -m mkmmd.bakediff
 /// ~/mk-scratch/perf/bench13/proj/build/<its>.bake ~/mk-scratch/native/rows/bench.bake`. Its points' semantic
 /// bone names come from `~/mk-scratch/native/rows/bone_names.json` (`rows/bone_names.py`: mkmmd.core.bonemap).
 #[test]
