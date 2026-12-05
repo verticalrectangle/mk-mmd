@@ -75,6 +75,31 @@ def test_key_keys_curve_and_sample(sc):
     # a second action of the same base name takes Blender's unique name
     assert sc.make("action", "Probe_act").name == "Probe_act.001"
 
+def test_first_keys_on_an_object_sampled_before_move_it():
+    """An object with no animation when the evaluator was built (sampled, its matrix read), keyed after: the next walk
+    turns it, and the matrix a walk leaves on its last frame is the evaluator's (a stage spinning a root it read
+    before, then reading the armature's world on the frame its walk ended on)."""
+    sc = Scene.read(DATA / "eval" / "scaled_bone_parent" / "scene")
+    e = sc.make("empty", "Spun", None)
+    sc.sample(scn.Request().world(e), [1, 5])
+    sc.world(e)
+    sc.key(e, "rotation_euler", 2, [1.0, 11.0], [0.0, 2 * math.pi], interp="LINEAR")
+    W = sc.sample(scn.Request().world(e), [6, 11], then="last").matrix_world(e)
+    np.testing.assert_allclose(W[0, :2, :2], [[-1, 0], [0, -1]], atol=1e-6)   # half way round
+    assert W[1, 0, 1] == np.float32(-1.7484555e-07)   # Blender's world of a root turned by float32 2*pi (recorded)
+    np.testing.assert_array_equal(np.asarray(sc.world(e), np.float32), W[1])
+
+
+def test_first_keys_on_an_object_sampled_before_reach_its_basis():
+    """A basis read of an object keyed for the first time after the evaluator was built: the keyed channels."""
+    sc = Scene.read(DATA / "eval" / "scaled_bone_parent" / "scene")
+    e = sc.make("empty", "Moved", None)
+    sc.sample(scn.Request().basis(e), [1])
+    sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    B = sc.sample(scn.Request().basis(e), [6, 11]).matrix_basis(e)
+    np.testing.assert_allclose(B[:, 0, 3], [5.0, 10.0])
+
+
 
 def test_settle_writes_animated_values(sc):
     """What Blender's frame change leaves in the stored data: the animated values of the frame left on."""
@@ -447,9 +472,10 @@ def test_then_last_writes_back_only_the_walks_objects():
 
 
 def test_then_last_puts_back_what_depends_on_a_changed_object_unanimated():
-    """Leaving Blender's scope.only, an object changed since (keys written) is evaluated on the walk's last frame;
-    an object depending on it that the scope hid is put back with its matrices of that frame, but its own keyed
-    values stay those of the frame change before (bed_a sim: an armature's mesh keeps its keyed hide_render)."""
+    """An object changed since the last frame change (keys written) is evaluated where the scene stands when a walk
+    begins (Blender's backend updates the view layer first); leaving Blender's scope.only, an object depending on it
+    that the scope hid is put back with its matrices of the walk's last frame, but its own keyed values stay those
+    of the frame change before (bed_a sim: an armature's mesh keeps its keyed hide_render)."""
     sc = Scene.read(SMALL)
     a = sc.make("empty", "Walked", None)
     p = sc.make("empty", "Keyed", None)
@@ -463,6 +489,109 @@ def test_then_last_puts_back_what_depends_on_a_changed_object_unanimated():
     assert p.location[0] == pytest.approx(80.0)
     assert c.hide_render is True
     assert sc.world(c)[0][3] == pytest.approx(80.0)
+
+
+def test_sample_updates_the_view_layer_before_it_walks():
+    """Blender's backend updates the view layer before a walk: an object outside it whose keys were written since
+    the last frame change is evaluated on the frame the scene stands on and keeps that after the walk, not the
+    walk's last frame's (recorded through Blender 4.2's own verbs: 80, not 40)."""
+    sc = Scene.read(SMALL)
+    a, p, q = (sc.make("empty", n, None) for n in ("Walked", "Keyed", "Before"))
+    for e in (a, p, q):
+        sc.key(e, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.goto(2)
+    sc.sample(scn.Request().world(a), [3, 9], then="last")
+    assert p.location[0] == pytest.approx(1.0) and q.location[0] == pytest.approx(1.0)
+    sc.key(p, "location", 0, [1.0, 11.0], [0.0, 100.0], interp="LINEAR")
+    sc.sample(scn.Request().world(a), [3, 5], then="last")
+    assert sc.frame_current == 5
+    assert p.location[0] == pytest.approx(80.0) and q.location[0] == pytest.approx(1.0)
+
+
+def test_a_keyed_hidden_object_a_shown_one_needs_is_evaluated():
+    """Blender evaluates an object its keyed hide_viewport hides on the frame when a shown object needs it (here as
+    its parent): it takes its own parent's move at an update; a hidden one nothing shown reads keeps its stored
+    matrix (recorded through Blender 4.2's own verbs)."""
+    sc = Scene.read(SMALL)
+    root = sc.make("empty", "Root", None)
+    a = sc.make("empty", "HiddenNeeded", None, root)
+    kid = sc.make("empty", "ShownKid", None, a)
+    b = sc.make("empty", "HiddenAlone", None, root)
+    a.location, kid.location, b.location = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0]
+    for o in (a, b):
+        o.hide_viewport = True
+        sc.key(o, "hide_viewport", 0, [1.0, 10.0], [1.0, 1.0], interp="CONSTANT")
+    sc.goto(5)
+    root.location = [0.0, -0.5, 0.0]
+    sc.update()
+    assert [sc.world(a)[i][3] for i in range(3)] == pytest.approx([1.0, -0.5, 0.0])
+    assert [sc.world(kid)[i][3] for i in range(3)] == pytest.approx([1.0, 0.5, 0.0])
+    assert [sc.world(b)[i][3] for i in range(3)] == [0.0, 0.0, 0.0]
+
+
+def test_put_back_objects_follow_what_the_exit_evaluated():
+    """Leaving Blender's scope.only, what it put back is evaluated from its stored channels and what the exit
+    evaluated: the child of an object the scene camera reads takes the walk's last frame; a keyed object put back
+    keeps its stored turn and its child follows that; the next frame change animates both (recorded through
+    Blender 4.2's own verbs)."""
+    sc = Scene.read(SMALL)
+    w, t, r = sc.make("empty", "Walked", None), sc.make("empty", "Target", None), sc.make("empty", "Turned", None)
+    e = sc.make("empty", "TargetChild", None, t)
+    k = sc.make("empty", "KeyedTurn", None, r)
+    b = sc.make("empty", "KeyedTurnChild", None, k)
+    e.location, b.location = [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]
+    cam = sc.make("camera", "Cam", None)
+    sc.scene.camera = cam
+    cam.constraints.new("COPY_LOCATION").target = t
+    cam.constraints.new("COPY_ROTATION").target = r
+    for o in (w, t):
+        sc.key(o, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.key(k, "rotation_euler", 2, [1.0, 11.0], [0.0, 1.0], interp="LINEAR")
+    sc.goto(2)
+    sc.sample(scn.Request().world(w), [3, 9], then="last")
+    assert sc.world(e)[0][3] == pytest.approx(8.0)
+    assert k.rotation_euler[2] == pytest.approx(0.1)
+    assert sc.world(b)[1][3] == pytest.approx(0.0998334, abs=1e-6)
+    sc.goto(9)
+    assert k.rotation_euler[2] == pytest.approx(0.8)
+    assert sc.world(b)[1][3] == pytest.approx(0.7173561, abs=1e-6)
+
+
+def test_update_animates_what_was_keyed_not_what_depends_on_it():
+    """`update` after keys written: the keyed object is evaluated where the scene stands; its child follows its
+    matrix but keeps its own keyed hide_render (recorded through Blender 4.2's own verbs)."""
+    sc = Scene.read(SMALL)
+    a, p = sc.make("empty", "Walked", None), sc.make("empty", "Keyed", None)
+    c = sc.make("empty", "Child", None, p)
+    sc.key(p, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.key(c, "hide_render", 0, [1.0, 5.0], [1.0, 0.0], interp="CONSTANT")
+    sc.goto(2)
+    sc.sample(scn.Request().world(a), [3, 9], then="last")
+    sc.key(p, "location", 0, [1.0, 11.0], [0.0, 1000.0], interp="LINEAR")
+    sc.update()
+    assert p.location[0] == pytest.approx(800.0)
+    assert c.hide_render is True
+    assert sc.world(c)[0][3] == pytest.approx(800.0)
+
+
+def test_a_keyed_hide_object_put_back_is_not_animated_again_when_read_back(tmp_path):
+    """Leaving Blender's scope.only, an object it hid is put back shown (hide_viewport False) though its key hides
+    it on that frame, and an update does not animate it again; a scene file read back holding that state is not
+    taken for keys written after Blender's last evaluation (recorded through Blender 4.2's own verbs)."""
+    sc = Scene.read(SMALL)
+    a, k = sc.make("empty", "Walked", None), sc.make("empty", "KeyedHide", None)
+    for o in (a, k):
+        sc.key(o, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.key(k, "hide_viewport", 0, [1.0, 6.0], [0.0, 1.0], interp="CONSTANT")
+    sc.goto(3)
+    sc.sample(scn.Request().world(a), [6, 8], then="last")
+    sc.save(str(tmp_path / "x"))
+    sc = Scene.read(tmp_path / "x")
+    k = sc.objects["KeyedHide"]
+    sc.update()
+    assert k.hide_viewport is False
+    assert k.location[0] == pytest.approx(7.0) and sc.world(k)[0][3] == pytest.approx(7.0)
+
 
 def _saved_box(path, name):
     ob = next(o for o in json.loads((path / "scene.json").read_text())["objects"] if o["name"] == name)

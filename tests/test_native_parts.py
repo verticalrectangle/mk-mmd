@@ -18,7 +18,7 @@ def _obj(name, kind, data=None, parent=None, colls=(), world=IDENTITY, constrain
             "rotation_axis_angle": [0.0, 0, 1, 0], "scale": [1.0, 1.0, 1.0], "matrix_parent_inverse": list(IDENTITY),
             "matrix_world": list(world), "constraints": list(constraints), "modifiers": [], "pose": None,
             "custom": {}, "custom_ranges": {}, "custom_defaults": {},
-            "props": {"data": {"id_type": "MESH", "name": data} if data else None}}
+            "props": {"name": name, "data": {"id_type": "MESH", "name": data} if data else None}}
 
 
 def _fcurve(path, index, start, n, ext=None):
@@ -122,6 +122,7 @@ def test_two_fragments_merge_with_unique_names_and_their_references_followed(tmp
     assert x["constraints"][0]["target"] == "root.001"
     assert x["constraints"][0]["props"]["target"]["name"] == "root.001"
     assert x["props"]["data"]["name"] == "m.001"
+    assert x["props"]["name"] == "x.001" and objs["root.001"]["props"]["name"] == "root.001"   # its stored name too
     assert by_name(d, "meshes")["m.001"]["shape_keys"] == "Key.001"
     assert by_name(d, "shape_keys")["Key.001"]["user"]["name"] == "m.001"
     anim = {(a["owner"]["collection"], a["owner"]["name"]): a for a in d["anim"]}

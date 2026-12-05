@@ -511,7 +511,8 @@ def merge(scene, part, name_map=None, placement=None):
     Names: `name_map` {kind: {name: new}} first (a stage's own renames), then every datablock the scene already has a
     name of takes the lowest free number of its base, in the part's order (`Part.names`); node groups, and a library
     part's materials and images (`part.json` `materials: "by_name"`), are shared by name instead; a model's images
-    are named as the cast stage's append names them (`_image_names`; the paths in the scene's `image_files`).
+    are named as the cast stage's append names them (`_image_names`; the paths in the scene's `image_files`). A
+    record's generic properties carry its name too (`props.name`): it is the name the merge gives.
     `placement` (the root's fields `PLACEMENT`, or `matrix_world` alone) puts the part's root where the stage puts it:
     its fields are the root's, and every object of the part moves by the root's world matrix against the one it had
     when dumped (a parent named there is looked up in the scene). The part's records are consumed (renamed and moved
@@ -556,6 +557,11 @@ def merge(scene, part, name_map=None, placement=None):
         scene_ids.setdefault(n, i)
     frag["images"] = list(imgs)
     rename(frag, mapping)
+    for kind in LISTED:
+        for e in frag.get(kind, []):
+            p = e.get("props")
+            if isinstance(p, dict) and "name" in p:
+                p["name"] = e["name"]
     root = mapping.get("objects", {}).get(part.meta.get("root"), part.meta.get("root"))
     if placement is not None and root is not None:
         _place(scene, frag, root, part.meta.get("root_world"), placement)

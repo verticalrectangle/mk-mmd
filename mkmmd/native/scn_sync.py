@@ -41,6 +41,8 @@ _NODE_INPUT = re.compile(r'nodes\["((?:[^"\\]|\\.)*)"\]\.inputs\[(\d+)\]\.defaul
 _CUSTOM = re.compile(r'\["((?:[^"\\]|\\.)*)"\]$')        # an ID property's data path
 _SEG = re.compile(r'(pose|bones)\.?(?:bones)?\["(?:[^"\\]|\\.)*"\]\.([A-Za-z_][A-Za-z_0-9]*)|[A-Za-z_][A-Za-z_0-9]*')
 _KEY_VALUE = re.compile(r'key_blocks\["((?:[^"\\]|\\.)*)"\]\.value$')   # a shape key block's value slot
+_TRANSFORM_VARS = {"TRANSFORMS": 1, "ROTATION_DIFF": 2, "LOC_DIFF": 2}   # a driver variable reading transforms:
+#                                                                         how many of its targets it reads
 DEFORMS = frozenset({"ARMATURE", "MESH_CACHE"})   # modifiers a saved mesh box follows (`rig.Scene.skin`)
 WRITTEN = {"objects": frozenset(("matrix_world", "matrix_local", "matrix_basis", "bound_box", "dimensions", "props")),
            "curves": frozenset(("texspace_location", "texspace_size", "bound_box", "props"))}   # by any frame change
@@ -107,7 +109,9 @@ class Sync:
         self._next = {}         # object name -> how much of `log` is decided for it (`_decide`)
         self._pos = None        # (settle_info objects, {name: index}) last seen
         self._rc = None         # (model mark, {object name: record}) (`_recs`)
-        self._hides = None      # (settle_info slots, {object: its hide_viewport slot}) (`_hide_slots`)
+        self._hides = None      # (settle_info slots, {object: its hide_viewport slot}) (`_hides_of`)
+        self._kept = None       # (model mark, `_hides_of`, those of it no evaluated object needs) (`_hide_slots`)
+        self._need = None       # [model mark, rows, ...] (`_need_rows`)
         self._chs = None        # (settle_info slots, {object: {(channel path, index): slot}}) (`_reshow`)
         self._kss = None        # (settle_info slots, {shape key: {block: slot}}) (`_keys_moved`)
         self._done = 0          # how much of `log` is decided for every object (`_decide_all`)
@@ -372,11 +376,11 @@ class Sync:
     def animated(self):
         """{(collection, name, path, index)} of every animated or driven property the model holds."""
         rs = self.scene()
+        S = rs.settle_info()["slots"]
         a = getattr(self, "_animated", None)
-        if a is None or a[0] is not rs:                    # keys written do not change what is animated
-            info = rs.settle_info()
-            a = self._animated = (rs, {(c, n, p, i) for c, n, e, p, i in info["slots"] if e is None})
-        return a[1]
+        if a is None or a[0] is not rs or a[1] != len(S):   # keys written add slots only where a datablock had none
+            a = self._animated = (rs, len(S), {(c, n, p, i) for c, n, e, p, i in S if e is None})
+        return a[2]
 
     def _room(self, n, mm, more, xmore):
         """A buffer holding the read keys and room for `more` keys and `xmore` handle rows after row `n` / `mm`
@@ -467,12 +471,14 @@ class Sync:
         brought to it before anything reads or changes them (`stand`, the model's hook), as the scene was then (its
         version pinned: keys written after it wait for the next one, as in Blender). `scope`: None (every object
         and value), a set of object names (only those, their data and shape keys), ("update", names or None)
-        (`view_layer.update()`: matrices and bounds only), or ("exit", walk names) (a walk that ended inside
-        Blender's scope.only: the walk's objects and those outside it changed since the frame change owed before
-        (written, or keys of their own or their data's curves written): their values and matrices; what depends on
-        them: matrices and bounds, its own keyed values kept; nothing for the rest). A whole one replaces those owed
-        before it; `put` (a whole one right after a walk inside scope.only
-        that ended on its frame: the walk's names): the keyed-hide objects it put back stay shown (`_put_back`)."""
+        (`view_layer.update()`: matrices and bounds only), ("driven", names) (those objects' matrices and their
+        drivers' results, their own animation not evaluated: what depends on an object an update evaluates), or
+        ("exit", walk names) (a walk that ended inside Blender's scope.only: the walk's objects and those outside it
+        changed since the frame change owed before (written, or keys of their own or their data's curves written):
+        their values and matrices; what depends on them: matrices and bounds, its own keyed values kept; nothing
+        for the rest). A whole one replaces those owed before it; `put` (a whole one right after a walk inside
+        scope.only that ended on its frame: the walk's names): the keyed-hide objects it put back stay shown
+        (`_put_back`)."""
         rs = self.scene().pin()
         self._load_mark(rs)
         changed = self.unevaluated | self._changed_objects()    # since each one's last evaluation (Port9's Key.004)
@@ -484,22 +490,31 @@ class Sync:
             cams = depends(self.m, {c for c in cams if c and c in self._recs()})   # builds them whatever their
             #                                                     visibility: the walk animates them (bed_b/d sim b00)
             d = _Debt(frame, rs, set(scope[1]) | changed | keyed | cams, True, shown=self._put_back(rs, scope[1]))
-            # what depends on the walk or on those changed: matrices and bounds only (bed_c folds: neon1 follows,
-            # crayon1's grow not; bed_a sim: the mesh of an armature keyed since keeps its keyed hide_render and
-            # shape keys: an object put back is not animated again)
-            rest = self._dependents(set(scope[1]) | changed) - d.names
+            # what depends on those evaluated there (the walk, those changed, the keyed hides, what the cameras
+            # read): matrices and bounds only (bed_c folds: neon1 follows, crayon1's grow not; bed_a sim: the mesh of
+            # an armature keyed since keeps its keyed hide_render and shape keys: an object put back is not animated
+            # again; recorded through Blender, ~/mk-scratch/native/nativekeep/cases/StoredH/putback.py: a bone child
+            # of the armature a camera follows and that armature's deformed mesh take the walk's last frame, an
+            # animated object outside keeps its own)
+            rest = self._dependents(d.names) - d.names
             if rest:
                 more = [_Debt(frame, rs, rest, False)]
             back, bslots = self._driven_back(scope[1], set(scope[1]) | d.names)
             back -= d.names
             if back:
                 more.append(_Debt(frame, rs, back, True, driven=bslots))
+        elif isinstance(scope, tuple) and scope[0] == "driven":
+            own = self._own(scope[1])
+            dv = frozenset(s for s in self._driven() if s[:2] in own)
+            if not dv:
+                return
+            d = _Debt(frame, rs, set(scope[1]), True, driven=dv)
         elif isinstance(scope, tuple):
             d = _Debt(frame, rs, None if scope[1] is None else set(scope[1]), False)
         else:
             d = _Debt(frame, rs, None if scope is None else set(scope), True,
                       shown=self._put_back(rs, put) if put is not None else frozenset())
-        self.unevaluated = changed if not d.values else set() if d.names is None else changed - d.names
+        self.unevaluated = changed if not d.values or d.driven else set() if d.names is None else changed - d.names
         held = self._walk_debts(rs, walk) if walk is not None else []
         keep = self.debts
         if d.whole:                                # a whole one replaces the rest, but an object a keyed
@@ -525,17 +540,21 @@ class Sync:
         self.m.before_read = self._hook
 
     def keyed_objects(self):
-        """The objects whose own, data's or shape keys' curves had keys written or were made since the frame change
-        owed before, and those keyed in the file after Blender last evaluated them, not evaluated since (`update`:
-        Blender evaluates their animation and flushes the values)."""
+        """(the objects whose own, data's or shape keys' curves had keys written or were made since the frame change
+        owed before, and those keyed in the file after Blender last evaluated them, not evaluated since; the objects
+        depending on those) (`update`: Blender evaluates the first ones' animation and flushes the values; what
+        depends on them follows: its matrices, its drivers, not its own animation)."""
         self._load_mark(self.scene())
-        return self._dependents(self._changed_objects(keys_only=True) | (self.stale & self.unevaluated))
+        keyed = self._changed_objects(keys_only=True) | (self.stale & self.unevaluated)
+        return keyed, self._dependents(keyed) - keyed
 
     def _load_mark(self, rs):
         """Once: the objects whose stored animated values (theirs, their data's, their shape keys') differ from the
         evaluator's on the frame the file was loaded on (keys written after Blender last evaluated them: the
         one-stage form's truck, StagesEarly C8) count as changed since their last evaluation (one settle, one
-        `read_values`)."""
+        `read_values`). A keyed hide_viewport stored False where the frame's key hides the object is not such a
+        difference: Blender's scope.only puts back what it hid that way, not animated again (bed_b/d wire: the
+        dragonfly's wings after the marionette stage's walk)."""
         if self.stale is not None:
             return
         self.stale = set()
@@ -552,6 +571,7 @@ class Sync:
         ev = np.asarray(vals)[idx].astype(np.float32)
         st = np.asarray(m.read_values(slots), np.float64).astype(np.float32)
         bad = ~np.isnan(st) & ~np.isnan(ev) & (ev != st)
+        bad &= ~np.array([s[0] == "objects" and s[2] == "hide_viewport" for s in slots]) | (st != 0)
         owners = {slots[j][:2] for j in np.flatnonzero(bad)}
         for r in m._doc["objects"] if owners else ():
             kind = DATA_KIND.get(r["type"])
@@ -755,22 +775,9 @@ class Sync:
 
     def _take(self, d):
         self.counts["takes"] += 1
-        m = self.m
         rs, names = d.rs, d.names
         info = rs.settle_info()
-        own = None
-        if names is not None:
-            by = self._recs()
-            own = {("objects", n) for n in names}
-            for n in names:
-                r = by.get(n)
-                kind = DATA_KIND.get(r["type"]) if r is not None else None
-                if kind and r["data"]:
-                    own.add((kind, r["data"]))
-                    if kind == "meshes":
-                        sk = (m.meshes._by.get(r["data"]) or {}).get("shape_keys")
-                        if sk:
-                            own.add(("shape_keys", sk))
+        own = None if names is None else self._own(names)
         onames = info["objects"]
         p = self._pos
         if p is None or p[0] is not onames:
@@ -780,6 +787,21 @@ class Sync:
                 t.rs = None
         self.log.append(_Taken(d.frame, rs, names, own, self._slot_units(info) if d.values else None, p[1],
                                d.shown, d.driven))
+
+    def _own(self, names):
+        """The datablocks of objects `names`: theirs, their data, their meshes' shape keys ((collection, name))."""
+        m, by = self.m, self._recs()
+        own = {("objects", n) for n in names}
+        for n in names:
+            r = by.get(n)
+            kind = DATA_KIND.get(r["type"]) if r is not None else None
+            if kind and r["data"]:
+                own.add((kind, r["data"]))
+                if kind == "meshes":
+                    sk = (m.meshes._by.get(r["data"]) or {}).get("shape_keys")
+                    if sk:
+                        own.add(("shape_keys", sk))
+        return own
 
     def _eval(self, t, objects=(), slots=None):
         """Frame change `t` evaluated where it is read: the world matrices of `objects` (indices) and the values of
@@ -833,21 +855,55 @@ class Sync:
                 v[x] = t.vals[s]
             t.W[i] = self._placed(t, r, chans, pi)
 
-    def _unanimated(self, t, name, r, W, pi):
+    def _unanimated(self, t, name, r, W, pi, k=None):
         """Object `name`'s world matrix `W` (record `r`) as matrices-only frame change `t` leaves it (the update
         after scope.only put the walk's dependents back): Blender evaluates its matrix from its stored channels, not
-        animated again, and its parent's evaluated matrix (bed_b/d shots: the trailer's wheels, keyed spin, stored
-        frame 1's, beside the trailer's frame 120). The evaluator's `W` where its animated channels are the stored
-        ones (or it has constraints, a parent other than an OBJECT's)."""
-        ch = self._chan_slots(t.ev).get(name)
+        animated again, and its parent's matrix as `t` leaves it (bed_b/d shots: the trailer's wheels, keyed spin,
+        stored frame 1's, beside the trailer's frame 120; a parent `t` puts back too by the same rule: its
+        unanimated child follows the parent's stored channels, recorded through Blender: putback.py of
+        ~/mk-scratch/native/nativekeep/cases/StoredH, bed_h sim's easel boxes). The stored channels: as `t` (the
+        log's `k`-th) finds them (`_chans_before`), else the record's. The evaluator's `W` where its animated
+        channels are the stored ones and its parent's matrix is the evaluator's (or it has constraints, a parent
+        other than an OBJECT's)."""
         p = r["parent"]
-        if not ch or r.get("constraints") or (p and (pi is None or r["parent_type"] != "OBJECT")):
+        if r.get("constraints") or (p and (pi is None or r["parent_type"] != "OBJECT")):
             return W
-        self._eval(t, (), np.fromiter(ch.values(), np.intp, len(ch)))
+        P = None
+        if p:
+            self._eval(t, (pi,))
+            P = t.W[pi]
+            rp = self._recs().get(p)
+            if rp is not None and t.names is not None and p in t.names:
+                gp = rp["parent"]
+                P = self._unanimated(t, p, rp, P, t.pos.get(gp) if gp else None, k)
+        ch = self._chan_slots(t.ev).get(name)
+        chans = _channels(r) if k is None else self._chans_before(name, r, k)
+        if ch:
+            self._eval(t, (), np.fromiter(ch.values(), np.intp, len(ch)))
+            if not all(np.float32(v[x]) == np.float32(t.vals[s]) for v, x, s in _chan_cells(r, chans, ch)):
+                return self._placed(t, r, chans, pi, P)
+        if P is None or np.array_equal(P, t.W[pi]):
+            return W
+        return self._placed(t, r, chans, pi, P)
+
+    def _chans_before(self, name, r, k):
+        """Object `name`'s channels (`_channels`, record `r`) as the log's `k`-th frame change finds them: the
+        animated values of the last one before it that writes them (its evaluated slots), else the record's (every
+        value written into the record is of a frame change decided before: `_pay` decides first)."""
         chans = _channels(r)
-        if all(np.float32(v[x]) == np.float32(t.vals[s]) for v, x, s in _chan_cells(r, chans, ch)):
-            return W
-        return self._placed(t, r, chans, pi)
+        u = ("objects", name)
+        for j in range(k - 1, -1, -1):
+            t = self.log[j]
+            if t.units is None or t.driven or u not in t.units or (t.own is not None and u not in t.own) or \
+                    name not in t.pos:
+                continue
+            ch = self._chan_slots(t.ev).get(name)
+            if ch:
+                self._eval(t, (), np.fromiter(ch.values(), np.intp, len(ch)))
+                for v, x, s in _chan_cells(r, chans, ch):
+                    v[x] = t.vals[s]
+            break
+        return chans
 
     def _chan_slots(self, ev):
         """{object: {(channel path, index): slot}} of version `ev`'s animated or driven object channels."""
@@ -862,14 +918,16 @@ class Sync:
         return c[1]
 
     @staticmethod
-    def _placed(t, r, chans, pi):
+    def _placed(t, r, chans, pi, P=None):
         """Object record `r`'s world matrix [4, 4] from channels `chans` (`_channels`) and, its parent's index `pi`
-        in frame change `t` (None: none), its parent's evaluated matrix: Blender's float32 products."""
+        in frame change `t` (None: none), its parent's matrix `P` (None: its evaluated one): Blender's float32
+        products."""
         from .scn_native import _mul_f32
         B = basis(r, *chans)
         if pi is None:
             return B
-        return _mul_f32(_mul_f32(t.W[pi], np.array(r["matrix_parent_inverse"], np.float32).reshape(4, 4)), B)
+        return _mul_f32(_mul_f32(t.W[pi] if P is None else P,
+                                 np.array(r["matrix_parent_inverse"], np.float32).reshape(4, 4)), B)
 
     def _decide_all(self, start=0, upto=None):
         """`_decide` for every object on the logged frame changes `start`..`upto` (each evaluated whole; those
@@ -903,6 +961,16 @@ class Sync:
                 p = r["parent"]
                 if p and p in recs:
                     pidx[i] = t.pos.get(p, -1)
+            if t.units is None or t.driven:              # a matrices-only one leaves `_unanimated`'s matrices
+                chs = self._chan_slots(t.ev)
+                for nm in (onames if t.names is None else t.names):
+                    i, r = t.pos.get(nm), recs.get(nm)
+                    if i is None or r is None or done[i] or \
+                            not (nm in chs or (t.names is not None and r["parent"] in t.names)):
+                        continue
+                    p = r["parent"]
+                    Wf[i] = np.asarray(self._unanimated(t, nm, r, t.W[i], t.pos.get(p) if p else None, k),
+                                       np.float32).ravel()
             diff = (Wf != base) & ~(np.isnan(Wf) & np.isnan(base))      # NaN stored as "nan": the same
             moved = np.where(done, dmov, inrec & (~has | diff.any(1)))
             rew = moved | ((pidx >= 0) & moved[np.maximum(pidx, 0)])
@@ -984,7 +1052,111 @@ class Sync:
         return float(v) if isinstance(v, (int, float)) else np.nan
 
     def _hide_slots(self, t):
-        return self._hides_of(t.ev)
+        """{object: its `hide_viewport` slot} of frame change `t`'s objects a keyed hide_viewport leaves out of the
+        evaluation on the frames it hides them: those no evaluated object needs (`_needed`)."""
+        h = self._hides_of(t.ev)
+        if not h:
+            return h
+        g = self.m.mark()
+        c = self._kept
+        if c is None or c[0] != g or c[1] is not h:
+            need = self._needed(h, g)
+            c = self._kept = (g, h, {n: j for n, j in h.items() if n not in need} if need else h)
+        return c[2]
+
+    def _needed(self, keyed, now):
+        """The objects of `keyed` (a keyed hide_viewport) that an evaluated object needs (`now`: the model's mark):
+        Blender evaluates such an object on a frame its key hides it all the same (recorded through Blender: a hidden
+        parent of a shown object takes its parent's move, a hidden object nothing shown reads keeps its stored
+        matrix). The evaluator's rule (`mkr-rig`'s depsgraph flags): evaluated are the objects in the scene, shown in
+        viewports (their own hide_viewport, a collection's, not excluded from the view layer) and not keyed so, and
+        what an evaluated object reads: its parent, its constraints' and its pose bones' constraints' targets, the
+        objects its own drivers' transform variables read; a driver on other data needs its transform targets.
+        Asked from each of `keyed` upwards over what needs it, on rows kept in step (`_need_rows`): a stage that
+        writes between its frame changes pays for what it wrote, not for a walk of every bone's constraints."""
+        rev, free = self._need_rows(now)
+        doc, recs = self.m._doc, self._recs()
+        enabled = None
+        out = set()
+        for x in keyed:
+            hit = x in free
+            seen, todo = {x}, [] if hit else [x]
+            while todo and not hit:
+                for y in rev.get(todo.pop(), ()):
+                    r = recs.get(y)
+                    if y in seen or r is None or not r.get("in_scene", True):
+                        continue                     # outside the scene: nothing evaluates it, so it needs nothing
+                    seen.add(y)
+                    if y in free:
+                        hit = True
+                    elif y not in keyed and not r.get("hide_viewport"):
+                        if enabled is None:
+                            enabled = _enabled(doc)
+                        hit = any(c in enabled for c in r.get("collections") or ())
+                    if hit:
+                        break
+                    todo.append(y)                   # evaluated only if something evaluated needs it in turn
+            if hit:
+                out.add(x)
+        return out
+
+    def _need_rows(self, now):
+        """`_needed`'s maps at the model's mark `now`: ({object: the objects that need it directly: by their own
+        rows (`_need_row`), by their own drivers (`_need_drivers`)}, the objects the drivers of other data read).
+        Kept while only keys change; else the rows of the records written since are made again (an object's, an
+        animation record's, those of animation records made since), and the maps only where a row differs."""
+        m = self.m
+        c = self._need
+        if c is not None and c[0] == now:
+            return c[6], c[7]
+        doc, recs = m._doc, self._recs()
+        sig = tuple(map(id, doc["anim"]))            # the records are held (`held`): no id is another's meanwhile
+        rows = None
+        if c is not None and len(c[1]) == len(recs):
+            if sig == c[2] and m.keys_changed_since(c[0]) is not None:
+                c[0] = now
+                return c[6], c[7]
+            ch = m.changes_since(c[0])
+            if not ch["all"] and not ch["removed"] and sig[:len(c[2])] == c[2]:
+                rows, held, own, drv = c[1], c[3], c[4], c[5]
+                same = True
+                for kind, name in ch["records"]:
+                    r = recs.get(name) if kind == "objects" else None
+                    if r is not None:
+                        new = _need_row(r)
+                        if rows.get(name) != new:
+                            rows[name], same = new, False
+                    for i in own.get((kind, name), ()):
+                        new = _need_drivers(held[i])
+                        if drv[i] != new:
+                            drv[i], same = new, False
+                for a in doc["anim"][len(held):]:    # made since
+                    own.setdefault((a["owner"]["collection"], a["owner"]["name"]), []).append(len(held))
+                    held.append(a)
+                    drv.append(_need_drivers(a))
+                    same = same and not drv[-1][1]
+                if same:
+                    c[0], c[2] = now, sig
+                    return c[6], c[7]
+        if rows is None:
+            rows = {n: _need_row(r) for n, r in recs.items()}
+            held = list(doc["anim"])
+            drv = [_need_drivers(a) for a in held]
+            own = {}
+            for i, a in enumerate(held):
+                own.setdefault((a["owner"]["collection"], a["owner"]["name"]), []).append(i)
+        rev, free = {}, set()
+        for n, deps in rows.items():
+            for x in deps:
+                rev.setdefault(x, set()).add(n)
+        for owner, tg in drv:
+            if owner in rows:
+                for x in tg:
+                    rev.setdefault(x, set()).add(owner)
+            else:
+                free.update(tg)
+        self._need = [now, rows, sig, held, own, drv, rev, free]
+        return rev, free
 
     def _piece(self, t, u):
         """((slots, indices), values) of what frame change `t` writes into datablock `u`: an object its keyed
@@ -1096,7 +1268,7 @@ class Sync:
             if t.units is not None and (t.names is None or name in t.names):
                 if name in t.shown:
                     return False
-                j = self._hide_slots(t).get(name)
+                j = self._hides_of(t.ev).get(name)
                 if j is not None:
                     self._eval(t, (), np.array([j], np.intp))
                     return bool(t.vals[j])
@@ -1137,9 +1309,10 @@ class Sync:
         return c[1]
 
     def _decide(self, name, upto):
-        """Whether each logged frame change up to `upto` moved object `name` (its evaluated world matrix in float32
-        against the one stored before it: Blender's stored bits stay where it did not move) and rewrites its stored
-        matrices (moved, or its parent moved; covered by it), in the log's order."""
+        """Whether each logged frame change up to `upto` moved object `name` (the world matrix it leaves there, in
+        float32 (a matrices-only one's: `_unanimated`), against the one stored before it: Blender's stored bits stay
+        where it did not move) and rewrites its stored matrices (moved, or its parent moved; covered by it), in the
+        log's order."""
         j = self._next.get(name, 0)
         if j > upto:
             return
@@ -1152,7 +1325,11 @@ class Sync:
                 t.moved[name] = t.wrote[name] = False
             else:
                 self._eval(t, (i,))
-                Wf = t.W[i].astype(np.float32).ravel()
+                W = t.W[i]
+                if (t.units is None or t.driven) and (t.names is None or name in t.names):
+                    p = r["parent"]
+                    W = self._unanimated(t, name, r, W, t.pos.get(p) if p else None, j)
+                Wf = np.asarray(W).astype(np.float32).ravel()
                 pm = self._mat.get(name)
                 if pm is None:
                     pm = r.get("matrix_world")
@@ -1335,7 +1512,7 @@ class Sync:
                         self._eval(t, (pi,))
                     W, P = t.W[t.pos[u[1]]], (t.W[pi] if pi is not None else None)
                     if t.units is None or t.driven:
-                        W = self._unanimated(t, u[1], r, W, pi)
+                        W = self._unanimated(t, u[1], r, W, pi, k)
                     _store_matrices(r, W, P, self.matrix_local)
                     at_m[u[1]] = _channels(r)
                 self._mat.pop(u[1], None)
@@ -1517,19 +1694,66 @@ def depends(model, names):
     return seen
 
 
+def _objects_in(x, out):
+    """`out` with the names of the objects record part `x` refers to ({"id_type": "OBJECT", "name"} anywhere in it)."""
+    if isinstance(x, dict):
+        if x.get("id_type") == "OBJECT" and isinstance(x.get("name"), str) and len(x) == 2:
+            out.append(x["name"])
+        else:
+            for v in x.values():
+                _objects_in(v, out)
+    elif isinstance(x, list):
+        for v in x:
+            _objects_in(v, out)
+    return out
+
+
+def _need_row(r):
+    """The objects object record `r`'s evaluation needs by `Sync._needed`'s rule: its parent, its constraints' and
+    its pose bones' constraints' targets."""
+    deps = [r["parent"]] if r["parent"] else []
+    for c in r["constraints"]:
+        _objects_in(c, deps)
+    for b in (r.get("pose") or {}).get("bones", ()):
+        for c in b["constraints"]:
+            _objects_in(c, deps)
+    return tuple(deps)
+
+
+def _need_drivers(a):
+    """Animation record `a` by `Sync._needed`'s rule: (the object it animates, None for other data; the objects its
+    drivers' transform variables read)."""
+    tg = []
+    for d in a["drivers"]:
+        for v in d["variables"]:
+            for t in (v.get("targets") or ())[:_TRANSFORM_VARS.get(v.get("type"), 0)]:
+                i = t.get("id")
+                if isinstance(i, dict) and i.get("id_type") == "OBJECT":
+                    tg.append(i.get("name"))
+    o = a["owner"]
+    return (o["name"] if o["collection"] == "objects" and not o.get("embedded") else None, tuple(tg))
+
+
+def _enabled(doc):
+    """The collections of `doc` shown in viewports: the scene's own, and under it those neither hidden nor excluded
+    from the view layer."""
+    cols = {c["name"]: c for c in doc["collections"]}
+    lay = (doc["view_layers"] or [{}])[0].get("layer_collections") or {}
+    todo = doc["collections"][:1]
+    enabled = {c["name"] for c in todo}
+    while todo:
+        for ch in todo.pop()["children"]:
+            k = cols.get(ch)
+            if k is not None and ch not in enabled and not k.get("hide_viewport") and \
+                    not (lay.get(ch) or {}).get("exclude"):
+                enabled.add(ch)
+                todo.append(k)
+    return enabled
+
+
 def _direct(model, r, anim):
     """The objects object record `r`'s evaluation reads directly (`depends`'s edges); `anim` {_anim_key: record}."""
-    def objs(x, out):
-        if isinstance(x, dict):
-            if x.get("id_type") == "OBJECT" and isinstance(x.get("name"), str) and len(x) == 2:
-                out.append(x["name"])
-            else:
-                for v in x.values():
-                    objs(v, out)
-        elif isinstance(x, list):
-            for v in x:
-                objs(v, out)
-        return out
+    objs = _objects_in
 
     def driven(key, out, embedded=None):
         a = anim.get((*key, embedded))

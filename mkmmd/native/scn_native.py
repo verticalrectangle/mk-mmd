@@ -216,6 +216,13 @@ class Scene(scn.Scene):
 
     # ---------------------------------------------------------------------------------------------- evaluation
     def sample(self, req, frames, memo=None, then=None, scoped=True):
+        """Blender's backend updates the view layer before it walks (where the scene stands: what was keyed or
+        changed since its last evaluation is evaluated there, `update`), so an object the walk leaves out keeps
+        that evaluation, not one of the walk's frames."""
+        self.update()
+        return self._sample(req, frames, memo, then, scoped)
+
+    def _sample(self, req, frames, memo=None, then=None, scoped=True):
         t0 = time.perf_counter()
         keep = self.frame_current
         fr = np.asarray(frames, np.float64).ravel()
@@ -531,14 +538,17 @@ class Scene(scn.Scene):
     def update(self):
         """Blender's `view_layer.update()`: no frame change, but the objects whose animation got keys or curves since
         the last evaluation are evaluated on the frame the scene stands on (values written back: Blender's, recorded
-        in ~/mk-scratch/native/nativekeep/cases/scope.json), and the stored matrices and saved bounds of the objects
-        written since the last write-back (and their children) follow their stored channels: owed (`stand`)."""
-        keyed = self.sync.keyed_objects()
+        in ~/mk-scratch/native/nativekeep/cases/scope.json), what depends on them follows (its matrices and its
+        drivers' results, not its own animation: recorded through Blender's own verbs, cases/StoredH/tests_rec.py
+        there: a child of an object keyed again keeps its keyed hide_render), and the stored matrices and saved
+        bounds of the objects written since the last write-back (and their children) follow their stored channels:
+        owed (`stand`)."""
+        keyed, deps = self.sync.keyed_objects()
         ch = self.m.changes_since(self.sync.stood)
         if ch["all"]:
             names = None
         else:
-            names = {n for k, n in ch["records"] if k == "objects"} | keyed
+            names = {n for k, n in ch["records"] if k == "objects"} | keyed | deps
             kids = {}
             for r in self.m._doc["objects"]:
                 if r["parent"]:
@@ -551,6 +561,8 @@ class Scene(scn.Scene):
                         todo.append(c)
         if keyed:
             self._owe(keyed)
+        if deps:
+            self._owe(("driven", deps))
         self._owe(scope=("update", names))
 
     def goto(self, frame):
@@ -568,7 +580,7 @@ class Scene(scn.Scene):
         `matrix_world` there without one)."""
         debts, hook = self.sync.debts, self.m.before_read
         try:
-            return self.sample(req, frames, scoped=False)    # Blender's backend reads there: no scope.only
+            return self._sample(req, frames, scoped=False)   # Blender's backend reads there: no scope.only
         finally:
             self.sync.debts, self.m.before_read = debts, hook
 
@@ -1678,17 +1690,60 @@ def _visible_bones(arm):
 
 
 def _armature_box(heads_tails, matrix_world):
-    """An armature object's bound box as Blender saves it (recorded: ~/mk-scratch/native/nativekeep/cases, 12 posed
-    armatures under random object matrices, within 7e-7, not bit for bit): the box in WORLD space of its pose bones'
-    heads and tails, its low and high corners carried back by the inverse world matrix, and the box spanned by those
-    two points (so a turned armature's box can be reversed: negative dimensions)."""
-    from ..scn import xf
+    """An armature object's bound box as Blender saves it (`BKE_armature_min_max`; recorded bit for bit:
+    ~/mk-scratch/native/nativekeep/cases/CastH/rec_box.py, 12 posed armatures far from the origin and turned, and a
+    production's six):
+    its pose bones' heads and tails carried into WORLD space (`mul_v3_m4v3`: `x m00 + y m01 + m02 z + m03`, left to
+    right in float32), their box, its low and high corners carried back by the world matrix's 32-bit inverse
+    (`_inverse_f32`; `transform_point`: `(((0 + x c0) + y c1) + z c2) + location`, in float32), and the box spanned
+    by those two points (so a turned armature's box can be reversed: negative dimensions)."""
     W = np.asarray(matrix_world, np.float32).reshape(4, 4)
-    P = xf.matvec(W, np.asarray(heads_tails, np.float32).reshape(-1, 3))
-    Wi = xf.inverted(W)
-    lo, hi = xf.matvec(Wi, P.min(0)), xf.matvec(Wi, P.max(0))
+    P = np.asarray(heads_tails, np.float32).reshape(-1, 3)
+    P = ((P[:, :1] * W[:3, 0] + P[:, 1:2] * W[:3, 1]) + W[:3, 2] * P[:, 2:]) + W[:3, 3]
+    Wi = _inverse_f32(W)
+
+    def back(p):
+        return (((np.float32(0) + p[0] * Wi[:3, 0]) + p[1] * Wi[:3, 1]) + p[2] * Wi[:3, 2]) + Wi[:3, 3]
+    lo, hi = back(P.min(0)), back(P.max(0))
     x, y, z = zip(lo, hi)
     return np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32)
+
+
+def _inverse_f32(M):
+    """A 4x4 float32 matrix's inverse as Blender's `invert_m4_m4` computes it (Eigen's SSE 4x4 inverse), bit for bit:
+    mkr-rig's `bone::inverse_f32` (the derivation is there). Each block is four floats, a 2x2 in column order."""
+    M = np.asarray(M, np.float32)
+    c0, c1, c2, c3 = M[:, 0], M[:, 1], M[:, 2], M[:, 3]
+
+    def pick(a, b, i):
+        return np.array([a[i[0]], a[i[1]], b[i[2]], b[i[3]]], np.float32)
+
+    def low(a, b):
+        return pick(a, b, (0, 1, 0, 1))
+
+    def high(a, b):
+        return pick(b, a, (2, 3, 2, 3))
+
+    def det2(x):
+        p = pick(x, x, (3, 3, 1, 1)) * x
+        return p - high(p, p)
+
+    a, b, c, d = low(c0, c1), high(c1, c0), low(c2, c3), high(c3, c2)
+    ab = pick(a, a, (3, 3, 0, 0)) * b - pick(a, a, (1, 1, 2, 2)) * pick(b, b, (2, 3, 0, 1))
+    dc = pick(d, d, (3, 3, 0, 0)) * c - pick(d, d, (1, 1, 2, 2)) * pick(c, c, (2, 3, 0, 1))
+    da, db, dcc, dd = det2(a), det2(b), det2(c), det2(d)
+    t = pick(dc, dc, (0, 2, 1, 3)) * ab
+    t = t + high(t, t)
+    t = t + pick(t, t, (1, 0, 0, 0))
+    r = np.float32(1) / ((da * dd + db * dcc) - t)[0]
+    id_ = d * da[0] - (pick(c, c, (0, 0, 2, 2)) * low(ab, ab) + pick(c, c, (1, 1, 3, 3)) * high(ab, ab))
+    ia = a * dd[0] - (pick(b, b, (0, 0, 2, 2)) * low(dc, dc) + pick(b, b, (1, 1, 3, 3)) * high(dc, dc))
+    ib = c * db[0] - (d * pick(ab, ab, (3, 0, 3, 0)) - pick(d, d, (1, 0, 3, 2)) * pick(ab, ab, (2, 1, 2, 1)))
+    ic = b * dcc[0] - (a * pick(dc, dc, (3, 0, 3, 0)) - pick(a, a, (1, 0, 3, 2)) * pick(dc, dc, (2, 1, 2, 1)))
+    rd = np.array([r, -r, -r, r], np.float32)
+    ia, ib, ic, id_ = ia * rd, ib * rd, ic * rd, id_ * rd
+    return np.stack([pick(ia, ib, (3, 1, 3, 1)), pick(ia, ib, (2, 0, 2, 0)),
+                     pick(ic, id_, (3, 1, 3, 1)), pick(ic, id_, (2, 0, 2, 0))], axis=1)
 
 
 def _attribute(domain, a):
