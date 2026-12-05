@@ -108,8 +108,6 @@ fn agrees_with_blender() {
                 continue;
             }
         };
-        let n = held::held_len(cols.keys(), &wins, &mut scratch).unwrap();
-        assert_eq!(n, got.len(), "{}: held_len", c.name);
         let frames: Vec<f32> = got.iter().map(|k| k.co[0]).collect();
         let want: Vec<f32> = c.after.iter().map(|r| r[0] as f32).collect();
         assert_eq!(frames, want, "{}: key frames", c.name);
@@ -170,11 +168,11 @@ fn batch_is_hold() {
         .zip(&wins)
         .map(|((c, k), w)| HoldCurve { keys: k.keys(), setting: setting(c), windows: w })
         .collect();
-    let counts = held::held_counts(&curves).unwrap();
-    let total: usize = counts.iter().sum();
+    let rows = held::hold_rows(&curves).unwrap();
+    let total: usize = rows.iter().map(Vec::len).sum();
     let (mut f, mut v, mut i, mut e, mut u) =
         (vec![0f32; total], vec![0f32; total], vec![0u8; total], vec![[0f32; 7]; total], vec![[0u8; 3]; total]);
-    held::hold_batch(&curves, &counts, KeysMut { frame: &mut f, value: &mut v, interp: &mut i, ext_f32: &mut e, ext_u8: &mut u })
+    held::write_rows(&rows, KeysMut { frame: &mut f, value: &mut v, interp: &mut i, ext_f32: &mut e, ext_u8: &mut u })
         .unwrap();
     let mut s = Scratch::default();
     let mut at = 0;
@@ -248,16 +246,16 @@ fn bench() {
     let curves: Vec<HoldCurve> = cols.iter().map(|k| HoldCurve { keys: k.keys(), setting: set, windows: &wins }).collect();
     for rep in 0..3 {
         let t = std::time::Instant::now();
-        let counts = held::held_counts(&curves).unwrap();
+        let rows = held::hold_rows(&curves).unwrap();
         let t1 = t.elapsed();
-        let total: usize = counts.iter().sum();
+        let total: usize = rows.iter().map(Vec::len).sum();
         let (mut f, mut v, mut i, mut e, mut u) =
             (vec![0f32; total], vec![0f32; total], vec![0u8; total], vec![[0f32; 7]; total], vec![[0u8; 3]; total]);
         let t2 = std::time::Instant::now();
-        held::hold_batch(&curves, &counts, KeysMut { frame: &mut f, value: &mut v, interp: &mut i, ext_f32: &mut e, ext_u8: &mut u })
+        held::write_rows(&rows, KeysMut { frame: &mut f, value: &mut v, interp: &mut i, ext_f32: &mut e, ext_u8: &mut u })
             .unwrap();
         println!(
-            "rep {rep}: {n} curves, {total} keys held: count {t1:?}, fill {:?}, total {:?} on {} threads",
+            "rep {rep}: {n} curves, {total} keys held: hold {t1:?}, write {:?}, total {:?} on {} threads",
             t2.elapsed(),
             t.elapsed(),
             rayon::current_num_threads()

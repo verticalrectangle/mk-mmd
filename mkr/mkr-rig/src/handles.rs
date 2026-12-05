@@ -79,6 +79,8 @@
 //!
 //! Speed: 60,000 curves of 30 keys (CONT_ACCEL, AUTO_CLAMPED) in 50 to 60 ms on 12 threads (`recalc_handles_many`).
 
+use std::cell::RefCell;
+
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 
@@ -264,29 +266,25 @@ pub fn recalc_handles(
     if let Some(i) = (0..n).find(|&i| !values[i].is_finite() || !frames[i].is_finite()) {
         bail!("handles: key {i} at frame {} has value {}", frames[i], values[i]);
     }
+    if n >= 2 && matches!(smoothing, Smoothing::ContAccel) {
+        // Every handle is written from the keys alone (the stored ones are not read), rounded to 32 bits.
+        let all = |t: HandleType| left.iter().chain(right).all(|&u| u == t);
+        if all(HandleType::AutoClamped) {
+            return cont_accel(frames, values, true, ends, handles);
+        } else if all(HandleType::Auto) {
+            if ends.cyclic {
+                bail!("handles: CONT_ACCEL smoothing of AUTO handles on a cyclic curve is not implemented");
+            }
+            return cont_accel(frames, values, false, ends, handles);
+        }
+        let kinds = mixed_types(left, right);
+        bail!("handles: CONT_ACCEL smoothing with handle types {kinds} is not implemented (only all AUTO_CLAMPED or all AUTO)");
+    }
     for (h, &x) in handles.iter_mut().zip(frames) {
         correct_stored(h, x);
     }
-    if n < 2 {
-        round_all(handles);
-        return Ok(());
-    }
-    match smoothing {
-        Smoothing::None => none(frames, values, left, right, ends, handles),
-        Smoothing::ContAccel => {
-            let all = |t: HandleType| left.iter().chain(right).all(|&u| u == t);
-            if all(HandleType::AutoClamped) {
-                cont_accel(frames, values, true, ends, handles)?;
-            } else if all(HandleType::Auto) {
-                if ends.cyclic {
-                    bail!("handles: CONT_ACCEL smoothing of AUTO handles on a cyclic curve is not implemented");
-                }
-                cont_accel(frames, values, false, ends, handles)?;
-            } else {
-                let kinds = mixed_types(left, right);
-                bail!("handles: CONT_ACCEL smoothing with handle types {kinds} is not implemented (only all AUTO_CLAMPED or all AUTO)");
-            }
-        }
+    if n >= 2 {
+        none(frames, values, left, right, ends, handles);
     }
     round_all(handles);
     Ok(())
@@ -558,18 +556,59 @@ fn seg(x: [f64; 4], yj: f64, yk: f64, rj: f64, lk: f64) -> Seg {
     Seg { end, start }
 }
 
+/// `cont_accel`'s buffers, one set per thread, reused from curve to curve: a curve's solve allocates nothing once
+/// they have grown to its size.
+#[derive(Default)]
+struct Work {
+    /// Per segment: a third of its frame gap, in 64 bits and in Blender's 32-bit frames.
+    third: Vec<f64>,
+    third32: Vec<f32>,
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    hx_l: Vec<f64>,
+    hx_r: Vec<f64>,
+    sys: Tri,
+    solve: BoxWork,
+}
+
+thread_local! {
+    static WORK: RefCell<Work> = RefCell::new(Work::default());
+}
+
+fn refill<T: Clone>(v: &mut Vec<T>, n: usize, x: T) {
+    v.clear();
+    v.resize(n, x);
+}
+
+/// Every key's handles under CONT_ACCEL smoothing (all AUTO_CLAMPED when `clamped`, else all AUTO), rounded to 32
+/// bits: every row of `handles` written.
 fn cont_accel(frames: &[f64], values: &[f64], clamped: bool, ends: Ends, handles: &mut [[f64; 4]]) -> Result<()> {
+    WORK.with(|w| cont_accel_in(&mut w.borrow_mut(), frames, values, clamped, ends, handles))
+}
+
+fn cont_accel_in(
+    w: &mut Work,
+    frames: &[f64],
+    values: &[f64],
+    clamped: bool,
+    ends: Ends,
+    handles: &mut [[f64; 4]],
+) -> Result<()> {
     let n = frames.len();
     let cyclic = ends.cyclic;
     let nv = if cyclic { n - 1 } else { n };
-    let var = |i: usize| if cyclic { i % (n - 1) } else { i };
+    // A key's unknown: a cyclic curve's last key is its first.
+    let var = |i: usize| if cyclic && i == n - 1 { 0 } else { i };
+    let Work { third, third32, lo, hi, hx_l, hx_r, sys, solve } = w;
     // Each key's handle offsets in frames: a third of its segments (an end key: of its one segment, both sides).
-    let gap = |i: usize| frames[i + 1] - frames[i];
-    let len_l = |i: usize| if i > 0 { gap(i - 1) / 3.0 } else { gap(0) / 3.0 };
-    let len_r = |i: usize| if i + 1 < n { gap(i) / 3.0 } else { gap(n - 2) / 3.0 };
+    third.clear();
+    third.extend(frames.windows(2).map(|p| (p[1] - p[0]) / 3.0));
+    let third: &[f64] = third;
+    let len_l = |i: usize| third[i.max(1) - 1];
+    let len_r = |i: usize| third[i.min(n - 2)];
     // Bounds of each slope.
-    let mut lo = vec![f64::NEG_INFINITY; nv];
-    let mut hi = vec![f64::INFINITY; nv];
+    refill(lo, nv, f64::NEG_INFINITY);
+    refill(hi, nv, f64::INFINITY);
     if !cyclic && !ends.linear {
         for v in [0, nv - 1] {
             lo[v] = 0.0;
@@ -580,7 +619,7 @@ fn cont_accel(frames: &[f64], values: &[f64], clamped: bool, ends: Ends, handles
         for v in 0..nv {
             let (prev, next, ll) = if cyclic {
                 let (p, q) = wrapped(frames, values, v);
-                (p, q, if v == 0 { gap(n - 2) / 3.0 } else { len_l(v) })
+                (p, q, if v == 0 { third[n - 2] } else { len_l(v) })
             } else if v == 0 || v == n - 1 {
                 continue;
             } else {
@@ -601,69 +640,88 @@ fn cont_accel(frames: &[f64], values: &[f64], clamped: bool, ends: Ends, handles
             }
         }
     }
-    let locked: Vec<bool> = (0..nv).map(|v| lo[v] == hi[v]).collect();
+    let (lo, hi): (&[f64], &[f64]) = (lo, hi);
+    let locked = |v: usize| lo[v] == hi[v];
     // Output offsets; a cyclic curve's ends held flat reach across the cycle.
-    let mut out_l: Vec<f64> = (0..n).map(len_l).collect();
-    let mut out_r: Vec<f64> = (0..n).map(len_r).collect();
-    if cyclic && clamped && locked[0] {
-        out_l[0] = gap(n - 2) / 3.0;
-        out_r[n - 1] = gap(0) / 3.0;
-    }
+    let flat_ends = cyclic && clamped && locked(0);
+    let out_l = |i: usize| if flat_ends && i == 0 { third[n - 2] } else { len_l(i) };
+    let out_r = |i: usize| if flat_ends && i == n - 1 { third[0] } else { len_r(i) };
     // Frames as Blender stores them, in its 32-bit order: inner `x ± gap/3`; an end key's outer one from the key
     // mirrored through it (`p = 2x − neighbour`, `x + (p − x)/3`), but the inner handle mirrored (`x − (inner − x)`)
     // at a LINEAR curve's ends when it has three keys or more; a cyclic curve's ends held flat reach across the cycle.
     let xf = |i: usize| frames[i] as f32;
-    let (hx_l, hx_r): (Vec<f64>, Vec<f64>) = (0..n)
-        .map(|i| {
-            let x = xf(i);
-            if i > 0 && i + 1 < n {
-                return (((x - (x - xf(i - 1)) / 3.0) as f64), ((x + (xf(i + 1) - x) / 3.0) as f64));
-            }
-            let nb = if i == 0 { xf(1) } else { xf(n - 2) };
-            let inner = x + (nb - x) / 3.0;
-            let outer = if cyclic && clamped && locked[0] {
-                if i == 0 {
-                    x - (x - wrapped(frames, values, 0).0[0] as f32) / 3.0
-                } else {
-                    x + (wrapped(frames, values, n - 1).1[0] as f32 - x) / 3.0
-                }
-            } else if cyclic || (ends.linear && n >= 3) {
-                x - (inner - x)
+    third32.clear();
+    third32.extend(frames.windows(2).map(|p| (p[1] as f32 - p[0] as f32) / 3.0));
+    refill(hx_l, n, 0.0);
+    refill(hx_r, n, 0.0);
+    for i in 1..n - 1 {
+        let x = xf(i);
+        hx_l[i] = (x - third32[i - 1]) as f64;
+        hx_r[i] = (x + third32[i]) as f64;
+    }
+    for i in [0, n - 1] {
+        let x = xf(i);
+        let nb = if i == 0 { xf(1) } else { xf(n - 2) };
+        let inner = x + (nb - x) / 3.0;
+        let outer = if flat_ends {
+            if i == 0 {
+                x - (x - wrapped(frames, values, 0).0[0] as f32) / 3.0
             } else {
-                x + ((2.0 * x - nb) - x) / 3.0
-            };
-            let (l, r) = if i == 0 { (outer, inner) } else { (inner, outer) };
-            (l as f64, r as f64)
-        })
-        .unzip();
+                x + (wrapped(frames, values, n - 1).1[0] as f32 - x) / 3.0
+            }
+        } else if cyclic || (ends.linear && n >= 3) {
+            x - (inner - x)
+        } else {
+            x + ((2.0 * x - nb) - x) / 3.0
+        };
+        let (l, r) = if i == 0 { (outer, inner) } else { (inner, outer) };
+        hx_l[i] = l as f64;
+        hx_r[i] = r as f64;
+    }
     // The rows: at key v, f''(end of the segment before) − f''(start of the segment after) = 0; an end of a LINEAR
     // curve: the one segment's f'' = 0. Row v: sub·m[v-1] + diag·m[v] + sup·m[v+1] = rhs (indices mod nv if cyclic).
-    let mut sys = Tri::new(nv, cyclic);
+    // Below 3 unknowns a cyclic system folds its wrap into its rows (`Tri::add`); otherwise a segment's unknowns are
+    // each other's neighbours below and above.
+    sys.reset(nv, cyclic);
+    let direct = !cyclic || nv >= 3;
     for s in 0..n - 1 {
         let (j, k) = (s, s + 1);
         let (vj, vk) = (var(j), var(k));
-        let x1 = if locked[vj] { hx_r[j] } else { frames[j] + len_r(j) };
-        let x2 = if locked[vk] { hx_l[k] } else { frames[k] - len_l(k) };
-        let g = seg([frames[j], x1, x2, frames[k]], values[j], values[k], len_r(j), len_l(k));
+        let t = third[s];
+        let x1 = if locked(vj) { hx_r[j] } else { frames[j] + t };
+        let x2 = if locked(vk) { hx_l[k] } else { frames[k] - t };
+        let g = seg([frames[j], x1, x2, frames[k]], values[j], values[k], t, t);
         // + f''_end of segment s in row vk; − f''_start in row vj.
-        sys.add(vk, vj, g.end[1]);
-        sys.add(vk, vk, g.end[2]);
-        sys.rhs[vk] -= g.end[0];
-        sys.add(vj, vj, -g.start[1]);
-        sys.add(vj, vk, -g.start[2]);
-        sys.rhs[vj] += g.start[0];
+        if direct {
+            sys.sub[vk] += g.end[1];
+            sys.diag[vk] += g.end[2];
+            sys.rhs[vk] -= g.end[0];
+            sys.diag[vj] += -g.start[1];
+            sys.sup[vj] += -g.start[2];
+            sys.rhs[vj] += g.start[0];
+        } else {
+            sys.add(vk, vj, g.end[1]);
+            sys.add(vk, vk, g.end[2]);
+            sys.rhs[vk] -= g.end[0];
+            sys.add(vj, vj, -g.start[1]);
+            sys.add(vj, vk, -g.start[2]);
+            sys.rhs[vj] += g.start[0];
+        }
     }
-    let m = sys.solve_box(&lo, &hi)?;
+    sys.solve_box(lo, hi, solve)?;
+    let m = &solve.m;
+    // The frames are 32-bit numbers already.
     for i in 0..n {
         let s = m[var(i)];
         let y = values[i];
-        handles[i] = [hx_l[i], y - s * out_l[i], hx_r[i], y + s * out_r[i]];
+        handles[i] = [hx_l[i], f32r(y - s * out_l(i)), hx_r[i], f32r(y + s * out_r(i))];
     }
     Ok(())
 }
 
 /// A tridiagonal system, cyclic or not: row `i` has `sub[i]` on `i-1`, `diag[i]`, `sup[i]` on `i+1` (mod n when
 /// cyclic; a cyclic system of 1 or 2 unknowns folds its wrap into these).
+#[derive(Default)]
 struct Tri {
     n: usize,
     cyclic: bool,
@@ -673,9 +731,40 @@ struct Tri {
     rhs: Vec<f64>,
 }
 
+/// Where an unknown of `Tri::solve_box` stands: free, or held at its lower or upper bound.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Side {
+    #[default]
+    Free,
+    Lo,
+    Hi,
+}
+
+/// `Tri::solve_box`'s buffers; the solution in `m`.
+#[derive(Default)]
+struct BoxWork {
+    m: Vec<f64>,
+    state: Vec<Side>,
+    fixed: Vec<bool>,
+    val: Vec<f64>,
+    cp: Vec<f64>,
+    dp: Vec<f64>,
+    /// The round's unknowns whose state is wrong, by index, each with the state it takes.
+    bad: Vec<(usize, Side)>,
+    next_bad: Vec<(usize, Side)>,
+    /// The unknowns whose state the round changed, by index; the stretches of rows to solve again.
+    moved: Vec<usize>,
+    runs: Vec<(usize, usize)>,
+}
+
 impl Tri {
-    fn new(n: usize, cyclic: bool) -> Self {
-        Self { n, cyclic, sub: vec![0.0; n], diag: vec![0.0; n], sup: vec![0.0; n], rhs: vec![0.0; n] }
+    /// `n` unknowns, every coefficient 0.
+    fn reset(&mut self, n: usize, cyclic: bool) {
+        self.n = n;
+        self.cyclic = cyclic;
+        for v in [&mut self.sub, &mut self.diag, &mut self.sup, &mut self.rhs] {
+            refill(v, n, 0.0);
+        }
     }
 
     /// Adds `a` to the coefficient of unknown `col` in row `row` (`col` is `row` or a neighbour, mod n if cyclic).
@@ -782,96 +871,154 @@ impl Tri {
 
     /// The unknowns `m` within `lo..=hi` where each row's residual `A m − rhs` is 0 for an unknown strictly inside its
     /// bounds, ≥ 0 at its lower bound and ≤ 0 at its upper one (the minimum of the bending energy, whose gradient the
-    /// rows are). Block principal pivoting (Júdice and Pires), falling back to single pivots where blocks stall.
-    fn solve_box(&self, lo: &[f64], hi: &[f64]) -> Result<Vec<f64>> {
-        #[derive(Clone, Copy, PartialEq)]
-        enum S {
-            Free,
-            Lo,
-            Hi,
-        }
+    /// rows are). Block principal pivoting (Júdice and Pires), falling back to single pivots where blocks stall. The
+    /// solution in `w.m`.
+    fn solve_box(&self, lo: &[f64], hi: &[f64], w: &mut BoxWork) -> Result<()> {
         let n = self.n;
-        let mut state: Vec<S> = (0..n).map(|i| if lo[i] == hi[i] { S::Lo } else { S::Free }).collect();
-        let mut m = vec![0.0; n];
-        let mut fixed = vec![false; n];
-        let mut val = vec![0.0; n];
+        let BoxWork { m, state, fixed, val, cp, dp, bad, next_bad, moved, runs } = w;
+        state.clear();
+        state.extend((0..n).map(|i| if lo[i] == hi[i] { Side::Lo } else { Side::Free }));
+        refill(m, n, 0.0);
+        refill(cp, n, 0.0);
+        refill(dp, n, 0.0);
+        fixed.clear();
+        fixed.extend(state.iter().map(|&s| s != Side::Free));
+        val.clear();
+        val.extend((0..n).map(|i| if state[i] == Side::Lo { lo[i] } else { 0.0 }));
         // A non-cyclic system of 2 unknowns or more is solved by Thomas' sweep, which a fixed row cuts in two: the
         // unknowns between two fixed rows (or an end) come out with the same bits whatever lies beyond them. After
-        // the first solve only the stretches holding an unknown whose state changed are solved again.
+        // the first solve only the stretches holding an unknown whose state changed are solved again, and only the
+        // rows those stretches reach (theirs and one beyond each end) are checked again: every other row's verdict
+        // stands.
         let local = !self.cyclic && n >= 2;
-        let mut changed = vec![true; n];
-        let (mut cp, mut dp) = (vec![0.0; n], vec![0.0; n]);
-        let mut bad: Vec<(usize, S)> = Vec::new();
         let mut best = usize::MAX;
         let mut tries = 3;
-        for _ in 0..(20 * n + 50) {
-            for i in 0..n {
-                fixed[i] = state[i] != S::Free;
-                val[i] = match state[i] {
-                    S::Lo => lo[i],
-                    S::Hi => hi[i],
-                    S::Free => 0.0,
-                };
-            }
-            if local {
+        for round in 0..(20 * n + 50) {
+            if !local {
+                self.solve_with(fixed, val, m)?;
+                bad.clear();
+                bad.extend((0..n).filter_map(|i| self.verdict(i, state[i], m, lo, hi).map(|s| (i, s))));
+            } else if round == 0 {
                 let mut s = 0;
-                let mut dirty = false;
-                for i in 0..n {
-                    dirty |= changed[i];
-                    if (fixed[i] && i > s) || i == n - 1 {
-                        if dirty {
-                            self.thomas_range(s, i, &fixed, &val, &mut m, &mut cp, &mut dp)?;
-                        }
+                for i in 1..n {
+                    if fixed[i] || i == n - 1 {
+                        self.thomas_range(s, i, fixed, val, m, cp, dp)?;
                         s = i;
-                        dirty = changed[i];
                     }
                 }
+                bad.clear();
+                bad.extend((0..n).filter_map(|i| self.verdict(i, state[i], m, lo, hi).map(|s| (i, s))));
             } else {
-                self.solve_with(&fixed, &val, &mut m)?;
-            }
-            bad.clear();
-            for i in 0..n {
-                if lo[i] == hi[i] {
-                    continue;
+                for &(s, e) in runs.iter() {
+                    self.thomas_range(s, e, fixed, val, m, cp, dp)?;
                 }
-                match state[i] {
-                    S::Free => {
-                        if m[i] < lo[i] {
-                            bad.push((i, S::Lo));
-                        } else if m[i] > hi[i] {
-                            bad.push((i, S::Hi));
-                        }
+                // The rows to check again, runs of them merged, with the verdicts outside them kept, in order.
+                next_bad.clear();
+                let mut k = 0;
+                let mut r = 0;
+                while r < runs.len() {
+                    let a = runs[r].0.saturating_sub(1);
+                    let mut b = (runs[r].1 + 1).min(n - 1);
+                    r += 1;
+                    while r < runs.len() && runs[r].0.saturating_sub(1) <= b + 1 {
+                        b = b.max((runs[r].1 + 1).min(n - 1));
+                        r += 1;
                     }
-                    S::Lo | S::Hi => {
-                        let (am, abs) = self.row_dot(i, &m);
-                        let g = am - self.rhs[i];
-                        let tol = 1e-11 * (abs + self.rhs[i].abs());
-                        if (state[i] == S::Lo && g < -tol) || (state[i] == S::Hi && g > tol) {
-                            bad.push((i, S::Free));
-                        }
+                    while k < bad.len() && bad[k].0 < a {
+                        next_bad.push(bad[k]);
+                        k += 1;
                     }
+                    while k < bad.len() && bad[k].0 <= b {
+                        k += 1;
+                    }
+                    next_bad.extend((a..=b).filter_map(|i| self.verdict(i, state[i], m, lo, hi).map(|s| (i, s))));
                 }
+                next_bad.extend_from_slice(&bad[k..]);
+                std::mem::swap(bad, next_bad);
             }
             if bad.is_empty() {
-                return Ok(m);
+                return Ok(());
             }
+            moved.clear();
             if bad.len() < best {
                 best = bad.len();
                 tries = 3;
+                moved.extend(bad.iter().map(|&(i, _)| i));
             } else if tries > 0 {
                 tries -= 1;
+                moved.extend(bad.iter().map(|&(i, _)| i));
             } else {
-                let last = *bad.last().expect("not empty");
-                bad.clear();
-                bad.push(last);
+                moved.push(bad.last().expect("not empty").0);
             }
-            changed.fill(false);
-            for &(i, s) in &bad {
+            let mut b = 0;
+            for &i in moved.iter() {
+                while bad[b].0 != i {
+                    b += 1;
+                }
+                let s = bad[b].1;
                 state[i] = s;
-                changed[i] = true;
+                fixed[i] = s != Side::Free;
+                val[i] = match s {
+                    Side::Lo => lo[i],
+                    Side::Hi => hi[i],
+                    Side::Free => 0.0,
+                };
+            }
+            if local {
+                // The stretches (between consecutive fixed rows or ends) holding a moved unknown, in order.
+                runs.clear();
+                let start = |c: usize| (1..c).rev().find(|&p| fixed[p]).unwrap_or(0);
+                let end = |c: usize| (c + 1..n - 1).find(|&q| fixed[q]).unwrap_or(n - 1);
+                for &c in moved.iter() {
+                    if let Some(&(s, e)) = runs.last() {
+                        if s < c && c < e {
+                            continue;
+                        }
+                    }
+                    let mut push = |run: (usize, usize)| {
+                        if runs.last() != Some(&run) {
+                            runs.push(run);
+                        }
+                    };
+                    if c == 0 || c == n - 1 || fixed[c] {
+                        if c > 0 {
+                            push((start(c), c));
+                        }
+                        if c < n - 1 {
+                            push((c, end(c)));
+                        }
+                    } else {
+                        push((start(c), end(c)));
+                    }
+                }
             }
         }
         bail!("handles: the CONT_ACCEL solve did not settle")
+    }
+
+    /// The state unknown `i` takes when its state `st` is wrong at `m`; `None` when it is right (or the unknown is
+    /// locked: its bounds equal).
+    fn verdict(&self, i: usize, st: Side, m: &[f64], lo: &[f64], hi: &[f64]) -> Option<Side> {
+        if lo[i] == hi[i] {
+            return None;
+        }
+        match st {
+            Side::Free => {
+                if m[i] < lo[i] {
+                    Some(Side::Lo)
+                } else if m[i] > hi[i] {
+                    Some(Side::Hi)
+                } else {
+                    None
+                }
+            }
+            Side::Lo | Side::Hi => {
+                let (am, abs) = self.row_dot(i, m);
+                let g = am - self.rhs[i];
+                let tol = 1e-11 * (abs + self.rhs[i].abs());
+                ((st == Side::Lo && g < -tol) || (st == Side::Hi && g > tol)).then_some(Side::Free)
+            }
+        }
     }
 
     /// `solve_with`'s sweep (`thomas`) over rows `s..=e` alone, into `m[s..=e]`: row `s` is the first row or a fixed

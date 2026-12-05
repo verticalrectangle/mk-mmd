@@ -330,7 +330,8 @@ class Scene:
                        for an in doc["anim"]]
         same = not self._keys_moved and self.path is not None and order == list(range(len(F))) \
             and not any(id(F[i]) in self._own for i in order)
-        kept = None if same else self._kept_since_write(path)
+        kept = self._kept_since_write(path)
+        same = same and kept is None
         self._wrote = None
         t1 = time.perf_counter()
         recs = [F[i] for i in order]
@@ -365,18 +366,48 @@ class Scene:
                 keys.finish()
         t4 = time.perf_counter()
         self._wrote_n, self._wrote_m = n, m
-        self._wrote = {"path": os.path.realpath(path), "gen": self.generation,
+        live_n = live_m = 0
+        for w in out["fcurves"]:
+            c = w["keys"][1]
+            live_n += c
+            live_m += 0 if w["ext"] is None else c
+        self._wrote = {"path": os.path.realpath(path), "gen": self.generation, "live": (live_n, live_m),
                        "at": {id(r): (r, w["keys"], w["ext"]) for r, w in zip(recs, out["fcurves"])}}
         return {"keys": n, "ext": m, "curves": len(order), "appended": kept is not None,
                 "seconds": {"prepare": t1 - t0, "keys": t2 - t1, "json": t3 - t2, "keys_wait": t4 - t3}}
 
+    def written_at(self, path):
+        """The scene file at `path` is the one this model was read from, byte for byte (a copy of its folder): a
+        `write` there then appends the keys of the curves changed since the read (`_kept_since_write`) where it
+        would write every curve's. The key files' rows are those `doc["arrays"]` gives, each curve's place its
+        record's `keys` and `ext` as read (the changes since are in the change log from generation 0)."""
+        if self._keys_moved:
+            raise ValueError("written_at: the key arrays are no longer the files read")
+        n, m = self._keys["key_frame"].shape[0], self._keys["key_ext_f32"].shape[0]
+        live_n = live_m = 0
+        at = {}
+        for r in self._doc["fcurves"]:
+            c = r["keys"][1]
+            live_n += c
+            live_m += 0 if r["ext"] is None else c
+            at[id(r)] = (r, r["keys"], r["ext"])
+        self._wrote_n, self._wrote_m = n, m
+        self._wrote = {"path": os.path.realpath(path), "gen": 0, "live": (live_n, live_m), "at": at}
+
+    DEAD_SHARE = 0.5  # a key file whose dead rows pass this share of its live ones is written whole by the next write
+
     def _kept_since_write(self, path):
-        """When the last `write` was to `path` and its key files are as it left them: {id(F-curve record): (it,
-        [start, count], ext)} of the curves written then whose keys and settings did not change since (a change of
-        everything, a merge: None). The scene file's format places each curve's keys by its `keys` and `ext`, so a
-        write there keeps those where they are and appends the others' (`_write_keys`)."""
+        """When the last `write` was to `path` (or `written_at` named it) and its key files are as it left them:
+        {id(F-curve record): (it, [start, count], ext)} of the curves written then whose keys and settings did not
+        change since (a change of everything, a merge: None). The scene file's format places each curve's keys by
+        its `keys` and `ext`, so a write there keeps those where they are and appends the others' (`_write_keys`).
+        Appending leaves the replaced curves' rows dead in the files: past `DEAD_SHARE` of the live rows (handle
+        rows apart), None, and the write is whole."""
         w = self._wrote
         if w is None or w["path"] != os.path.realpath(path):
+            return None
+        live_n, live_m = w["live"]
+        if self._wrote_n - live_n > self.DEAD_SHARE * live_n or self._wrote_m - live_m > self.DEAD_SHARE * live_m:
             return None
         g = self.generation
         if self._all_gen > w["gen"]:

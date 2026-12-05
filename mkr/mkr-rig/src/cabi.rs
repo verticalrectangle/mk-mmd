@@ -1951,7 +1951,7 @@ unsafe fn recalc_handles_c(
 
 // --- Holds (the stepped stage) ------------------------------------------------------------------------------------
 
-/// The curves and windows of [`mkr_rig_held_counts`] and [`mkr_rig_hold`]. Curve `c`'s keys are
+/// The curves and windows of [`mkr_rig_hold_rows`]. Curve `c`'s keys are
 /// `key_start[c]..key_start[c + 1]` (`[C + 1]` u64 from 0) of `frame`, `value` (f32) and `interp` (u8, the scene file's
 /// codes); its handle rows, when `ext_start` is not null and `ext_start[c] >= 0`, rows `ext_start[c]..` (as many as
 /// its keys) of `ext_f32` (`[M, 7]`: left x, y, right x, y, back, amplitude, period) and `ext_u8` (`[M, 3]`: left
@@ -2085,30 +2085,44 @@ impl<'a> Holds<'a> {
     }
 }
 
-/// The first pass of the stepped stage's holds: each curve's number of held keys into `counts` (`[C]` u64).
+/// Every curve's held keys, kept for [`mkr_rig_held_take`].
+pub struct HeldRows(Vec<Vec<held::KeyRow>>);
+
+/// The stepped stage's holds, in parallel, in one pass: each curve's number of held keys into `counts` (`[C]` u64),
+/// the keys into `*rows` (owned by the caller: [`mkr_rig_held_take`] writes and frees them, [`mkr_rig_held_free`]
+/// frees them unread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mkr_rig_held_counts(input: *const HoldIn, counts: *mut u64) -> i32 {
+pub unsafe extern "C" fn mkr_rig_hold_rows(input: *const HoldIn, counts: *mut u64, rows: *mut *mut HeldRows) -> i32 {
     guard(|| {
         let h = unsafe { Holds::read(input)? };
-        let n = held::held_counts(&h.batch())?;
-        ensure!(n.is_empty() || (!counts.is_null() && counts.is_aligned()), "held_counts: a null or misaligned counts");
-        for (i, &c) in n.iter().enumerate() {
-            unsafe { *counts.add(i) = c as u64 };
+        let n = h.curves.len();
+        ensure!(n == 0 || (!counts.is_null() && counts.is_aligned()), "hold: a null or misaligned counts");
+        let got = held::hold_rows(&h.batch())?;
+        for (i, r) in got.iter().enumerate() {
+            unsafe { *counts.add(i) = r.len() as u64 };
         }
-        Ok(())
+        unsafe { put(rows, HeldRows(got)) }
     })
 }
 
-/// The second pass, in parallel: every curve's held keys into `out` (curve after curve, curve `c` `counts[c]` keys).
+/// The keys of [`mkr_rig_hold_rows`] into `out` (curve after curve; `n` their sum), in parallel; `rows` freed
+/// whatever the outcome.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn mkr_rig_hold(input: *const HoldIn, counts: *const u64, out: *const KeysOut) -> i32 {
+pub unsafe extern "C" fn mkr_rig_held_take(rows: *mut HeldRows, out: *const KeysOut) -> i32 {
     guard(|| {
-        let h = unsafe { Holds::read(input)? };
-        let counts: Vec<usize> = unsafe { slice(counts, h.curves.len(), "hold: counts")? }.iter().map(|&c| c as usize).collect();
-        ensure!(!out.is_null(), "hold: a null out");
+        ensure!(!rows.is_null(), "held_take: a null rows");
+        let rows = unsafe { Box::from_raw(rows) };
+        ensure!(!out.is_null(), "held_take: a null out");
         let keys = unsafe { (*out).keys()? };
-        held::hold_batch(&h.batch(), &counts, keys)
+        held::write_rows(&rows.0, keys)
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkr_rig_held_free(rows: *mut HeldRows) {
+    if !rows.is_null() {
+        drop(unsafe { Box::from_raw(rows) });
+    }
 }
 
 /// `held::clock`: the two keys `_clock` writes on an NLA strip, from `start` to `end` (`[frame, time]`) under auto

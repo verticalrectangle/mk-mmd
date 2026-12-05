@@ -445,6 +445,73 @@ def test_then_last_writes_back_only_the_walks_objects():
     assert a.location[0] == pytest.approx(8.0) and b.location[0] == pytest.approx(1.0)
 
 
+
+def test_then_last_puts_back_what_depends_on_a_changed_object_unanimated():
+    """Leaving Blender's scope.only, an object changed since (keys written) is evaluated on the walk's last frame;
+    an object depending on it that the scope hid is put back with its matrices of that frame, but its own keyed
+    values stay those of the frame change before (bed_a sim: an armature's mesh keeps its keyed hide_render)."""
+    sc = Scene.read(SMALL)
+    a = sc.make("empty", "Walked", None)
+    p = sc.make("empty", "Keyed", None)
+    c = sc.make("empty", "Child", None, p)
+    sc.key(p, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    sc.key(c, "hide_render", 0, [1.0, 5.0], [1.0, 0.0], interp="CONSTANT")
+    sc.goto(2)
+    sc.sample(scn.Request().world(a), [3, 9], then="last")
+    sc.key(p, "location", 0, [1.0, 11.0], [0.0, 100.0], interp="LINEAR")
+    sc.sample(scn.Request().world(a), [3, 9], then="last")
+    assert p.location[0] == pytest.approx(80.0)
+    assert c.hide_render is True
+    assert sc.world(c)[0][3] == pytest.approx(80.0)
+
+def _saved_box(path, name):
+    ob = next(o for o in json.loads((path / "scene.json").read_text())["objects"] if o["name"] == name)
+    return np.asarray(ob["props"]["bound_box"], np.float32).reshape(8, 3)
+
+
+def test_put_back_mesh_keeps_the_box_of_its_stored_shape_key_values(tmp_path):
+    """Leaving Blender's scope.only, a mesh put back with matrices and bounds only (its parent walked) is not
+    animated again: its saved box is that of its stored shape key values (the frame change before the walk), not
+    the walk's last frame's (bed_a sim: a prop's keyed strings)."""
+    from mkmmd.core import shell
+    sc = Scene.read(SMALL)
+    a = sc.make("empty", "Walked", None)
+    sc.key(a, "location", 0, [1.0, 11.0], [0.0, 10.0], interp="LINEAR")
+    V = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], float)
+    o = sc.make("mesh", "Card", None, a, mesh=shell.Mesh(V, np.array([[0, 1, 2, 3]])), materials=None)
+    sc.shape_key(o, "lift", V + [0, 0, 1.0])
+    sc.key(o.data.shape_keys, 'key_blocks["lift"].value', 0, [1.0, 11.0], [0.0, 1.0], interp="LINEAR")
+    sc.goto(3)
+    sc.sample(scn.Request().world(a), [3, 9], then="last")
+    sc.save(tmp_path / "out")
+    assert sc.world(o)[0][3] == pytest.approx(8.0)
+    assert o.data.shape_keys.key_blocks["lift"].value == pytest.approx(0.2)
+    box = _saved_box(tmp_path / "out", "Card")
+    assert box[:, 2].max() == pytest.approx(0.2)
+
+
+def test_curve_box_after_a_removed_modifier_is_its_stored_points(tmp_path):
+    """Blender frees an object's evaluated geometry when one of its modifiers is removed: until a frame change
+    evaluates it again, a curve's saved box is its stored control points, each widened by its radius, points
+    written after the removal included (bed_a sim: a cable whose hook gives way to keyed points)."""
+    sc = Scene.read(SMALL)
+    t = sc.make("empty", "Target", None)
+    cv = sc.make("curve", "Cord", None, splines=[("NURBS", [[0, 0, 0, 1], [1, 0.5, 0, 1], [2, 1, 0, 1], [3, 1.5, 0, 1]])])
+    cv.data.dimensions, cv.data.bevel_depth = "3D", 0.01
+    md = cv.modifiers.new("h", "HOOK")
+    md.object = t
+    sc.goto(2)
+    cv.modifiers.remove(md)
+    sp = cv.data.splines[0]
+    sp.points[3].co = (3, 1.5, 0, 7)
+    for i, p in enumerate(sp.points):
+        p.radius = 0.5 + i
+    sc.save(tmp_path / "out")
+    box = _saved_box(tmp_path / "out", "Cord")
+    np.testing.assert_array_equal(box[0], [-0.5, -2.0, -3.5])
+    np.testing.assert_array_equal(box[6], [6.5, 5.0, 3.5])
+
+
 def test_key_insert_as_keyframe_insert():
     sc = Scene.read(SMALL)
     e = sc.make("empty", "Ins", None)

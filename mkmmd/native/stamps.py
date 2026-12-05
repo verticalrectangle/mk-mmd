@@ -1326,6 +1326,8 @@ class Build:
             shutil.rmtree(out, ignore_errors=True)
             subprocess.run(["cp", "-a", "--reflink=auto", os.path.join(folder, "scene"), out], check=True)
         sc = Scene.read(os.path.join(folder, "scene"))
+        if st == "save":                      # that copy is the file read: a save there appends what changed
+            sc.m.written_at(out)
         self.times["read"] = round(_cpu() - c0, 2)
         return sc
 

@@ -170,7 +170,7 @@ pub struct Setting {
     pub smoothing: Smoothing,
 }
 
-/// Reused buffers for [`hold`] and [`held_len`]: one per thread, nothing allocated per key once warm.
+/// Reused buffers for [`hold`]: one per thread, nothing allocated per key once warm.
 #[derive(Debug, Default)]
 pub struct Scratch {
     cur: Vec<KeyRow>,
@@ -196,14 +196,8 @@ struct Update {
 /// The curve's keys once `windows` (in their order) are held (`hold_all`). The keys are in `scratch` until its
 /// next use.
 pub fn hold<'s>(keys: Keys, setting: Setting, windows: &[Window], scratch: &'s mut Scratch) -> Result<&'s [KeyRow]> {
-    run(keys, Some(&setting), windows, scratch)?;
+    run(keys, &setting, windows, scratch)?;
     Ok(&scratch.cur)
-}
-
-/// How many keys [`hold`] gives (its frames only: no value, handle row or handle is read).
-pub fn held_len(keys: Keys, windows: &[Window], scratch: &mut Scratch) -> Result<usize> {
-    run(Keys { ext: None, ..keys }, None, windows, scratch)?;
-    Ok(scratch.cur.len())
 }
 
 /// One curve of a batch: its keys, settings, and the windows it steps in (in time order).
@@ -214,20 +208,21 @@ pub struct HoldCurve<'a> {
     pub windows: &'a [Window<'a>],
 }
 
-/// The batch's first pass, in parallel: each curve's number of held keys (for the caller's buffers).
-pub fn held_counts(curves: &[HoldCurve]) -> Result<Vec<usize>> {
+/// Every curve of a batch held, in parallel, in one pass: curve `i`'s keys in the `i`th list (the caller sizes its
+/// columns by their lengths, then [`write_rows`]).
+pub fn hold_rows(curves: &[HoldCurve]) -> Result<Vec<Vec<KeyRow>>> {
     curves
         .par_iter()
         .enumerate()
-        .map_init(Scratch::default, |s, (i, c)| held_len(c.keys, c.windows, s).with_context(|| format!("held: curve {i}")))
+        .map_init(Scratch::default, |s, (i, c)| {
+            hold(c.keys, c.setting, c.windows, s).map(<[KeyRow]>::to_vec).with_context(|| format!("held: curve {i}"))
+        })
         .collect()
 }
 
-/// The batch's second pass, in parallel: every curve's held keys into `out`, curve `i`'s `counts[i]` keys after the
-/// curves before it ([`held_counts`]).
-pub fn hold_batch(curves: &[HoldCurve], counts: &[usize], out: KeysMut) -> Result<()> {
-    ensure!(counts.len() == curves.len(), "held: {} counts for {} curves", counts.len(), curves.len());
-    let total: usize = counts.iter().sum();
+/// [`hold_rows`]' lists into `out`, curve after curve, in parallel.
+pub fn write_rows(rows: &[Vec<KeyRow>], out: KeysMut) -> Result<()> {
+    let total: usize = rows.iter().map(Vec::len).sum();
     ensure!(
         out.len() == total
             && out.value.len() == total
@@ -237,22 +232,15 @@ pub fn hold_batch(curves: &[HoldCurve], counts: &[usize], out: KeysMut) -> Resul
         "held: buffers of {} keys for {total} held keys",
         out.len()
     );
-    let mut parts = Vec::with_capacity(curves.len());
+    let mut parts = Vec::with_capacity(rows.len());
     let mut rest = out;
-    for &n in counts {
-        let (part, tail) = rest.split_at(n);
+    for r in rows {
+        let (part, tail) = rest.split_at(r.len());
         parts.push(part);
         rest = tail;
     }
-    parts.into_par_iter().zip(curves.par_iter()).enumerate().try_for_each_init(
-        Scratch::default,
-        |s, (i, (mut part, c))| -> Result<()> {
-            let rows = hold(c.keys, c.setting, c.windows, s).with_context(|| format!("held: curve {i}"))?;
-            ensure!(rows.len() == part.len(), "held: curve {i}: {} keys held, {} counted", rows.len(), part.len());
-            part.write(rows);
-            Ok(())
-        },
-    )
+    parts.into_par_iter().zip(rows.par_iter()).for_each(|(mut part, r)| part.write(r));
+    Ok(())
 }
 
 /// The keys `_clock` writes on an NLA strip (Animated Strip Time) and `_strap_clocks` on a strap's point cache: from
@@ -261,12 +249,12 @@ pub fn hold_batch(curves: &[HoldCurve], counts: &[usize], out: KeysMut) -> Resul
 pub fn clock(start: [f32; 2], end: [f32; 2], smoothing: Smoothing) -> Result<[KeyRow; 2]> {
     let mut keys = vec![KeyRow::new(start, LINEAR), KeyRow::new(end, LINEAR)];
     let setting = Setting { extrapolation: Extrapolation::Constant, kind: ValueKind::default(), smoothing };
-    after_write(&mut keys, Some(&setting), &mut Update::default())?;
+    after_write(&mut keys, &setting, &mut Update::default())?;
     ensure!(keys.len() == 2, "held: a clock from {start:?} to {end:?} is one key to Blender");
     Ok([keys[0], keys[1]])
 }
 
-fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratch) -> Result<()> {
+fn run(keys: Keys, setting: &Setting, windows: &[Window], s: &mut Scratch) -> Result<()> {
     read_rows(keys, &mut s.cur)?;
     for w in windows {
         w.check()?;
@@ -290,16 +278,11 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
                 fast = false;
                 break;
             }
-            match setting {
-                Some(st) => {
-                    if original.is_none() {
-                        original = Some(eval_curve(&s.cur, st)?);
-                    }
-                    s.values.resize(s.at.len(), 0.0);
-                    original.as_ref().unwrap().sample(&s.at, &mut s.values);
-                }
-                None => fill_zero(&mut s.values, s.at.len()),
+            if original.is_none() {
+                original = Some(eval_curve(&s.cur, setting)?);
             }
+            s.values.resize(s.at.len(), 0.0);
+            original.as_ref().unwrap().sample(&s.at, &mut s.values);
             if !flat {
                 flat = !held_view(&mut s.work, &s.cur, &mut p, w, &s.values);
                 if flat {
@@ -324,13 +307,8 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
     // One window after another (`hold`), each reading the curve as the one before wrote it.
     for w in windows {
         reading_frames(w, &mut s.at);
-        match setting {
-            Some(st) => {
-                s.values.resize(s.at.len(), 0.0);
-                eval_curve(&s.cur, st)?.sample(&s.at, &mut s.values);
-            }
-            None => fill_zero(&mut s.values, s.at.len()),
-        }
+        s.values.resize(s.at.len(), 0.0);
+        eval_curve(&s.cur, setting)?.sample(&s.at, &mut s.values);
         held(&mut s.cur, &mut s.spare, w, &s.values);
         after_write(&mut s.cur, setting, &mut s.update)?;
     }
@@ -339,9 +317,8 @@ fn run(keys: Keys, setting: Option<&Setting>, windows: &[Window], s: &mut Scratc
 
 /// What Blender does to the keys `_write` writes (`FCurve.update`): every key's back, amplitude and period 0 (the cases:
 /// the stage writes none of them to the keys it re-creates); the keys as `handles::normalise_keys` leaves them (a merged
-/// key's stored handles moved with it); their handles `handles::recalc_handles`'s. Counting (`setting` `None`): the
-/// keys only.
-fn after_write(keys: &mut Vec<KeyRow>, setting: Option<&Setting>, u: &mut Update) -> Result<()> {
+/// key's stored handles moved with it); their handles `handles::recalc_handles`'s.
+fn after_write(keys: &mut Vec<KeyRow>, st: &Setting, u: &mut Update) -> Result<()> {
     for k in keys.iter_mut() {
         k.back = 0.0;
         k.amplitude = 0.0;
@@ -365,7 +342,6 @@ fn after_write(keys: &mut Vec<KeyRow>, setting: Option<&Setting>, u: &mut Update
         }
         std::mem::swap(keys, &mut u.rows);
     }
-    let Some(st) = setting else { return Ok(()) };
     let ends = match st.extrapolation {
         Extrapolation::Constant => Ends::CONSTANT,
         Extrapolation::Linear => Ends::LINEAR,
@@ -388,11 +364,6 @@ fn after_write(keys: &mut Vec<KeyRow>, setting: Option<&Setting>, u: &mut Update
         k.right = [h[2] as f32, h[3] as f32];
     }
     Ok(())
-}
-
-fn fill_zero(v: &mut Vec<f64>, n: usize) {
-    v.clear();
-    v.resize(n, 0.0);
 }
 
 fn read_rows(keys: Keys, out: &mut Vec<KeyRow>) -> Result<()> {

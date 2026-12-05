@@ -20,11 +20,12 @@ the word evaluated with every Value node neutral and drawn as the bake draws it,
   Show      the frame is hidden when Show <= 0.5 (the Switch); `mk_alpha` = Opacity on every island, `mk_tint` = Tint on
             the letters and their outlines (0 on the strip)
 
-An outline on a wobbling word is refused. Blender grows the outline round the letters as each frame has turned them,
-so a band on a very short rim edge (a font's curve points some 4e-5 em apart) points where that frame's float32
-rounding of the turned rim sends it, and the outline's welds change with the letters' places: a letter and its outline
-are then no rigid piece (on recorded words up to 2.5e-4 em off any rigid motion, and a band's quad split the other way),
-which no map per island holds; the font's curves, not the text's tables, tell which words have such edges. What of it
+An outline on a wobbling word or on a word with a keyed Tracking is refused. Blender grows the outline round the
+letters where each frame has put them (turned, or moved apart), so a band on a very short rim edge (a font's curve
+points some 4e-5 em apart) points where that frame's float32 rounding of the rim sends it, and the outline's welds
+change with the letters' places: a letter and its outline are then no rigid piece (on recorded words up to 2.5e-4 em
+off any rigid motion under wobble, 4.7e-4 em under Tracking alone, and a band's quad split the other way), which no
+map per island holds; the font's curves, not the text's tables, tell which words have such edges. What of it
 is rigid is here: the outline's round corners are discs (Instance on Points) that keep their own axes while the letter
 under them turns, so a disc moves by where its centre goes (`_unwelded`: each disc a piece of its own, off the letter
 Blender welds it on within 1e-5 em); with it four of eight recorded words keep every corner within 1e-5 em of Blender's.
@@ -32,10 +33,10 @@ The tree's own clamp of the perspective (a point nearer than a tenth of the view
 beyond 84 degrees. Two channels change the mesh itself and are a geometry each (`word_record`): a keyed Weight with an
 outline (its points on their own lines, its quads split as Blender splits them) and Reveal (the capture of each typed
 count). Refused by name (ScreenTypeError; `refuses` from the text's tables alone, before any build): Drip (a
-per-letter Random Value: Blender's numbers), an orbit that tracks an object, an outline on a wobbling word (above),
-bend with tracking, wobble or weight (bent letters moving apart are no longer one shape), and at bake time letters
-whose outlines are welded into one piece at rest and move apart, a keyed Weight whose outline welds change over its
-range, a world matrix that moves or mixes the depth into the plane.
+per-letter Random Value: Blender's numbers), an orbit that tracks an object, an outline on a wobbling word or on a keyed
+Tracking (above), bend with tracking, wobble or weight (bent letters moving apart are no longer one shape), and at bake
+time letters welded into one piece at rest that move apart, a keyed Weight whose outline welds change over its range,
+a world matrix that moves or mixes the depth into the plane.
 
     records, left_out = words(sc, objects, parts, frame0, n, put)   # the assembler's one call (see `words`)
     rec, stats = word_record(cap, P, ch, n, window, put)     # one word's `by_frame` record and what it holds
@@ -140,6 +141,10 @@ def refuses(kin, outline=False, reveal=False):
         return ("screen type: an outline on a wobbling word (Blender grows it round each frame's turned letters: a band"
                 " on a very short rim edge turns with that frame's float32 rounding, so a letter and its outline are no"
                 " rigid piece) is not native")
+    if outline and "tracking" in kin:                # the same: Blender grows it round each frame's spaced letters
+        return ("screen type: an outline on a keyed Tracking (Blender grows it round each frame's spaced letters: a"
+                " band on a very short rim edge turns with that frame's float32 rounding and its welds change, so a"
+                " letter and its outline are no rigid piece) is not native")
     if kin.get("bend") and (kin.get("wobble") or "weight" in kin or "tracking" in kin):
         return "screen type: bend with tracking, wobble or weight (bent letters moving apart) is not native"
     return None

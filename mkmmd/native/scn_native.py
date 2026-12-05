@@ -175,6 +175,8 @@ class Scene(scn.Scene):
         self._keyed_dumps = {}     # part mesh name -> (its written blocks' identity, a dump folder with them): `skin`
         self._boxes_owed = {}      # id(object record) -> (record, frame, scene version, dump): `_box_of`'s skinned boxes
         self._part_inputs = {}     # id(mesh object record) -> its skin inputs when its part was merged (`_skin_inputs`)
+        self._curve_mods = {id(r): (r, tuple(r["modifiers"])) for r in model._doc["objects"] if r["type"] == "CURVE"}
+        #                          id(curve object record) -> (record, its modifiers when its box was evaluated)
         self._tmp = None           # the folder of those dumps (made on first need, removed at exit)
         ho = os.path.join(model.path, "handover", "meshes") if model.path else None
         self._read_meshes = ho if ho and os.path.isdir(ho) else None   # the read scene's hand-over: key blocks
@@ -418,7 +420,7 @@ class Scene(scn.Scene):
             return self._armature_boxes([r["name"]], f, rs).get(r["name"])
         if r["type"] != "MESH":
             return None
-        deformed = any(md["type"] in _DEFORMS for md in r["modifiers"]) or \
+        deformed = any(md["type"] in SY.DEFORMS for md in r["modifiers"]) or \
             self.m.meshes[r["data"]]._rec.get("shape_keys")
         made = self._made.get(r["data"])
         if deformed or made is None:
@@ -477,7 +479,8 @@ class Scene(scn.Scene):
 
     def _curve_boxes(self, names, f, rs):
         """Curve objects' saved bound boxes on frame `f` (their bevel meshes', one `rig.Scene.curves_bounds`):
-        ({name: [8, 3] float32}, {name: refusal}); a refused one's saved box stands (recorded in `sync.unsettled`)."""
+        ({name: [8, 3] float32}, {name: refusal}); a refused one's saved box stands (recorded in `sync.unsettled`).
+        Each one evaluated holds its evaluated geometry again (`_dropped_boxes`)."""
         got, refused = rs.curves_bounds(list(names), float(f))
         out = {}
         for n, box in zip(names, got):
@@ -485,7 +488,29 @@ class Scene(scn.Scene):
                 self.sync.unsettled[("objects", n, "bound_box")] = refused[n]
             else:
                 out[n] = box
+                r = self.m.objects[n]._rec
+                self._curve_mods[id(r)] = (r, tuple(r["modifiers"]))
         return out, refused
+
+    def _dropped_boxes(self):
+        """The saved boxes of curve objects that lost a modifier since their box was evaluated: Blender frees an
+        object's evaluated geometry when a modifier is removed, and until a frame change evaluates it again its saved
+        box is that of its stored control points (`_stored_curve_box`, read when saved: points written after the
+        removal count), with its dimensions (bed_a sim: a cable whose hook gives way to keyed points)."""
+        live = {id(r) for r in self.m._doc["objects"]}
+        for k, (r, mods) in list(self._curve_mods.items()):
+            if k not in live:
+                del self._curve_mods[k]
+                continue
+            if all(any(md is x for x in r["modifiers"]) for md in mods):
+                continue
+            box = _stored_curve_box(self.m.curves[r["data"]]._rec)
+            if box is None:
+                continue
+            p = r["props"]
+            p["bound_box"] = [float(c) for c in box.ravel()]
+            if "dimensions" in p:
+                p["dimensions"] = _dimensions(p["bound_box"], r["matrix_world"])
 
     @staticmethod
     def _texspace(cu):
@@ -1248,7 +1273,7 @@ class Scene(scn.Scene):
         self._effects(meta.get("effects") or (), names)   # after the merged records are indexed (their actions)
         for r in m._doc["objects"]:              # its deformed meshes: their inputs as merged (`_as_merged`)
             if id(r) not in before and r["type"] == "MESH" and (
-                    any(md["type"] in _DEFORMS for md in r["modifiers"]) or m.meshes[r["data"]]._rec.get("shape_keys")):
+                    any(md["type"] in SY.DEFORMS for md in r["modifiers"]) or m.meshes[r["data"]]._rec.get("shape_keys")):
                 self._part_inputs[id(r)] = self._skin_inputs(r)
         return P.decode(meta["returns"], lambda coll, n: self._datablock(coll, n), names)
 
@@ -1384,6 +1409,7 @@ class Scene(scn.Scene):
             self.goto(frame)
         self.stand()
         self._skinned_boxes()
+        self._dropped_boxes()
         # an OBJECT child's matrix_local as the dump reads it: Blender's getter on the stored world matrices then
         # (Object's rule; every golden dump bit for bit: bed_b 04/09/10/20, bed_a 05/10); a parentless object's is its
         # stored matrix_world whatever its channels (1086/1086 in the five beds' goldens: flight's `parent = None`); a
@@ -1570,7 +1596,24 @@ def _mul_f32(A, B):
     return (t[0] + t[1]) + (t[2] + t[3])
 
 
-_DEFORMS = frozenset({"ARMATURE", "MESH_CACHE"})   # modifiers a saved mesh box follows (`rig.Scene.skin`)
+def _stored_curve_box(cu):
+    """Curve record `cu`'s box [8, 3] float32 from its stored control points, Blender's when its object holds no
+    evaluated geometry (recorded, Blender 5.2: ~/mk-scratch/native/SimState2/blcase.py; bed_a sim's cable bit for
+    bit): every spline's points each widened by its radius on every axis (a NURBS or poly point's weight left
+    out), a Bezier point's handles as they stand. None without a point."""
+    P = []
+    for s in cu["splines"]:
+        for pt in s.get("points") or ():
+            c, rad = np.asarray(pt["co"][:3], np.float32), np.float32(pt["radius"])
+            P += [c - rad, c + rad]
+        for pt in s.get("bezier_points") or ():
+            c, rad = np.asarray(pt["co"][:3], np.float32), np.float32(pt["radius"])
+            P += [c - rad, c + rad, np.asarray(pt["handle_left"], np.float32), np.asarray(pt["handle_right"], np.float32)]
+    if not P:
+        return None
+    P = np.array(P, np.float32)
+    x, y, z = zip(P.min(0), P.max(0))
+    return np.array([(x[i], y[j], z[k]) for i, j, k in _CORNERS], np.float32)
 _MATERIAL_FILE = frozenset({"name", "use_nodes", "custom", "custom_ranges", "custom_defaults"})
 _MADE_MATERIAL = None
 

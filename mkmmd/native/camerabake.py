@@ -66,8 +66,9 @@ def write(bake, scene, cams, *, clip=False, doc=None, rig_bin=None):
             raise Refused(f"no {os.path.basename(p)} from the last bake")
     from .bake import _Scene
     S = _Scene(scene, doc)
-    with open(os.path.join(bake, "bake.json"), encoding="utf-8") as fh:
-        doc = json.load(fh)                      # the bake's, from here on
+    with open(os.path.join(bake, "bake.json"), "rb") as fh:
+        raw = fh.read()                          # its text: the splice patches the records it changes in place
+    doc = json.loads(raw)                        # the bake's, from here on
     shots = S.scene_json("mk_shots", "[]")
     want = sorted({c for e in shots for c in (e.get("cameras") or {}).values() if c in S.objects})
     if [c["name"] for c in doc["cameras"]] != want:
@@ -106,6 +107,8 @@ def write(bake, scene, cams, *, clip=False, doc=None, rig_bin=None):
     n = doc["frames"]
     put = []                                         # (old offset in floats, new offset, floats)
     old_cams, got_cams = {c["name"]: c for c in doc["cameras"]}, {c["name"]: c for c in got["cameras"]}
+    edits = [(r, _dump(r)) for c in cams for r in (old_cams[c], doc["lit"]["cameras"][c])]  # (record, its old text)
+    old_top = {k: _dump(doc[k]) for k in ("cut", "shots")}
     from ..core import fisheye as FE
     for c in cams:
         for field, w in ROWS.values():
@@ -133,13 +136,22 @@ def write(bake, scene, cams, *, clip=False, doc=None, rig_bin=None):
     part = bake + ".part"
     shutil.rmtree(part, ignore_errors=True)
     subprocess.run(["cp", "-a", "--reflink=auto", bake, part], check=True)
-    rows = np.fromfile(os.path.join(new, "bake.bin"), "<u4")
+    rows = np.memmap(os.path.join(new, "bake.bin"), "<u4", "r")
     with open(os.path.join(part, "bake.bin"), "r+b") as fh:
         for at, src, cnt in put:
             fh.seek(4 * at)
             fh.write(rows[src:src + cnt].tobytes())
-    with open(os.path.join(part, "bake.json"), "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(doc, ensure_ascii=False))
+    del rows
+    patches = _patch(raw, [(old, _dump(r)) for r, old in edits] +
+                     [(f'"{k}": {old}', f'"{k}": {_dump(doc[k])}') for k, old in old_top.items()])
+    if patches is None:                          # a record changed its length: the file written again
+        with open(os.path.join(part, "bake.json"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(doc, ensure_ascii=False))
+    elif patches:
+        with open(os.path.join(part, "bake.json"), "r+b") as fh:
+            for at, b in patches:
+                fh.seek(at)
+                fh.write(b)
     report = None
     if clip:
         report = _merge_clip(clip_path, os.path.join(os.path.dirname(new), "clip.json"), cams, shots)
@@ -199,3 +211,26 @@ def _report(values, cameras):
     rep.update(cameras=cameras, frames=n, near_m=[float(f"{v[0]:.4f}"), float(f"{med:.3f}"), float(f"{v[-1]:.2f}")],
                touching=sum(1 for x in values if x <= 0.001))
     return rep
+
+
+def _dump(v):
+    """A value's text as bake.json holds it (Python's `json.dumps` defaults, which the assembler's writer matches)."""
+    return json.dumps(v, ensure_ascii=False)
+
+
+def _patch(raw, edits):
+    """Where bake.json's bytes `raw` take each (old text, new text) of `edits` that changed: [(offset, new bytes)];
+    None when an old text is not found exactly once or its new text has another length (the file is then written
+    again whole)."""
+    out = []
+    for old, new in edits:
+        if old == new:
+            continue
+        o, n = old.encode("utf-8"), new.encode("utf-8")
+        if len(o) != len(n):
+            return None
+        at = raw.find(o)
+        if at < 0 or raw.find(o, at + 1) >= 0:
+            return None
+        out.append((at, n))
+    return out

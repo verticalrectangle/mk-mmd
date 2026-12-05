@@ -19,6 +19,8 @@ def test_plain_screen_words_are_native():
     assert why() is None
     assert why(kinetic={"scale": [[0.0, 0.5], [0.3, 1.0]], "weight": KEYS}) is None
     assert why(kinetic={"weight": KEYS}, outline={"color": "text"}) is None              # Weight with an outline
+    assert why(kinetic={"tracking": [[0.0, 1.2], [1.0, 1.2]]}, outline={"color": "text"}) is None    # constant
+    assert why(lyrics={"spread": False}, outline={"color": "text"}) is None
     assert why(kinetic={"scale": KEYS}, reveal={"from": 0.0, "to": 1.0}) is None         # Reveal
     assert why(lyrics={"weight": {}, "style": "type", "spread": False}, outline={"color": "text"}) is None
     assert why(kinetic={"wobble": WOBBLE}, backing={"color": "text"}) is None
@@ -36,6 +38,8 @@ def test_plain_screen_words_are_native():
     ({"lyrics": {"leave": "drip"}}, "Drip"),
     ({"kinetic": {"wobble": WOBBLE}, "outline": {"color": "text"}}, "an outline on a wobbling word"),
     ({"lyrics": {"wobble": True}, "outline": {"color": "text"}}, "an outline on a wobbling word"),
+    ({"kinetic": {"tracking": [[0.0, 0.8], [1.0, 1.4]]}, "outline": {"color": "text"}}, "an outline on a keyed Tracking"),
+    ({"lyrics": {}, "outline": {"color": "text"}}, "an outline on a keyed Tracking"),          # the spread's Tracking
 ])
 def test_refused_by_name(entry, says):
     assert says in why(**entry)

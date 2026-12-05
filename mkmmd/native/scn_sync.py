@@ -40,6 +40,8 @@ _CHANNELS = frozenset(("location", "rotation_euler", "rotation_quaternion", "rot
 _NODE_INPUT = re.compile(r'nodes\["((?:[^"\\]|\\.)*)"\]\.inputs\[(\d+)\]\.default_value$')   # a node tree's slot
 _CUSTOM = re.compile(r'\["((?:[^"\\]|\\.)*)"\]$')        # an ID property's data path
 _SEG = re.compile(r'(pose|bones)\.?(?:bones)?\["(?:[^"\\]|\\.)*"\]\.([A-Za-z_][A-Za-z_0-9]*)|[A-Za-z_][A-Za-z_0-9]*')
+_KEY_VALUE = re.compile(r'key_blocks\["((?:[^"\\]|\\.)*)"\]\.value$')   # a shape key block's value slot
+DEFORMS = frozenset({"ARMATURE", "MESH_CACHE"})   # modifiers a saved mesh box follows (`rig.Scene.skin`)
 WRITTEN = {"objects": frozenset(("matrix_world", "matrix_local", "matrix_basis", "bound_box", "dimensions", "props")),
            "curves": frozenset(("texspace_location", "texspace_size", "bound_box", "props"))}   # by any frame change
 
@@ -107,6 +109,7 @@ class Sync:
         self._rc = None         # (model mark, {object name: record}) (`_recs`)
         self._hides = None      # (settle_info slots, {object: its hide_viewport slot}) (`_hide_slots`)
         self._chs = None        # (settle_info slots, {object: {(channel path, index): slot}}) (`_reshow`)
+        self._kss = None        # (settle_info slots, {shape key: {block: slot}}) (`_keys_moved`)
         self._done = 0          # how much of `log` is decided for every object (`_decide_all`)
         self._based = model.mark()  # the model's mark `_rebase` looked at last
         self._ok = {}           # id(slots) -> (slots, mask of those the scene file keeps or None: all)
@@ -466,8 +469,9 @@ class Sync:
         and value), a set of object names (only those, their data and shape keys), ("update", names or None)
         (`view_layer.update()`: matrices and bounds only), or ("exit", walk names) (a walk that ended inside
         Blender's scope.only: the walk's objects and those outside it changed since the frame change owed before
-        (written, or keys of their own or their data's curves written): their values and matrices; nothing for the
-        rest). A whole one replaces those owed before it; `put` (a whole one right after a walk inside scope.only
+        (written, or keys of their own or their data's curves written): their values and matrices; what depends on
+        them: matrices and bounds, its own keyed values kept; nothing for the rest). A whole one replaces those owed
+        before it; `put` (a whole one right after a walk inside scope.only
         that ended on its frame: the walk's names): the keyed-hide objects it put back stay shown (`_put_back`)."""
         rs = self.scene().pin()
         self._load_mark(rs)
@@ -479,10 +483,12 @@ class Sync:
             cams = {sc.get("camera")} | {mk.get("camera") for mk in sc.get("markers") or ()}   # Blender's depsgraph
             cams = depends(self.m, {c for c in cams if c and c in self._recs()})   # builds them whatever their
             #                                                     visibility: the walk animates them (bed_b/d sim b00)
-            d = _Debt(frame, rs, set(scope[1]) | self._dependents(changed) | keyed | cams, True,
-                      shown=self._put_back(rs, scope[1]))
-            rest = self._dependents(set(scope[1])) - d.names     # the walk's dependents: matrices and bounds only
-            if rest:                                              # (bed_c folds: neon1 follows, crayon1's grow not)
+            d = _Debt(frame, rs, set(scope[1]) | changed | keyed | cams, True, shown=self._put_back(rs, scope[1]))
+            # what depends on the walk or on those changed: matrices and bounds only (bed_c folds: neon1 follows,
+            # crayon1's grow not; bed_a sim: the mesh of an armature keyed since keeps its keyed hide_render and
+            # shape keys: an object put back is not animated again)
+            rest = self._dependents(set(scope[1]) | changed) - d.names
+            if rest:
                 more = [_Debt(frame, rs, rest, False)]
             back, bslots = self._driven_back(scope[1], set(scope[1]) | d.names)
             back -= d.names
@@ -1297,7 +1303,7 @@ class Sync:
                                 elif r["type"] == "ARMATURE":
                                     arms.setdefault(id(t), (t, []))[1].append(name)
                                 else:
-                                    boxes.append((r, t))
+                                    boxes.append((r, k, start))
                             if "dimensions" in r["props"]:
                                 dims.append(r)
                             break
@@ -1341,7 +1347,10 @@ class Sync:
             now = _channels(r)                    # a hidden one's keyed values after its held matrices: bed_c other)
             if now != at_m.get(nm, before):
                 r["props"]["matrix_basis"] = _f32list(basis(r, *now))
-        for r, t in boxes:
+        for r, k, start in boxes:
+            t = self._box_frame(r, k, start)
+            if t is None:
+                continue
             try:
                 box = self.box_of(r, t.frame, t.rs)
             except rig.RigError as e:
@@ -1360,6 +1369,43 @@ class Sync:
         for r in dims:                            # dimensions: Blender's rule (scn_native's `_dimensions`)
             p = r["props"]
             p["dimensions"] = self.dimensions(p["bound_box"], r["matrix_world"])
+
+    def _box_frame(self, r, k, start):
+        """The logged frame change (of `log[start:k + 1]`, the last that covers it) whose evaluation mesh object
+        record `r`'s saved box is, or None: its saved box stands. A matrices-only frame change does not animate an
+        object's data again: a mesh that deforms by its shape keys alone keeps the geometry of its stored key values,
+        so where the frame's values are not the stored ones its box is that of the last frame change that wrote them
+        (bed_a sim: a prop's keyed strings, put back after walks on another frame, keep the stored frame's box)."""
+        name = r["name"]
+        for j in range(k, start - 1, -1):
+            t = self.log[j]
+            if (t.names is None or name in t.names) and name in t.pos and \
+                    ((t.units is not None and not t.driven) or not self._keys_moved(t, r)):
+                return t
+        return None
+
+    def _keys_moved(self, t, r):
+        """Whether mesh object record `r` deforms by its shape keys alone and frame change `t` evaluates one of
+        their animated or driven values other than the stored one."""
+        if r["type"] != "MESH" or any(md["type"] in DEFORMS for md in r["modifiers"]):
+            return False
+        key = self.m.meshes[r["data"]]._rec.get("shape_keys")
+        S = t.ev.settle_info()["slots"]
+        c = self._kss
+        if c is None or c[0] is not S:
+            ks = {}
+            for j, (kd, n, e, p, x) in enumerate(S):
+                mt = _KEY_VALUE.match(p) if kd == "shape_keys" and e is None else None
+                if mt:
+                    ks.setdefault(n, {})[re.sub(r"\\(.)", r"\1", mt[1])] = j
+            c = self._kss = (S, ks)
+        slots = c[1].get(key) if key else None
+        if not slots:
+            return False
+        self._eval(t, (), np.fromiter(slots.values(), np.intp, len(slots)))
+        blocks = next((x["blocks"] for x in self.m._doc["shape_keys"] if x["name"] == key), ())
+        return any(b["name"] in slots and np.float32(b["value"]) != np.float32(t.vals[slots[b["name"]]])
+                   for b in blocks)
 
     def _store(self, pieces):
         """Values into the stored data: `pieces` [((slots, indices), values of a whole settle)], one `store_values`

@@ -128,6 +128,76 @@ def test_written_again_into_its_folder_appends_only_what_changed(tmp_path):
     assert same(tmp_path / "b", a)
     assert json.loads((a / "scene.json").read_text())["arrays"]["key_frame"]["shape"] == [keys.stat().st_size // 4]
 
+def _longer(s, i):
+    """The `i`-th action's first curve one key longer; that curve's key count."""
+    kp = next(iter(s.actions[i].fcurves)).keyframe_points
+    kp.add(1)
+    co = np.empty(2 * len(kp))
+    kp.foreach_get("co", co)
+    co[-2:] = co[-4] + 10.0, 0.25
+    kp.foreach_set("co", co)
+    return len(kp)
+
+
+def _key_file(d):
+    return d / json.loads((d / "scene.json").read_text())["arrays"]["key_frame"]["file"]
+
+
+def test_a_copy_of_the_folder_read_is_appended_to_again_and_again(tmp_path):
+    a, c = tmp_path / "a", tmp_path / "c"
+    Scene.read(SMALL).write(a)
+    shutil.copytree(a, c)                               # the copy a short path writes into
+    s = Scene.read(a)
+    s.written_at(c)
+    size = _key_file(c).stat().st_size
+    n1 = _longer(s, len(s.actions) // 2)
+    assert s.write(c)["appended"]
+    assert _key_file(c).stat().st_size == size + 4 * n1
+    n2 = _longer(s, 0)                                  # an append after an append
+    assert s.write(c)["appended"]
+    assert _key_file(c).stat().st_size == size + 4 * (n1 + n2)
+    s.write(tmp_path / "w")                             # the same scene written whole
+    assert same(tmp_path / "w", c)
+    assert same(c, tmp_path / "w")
+
+
+def test_a_new_curve_goes_after_what_another_write_appended(tmp_path):
+    a, c = tmp_path / "a", tmp_path / "c"
+    Scene.read(SMALL).write(a)
+    shutil.copytree(a, c)
+    s = Scene.read(a)
+    s.written_at(c)
+    _longer(s, 1)
+    assert s.write(c)["appended"]                       # the save
+    fc = s.actions.new("clip").fcurves.new("location", index=2)   # the bake's keys: a curve made since
+    fc.keyframe_points.add(3)
+    assert s.write(c)["appended"]
+    s.write(tmp_path / "w")
+    assert same(tmp_path / "w", c)
+    with open(_key_file(c), "ab") as f:                 # the files grew behind the model's back: written whole
+        f.write(b"\0" * 4)
+    _longer(s, 0)
+    assert not s.write(c)["appended"]
+    s.write(tmp_path / "w2")
+    assert same(tmp_path / "w2", c)
+
+
+def test_dead_keys_past_their_share_make_the_next_write_whole(tmp_path, monkeypatch):
+    a = tmp_path / "a"
+    s = Scene.read(SMALL)
+    s.write(a)
+    whole = _key_file(a).stat().st_size
+    monkeypatch.setattr(type(s), "DEAD_SHARE", 0.0)
+    n = _longer(s, 0)
+    assert s.write(a)["appended"]                       # the replaced curve's keys left dead
+    assert _key_file(a).stat().st_size == whole + 4 * n
+    _longer(s, 1)
+    assert not s.write(a)["appended"]                   # dead rows past the share: the files written whole
+    assert _key_file(a).stat().st_size == whole + 8
+    s.write(tmp_path / "w")
+    assert same(tmp_path / "w", a)
+
+
 
 @pytest.mark.skipif(not (BENCH / "scene.json").exists(),
                     reason=f"the bench scene file is not here ({BENCH}; MK_SCENE_BENCH names another)")

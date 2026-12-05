@@ -192,8 +192,13 @@ def _world_head(arm, bone):
 def _settled_head(arm, bone, f1):
     """The world head of a bone where the settled base pose has it, frame f1 (this stage's own spine and seat keys): a
     seat or a hip shift moves it from where it is at rest."""
-    mw, pb, _ = _settled_read(current(), arm, [bone], f1, head=True)
-    return mw @ pb[bone].head
+    return _settled_heads(arm, [bone], f1)[bone]
+
+
+def _settled_heads(arm, bones, f1):
+    """`_settled_head` of each of `bones`, read together: {bone: its world head}."""
+    mw, pb, _ = _settled_read(current(), arm, bones, f1, head=True)
+    return {b: mw @ pb[b].head for b in bones}
 
 
 def _reparent(objs, parent):
@@ -1909,15 +1914,34 @@ def run(ctx):
             info["wear"] = worn
         # arms
         hands = spec.get("hands", {})
+        sides = [s for s in ("L", "R") if hands.get(s)]
+        # both arms rigged first, so the reads below and the hands' own come after one change of the scene's
+        # objects: an arm's rig makes its goal empties and constraints only, which no hand's reads of the other arm see
+        rigs = {s: _arm_ik(ctx, m, smap, s) for s in sides}
+        # the rest hands the finger shapes and grips below read (`hand_rest`, `_hand_arrays`: kept by the armature's
+        # placement), read here, the armature placed: the arms' rigs and keys move neither it nor its rest data
+        for side in ("L", "R"):
+            h = hands.get(side) or {}
+            if side in (spec.get("fingers") or {}) or h.get("fingers") or any(k.get("fingers") for k in h.get("keys", [])):
+                hand_rest(arm, smap, side)
+            elif h.get("grip"):
+                try:
+                    _hand_arrays(arm, side, float(h.get("skin_radius", 0.16)))
+                except (KeyError, ValueError):             # the grip reads them again and says what is wrong
+                    pass
+        # where the settled pose has the shoulders (a seat lowers them), both in one read: nothing an arm's rig or
+        # keys write moves them (its IK chain starts at the upper arm, whose head the shoulder holds; its other
+        # constraints are on bones below)
+        shoulders = _settled_heads(arm, [smap[f"arm.{s}"] for s in sides], f1) if sides else {}
         for side in ("L", "R"):
             h = hands.get(side)
             if not h:
                 continue
-            tgt, pole, cons, (fore, bend) = _arm_ik(ctx, m, smap, side)
+            tgt, pole, cons, (fore, bend) = rigs[side]
             m.ik[side] = (tgt, pole)
             probe[name, side] = np.array([f1])
             wrist = smap[f"wrist.{side}"]
-            sh = _settled_head(arm, smap[f"arm.{side}"], f1)      # where the settled pose has the shoulder: a seat lowers it
+            sh = shoulders[smap[f"arm.{side}"]]
             out_dir = lat if side == "L" else -lat
             gp, gu = _grip_card(ctx, h)
             if h.get("pole") is not None:

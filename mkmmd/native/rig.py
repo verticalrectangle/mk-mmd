@@ -89,8 +89,9 @@ _SIG = {
     "mkr_rig_sim_far": [_SZ, _SZ, _P, _P, _SZ, _P, _P, _P, _P, _P, _SZ, _P, _P, C.c_double, C.c_double, _P],
     "mkr_rig_parent_matrix_f32": [_SZ, _P, _P, _P, _P, _P, _P],
     "mkr_rig_skin_points": [_P, _P, _SZ, _P, _SZ, _P, _SZ, _P, _P, _SZ, _P, _SZ],
-    "mkr_rig_held_counts": [_P, _P],
-    "mkr_rig_hold": [_P, _P, _P],
+    "mkr_rig_hold_rows": [_P, _P, _P],
+    "mkr_rig_held_take": [_P, _P],
+    "mkr_rig_held_free": [_P],
     "mkr_rig_clock": [_P, _P, C.c_uint8, _P],
     "mkr_rig_scene_oldest_version": [_P],
     "mkr_rig_scene_version": [_P],
@@ -109,6 +110,7 @@ _RESTYPE = {
     "mkr_rig_scene_free": None,
     "mkr_rig_sampler_free": None,
     "mkr_rig_skin_free": None,
+    "mkr_rig_held_free": None,
     "mkr_rig_bvh_free": None,
     "mkr_rig_sampler_info": C.c_char_p,
     "mkr_rig_last_error": C.c_char_p,
@@ -862,9 +864,14 @@ def hold(key_start, key_frame, key_value, key_interp, win_first, win_count, step
                 a["win_first"].ctypes.data, a["win_count"].ctypes.data, len(a["to"]), a["step_start"].ctypes.data,
                 a["steps"].ctypes.data, a["to"].ctypes.data)
     counts = np.empty(nc, dtype=np.uint64)
-    _check(lib().mkr_rig_held_counts(C.byref(h), counts.ctypes.data))
-    out, ko = _keys_out(int(counts.sum()))
-    _check(lib().mkr_rig_hold(C.byref(h), counts.ctypes.data, C.byref(ko)))
+    rows = C.c_void_p()                   # the held keys, kept by the library until taken into the columns
+    _check(lib().mkr_rig_hold_rows(C.byref(h), counts.ctypes.data, C.byref(rows)))
+    try:
+        out, ko = _keys_out(int(counts.sum()))
+    except BaseException:
+        lib().mkr_rig_held_free(rows)
+        raise
+    _check(lib().mkr_rig_held_take(rows, C.byref(ko)))
     out["key_start"] = np.concatenate([[0], np.cumsum(counts)]).astype(np.uint64)
     return out
 
