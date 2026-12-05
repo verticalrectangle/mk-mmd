@@ -1,83 +1,36 @@
 //! Bezier handles: what Blender's `FCurve.update()` leaves in `keyframe_points[i].handle_left` / `handle_right`, and
 //! what it does to the keys themselves (`normalise_keys`).
 //!
-//! What Blender 4.2 does, as its numbers show it (`tests/blender/handles_cases.py`; found from recorded numbers only):
+//! **The keys** (`normalise_keys`, found from recorded numbers: `tests/blender/handles_cases.py`). `update()` sorts the
+//! keys by frame (stable: of keys on one frame the one written later stays later) and merges a key into the key kept
+//! before it when its frame is less than 0.01 after that key's frame: the later key replaces the kept one (value,
+//! handle types, interpolation, stored handles) and is moved to the kept key's frame, unless the later key's own frame
+//! is a whole number, which is then kept; its stored handles move with it. The next key is compared with the merged
+//! key's frame, so a run of keys 0.004 apart collapses into keys 0.01 or more apart. Keys at 2.0, 2.004, 2.008 become
+//! one key at 2.0 with the value written at 2.008; 1.995, 2.0 one key at 2.0; 2.495, 2.5 one at 2.495.
+//! (`keyframe_points.insert` replaces a key within 0.01 itself, keeping the existing key's frame: that is the
+//! insert's, not `update`'s.) Handle types and interpolations are not changed.
 //!
-//! **The keys** (`normalise_keys`). `update()` sorts the keys by frame (stable: of keys on one frame the one written later
-//! stays later) and merges a key into the key kept before it when its frame is less than 0.01 after that key's frame:
-//! the later key replaces the kept one (value, handle types, interpolation, stored handles) and is moved to the kept
-//! key's frame, unless the later key's own frame is a whole number, which is then kept; its stored handles move with
-//! it. The next key is compared with the merged key's frame, so a run of keys 0.004 apart collapses into keys 0.01 or
-//! more apart. Keys at 2.0, 2.004, 2.008 become one key at 2.0 with the value written at 2.008; 1.995, 2.0 one key at
-//! 2.0; 2.495, 2.5 one at 2.495. (`keyframe_points.insert` replaces a key within 0.01 itself, keeping the existing
-//! key's frame: that is the insert's, not `update`'s.) Handle types and interpolations are not changed.
+//! **The handles** (`recalc_handles`) are Blender 4.2's own computation, step for step in its 32-bit floats (its
+//! `sort_time_fcurve`, `BKE_fcurve_handles_recalc_ex`, `calchandleNurb_intern`, `BKE_nurb_handle_smooth_fcurve` and
+//! `BLI_tridiagonal_solve`, which alone works in 64 bits inside), so the stored numbers are Blender's bit for bit:
+//! - Stored handles on the wrong sides of their key are swapped; one on the wrong side is moved onto the key's frame.
+//! - First pass, each key from its neighbours' keys (an end key's missing neighbour: the other one mirrored through
+//!   it; a cyclic curve's: the key across the cycle, shifted by a cycle): AUTO and AUTO_CLAMPED handles on the line
+//!   whose slope is the mean of the two segments' slopes, `gap/2.5614` from the key (without smoothing the gap is at
+//!   most five times the other side's; with smoothing the handle is a third of its gap, as Blender's
+//!   `gap·2 / ((6/2.5614)·2.5614)` rounds it); AUTO_CLAMPED: flat at a local extreme (the key is then fixed for the
+//!   smoothing pass), else a handle past its neighbour's value is put on it and the key's other handle turned onto
+//!   that slope; VECTOR a third of the way to the neighbour; ALIGNED turned opposite the other handle at its own
+//!   length (the keys as made selected: the right handle first). An end key with both handles automatic is flat and
+//!   fixed when the extrapolation is CONSTANT; on a cyclic curve, when either end key was fixed, both are flat.
+//! - Smoothing (`auto_smoothing` CONT_ACCEL): every run of keys with both handles automatic and not fixed, between
+//!   fixed keys or other handle types (or the curve's ends), has its handle heights solved together for a continuous
+//!   second derivative, with AUTO_CLAMPED heights held to their neighbours' values by Blender's own lock-and-release
+//!   iteration (`solve_with_limits`), which is not the energy minimum in every case; a fixed key's handle enters with
+//!   its own height and its frame's distance from a third of the gap.
 //!
-//! **Stored handles** (FREE and ALIGNED keep theirs). First, on every key: when the left handle is right of the key and
-//! the right handle left of it, the two are swapped; otherwise a handle on the wrong side is moved onto the key's
-//! frame (its value kept). A single key keeps its handles so corrected and nothing else.
-//!
-//! **Without smoothing** (`auto_smoothing` NONE), each key from its neighbours alone. With `a`, `b` the frame gaps to
-//! the previous and next key and `c = 1 / 2.5614`:
-//! - AUTO and AUTO_CLAMPED: the handles lie on one line through the key whose slope is the mean of the two segments'
-//!   slopes; the left handle is `c·min(a, 5b)` frames before the key, the right `c·min(b, 5a)` after it. The first and
-//!   last key: the slope of their one segment, both handles `c·gap` from the key; flat instead when the extrapolation
-//!   is CONSTANT and both handles are automatic.
-//! - AUTO_CLAMPED sides: at a key not strictly between its neighbours' values (a local extreme, or a neighbour of the
-//!   same value) they are flat; else, where such a handle passes its neighbour's value, the slope is cut to reach it
-//!   exactly and every handle of the key (FREE and ALIGNED ones too) is turned onto that slope, keeping its frame.
-//!   An AUTO side at the same key keeps the unclamped slope at an extreme.
-//! - VECTOR: a third of the way to the neighbouring key; at the first and last key the mirror of the other side's.
-//! - ALIGNED: turned to point opposite the key's other handle, keeping its length (a handle of length 0 gets length 1);
-//!   both ALIGNED: the right one turns to the left; ALIGNED beside FREE is left as it is.
-//! - A curve whose first modifier is a Cycles modifier repeating both ways without limits (`Ends::cyclic`) treats its
-//!   first and last keys as neighbours across the cycle (the key before the first is the second-to-last moved back by
-//!   the last key's offset from the first), when all four handles of those two keys are automatic; else as CONSTANT or
-//!   LINEAR. There, when either end key has an AUTO_CLAMPED handle and the ends are an extreme across the cycle, all
-//!   four handles of the two end keys are flat.
-//! - A key's interpolation (and its neighbours') changes nothing.
-//!
-//! **Continuous acceleration** (`auto_smoothing` CONT_ACCEL, what every curve `mk build` makes has: Blender's
-//! preference `edit.fcurve_new_auto_smoothing`, CONT_ACCEL in both the user's preferences mk starts Blender with and
-//! the factory settings). Every handle is a third of its segment from its key, and the slopes of all keys are solved
-//! together: the curve's second derivative (by frame) is continuous across every key; at a first or last key with
-//! CONSTANT extrapolation the slope is 0, with LINEAR the second derivative there is 0; a cyclic curve's first and last
-//! keys are one key of a periodic system. With AUTO_CLAMPED each key's slope is held to the interval its two neighbours'
-//! values allow (a handle never passes its neighbour's value; 0 at an extreme), and among the slopes so held Blender's
-//! are the ones minimising the curve's bending energy (∫ f''² over the curve): a box-constrained convex problem whose
-//! solution we find exactly (block principal pivoting on the tridiagonal system). Blender writes the handles' frames in
-//! 32-bit floats before it solves, and the second derivative beside a key held flat is taken with that key's handles
-//! at their stored (rounded) frames; we do the same, which matters where a frame's 32-bit step is a sizeable part of a
-//! gap (gaps of 0.011 at frame 12,000). At a cyclic curve's ends held flat the handles are a third of the gap across the
-//! cycle; else a third of the first (last) segment on both sides.
-//!
-//! Outputs are rounded to 32-bit floats as Blender stores them, and the frames of automatic and VECTOR handles are
-//! computed in Blender's 32-bit order of operations, which shows in the last bit: an inner handle `x ± gap/k` (`k` 3
-//! with smoothing, `2.5614` without, the gap `min(gap, 5·other)` there), a VECTOR one `x + (neighbour − x)·(1/3)`; an end
-//! key's outer handle from the key mirrored through it, `p = 2x − neighbour`, as `x + (p − x)/k` (VECTOR:
-//! `·(1/3)`), except with smoothing at a LINEAR curve's ends of three keys or more and at a cyclic curve's ends not held
-//! flat, where it is the inner handle mirrored, `x − (inner − x)`; a cyclic curve's wrapped neighbours `x[n−2] −
-//! (x[n−1] − x[0])` and `x[1] + (x[n−1] − x[0])`.
-//!
-//! Largest differences from Blender over the cases (`tests/handles.rs`; a handle's frame measured against its key's
-//! gap on that side, its value against the larger of the curve's value range and the handle's height above its key,
-//! beyond one 32-bit step of Blender's stored number): the build's curves (CONT_ACCEL, AUTO_CLAMPED; `set_fcurve` and
-//! `keyframe_points.insert`, 2 to 2,500 keys) 1.2e-6; CONT_ACCEL with AUTO handles 1.7e-6; without smoothing, every
-//! handle type, 1.3e-5 (Blender turns an ALIGNED handle to its partner as stored in 32-bit floats; where the partner is
-//! short and far from the origin that leaves a rounding's turn we follow only in part). Keys: exact. The frames of
-//! AUTO, AUTO_CLAMPED and VECTOR handles: Blender's bits on every key of every case (35,258). Their values without
-//! smoothing too (3,144 of 3,145), computed as Blender does in 32-bit floats: the slope `((y − yp)/a + (yn − y)/b)·0.5`,
-//! `y ± slope·len`; an end key as a key between its neighbour and that neighbour mirrored through it; a handle past
-//! its neighbour's value put exactly on it and the other turned by `(yn − y)/(hx − x)`. With smoothing the values are
-//! Blender's bits on 94 % of the cases' handles and 99.7 % of a real build's (73,932 handles, `scene_file_bits`): the
-//! 32-bit order of Blender's own solve is not found (neither a 64-bit solve nor the 32-bit forms tried reproduce it);
-//! the rest differ by a few steps of a 32-bit float.
-//!
-//! An `Err` names what is not implemented: CONT_ACCEL with handle types other than all AUTO_CLAMPED or all AUTO (its
-//! VECTOR sides become natural ends of the solve, FREE ones enter it with their own frames, mixed keys follow other
-//! rules), CONT_ACCEL with AUTO handles on a cyclic curve (Blender's own periodic solve there strays from the exact one
-//! by up to 1e-4 of a handle's height, 0.12 of the value range, where gaps differ a thousandfold), keys not normalised.
-//!
-//! Speed: 60,000 curves of 30 keys (CONT_ACCEL, AUTO_CLAMPED) in 50 to 60 ms on 12 threads (`recalc_handles_many`).
+//! An `Err`: keys not normalised, a frame or value not finite.
 
 use std::cell::RefCell;
 
@@ -230,13 +183,10 @@ pub fn normalise_keys(frames: &[f64]) -> Result<Vec<Kept>> {
     Ok(out)
 }
 
-fn f32r(v: f64) -> f64 {
-    v as f32 as f64
-}
-
 /// Every key's handles as `FCurve.update()` leaves them: `handles[i] = [left frame, left value, right frame, right
 /// value]`, read for FREE and ALIGNED handles (and a single key's), written for all. The keys must be as
-/// `normalise_keys` leaves them (sorted, gaps of 0.01 or more), their frames and values Blender's 32-bit numbers.
+/// `normalise_keys` leaves them (sorted, gaps of 0.01 or more), their frames, values and stored handles Blender's
+/// 32-bit numbers.
 pub fn recalc_handles(
     frames: &[f64],
     values: &[f64],
@@ -266,27 +216,30 @@ pub fn recalc_handles(
     if let Some(i) = (0..n).find(|&i| !values[i].is_finite() || !frames[i].is_finite()) {
         bail!("handles: key {i} at frame {} has value {}", frames[i], values[i]);
     }
-    if n >= 2 && matches!(smoothing, Smoothing::ContAccel) {
-        // Every handle is written from the keys alone (the stored ones are not read), rounded to 32 bits.
-        let all = |t: HandleType| left.iter().chain(right).all(|&u| u == t);
-        if all(HandleType::AutoClamped) {
-            return cont_accel(frames, values, true, ends, handles);
-        } else if all(HandleType::Auto) {
-            if ends.cyclic {
-                bail!("handles: CONT_ACCEL smoothing of AUTO handles on a cyclic curve is not implemented");
+    WORK.with(|w| {
+        let w = &mut *w.borrow_mut();
+        w.bez.clear();
+        w.bez.extend((0..n).map(|i| {
+            let h = handles[i];
+            Bez {
+                v: [[h[0] as f32, h[1] as f32], [frames[i] as f32, values[i] as f32], [h[2] as f32, h[3] as f32]],
+                h1: left[i],
+                h2: right[i],
+                fixed: false,
             }
-            return cont_accel(frames, values, false, ends, handles);
+        }));
+        let mut bz = std::mem::take(&mut w.bez);
+        for b in bz.iter_mut() {
+            correct_stored(b);
         }
-        let kinds = mixed_types(left, right);
-        bail!("handles: CONT_ACCEL smoothing with handle types {kinds} is not implemented (only all AUTO_CLAMPED or all AUTO)");
-    }
-    for (h, &x) in handles.iter_mut().zip(frames) {
-        correct_stored(h, x);
-    }
-    if n >= 2 {
-        none(frames, values, left, right, ends, handles);
-    }
-    round_all(handles);
+        if n >= 2 {
+            recalc(&mut bz, smoothing, ends, w);
+        }
+        for (h, b) in handles.iter_mut().zip(&bz) {
+            *h = [b.v[0][0] as f64, b.v[0][1] as f64, b.v[2][0] as f64, b.v[2][1] as f64];
+        }
+        w.bez = bz;
+    });
     Ok(())
 }
 
@@ -361,214 +314,50 @@ pub fn recalc_handles_many_init(
     }
 }
 
-fn mixed_types(left: &[HandleType], right: &[HandleType]) -> String {
-    let mut seen: Vec<HandleType> = Vec::new();
-    for &t in left.iter().chain(right) {
-        if !seen.contains(&t) {
-            seen.push(t);
-        }
-    }
-    let name = |t: &HandleType| match t {
-        HandleType::Free => "FREE",
-        HandleType::Auto => "AUTO",
-        HandleType::Vector => "VECTOR",
-        HandleType::Aligned => "ALIGNED",
-        HandleType::AutoClamped => "AUTO_CLAMPED",
-    };
-    seen.iter().map(name).collect::<Vec<_>>().join(", ")
+
+/// A key as Blender holds it: left handle, key, right handle (frame, value), in 32-bit floats.
+#[derive(Clone, Copy, Debug)]
+struct Bez {
+    v: [[f32; 2]; 3],
+    h1: HandleType,
+    h2: HandleType,
+    /// Blender's `auto_handle_type` other than normal: the first pass fixed the key's automatic handles (flat at an
+    /// extreme or at a CONSTANT end), so the smoothing pass leaves them and solves around them.
+    fixed: bool,
 }
 
-fn round_all(handles: &mut [[f64; 4]]) {
-    for h in handles {
-        for v in h.iter_mut() {
-            *v = f32r(*v);
-        }
+impl Bez {
+    /// Both handles automatic (`BEZT_IS_AUTOH`).
+    fn auto(&self) -> bool {
+        self.h1.is_auto() && self.h2.is_auto()
     }
-}
 
-/// A stored pair on the wrong sides of its key swapped; one on the wrong side moved onto the key's frame.
-fn correct_stored(h: &mut [f64; 4], x: f64) {
-    if h[0] > x && h[2] < x {
-        h.swap(0, 2);
-        h.swap(1, 3);
-    } else {
-        if h[0] > x {
-            h[0] = x;
-        }
-        if h[2] < x {
-            h[2] = x;
-        }
+    /// A key the smoothing pass may change.
+    fn free_auto(&self) -> bool {
+        self.auto() && !self.fixed
     }
 }
 
-/// The key before key 0 and after key n-1 across a cycle.
-fn wrapped(frames: &[f64], values: &[f64], i: usize) -> ([f64; 2], [f64; 2]) {
-    let n = frames.len();
-    // Frames in Blender's 32-bit arithmetic.
-    let dx = frames[n - 1] as f32 - frames[0] as f32;
-    let dy = values[n - 1] - values[0];
-    let prev = if i == 0 {
-        [(frames[n - 2] as f32 - dx) as f64, values[n - 2] - dy]
-    } else {
-        [frames[i - 1], values[i - 1]]
-    };
-    let next = if i == n - 1 { [(frames[1] as f32 + dx) as f64, values[1] + dy] } else { [frames[i + 1], values[i + 1]] };
-    (prev, next)
-}
-
-fn none(frames: &[f64], values: &[f64], left: &[HandleType], right: &[HandleType], ends: Ends, handles: &mut [[f64; 4]]) {
-    use HandleType::*;
-    let n = frames.len();
-    let cyclic = ends.cyclic
-        && left[0].is_auto()
-        && right[0].is_auto()
-        && left[n - 1].is_auto()
-        && right[n - 1].is_auto();
-    for i in 0..n {
-        let (x, y) = (frames[i], values[i]);
-        let (tl, tr) = (left[i], right[i]);
-        let h = &mut handles[i];
-        let (prev, next) = if cyclic {
-            let (p, q) = wrapped(frames, values, i);
-            (Some(p), Some(q))
-        } else {
-            (
-                (i > 0).then(|| [frames[i - 1], values[i - 1]]),
-                (i + 1 < n).then(|| [frames[i + 1], values[i + 1]]),
-            )
-        };
-        // In Blender's 32-bit order. An end key is a key between its neighbour and that neighbour mirrored through it
-        // (`p = 2·key − neighbour`); its slope is 0 when the extrapolation is CONSTANT and both handles automatic.
-        let (xf, yf) = (x as f32, y as f32);
-        let mirror = |o: [f64; 2]| [2.0 * xf - o[0] as f32, 2.0 * yf - o[1] as f32];
-        let f32s = |o: [f64; 2]| [o[0] as f32, o[1] as f32];
-        let flat_end = (prev.is_none() || next.is_none()) && !ends.linear && tl.is_auto() && tr.is_auto();
-        let (p, q) = match (prev, next) {
-            (Some(p), Some(q)) => (f32s(p), f32s(q)),
-            (Some(p), None) => (f32s(p), mirror(p)),
-            (None, Some(q)) => (mirror(q), f32s(q)),
-            (None, None) => unreachable!("two keys or more"),
-        };
-        // Inner handles `x ± min(gap, 5·other)/2.5614`, the slope the mean of the two segments' slopes.
-        let (a, b) = (xf - p[0], q[0] - xf);
-        let (len_l, len_r) = (a.min(5.0 * b) / 2.5614f32, b.min(5.0 * a) / 2.5614f32);
-        let slope = if flat_end { 0.0 } else { ((yf - p[1]) / a + (q[1] - yf) / b) * 0.5 };
-        let mut hf = [h[0] as f32, h[1] as f32, h[2] as f32, h[3] as f32];
-        if tl.is_auto() {
-            hf[0] = xf - len_l;
-            hf[1] = yf - slope * len_l;
-        }
-        if tr.is_auto() {
-            hf[2] = xf + len_r;
-            hf[3] = yf + slope * len_r;
-        }
-        if tl == AutoClamped || tr == AutoClamped {
-            if (yf - p[1]) * (q[1] - yf) <= 0.0 {
-                if tl == AutoClamped {
-                    hf[1] = yf;
-                }
-                if tr == AutoClamped {
-                    hf[3] = yf;
-                }
-            } else {
-                // A handle past its neighbour's value is put on it; the key's other handle turned onto that slope.
-                if tl == AutoClamped && (hf[1] - yf).abs() > (p[1] - yf).abs() {
-                    let s = (p[1] - yf) / (hf[0] - xf);
-                    hf[1] = p[1];
-                    hf[3] = yf + s * (hf[2] - xf);
-                }
-                if tr == AutoClamped && (hf[3] - yf).abs() > (q[1] - yf).abs() {
-                    let s = (q[1] - yf) / (hf[2] - xf);
-                    hf[3] = q[1];
-                    hf[1] = yf + s * (hf[0] - xf);
-                }
-            }
-        }
-        *h = [hf[0] as f64, hf[1] as f64, hf[2] as f64, hf[3] as f64];
-        // VECTOR: a third of the way to the neighbour (at an end key, the outer one to the mirrored neighbour),
-        // `key + (neighbour − key)·(1/3)`.
-        let toward = |o: [f32; 2]| [(xf + (o[0] - xf) * (1.0f32 / 3.0)) as f64, (yf + (o[1] - yf) * (1.0f32 / 3.0)) as f64];
-        let (vl, vr) = (toward(p), toward(q));
-        if tl == Vector {
-            h[0] = vl[0];
-            h[1] = vl[1];
-        }
-        if tr == Vector {
-            h[2] = vr[0];
-            h[3] = vr[1];
-        }
-        // Blender aligns to the other handle as it has stored it, in 32-bit floats.
-        for v in h.iter_mut() {
-            *v = f32r(*v);
-        }
-        if tr == Aligned && tl != Free {
-            align(h, x, y, 2);
-        } else if tl == Aligned && tr != Free && tr != Aligned {
-            align(h, x, y, 0);
-        }
-    }
-    // Cyclic ends that are an extreme across the cycle: an AUTO_CLAMPED handle on either end key flattens all four.
-    let ends4 = [left[0], right[0], left[n - 1], right[n - 1]];
-    if cyclic
-        && ends4.contains(&AutoClamped)
-        && (values[n - 1] - values[n - 2]) * (values[1] - values[0]) <= 0.0
-    {
-        for i in [0, n - 1] {
-            handles[i][1] = values[i];
-            handles[i][3] = values[i];
-        }
-    }
-}
-
-/// Turns handle `side` (0 left, 2 right) to point opposite the other, keeping its length (1 when it has none).
-fn align(h: &mut [f64; 4], x: f64, y: f64, side: usize) {
-    let other = 2 - side;
-    let mut len = (h[side] - x).hypot(h[side + 1] - y);
-    if len == 0.0 {
-        len = 1.0;
-    }
-    let (dx, dy) = (x - h[other], y - h[other + 1]);
-    let dl = dx.hypot(dy);
-    if dl > 0.0 {
-        h[side] = x + dx / dl * len;
-        h[side + 1] = y + dy / dl * len;
-    }
-}
-
-/// Second derivative of `y` by `x` of a cubic Bezier segment at its end (`t = 1`) or start, as `c + cj m_j + ck m_k`
-/// where the inner control values are `Y1 = y_j + m_j rj`, `Y2 = y_k - m_k lk`.
-struct Seg {
-    end: [f64; 3],
-    start: [f64; 3],
-}
-
-fn seg(x: [f64; 4], yj: f64, yk: f64, rj: f64, lk: f64) -> Seg {
-    let [x0, x1, x2, x3] = x;
-    // end: f'' = (Y''·X' − Y'·X'') / X'^3, X' = 3(X3 − X2), X'' = 6(X3 − 2X2 + X1),
-    // Y' = 3 lk m_k, Y'' = 6(yj − yk + 2 lk m_k + rj m_j).
-    let (p, q) = (3.0 * (x3 - x2), 6.0 * (x3 - 2.0 * x2 + x1));
-    let p3 = p * p * p;
-    let end = [6.0 * (yj - yk) * p / p3, 6.0 * rj * p / p3, (12.0 * lk * p - 3.0 * lk * q) / p3];
-    // start: X' = 3(X1 − X0), X'' = 6(X0 − 2X1 + X2), Y' = 3 rj m_j, Y'' = 6(yk − yj − 2 rj m_j − lk m_k).
-    let (p, q) = (3.0 * (x1 - x0), 6.0 * (x0 - 2.0 * x1 + x2));
-    let p3 = p * p * p;
-    let start = [6.0 * (yk - yj) * p / p3, (-12.0 * rj * p - 3.0 * rj * q) / p3, -6.0 * lk * p / p3];
-    Seg { end, start }
-}
-
-/// `cont_accel`'s buffers, one set per thread, reused from curve to curve: a curve's solve allocates nothing once
-/// they have grown to its size.
+/// The buffers of one thread, reused from curve to curve.
 #[derive(Default)]
 struct Work {
-    /// Per segment: a third of its frame gap, in 64 bits and in Blender's 32-bit frames.
-    third: Vec<f64>,
-    third32: Vec<f32>,
-    lo: Vec<f64>,
-    hi: Vec<f64>,
-    hx_l: Vec<f64>,
-    hx_r: Vec<f64>,
-    sys: Tri,
-    solve: BoxWork,
+    bez: Vec<Bez>,
+    dx: Vec<f32>,
+    dy: Vec<f32>,
+    l: Vec<f32>,
+    a: Vec<f32>,
+    b: Vec<f32>,
+    c: Vec<f32>,
+    d: Vec<f32>,
+    h: Vec<f32>,
+    hmax: Vec<f32>,
+    hmin: Vec<f32>,
+    eq0: Vec<[f32; 4]>,
+    locked: Vec<bool>,
+    unlocks: Vec<u8>,
+    tmp: Vec<f32>,
+    b2: Vec<f32>,
+    cd: Vec<(f64, f64)>,
 }
 
 thread_local! {
@@ -580,512 +369,561 @@ fn refill<T: Clone>(v: &mut Vec<T>, n: usize, x: T) {
     v.resize(n, x);
 }
 
-/// Every key's handles under CONT_ACCEL smoothing (all AUTO_CLAMPED when `clamped`, else all AUTO), rounded to 32
-/// bits: every row of `handles` written.
-fn cont_accel(frames: &[f64], values: &[f64], clamped: bool, ends: Ends, handles: &mut [[f64; 4]]) -> Result<()> {
-    WORK.with(|w| cont_accel_in(&mut w.borrow_mut(), frames, values, clamped, ends, handles))
+/// Blender's `sort_time_fcurve` on a sorted key: a stored pair on the wrong sides of its key swapped; one on the wrong
+/// side moved onto the key's frame.
+fn correct_stored(b: &mut Bez) {
+    let x = b.v[1][0];
+    if b.v[0][0] > x && b.v[2][0] < x {
+        b.v.swap(0, 2);
+    } else {
+        if b.v[0][0] > x {
+            b.v[0][0] = x;
+        }
+        if b.v[2][0] < x {
+            b.v[2][0] = x;
+        }
+    }
 }
 
-fn cont_accel_in(
-    w: &mut Work,
-    frames: &[f64],
-    values: &[f64],
-    clamped: bool,
-    ends: Ends,
-    handles: &mut [[f64; 4]],
-) -> Result<()> {
-    let n = frames.len();
-    let cyclic = ends.cyclic;
-    let nv = if cyclic { n - 1 } else { n };
-    // A key's unknown: a cyclic curve's last key is its first.
-    let var = |i: usize| if cyclic && i == n - 1 { 0 } else { i };
-    let Work { third, third32, lo, hi, hx_l, hx_r, sys, solve } = w;
-    // Each key's handle offsets in frames: a third of its segments (an end key: of its one segment, both sides).
-    third.clear();
-    third.extend(frames.windows(2).map(|p| (p[1] - p[0]) / 3.0));
-    let third: &[f64] = third;
-    let len_l = |i: usize| third[i.max(1) - 1];
-    let len_r = |i: usize| third[i.min(n - 2)];
-    // Bounds of each slope.
-    refill(lo, nv, f64::NEG_INFINITY);
-    refill(hi, nv, f64::INFINITY);
-    if !cyclic && !ends.linear {
-        for v in [0, nv - 1] {
-            lo[v] = 0.0;
-            hi[v] = 0.0;
-        }
-    }
-    if clamped {
-        for v in 0..nv {
-            let (prev, next, ll) = if cyclic {
-                let (p, q) = wrapped(frames, values, v);
-                (p, q, if v == 0 { third[n - 2] } else { len_l(v) })
-            } else if v == 0 || v == n - 1 {
-                continue;
-            } else {
-                ([frames[v - 1], values[v - 1]], [frames[v + 1], values[v + 1]], len_l(v))
-            };
-            let y = values[v];
-            for (dy, len) in [(y - prev[1], ll), (next[1] - y, len_r(v))] {
-                if dy > 0.0 {
-                    lo[v] = lo[v].max(0.0);
-                    hi[v] = hi[v].min(dy / len);
-                } else if dy < 0.0 {
-                    hi[v] = hi[v].min(0.0);
-                    lo[v] = lo[v].max(dy / len);
-                } else {
-                    lo[v] = lo[v].max(0.0);
-                    hi[v] = hi[v].min(0.0);
-                }
-            }
-        }
-    }
-    let (lo, hi): (&[f64], &[f64]) = (lo, hi);
-    let locked = |v: usize| lo[v] == hi[v];
-    // Output offsets; a cyclic curve's ends held flat reach across the cycle.
-    let flat_ends = cyclic && clamped && locked(0);
-    let out_l = |i: usize| if flat_ends && i == 0 { third[n - 2] } else { len_l(i) };
-    let out_r = |i: usize| if flat_ends && i == n - 1 { third[0] } else { len_r(i) };
-    // Frames as Blender stores them, in its 32-bit order: inner `x ± gap/3`; an end key's outer one from the key
-    // mirrored through it (`p = 2x − neighbour`, `x + (p − x)/3`), but the inner handle mirrored (`x − (inner − x)`)
-    // at a LINEAR curve's ends when it has three keys or more; a cyclic curve's ends held flat reach across the cycle.
-    let xf = |i: usize| frames[i] as f32;
-    third32.clear();
-    third32.extend(frames.windows(2).map(|p| (p[1] as f32 - p[0] as f32) / 3.0));
-    refill(hx_l, n, 0.0);
-    refill(hx_r, n, 0.0);
-    for i in 1..n - 1 {
-        let x = xf(i);
-        hx_l[i] = (x - third32[i - 1]) as f64;
-        hx_r[i] = (x + third32[i]) as f64;
-    }
-    for i in [0, n - 1] {
-        let x = xf(i);
-        let nb = if i == 0 { xf(1) } else { xf(n - 2) };
-        let inner = x + (nb - x) / 3.0;
-        let outer = if flat_ends {
-            if i == 0 {
-                x - (x - wrapped(frames, values, 0).0[0] as f32) / 3.0
-            } else {
-                x + (wrapped(frames, values, n - 1).1[0] as f32 - x) / 3.0
-            }
-        } else if cyclic || (ends.linear && n >= 3) {
-            x - (inner - x)
-        } else {
-            x + ((2.0 * x - nb) - x) / 3.0
-        };
-        let (l, r) = if i == 0 { (outer, inner) } else { (inner, outer) };
-        hx_l[i] = l as f64;
-        hx_r[i] = r as f64;
-    }
-    // The rows: at key v, f''(end of the segment before) − f''(start of the segment after) = 0; an end of a LINEAR
-    // curve: the one segment's f'' = 0. Row v: sub·m[v-1] + diag·m[v] + sup·m[v+1] = rhs (indices mod nv if cyclic).
-    // Below 3 unknowns a cyclic system folds its wrap into its rows (`Tri::add`); otherwise a segment's unknowns are
-    // each other's neighbours below and above.
-    sys.reset(nv, cyclic);
-    let direct = !cyclic || nv >= 3;
-    for s in 0..n - 1 {
-        let (j, k) = (s, s + 1);
-        let (vj, vk) = (var(j), var(k));
-        let t = third[s];
-        let x1 = if locked(vj) { hx_r[j] } else { frames[j] + t };
-        let x2 = if locked(vk) { hx_l[k] } else { frames[k] - t };
-        let g = seg([frames[j], x1, x2, frames[k]], values[j], values[k], t, t);
-        // + f''_end of segment s in row vk; − f''_start in row vj.
-        if direct {
-            sys.sub[vk] += g.end[1];
-            sys.diag[vk] += g.end[2];
-            sys.rhs[vk] -= g.end[0];
-            sys.diag[vj] += -g.start[1];
-            sys.sup[vj] += -g.start[2];
-            sys.rhs[vj] += g.start[0];
-        } else {
-            sys.add(vk, vj, g.end[1]);
-            sys.add(vk, vk, g.end[2]);
-            sys.rhs[vk] -= g.end[0];
-            sys.add(vj, vj, -g.start[1]);
-            sys.add(vj, vk, -g.start[2]);
-            sys.rhs[vj] += g.start[0];
-        }
-    }
-    sys.solve_box(lo, hi, solve)?;
-    let m = &solve.m;
-    // The frames are 32-bit numbers already.
+fn sub(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn add(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+/// `a + b·f`, as Blender's `madd_v3_v3v3fl` (no fused multiply-add).
+fn madd(a: [f32; 2], b: [f32; 2], f: f32) -> [f32; 2] {
+    [a[0] + b[0] * f, a[1] + b[1] * f]
+}
+
+/// `len_v3v3` of two points of an F-curve (their third coordinate is 0).
+fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
+    let d = sub(b, a);
+    (d[0] * d[0] + d[1] * d[1]).sqrt()
+}
+
+/// `BKE_fcurve_handles_recalc_ex` on two keys or more, the stored handles corrected.
+fn recalc(bz: &mut [Bez], smoothing: Smoothing, ends: Ends, w: &mut Work) {
+    let n = bz.len();
+    // Cyclic only when both end keys have both handles automatic.
+    let cycle = ends.cyclic && bz[0].auto() && bz[n - 1].auto();
+    let smooth = smoothing != Smoothing::None;
+    let (first, last) = (bz[0].v[1], bz[n - 1].v[1]);
+    // Across a cycle: the second-to-last key moved back by a cycle, the second moved on by one.
+    let before_first = add(bz[n - 2].v[1], sub(first, last));
+    let after_last = add(bz[1].v[1], sub(last, first));
     for i in 0..n {
-        let s = m[var(i)];
-        let y = values[i];
-        handles[i] = [hx_l[i], f32r(y - s * out_l(i)), hx_r[i], f32r(y + s * out_r(i))];
+        // Each key reads only its neighbours' key points, which this pass does not change.
+        let prev = if i > 0 { Some(bz[i - 1].v[1]) } else { cycle.then_some(before_first) };
+        let next = if i + 1 < n { Some(bz[i + 1].v[1]) } else { cycle.then_some(after_last) };
+        let b = &mut bz[i];
+        let x = b.v[1][0];
+        if b.v[0][0] > x {
+            b.v[0][0] = x;
+        }
+        if b.v[2][0] < x {
+            b.v[2][0] = x;
+        }
+        calc_handle(b, prev, next, smooth);
+        if b.auto() && !cycle && (i == 0 || i == n - 1) && !ends.linear {
+            b.v[0][1] = b.v[1][1];
+            b.v[2][1] = b.v[1][1];
+            b.fixed = true;
+        }
     }
-    Ok(())
+    if cycle && (bz[0].fixed || bz[n - 1].fixed) {
+        for i in [0, n - 1] {
+            let b = &mut bz[i];
+            b.v[0][1] = b.v[1][1];
+            b.v[2][1] = b.v[1][1];
+            b.fixed = true;
+        }
+    }
+    if smooth {
+        smooth_fcurve(bz, cycle, w);
+    }
 }
 
-/// A tridiagonal system, cyclic or not: row `i` has `sub[i]` on `i-1`, `diag[i]`, `sup[i]` on `i+1` (mod n when
-/// cyclic; a cyclic system of 1 or 2 unknowns folds its wrap into these).
-#[derive(Default)]
-struct Tri {
-    n: usize,
-    cyclic: bool,
-    sub: Vec<f64>,
-    diag: Vec<f64>,
-    sup: Vec<f64>,
-    rhs: Vec<f64>,
-}
-
-/// Where an unknown of `Tri::solve_box` stands: free, or held at its lower or upper bound.
-#[derive(Clone, Copy, PartialEq, Default)]
-enum Side {
-    #[default]
-    Free,
-    Lo,
-    Hi,
-}
-
-/// `Tri::solve_box`'s buffers; the solution in `m`.
-#[derive(Default)]
-struct BoxWork {
-    m: Vec<f64>,
-    state: Vec<Side>,
-    fixed: Vec<bool>,
-    val: Vec<f64>,
-    cp: Vec<f64>,
-    dp: Vec<f64>,
-    /// The round's unknowns whose state is wrong, by index, each with the state it takes.
-    bad: Vec<(usize, Side)>,
-    next_bad: Vec<(usize, Side)>,
-    /// The unknowns whose state the round changed, by index; the stretches of rows to solve again.
-    moved: Vec<usize>,
-    runs: Vec<(usize, usize)>,
-}
-
-impl Tri {
-    /// `n` unknowns, every coefficient 0.
-    fn reset(&mut self, n: usize, cyclic: bool) {
-        self.n = n;
-        self.cyclic = cyclic;
-        for v in [&mut self.sub, &mut self.diag, &mut self.sup, &mut self.rhs] {
-            refill(v, n, 0.0);
-        }
+/// `calchandleNurb_intern` for an F-curve key: `prev` and `next` its neighbours' key points (`None` past an end).
+fn calc_handle(b: &mut Bez, prev: Option<[f32; 2]>, next: Option<[f32; 2]>, smooth: bool) {
+    use HandleType::*;
+    b.fixed = false;
+    if b.h1 == Free && b.h2 == Free {
+        return;
     }
-
-    /// Adds `a` to the coefficient of unknown `col` in row `row` (`col` is `row` or a neighbour, mod n if cyclic).
-    fn add(&mut self, row: usize, col: usize, a: f64) {
-        let n = self.n;
-        if col == row {
-            self.diag[row] += a;
-        } else if n == 2 && self.cyclic {
-            // Both neighbours are the other unknown: keep it in `sup` of row 0 and `sub` of row 1.
-            if row == 0 {
-                self.sup[0] += a;
-            } else {
-                self.sub[1] += a;
-            }
-        } else if (self.cyclic && (col + 1) % n == row) || (!self.cyclic && col + 1 == row) {
-            self.sub[row] += a;
-        } else {
-            self.sup[row] += a;
-        }
+    let p2 = b.v[1];
+    let mirror = |o: [f32; 2]| [2.0 * p2[0] - o[0], 2.0 * p2[1] - o[1]];
+    let p1 = match prev {
+        Some(p) => p,
+        None => mirror(next.expect("a neighbour")),
+    };
+    let p3 = match next {
+        Some(q) => q,
+        None => mirror(p1),
+    };
+    let da = sub(p2, p1);
+    let db = sub(p3, p2);
+    let (mut len_a, mut len_b) = (da[0], db[0]);
+    if len_a == 0.0 {
+        len_a = 1.0;
     }
-
-    /// The row's value `A m` at `m`.
-    fn row_dot(&self, i: usize, m: &[f64]) -> (f64, f64) {
-        let n = self.n;
-        let mut s = self.diag[i] * m[i];
-        let mut abs = (self.diag[i] * m[i]).abs();
-        if n == 1 {
-            return (s, abs);
-        }
-        if n == 2 && self.cyclic {
-            let o = if i == 0 { self.sup[0] } else { self.sub[1] } * m[1 - i];
-            return (s + o, abs + o.abs());
-        }
-        if i > 0 || self.cyclic {
-            let t = self.sub[i] * m[(i + n - 1) % n];
-            s += t;
-            abs += t.abs();
-        }
-        if i + 1 < n || self.cyclic {
-            let t = self.sup[i] * m[(i + 1) % n];
-            s += t;
-            abs += t.abs();
-        }
-        (s, abs)
+    if len_b == 0.0 {
+        len_b = 1.0;
     }
-
-    /// Solves with the unknowns in `fixed` held at `val`: their rows replaced by identity rows.
-    fn solve_with(&self, fixed: &[bool], val: &[f64], out: &mut [f64]) -> Result<()> {
-        let n = self.n;
-        let mut a = vec![0.0; n];
-        let mut b = vec![0.0; n];
-        let mut c = vec![0.0; n];
-        let mut d = vec![0.0; n];
-        for i in 0..n {
-            if fixed[i] {
-                b[i] = 1.0;
-                d[i] = val[i];
-            } else {
-                a[i] = self.sub[i];
-                b[i] = self.diag[i];
-                c[i] = self.sup[i];
-                d[i] = self.rhs[i];
-            }
-        }
-        if n == 1 {
-            out[0] = d[0] / b[0];
-        } else if n == 2 && self.cyclic {
-            // [b0 c0; a1 b1]
-            let det = b[0] * b[1] - c[0] * a[1];
-            if det == 0.0 {
-                bail!("handles: the CONT_ACCEL system is singular");
-            }
-            out[0] = (d[0] * b[1] - c[0] * d[1]) / det;
-            out[1] = (b[0] * d[1] - a[1] * d[0]) / det;
-        } else if !self.cyclic {
-            a[0] = 0.0;
-            c[n - 1] = 0.0;
-            thomas(&a, &b, &c, &d, out)?;
-        } else {
-            // Sherman–Morrison: A = T + u vᵀ with u = (γ, 0.., a0), v = (1, 0.., c_{n-1}/γ).
-            let (a0, cn) = (a[0], c[n - 1]);
-            let gamma = -b[0];
-            let mut bb = b.clone();
-            bb[0] -= gamma;
-            bb[n - 1] -= cn * a0 / gamma;
-            let mut aa = a.clone();
-            aa[0] = 0.0;
-            let mut cc = c.clone();
-            cc[n - 1] = 0.0;
-            let mut y = vec![0.0; n];
-            thomas(&aa, &bb, &cc, &d, &mut y)?;
-            let mut u = vec![0.0; n];
-            u[0] = gamma;
-            u[n - 1] = cn;
-            let mut z = vec![0.0; n];
-            thomas(&aa, &bb, &cc, &u, &mut z)?;
-            let fact = (y[0] + a0 * y[n - 1] / gamma) / (1.0 + z[0] + a0 * z[n - 1] / gamma);
-            for i in 0..n {
-                out[i] = y[i] - fact * z[i];
-            }
-        }
-        Ok(())
-    }
-
-    /// The unknowns `m` within `lo..=hi` where each row's residual `A m − rhs` is 0 for an unknown strictly inside its
-    /// bounds, ≥ 0 at its lower bound and ≤ 0 at its upper one (the minimum of the bending energy, whose gradient the
-    /// rows are). Block principal pivoting (Júdice and Pires), falling back to single pivots where blocks stall. The
-    /// solution in `w.m`.
-    fn solve_box(&self, lo: &[f64], hi: &[f64], w: &mut BoxWork) -> Result<()> {
-        let n = self.n;
-        let BoxWork { m, state, fixed, val, cp, dp, bad, next_bad, moved, runs } = w;
-        state.clear();
-        state.extend((0..n).map(|i| if lo[i] == hi[i] { Side::Lo } else { Side::Free }));
-        refill(m, n, 0.0);
-        refill(cp, n, 0.0);
-        refill(dp, n, 0.0);
-        fixed.clear();
-        fixed.extend(state.iter().map(|&s| s != Side::Free));
-        val.clear();
-        val.extend((0..n).map(|i| if state[i] == Side::Lo { lo[i] } else { 0.0 }));
-        // A non-cyclic system of 2 unknowns or more is solved by Thomas' sweep, which a fixed row cuts in two: the
-        // unknowns between two fixed rows (or an end) come out with the same bits whatever lies beyond them. After
-        // the first solve only the stretches holding an unknown whose state changed are solved again, and only the
-        // rows those stretches reach (theirs and one beyond each end) are checked again: every other row's verdict
-        // stands.
-        let local = !self.cyclic && n >= 2;
-        let mut best = usize::MAX;
-        let mut tries = 3;
-        for round in 0..(20 * n + 50) {
-            if !local {
-                self.solve_with(fixed, val, m)?;
-                bad.clear();
-                bad.extend((0..n).filter_map(|i| self.verdict(i, state[i], m, lo, hi).map(|s| (i, s))));
-            } else if round == 0 {
-                let mut s = 0;
-                for i in 1..n {
-                    if fixed[i] || i == n - 1 {
-                        self.thomas_range(s, i, fixed, val, m, cp, dp)?;
-                        s = i;
-                    }
+    if b.h1.is_auto() || b.h2.is_auto() {
+        let t = [db[0] / len_b + da[0] / len_a, db[1] / len_b + da[1] / len_a];
+        let mut len = if smooth { 6.0f32 / 2.5614f32 } else { t[0] };
+        len *= 2.5614f32;
+        if len != 0.0 {
+            let (mut left_hit, mut right_hit) = (false, false);
+            if !smooth {
+                if len_a > 5.0 * len_b {
+                    len_a = 5.0 * len_b;
                 }
-                bad.clear();
-                bad.extend((0..n).filter_map(|i| self.verdict(i, state[i], m, lo, hi).map(|s| (i, s))));
-            } else {
-                for &(s, e) in runs.iter() {
-                    self.thomas_range(s, e, fixed, val, m, cp, dp)?;
+                if len_b > 5.0 * len_a {
+                    len_b = 5.0 * len_a;
                 }
-                // The rows to check again, runs of them merged, with the verdicts outside them kept, in order.
-                next_bad.clear();
-                let mut k = 0;
-                let mut r = 0;
-                while r < runs.len() {
-                    let a = runs[r].0.saturating_sub(1);
-                    let mut b = (runs[r].1 + 1).min(n - 1);
-                    r += 1;
-                    while r < runs.len() && runs[r].0.saturating_sub(1) <= b + 1 {
-                        b = b.max((runs[r].1 + 1).min(n - 1));
-                        r += 1;
-                    }
-                    while k < bad.len() && bad[k].0 < a {
-                        next_bad.push(bad[k]);
-                        k += 1;
-                    }
-                    while k < bad.len() && bad[k].0 <= b {
-                        k += 1;
-                    }
-                    next_bad.extend((a..=b).filter_map(|i| self.verdict(i, state[i], m, lo, hi).map(|s| (i, s))));
-                }
-                next_bad.extend_from_slice(&bad[k..]);
-                std::mem::swap(bad, next_bad);
             }
-            if bad.is_empty() {
-                return Ok(());
-            }
-            moved.clear();
-            if bad.len() < best {
-                best = bad.len();
-                tries = 3;
-                moved.extend(bad.iter().map(|&(i, _)| i));
-            } else if tries > 0 {
-                tries -= 1;
-                moved.extend(bad.iter().map(|&(i, _)| i));
-            } else {
-                moved.push(bad.last().expect("not empty").0);
-            }
-            let mut b = 0;
-            for &i in moved.iter() {
-                while bad[b].0 != i {
-                    b += 1;
-                }
-                let s = bad[b].1;
-                state[i] = s;
-                fixed[i] = s != Side::Free;
-                val[i] = match s {
-                    Side::Lo => lo[i],
-                    Side::Hi => hi[i],
-                    Side::Free => 0.0,
-                };
-            }
-            if local {
-                // The stretches (between consecutive fixed rows or ends) holding a moved unknown, in order.
-                runs.clear();
-                let start = |c: usize| (1..c).rev().find(|&p| fixed[p]).unwrap_or(0);
-                let end = |c: usize| (c + 1..n - 1).find(|&q| fixed[q]).unwrap_or(n - 1);
-                for &c in moved.iter() {
-                    if let Some(&(s, e)) = runs.last() {
-                        if s < c && c < e {
-                            continue;
-                        }
-                    }
-                    let mut push = |run: (usize, usize)| {
-                        if runs.last() != Some(&run) {
-                            runs.push(run);
-                        }
-                    };
-                    if c == 0 || c == n - 1 || fixed[c] {
-                        if c > 0 {
-                            push((start(c), c));
-                        }
-                        if c < n - 1 {
-                            push((c, end(c)));
-                        }
-                    } else {
-                        push((start(c), end(c)));
+            // Neighbours on both sides: an extreme (or a neighbour of the same value) is flat, else a handle stops
+            // at its neighbour's value.
+            let around = prev.zip(next).map(|(p, q)| (p[1], q[1], p[1] - p2[1], q[1] - p2[1]));
+            if b.h1.is_auto() {
+                len_a /= len;
+                b.v[0] = madd(p2, t, -len_a);
+                if let (AutoClamped, Some((py, _, d1, d2))) = (b.h1, around) {
+                    if (d1 <= 0.0 && d2 <= 0.0) || (d1 >= 0.0 && d2 >= 0.0) {
+                        b.v[0][1] = p2[1];
+                        b.fixed = true;
+                    } else if (d1 <= 0.0 && py > b.v[0][1]) || (d1 > 0.0 && py < b.v[0][1]) {
+                        b.v[0][1] = py;
+                        left_hit = true;
                     }
                 }
             }
-        }
-        bail!("handles: the CONT_ACCEL solve did not settle")
-    }
-
-    /// The state unknown `i` takes when its state `st` is wrong at `m`; `None` when it is right (or the unknown is
-    /// locked: its bounds equal).
-    fn verdict(&self, i: usize, st: Side, m: &[f64], lo: &[f64], hi: &[f64]) -> Option<Side> {
-        if lo[i] == hi[i] {
-            return None;
-        }
-        match st {
-            Side::Free => {
-                if m[i] < lo[i] {
-                    Some(Side::Lo)
-                } else if m[i] > hi[i] {
-                    Some(Side::Hi)
+            if b.h2.is_auto() {
+                len_b /= len;
+                b.v[2] = madd(p2, t, len_b);
+                if let (AutoClamped, Some((_, qy, d1, d2))) = (b.h2, around) {
+                    if (d1 <= 0.0 && d2 <= 0.0) || (d1 >= 0.0 && d2 >= 0.0) {
+                        b.v[2][1] = p2[1];
+                        b.fixed = true;
+                    } else if (d1 <= 0.0 && qy < b.v[2][1]) || (d1 > 0.0 && qy > b.v[2][1]) {
+                        b.v[2][1] = qy;
+                        right_hit = true;
+                    }
+                }
+            }
+            if left_hit || right_hit {
+                // The key's other handle turned onto the stopped handle's line.
+                let h1_x = b.v[0][0] - p2[0];
+                let h2_x = p2[0] - b.v[2][0];
+                if left_hit {
+                    b.v[2][1] = p2[1] + ((p2[1] - b.v[0][1]) / h1_x) * h2_x;
                 } else {
-                    None
+                    b.v[0][1] = p2[1] + ((p2[1] - b.v[2][1]) / h2_x) * h1_x;
                 }
-            }
-            Side::Lo | Side::Hi => {
-                let (am, abs) = self.row_dot(i, m);
-                let g = am - self.rhs[i];
-                let tol = 1e-11 * (abs + self.rhs[i].abs());
-                ((st == Side::Lo && g < -tol) || (st == Side::Hi && g > tol)).then_some(Side::Free)
             }
         }
     }
-
-    /// `solve_with`'s sweep (`thomas`) over rows `s..=e` alone, into `m[s..=e]`: row `s` is the first row or a fixed
-    /// one, row `e` the last or a fixed one, so the rows beyond add nothing (a fixed row's sweep values are its own).
-    #[allow(clippy::too_many_arguments)]
-    fn thomas_range(
-        &self,
-        s: usize,
-        e: usize,
-        fixed: &[bool],
-        val: &[f64],
-        m: &mut [f64],
-        cp: &mut [f64],
-        dp: &mut [f64],
-    ) -> Result<()> {
-        let n = self.n;
-        let row = |i: usize| {
-            if fixed[i] {
-                (0.0, 1.0, 0.0, val[i])
-            } else {
-                (if i == 0 { 0.0 } else { self.sub[i] }, self.diag[i], if i + 1 == n { 0.0 } else { self.sup[i] }, self.rhs[i])
-            }
-        };
-        let (_, b, c, d) = row(s);
-        if b == 0.0 {
-            bail!("handles: the CONT_ACCEL system is singular");
-        }
-        cp[s] = c / b;
-        dp[s] = d / b;
-        for i in s + 1..=e {
-            let (a, b, c, d) = row(i);
-            let den = b - a * cp[i - 1];
-            if den == 0.0 {
-                bail!("handles: the CONT_ACCEL system is singular");
-            }
-            cp[i] = c / den;
-            dp[i] = (d - a * dp[i - 1]) / den;
-        }
-        m[e] = dp[e];
-        for i in (s..e).rev() {
-            m[i] = dp[i] - cp[i] * m[i + 1];
-        }
-        Ok(())
+    if b.h1 == Vector {
+        b.v[0] = madd(p2, da, -1.0f32 / 3.0f32);
+    }
+    if b.h2 == Vector {
+        b.v[2] = madd(p2, db, 1.0f32 / 3.0f32);
+    }
+    // Aligning beside a FREE handle, or with none ALIGNED, is skipped.
+    if b.h1 == Free || b.h2 == Free || (b.h1 != Aligned && b.h2 != Aligned) {
+        return;
+    }
+    let mut len_a = dist(p2, b.v[0]);
+    let mut len_b = dist(p2, b.v[2]);
+    if len_a == 0.0 {
+        len_a = 1.0;
+    }
+    if len_b == 0.0 {
+        len_b = 1.0;
+    }
+    let ratio = len_a / len_b;
+    const EPS: f32 = 1e-5;
+    // The order of a key whose left handle is selected (keys as `keyframe_points.add` and `.insert` make them).
+    if b.h2 == Aligned && len_a > EPS {
+        let len = 1.0 / ratio;
+        b.v[2] = [p2[0] + len * (p2[0] - b.v[0][0]), p2[1] + len * (p2[1] - b.v[0][1])];
+    }
+    if b.h1 == Aligned && len_b > EPS {
+        let len = ratio;
+        b.v[0] = [p2[0] + len * (p2[0] - b.v[2][0]), p2[1] + len * (p2[1] - b.v[2][1])];
     }
 }
 
-fn thomas(a: &[f64], b: &[f64], c: &[f64], d: &[f64], x: &mut [f64]) -> Result<()> {
-    let n = b.len();
-    let mut cp = vec![0.0; n];
-    let mut dp = vec![0.0; n];
-    let mut den = b[0];
-    if den == 0.0 {
-        bail!("handles: the CONT_ACCEL system is singular");
-    }
-    cp[0] = c[0] / den;
-    dp[0] = d[0] / den;
-    for i in 1..n {
-        den = b[i] - a[i] * cp[i - 1];
-        if den == 0.0 {
-            bail!("handles: the CONT_ACCEL system is singular");
+/// `BKE_nurb_handle_smooth_fcurve`: every run of keys free to change, solved between the keys that bound it.
+fn smooth_fcurve(bz: &mut [Bez], cyclic: bool, w: &mut Work) {
+    let total = bz.len();
+    // A cycle with a fixed end key is not solved through.
+    let cyclic = cyclic && bz[0].free_auto() && bz[total - 1].free_auto();
+    let mut search_base = 0;
+    if cyclic {
+        if let Some(i) = (1..total - 1).find(|&i| !bz[i].free_auto()) {
+            search_base = i;
+        } else {
+            smooth_run(bz, 0, total, cyclic, w);
+            return;
         }
-        cp[i] = c[i] / den;
-        dp[i] = (d[i] - a[i] * dp[i - 1]) / den;
     }
-    x[n - 1] = dp[n - 1];
+    // Runs closed by a key not free to change; in a cycle they may run across its ends (the last key is the first).
+    let (mut start, mut count) = (search_base, 1);
+    let mut j = start + 1;
+    for _ in 1..total {
+        if j == total - 1 && cyclic {
+            j = 0;
+        }
+        if !bz[j].free_auto() {
+            smooth_run(bz, start, count + 1, cyclic, w);
+            start = j;
+            count = 1;
+        } else {
+            count += 1;
+        }
+        j += 1;
+    }
+    if count > 1 {
+        smooth_run(bz, start, count, cyclic, w);
+    }
+}
+
+/// `bezier_clamp`: an AUTO_CLAMPED key's handle height `h[i]` kept from reversing its segment's direction and from
+/// passing its neighbour (`dy`: the neighbour's height relative to the key, in the unknown's units).
+fn clamp(hmax: &mut [f32], hmin: &mut [f32], i: usize, dy: f32, clamped: bool) {
+    if !clamped {
+        return;
+    }
+    if dy > 0.0 {
+        hmax[i] = if hmax[i] < dy { hmax[i] } else { dy };
+        hmin[i] = 0.0;
+    } else if dy < 0.0 {
+        hmax[i] = 0.0;
+        hmin[i] = if hmin[i] > dy { hmin[i] } else { dy };
+    } else {
+        hmax[i] = 0.0;
+        hmin[i] = 0.0;
+    }
+}
+
+/// `bezier_check_solve_end_handle`: whether a run's end key's inner handle is solved (VECTOR, or automatic at the
+/// curve's end and not fixed) rather than held.
+fn solves_end(b: &Bez, t: HandleType, end: bool) -> bool {
+    t == HandleType::Vector || (end && t.is_auto() && !b.fixed)
+}
+
+/// `bezier_calc_handle_adj`: a held handle offset `hsize` (frame, height) scaled to fit its gap `dx`; returns how far
+/// its frame is from a third of the gap, as the equations need it.
+fn handle_adj(hsize: &mut [f32; 2], dx: f32) -> f32 {
+    let fac = dx / (hsize[0] + dx / 3.0);
+    if fac < 1.0 {
+        hsize[0] *= fac;
+        hsize[1] *= fac;
+    }
+    1.0 - 3.0 * hsize[0] / dx
+}
+
+/// `bezier_handle_calc_smooth_fcurve`: the run of `count` keys from `start` (across a cycle's ends when `cycle`).
+/// The unknown `h[i]` is key i's right handle height above it; its left one is `-h[i] / l[i]`.
+fn smooth_run(bz: &mut [Bez], start: usize, count: usize, cycle: bool, w: &mut Work) {
+    use HandleType::*;
+    if count < 2 {
+        return;
+    }
+    let total = bz.len();
+    let full_cycle = start == 0 && count == total && cycle;
+    let first = start;
+    let last = if start + count > total { start + count - total } else { start + count - 1 };
+    let mut solve_first = solves_end(&bz[first], bz[first].h2, start == 0);
+    let mut solve_last = solves_end(&bz[last], bz[last].h1, start + count == total);
+    if count == 2 && !full_cycle && solve_first == solve_last {
+        return;
+    }
+    let Work { dx, dy, l, a, b, c, d, h, hmax, hmin, .. } = w;
+    for v in [&mut *dx, &mut *dy, &mut *l, &mut *a, &mut *b, &mut *c, &mut *d, &mut *h] {
+        refill(v, count, 0.0);
+    }
+    refill(hmax, count, f32::MAX);
+    refill(hmin, count, -f32::MAX);
+    dx[0] = f32::NAN;
+    dy[0] = f32::NAN;
+    let mut j = start + 1;
+    for i in 1..count {
+        dx[i] = bz[j].v[1][0] - bz[j - 1].v[1][0];
+        dy[i] = bz[j].v[1][1] - bz[j - 1].v[1][1];
+        if cycle && j == total - 1 {
+            j = 0;
+        }
+        j += 1;
+    }
+    // Ratios of the frame gaps.
+    if full_cycle {
+        dx[0] = dx[count - 1];
+        dy[0] = dy[count - 1];
+        l[0] = dx[1] / dx[0];
+        l[count - 1] = l[0];
+    } else {
+        l[0] = 1.0;
+        l[count - 1] = 1.0;
+    }
+    for i in 1..count - 1 {
+        l[i] = dx[i + 1] / dx[i];
+    }
+    // Bounds of the AUTO_CLAMPED keys' heights.
+    let clamped = |b: &Bez| b.h1 == AutoClamped || b.h2 == AutoClamped;
+    let mut clamped_cur = clamped(&bz[first]);
+    let mut j = start + 1;
+    for i in 1..count {
+        let clamped_prev = clamped_cur;
+        clamped_cur = clamped(&bz[j]);
+        if cycle && j == total - 1 {
+            j = 0;
+            clamped_cur = clamped_cur || clamped(&bz[0]);
+        }
+        clamp(hmax, hmin, i - 1, dy[i], clamped_prev);
+        clamp(hmax, hmin, i, dy[i] * l[i], clamped_cur);
+        j += 1;
+    }
+    let eq_continuous = |a: &mut [f32], b: &mut [f32], c: &mut [f32], d: &mut [f32], i: usize| {
+        a[i] = l[i] * l[i];
+        b[i] = 2.0 * (l[i] + 1.0);
+        c[i] = 1.0 / l[i + 1];
+        d[i] = dy[i] * l[i] * l[i] + dy[i + 1];
+    };
+    let (mut first_adj, mut last_adj) = (0.0f32, 0.0f32);
+    let mut solve_count = count;
+    if full_cycle {
+        // The last key is the first: one unknown fewer.
+        solve_count = count - 1;
+        let i = solve_count;
+        hmin[0] = if hmin[0] > hmin[i] { hmin[0] } else { hmin[i] };
+        hmax[0] = if hmax[0] < hmax[i] { hmax[0] } else { hmax[i] };
+        solve_first = true;
+        solve_last = true;
+        eq_continuous(a, b, c, d, 0);
+    } else {
+        // Ends: a held handle, or no acceleration.
+        if !solve_first {
+            let mut t = sub(bz[first].v[2], bz[first].v[1]);
+            first_adj = handle_adj(&mut t, dx[1]);
+            lock(a, b, c, d, 0, t[1]);
+        } else {
+            a[0] = 0.0;
+            b[0] = 2.0;
+            c[0] = 1.0 / l[1];
+            d[0] = dy[1];
+        }
+        if !solve_last {
+            let mut t = sub(bz[last].v[1], bz[last].v[0]);
+            last_adj = handle_adj(&mut t, dx[count - 1]);
+            lock(a, b, c, d, count - 1, t[1]);
+        } else {
+            let i = count - 1;
+            a[i] = l[i] * l[i];
+            b[i] = 2.0 * l[i];
+            c[i] = 0.0;
+            d[i] = dy[i] * l[i] * l[i];
+        }
+    }
+    for i in 1..count - 1 {
+        eq_continuous(a, b, c, d, i);
+    }
+    // A held handle whose frame is not a third of its gap.
+    if !full_cycle {
+        if count > 2 || solve_last {
+            b[1] += l[1] * first_adj;
+        }
+        if count > 2 || solve_first {
+            b[count - 2] += last_adj;
+        }
+    }
+    if !solve_with_limits(w, solve_count) {
+        return;
+    }
+    let (h, l) = (&mut w.h, &w.l);
+    if full_cycle {
+        h[count - 1] = h[0];
+    }
+    let mut j = start + 1;
+    for i in 1..count - 1 {
+        let end = j == total - 1;
+        output_handle(&mut bz[j], false, -h[i] / l[i], end);
+        if end {
+            j = 0;
+        }
+        output_handle(&mut bz[j], true, h[i], end);
+        j += 1;
+    }
+    if solve_first {
+        output_handle(&mut bz[first], true, h[0], start == 0);
+    }
+    if solve_last {
+        output_handle(&mut bz[last], false, -h[count - 1] / l[count - 1], start + count == total);
+    }
+}
+
+/// `bezier_lock_unknown`: row i becomes `h[i] = value`.
+fn lock(a: &mut [f32], b: &mut [f32], c: &mut [f32], d: &mut [f32], i: usize, value: f32) {
+    a[i] = 0.0;
+    c[i] = 0.0;
+    b[i] = 1.0;
+    d[i] = value;
+}
+
+/// `bezier_output_handle`: a handle's height set to the key's plus `dy` (AUTO, AUTO_CLAMPED and VECTOR handles only),
+/// the key's ALIGNED other handle turned opposite it, or at a curve's end its automatic other handle mirrored.
+fn output_handle(b: &mut Bez, right: bool, dy: f32, endpoint: bool) {
+    use HandleType::*;
+    let idx = if right { 2 } else { 0 };
+    let (hr, hm) = if right { (b.h2, b.h1) } else { (b.h1, b.h2) };
+    if !matches!(hr, Auto | AutoClamped | Vector) {
+        return;
+    }
+    b.v[idx][1] = b.v[1][1] + dy;
+    if hm == Aligned {
+        let hlen = dist(b.v[1], b.v[2 - idx]);
+        let h2len = dist(b.v[1], b.v[idx]);
+        let t = sub(b.v[1], b.v[idx]);
+        b.v[2 - idx] = madd(b.v[1], t, hlen / h2len);
+    } else if endpoint && matches!(hm, Auto | AutoClamped | Vector) {
+        let t = sub(b.v[1], b.v[idx]);
+        b.v[2 - idx] = add(b.v[1], t);
+    }
+}
+
+/// `tridiagonal_solve_with_limits` on the first `n` rows of `w`'s system into `w.h`: solve, hold every height past
+/// its bounds at the bound (those held at a nonzero bound first), release a held one whose equation pulls it back
+/// inside (twice at most each), until nothing moves. `false` when a solve is not finite.
+fn solve_with_limits(w: &mut Work, n: usize) -> bool {
+    let Work { a, b, c, d, h, hmax, hmin, eq0, locked, unlocks, tmp, b2, cd, .. } = w;
+    eq0.clear();
+    eq0.extend((0..n).map(|i| [a[i], b[i], c[i], d[i]]));
+    refill(locked, n, false);
+    refill(unlocks, n, 0);
+    loop {
+        if !solve_cyclic(&a[..n], &b[..n], &c[..n], &d[..n], &mut h[..n], tmp, b2, cd) {
+            return false;
+        }
+        let (mut all, mut held) = (false, false);
+        let mut overshoot = false;
+        let mut released = false;
+        loop {
+            for i in 0..n {
+                if h[i] >= hmin[i] && h[i] <= hmax[i] {
+                    continue;
+                }
+                overshoot = true;
+                let target = if h[i] > hmax[i] { hmax[i] } else { hmin[i] };
+                if target != 0.0 || all {
+                    locked[i] = true;
+                    lock(a, b, c, d, i, target);
+                    held = true;
+                }
+            }
+            all = true;
+            // Again with every bound when heights overshot only toward 0.
+            if !overshoot || held {
+                break;
+            }
+        }
+        if !held {
+            for i in 0..n {
+                if !locked[i] || unlocks[i] >= 2 {
+                    continue;
+                }
+                // The direction the original equation pulls the height in (only its sign counts).
+                let [a0, b0, c0, d0] = eq0[i];
+                let state = a0 * h[(i + n - 1) % n] + b0 * h[i] + c0 * h[(i + 1) % n] - d0;
+                let relax = -state * b0;
+                if (relax > 0.0 && h[i] < hmax[i]) || (relax < 0.0 && h[i] > hmin[i]) {
+                    [a[i], b[i], c[i], d[i]] = eq0[i];
+                    locked[i] = false;
+                    unlocks[i] += 1;
+                    released = true;
+                }
+            }
+        }
+        if !(overshoot || released) {
+            return true;
+        }
+    }
+}
+
+/// `BLI_tridiagonal_solve_cyclic`: row i is `a[i]·x[i-1] + b[i]·x[i] + c[i]·x[i+1] = d[i]`, indices mod n.
+#[allow(clippy::too_many_arguments)]
+fn solve_cyclic(
+    a: &[f32],
+    b: &[f32],
+    c: &[f32],
+    d: &[f32],
+    x: &mut [f32],
+    tmp: &mut Vec<f32>,
+    b2: &mut Vec<f32>,
+    cd: &mut Vec<(f64, f64)>,
+) -> bool {
+    let n = x.len();
+    if n == 1 {
+        x[0] = d[0] / (a[0] + b[0] + c[0]);
+        return x[0].is_finite();
+    }
+    if n == 2 {
+        let a2 = [0.0, a[1] + c[1]];
+        let c2 = [a[0] + c[0], 0.0];
+        x.copy_from_slice(d);
+        return solve_tri(&a2, b, &c2, x, cd);
+    }
+    let (a0, cn) = (a[0], c[n - 1]);
+    if a0 == 0.0 && cn == 0.0 {
+        x.copy_from_slice(d);
+        return solve_tri(a, b, c, x, cd);
+    }
+    // The cyclic terms taken out as a correction (Sherman–Morrison).
+    b2.clear();
+    b2.extend_from_slice(b);
+    b2[0] -= a0;
+    b2[n - 1] -= cn;
+    refill(tmp, n, 0.0);
+    tmp[0] = a0;
+    tmp[n - 1] = cn;
+    if !solve_tri(a, b2, c, tmp, cd) {
+        return false;
+    }
+    x.copy_from_slice(d);
+    if !solve_tri(a, b2, c, x, cd) {
+        return false;
+    }
+    let coeff = (x[0] + x[n - 1]) / (1.0 + tmp[0] + tmp[n - 1]);
+    for i in 0..n {
+        x[i] -= coeff * tmp[i];
+    }
+    true
+}
+
+/// `BLI_tridiagonal_solve` (`a[0]` and `c[n-1]` ignored), in place: `x` holds the right-hand side and receives the
+/// solution. The sweep runs in 64 bits from the 32-bit coefficients, the result is stored in 32. `false` when the
+/// first unknown is not finite.
+fn solve_tri(a: &[f32], b: &[f32], c: &[f32], x: &mut [f32], cd: &mut Vec<(f64, f64)>) -> bool {
+    let n = x.len();
+    cd.clear();
+    let mut cp = c[0] as f64 / b[0] as f64;
+    let mut dp = x[0] as f64 / b[0] as f64;
+    cd.push((cp, dp));
+    for i in 1..n {
+        let den = b[i] as f64 - a[i] as f64 * cp;
+        cp = c[i] as f64 / den;
+        dp = (x[i] as f64 - a[i] as f64 * dp) / den;
+        cd.push((cp, dp));
+    }
+    let mut xp = dp;
+    x[n - 1] = xp as f32;
     for i in (0..n - 1).rev() {
-        x[i] = dp[i] - cp[i] * x[i + 1];
+        xp = cd[i].1 - cd[i].0 * xp;
+        x[i] = xp as f32;
     }
-    Ok(())
+    xp.is_finite()
 }

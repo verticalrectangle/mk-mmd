@@ -25,14 +25,14 @@
 //! `handles::recalc_handles`'s for the curve's extrapolation and auto smoothing.
 //!
 //! Where ours differs from Blender: the values read off the curve are `fcurve`'s (64-bit; within 3.4e-6 of the value
-//! range of Blender's own), stored as 32-bit floats; the handles are `handles`' (its own differences). Key counts,
-//! frames, interpolation, handle types and easing follow mk's Python and `handles::normalise_keys` exactly.
+//! range of Blender's own), stored as 32-bit floats; the handles are `handles`', Blender's bits from the keys they are
+//! given. Key counts, frames, interpolation, handle types and easing follow mk's Python and `handles::normalise_keys`
+//! exactly.
 //!
 //! A curve the scene file keeps without handle rows (no key neither constant nor linear) is taken with AUTO_CLAMPED
 //! handle types and its handles at its keys; they shape nothing such a curve reads.
 //! Not implemented (an `Err`): an easing interpolation (`fcurve` has none) on a curve a window reads, a window whose
-//! steps are not increasing or reach its end, keys not sorted by frame, a code outside the scene file's tables, and
-//! what `handles::recalc_handles` refuses (CONT_ACCEL with handle types not all AUTO_CLAMPED or all AUTO).
+//! steps are not increasing or reach its end, keys not sorted by frame, and a code outside the scene file's tables.
 
 use anyhow::{bail, ensure, Context, Result};
 use rayon::prelude::*;

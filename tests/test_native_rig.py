@@ -384,11 +384,10 @@ def cyclic(c) -> bool:
 
 
 def test_handles_against_blender():
-    """`FCurve.update()` recorded from Blender: keys exactly as it leaves them; handles within 2e-5 relative beyond
-    one 32-bit step (`tests/handles.rs`' measure); the build's curves in one batch, the rest one by one (a case the
-    module does not implement is refused by name)."""
+    """`FCurve.update()` recorded from Blender: keys exactly as it leaves them and every handle its 32-bit float, bit
+    for bit (`tests/handles.rs`); the build's curves in one batch, the rest one by one."""
     f32 = lambda a: np.asarray(a, dtype=np.float32).astype(np.float64)  # noqa: E731
-    batch, refused, worst = [], 0, 0.0
+    batch = []
     for c in handle_cases():
         b, a = c["in"], c["out"]
         src, fr = rig.normalise_keys(f32(b["f"]))
@@ -401,40 +400,23 @@ def test_handles_against_blender():
         if c["family"] in ("build", "insert"):
             batch.append((c, k))
             continue
-        try:
-            h = rig.recalc_handles(k["f"], k["v"], k["lt"], k["rt"], c["smoothing"], c["extrapolation"], cyclic(c),
-                                   handles=k["h"])
-        except rig.RigError as e:
-            assert "not implemented" in str(e), c["name"]
-            refused += 1
-            continue
-        worst = max(worst, handle_error(k, h, a))
+        h = rig.recalc_handles(k["f"], k["v"], k["lt"], k["rt"], c["smoothing"], c["extrapolation"], cyclic(c),
+                               handles=k["h"])
+        assert same_handles(h, a), c["name"]
     ks = np.concatenate([[0], np.cumsum([len(k["f"]) for _, k in batch])])
     cat = lambda n: np.concatenate([k[n] for _, k in batch])  # noqa: E731
     h = rig.recalc_handles_many(ks, cat("f"), cat("v"), cat("lt"), cat("rt"), cat("h"),
                                 [c["smoothing"] for c, _ in batch], [c["extrapolation"] for c, _ in batch],
                                 [cyclic(c) for c, _ in batch])
     for i, (c, k) in enumerate(batch):
-        worst = max(worst, handle_error(k, h[ks[i]:ks[i + 1]], c["out"]))
-    print(f"handles: {len(batch)} build curves in a batch, the rest one by one, {refused} refused; "
-          f"largest difference {worst:.1e}")
-    assert worst <= 2e-5 and len(batch) > 50
+        assert same_handles(h[ks[i]:ks[i + 1]], c["out"]), c["name"]
+    assert len(batch) > 50
 
 
-def handle_error(k, h, a) -> float:
-    n = len(k["f"])
-    rng = k["v"].max() - k["v"].min()
-    b = np.stack([a["lx"], a["ly"], a["rx"], a["ry"]], axis=1)
-    b32 = np.abs(b).astype(np.float32)
-    ulp = np.nextafter(b32, np.float32(np.inf)).astype(np.float64) - b32
-    gaps = np.diff(k["f"])
-    gl = np.concatenate([[gaps[0] if n > 1 else 1.0], gaps]) if n > 1 else np.ones(1)
-    gr = np.concatenate([gaps, [gl[-1]]]) if n > 1 else gl
-    scale = np.stack([gl, np.maximum(rng, np.abs(b[:, 1] - k["v"])), gr, np.maximum(rng, np.abs(b[:, 3] - k["v"]))], 1)
-    d = np.maximum(np.abs(h - b) - ulp, 0)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        e = np.where(d == 0, 0.0, d / scale)
-    return float(e.max(initial=0))
+def same_handles(h, a) -> bool:
+    """Handles `h` [n, 4] are the recorded case's (`lx`, `ly`, `rx`, `ry`) as 32-bit floats, bit for bit."""
+    b = np.stack([a["lx"], a["ly"], a["rx"], a["ry"]], axis=1).astype(np.float32)
+    return np.array_equal(np.ascontiguousarray(h, np.float32).view(np.uint32), b.view(np.uint32))
 
 
 def test_handles_batch_speed():
@@ -463,16 +445,9 @@ def held_cases():
 
 
 def test_holds_against_blender():
-    """The stepped stage's `hold_all` recorded from Blender, every case in one batch (cases `handles` refuses one by
-    one): key frames, interpolation, handle types and easing exact; values and handles within 2e-5 (`tests/held.rs`)."""
-    ok, refused = [], 0
-    for c in held_cases():
-        try:
-            run_holds([c])
-            ok.append(c)
-        except rig.RigError as e:
-            assert c["smoothing"] == "CONT_ACCEL" and "CONT_ACCEL" in str(e), c["name"]
-            refused += 1
+    """The stepped stage's `hold_all` recorded from Blender, every case in one batch: key frames, interpolation, handle
+    types and easing exact; values and handles within 2e-5 (`tests/held.rs`)."""
+    ok = held_cases()
     out = run_holds(ok)
     ks = out["key_start"]
     worst = 0.0
@@ -490,8 +465,7 @@ def test_holds_against_blender():
                 np.abs(e[:, [1, 3]] - r[:, [3, 5]]).max() / scale)
         worst = max(worst, d)
         assert d <= 2e-5, c["name"]
-    print(f"holds: {len(ok)} cases in one batch within {worst:.1e}, {refused} refused")
-    assert ok
+    print(f"holds: {len(ok)} cases in one batch within {worst:.1e}")
 
 
 def run_holds(cases) -> dict:

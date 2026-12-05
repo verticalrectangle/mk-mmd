@@ -86,28 +86,20 @@ fn added(c: &Case, frame: f64) -> bool {
 
 /// Every case: key count, frames, interpolation, handle types and easing exact; back, amplitude, period as Blender's
 /// (0); values and handle coordinates within 2e-5 (frames absolute; values of the larger of 1 and the range of the
-/// curve's values and handles), by family. A case `handles` refuses (CONT_ACCEL with mixed handle types) is an `Err`
-/// and is listed.
+/// curve's values and handles), by family.
 #[test]
 fn agrees_with_blender() {
     // (largest difference, where) per family.
     let names = ["values, one read", "values, Bezier in several windows", "handles of added keys", "handles of kept keys"];
     let mut worst = vec![(0.0f64, String::new()); 4];
-    let mut refused = Vec::new();
     let mut scratch = Scratch::default();
     let all = cases();
     for c in &all {
         let cols = Columns::new(&c.before);
         let wins: Vec<Window> = c.windows.iter().map(|w| Window { steps: &w.steps, to: w.to }).collect();
-        let got = match held::hold(cols.keys(), setting(c), &wins, &mut scratch) {
-            Ok(k) => k.to_vec(),
-            Err(e) => {
-                let e = format!("{e:#}");
-                assert!(c.smoothing == "CONT_ACCEL" && e.contains("CONT_ACCEL"), "{}: {e}", c.name);
-                refused.push(c.name.clone());
-                continue;
-            }
-        };
+        let got = held::hold(cols.keys(), setting(c), &wins, &mut scratch)
+            .unwrap_or_else(|e| panic!("{}: {e:#}", c.name))
+            .to_vec();
         let frames: Vec<f32> = got.iter().map(|k| k.co[0]).collect();
         let want: Vec<f32> = c.after.iter().map(|r| r[0] as f32).collect();
         assert_eq!(frames, want, "{}: key frames", c.name);
@@ -141,7 +133,7 @@ fn agrees_with_blender() {
             }
         }
     }
-    println!("{} cases, {} refused by handles (CONT_ACCEL with mixed handle types): {:?}", all.len(), refused.len(), refused);
+    println!("{} cases", all.len());
     for (n, (d, w)) in names.iter().zip(&worst) {
         println!("largest difference, {n}: {d:e} ({w})");
     }
@@ -150,15 +142,7 @@ fn agrees_with_blender() {
 /// The batch gives what `hold` gives, curve by curve.
 #[test]
 fn batch_is_hold() {
-    // The cases `handles` accepts (the batch is an `Err` on the first it refuses).
-    let mut s = Scratch::default();
-    let all: Vec<Case> = cases()
-        .into_iter()
-        .filter(|c| {
-            let wins: Vec<Window> = c.windows.iter().map(|w| Window { steps: &w.steps, to: w.to }).collect();
-            held::hold(Columns::new(&c.before).keys(), setting(c), &wins, &mut s).is_ok()
-        })
-        .collect();
+    let all: Vec<Case> = cases();
     let cols: Vec<Columns> = all.iter().map(|c| Columns::new(&c.before)).collect();
     let wins: Vec<Vec<Window>> =
         all.iter().map(|c| c.windows.iter().map(|w| Window { steps: &w.steps, to: w.to }).collect()).collect();

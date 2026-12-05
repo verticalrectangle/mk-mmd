@@ -138,129 +138,39 @@ fn keys_as_blender_leaves_them() {
     assert!(merged > 50);
 }
 
-/// The handles' error relative to the case's scale beyond one 32-bit step of Blender's stored number: frames to the
-/// key's gap on that side, values to the larger of the value range and the handle's height above its key.
-fn handle_error(k: &Keys, ours: &[[f64; 4]], bl: &State) -> (f64, usize) {
-    let n = k.f.len();
-    let lo = k.v.iter().cloned().fold(f64::INFINITY, f64::min);
-    let hi = k.v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let range = hi - lo;
-    let ulp = |v: f64| {
-        let a = (v.abs() as f32).to_bits();
-        (f32::from_bits(a + 1) - f32::from_bits(a)) as f64
-    };
-    let mut worst = (0.0f64, 0usize);
-    for i in 0..n {
-        let gl = if i > 0 { k.f[i] - k.f[i - 1] } else if n > 1 { k.f[1] - k.f[0] } else { 1.0 };
-        let gr = if i + 1 < n { k.f[i + 1] - k.f[i] } else { gl };
-        let b = [bl.lx[i], bl.ly[i], bl.rx[i], bl.ry[i]];
-        for q in 0..4 {
-            let scale = if q % 2 == 0 {
-                if q == 0 { gl } else { gr }
-            } else {
-                range.max((b[q] - k.v[i]).abs())
-            };
-            let d = ((ours[i][q] - b[q]).abs() - ulp(b[q])).max(0.0);
-            let e = if d == 0.0 { 0.0 } else { d / scale };
-            if e > worst.0 {
-                worst = (e, i);
-            }
-        }
-    }
-    worst
-}
-
-fn family(c: &Case) -> String {
-    let t = |v: &[u8]| v.iter().all(|&x| x == 4);
-    let auto = if t(&c.before.lt) && t(&c.before.rt) { "AUTO_CLAMPED" } else { "mixed" };
-    format!("{}/{}/{}", c.family, c.smoothing, auto)
-}
-
-/// Every case's every handle within 2e-5 (`handle_error`), or refused with an `Err` that names what it does not
-/// implement. What the build writes (`build`, `insert`, `long`: CONT_ACCEL, AUTO_CLAMPED) is never refused.
+/// Every handle of every case is Blender's stored 32-bit number, bit for bit: frames and values, every handle type,
+/// interpolation and smoothing, end keys and cyclic curves (`recorded_*`: curves of real builds whose handles a
+/// rounding step apart in the solve or the first pass used to miss).
 #[test]
 fn handles_as_blender_computes_them() {
-    let mut worst: BTreeMap<String, (f64, String)> = BTreeMap::new();
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
-    // Handle frames of AUTO, AUTO_CLAMPED and VECTOR sides: (bit-equal, all) for end keys and for the others.
-    let (mut end_bits, mut mid_bits) = ((0usize, 0usize), (0usize, 0usize));
-    let mut y_bits: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut end_misses: Vec<String> = Vec::new();
     for c in cases() {
         let mut k = normalised(&c);
-        let fam = family(&c);
-        let cnt = counts.entry(fam.clone()).or_default();
-        cnt.0 += 1;
         let sm = Smoothing::from_blender(&c.smoothing).unwrap();
-        let r = recalc_handles(&k.f, &k.v, &k.lt, &k.rt, sm, ends(&c), &mut k.h);
-        if let Err(e) = r {
-            let msg = e.to_string();
-            assert!(
-                !matches!(c.family.as_str(), "build" | "insert"),
-                "{}: the build's curve refused: {msg}",
-                c.name
-            );
-            assert!(msg.contains("not implemented"), "{}: {msg}", c.name);
-            cnt.1 += 1;
-            *refusals.entry(msg.split(" (").next().unwrap().to_string()).or_default() += 1;
+        if let Err(e) = recalc_handles(&k.f, &k.v, &k.lt, &k.rt, sm, ends(&c), &mut k.h) {
+            failures.push(format!("{}: {e}", c.name));
             continue;
         }
-        let n = k.f.len();
-        for i in 0..n {
-            for (side, t) in [(0usize, k.lt[i]), (2, k.rt[i])] {
-                if !matches!(t, HandleType::Auto | HandleType::AutoClamped | HandleType::Vector) {
-                    continue;
-                }
-                let bl = if side == 0 { c.after.lx[i] } else { c.after.rx[i] };
-                let same = k.h[i][side].to_bits() == bl.to_bits();
-                let tally = if i == 0 || i + 1 == n { &mut end_bits } else { &mut mid_bits };
-                tally.0 += same as usize;
-                tally.1 += 1;
-                if !same && (i == 0 || i + 1 == n) && n > 1 {
-                    end_misses.push(format!("{} key {i} side {side}: ours {} Blender {bl}", c.name, k.h[i][side]));
-                }
-                let bly = if side == 0 { c.after.ly[i] } else { c.after.ry[i] };
-                let samey = k.h[i][side + 1].to_bits() == bly.to_bits();
-                let ty = y_bits.entry(format!("{} {:?}", c.smoothing, t)).or_default();
-                ty.0 += samey as usize;
-                ty.1 += 1;
+        let a = &c.after;
+        for i in 0..k.f.len() {
+            let bl = [a.lx[i], a.ly[i], a.rx[i], a.ry[i]];
+            let same = k.h[i].iter().zip(&bl).all(|(x, y)| x.to_bits() == y.to_bits());
+            let t = counts.entry(format!("{}/{}", c.family, c.smoothing)).or_default();
+            t.0 += same as usize;
+            t.1 += 1;
+            if !same {
+                failures.push(format!("{} key {i}: ours {:?}, Blender {bl:?}", c.name, k.h[i]));
             }
         }
-        let (e, at) = handle_error(&k, &k.h, &c.after);
-        let w = worst.entry(fam).or_default();
-        if e >= w.0 {
-            *w = (e, format!("{} key {at}", c.name));
-        }
-        if e > 2e-5 {
-            failures.push(format!(
-                "{} key {at}: ours {:?}, Blender {:?} (relative {e:e})",
-                c.name,
-                k.h[at],
-                [c.after.lx[at], c.after.ly[at], c.after.rx[at], c.after.ry[at]]
-            ));
-        }
     }
-    for (fam, (n, refused)) in &counts {
-        let (e, at) = worst.get(fam).cloned().unwrap_or_default();
-        println!("{fam:<36} {n:>4} cases, {refused:>3} refused; largest difference {e:.1e} ({at})");
-    }
-    for (msg, n) in &refusals {
-        println!("refused {n:>3}: {msg}");
+    for (fam, (same, all)) in &counts {
+        println!("{fam:<24} keys bit-equal {same} of {all}");
     }
     for f in failures.iter().take(30) {
         println!("FAIL {f}");
     }
-    println!("handle frames bit-equal: end keys {} of {}, other keys {} of {}", end_bits.0, end_bits.1, mid_bits.0, mid_bits.1);
-    for (k, (same, all)) in &y_bits {
-        println!("handle values bit-equal, {k}: {same} of {all}");
-    }
-    for m in end_misses.iter().take(20) {
-        println!("END {m}");
-    }
-    assert!(failures.is_empty(), "{} cases beyond 2e-5", failures.len());
-    assert!(end_misses.is_empty(), "{} end-key handle frames not Blender's bits", end_misses.len());
+    assert!(failures.is_empty(), "{} keys not Blender's", failures.len());
 }
 
 /// The batch form gives the single form's numbers, bit for bit.
@@ -296,20 +206,12 @@ fn many_is_one_by_one() {
     }
 }
 
-/// What is not implemented says what it is.
+/// What is refused says why.
 #[test]
-fn not_implemented_is_named() {
+fn refusals_are_named() {
     use HandleType::*;
-    let f = [1.0, 2.0, 4.0];
     let v = [0.0, 1.0, 0.5];
     let mut h = [[0.0; 4]; 3];
-    let e = recalc_handles(&f, &v, &[AutoClamped, Vector, Free], &[AutoClamped; 3], Smoothing::ContAccel, Ends::CONSTANT, &mut h)
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains("CONT_ACCEL") && e.contains("VECTOR") && e.contains("FREE"), "{e}");
-    let cyc = Ends { linear: false, cyclic: true };
-    let e = recalc_handles(&f, &v, &[Auto; 3], &[Auto; 3], Smoothing::ContAccel, cyc, &mut h).unwrap_err().to_string();
-    assert!(e.contains("AUTO") && e.contains("cyclic"), "{e}");
     let e = recalc_handles(&[1.0, 1.005, 2.0], &v, &[Auto; 3], &[Auto; 3], Smoothing::None, Ends::CONSTANT, &mut h)
         .unwrap_err()
         .to_string();
