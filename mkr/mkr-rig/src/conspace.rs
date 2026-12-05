@@ -532,13 +532,20 @@ fn svd3_f32(m: &Mat3) -> (Mat3, Vec3, Mat3) {
     (mat(u), Vec3::from_array(s), mat(v))
 }
 
-/// A rotation matrix's quaternion `(w, x, y, z)` as Blender forms it in 32 bits.
-fn rotation_quat_f32(u: &Mat3) -> [f32; 4] {
+/// A rotation matrix's quaternion `(w, x, y, z)` as Blender forms it in 32 bits (`mat3_to_quat`: the columns made
+/// unit first).
+pub(crate) fn rotation_quat_f32(u: &Mat3) -> [f32; 4] {
     let unit = |v: Vec3| {
         let d = (v.x * v.x + v.y * v.y) + v.z * v.z;
         if d > 1e-35 { v * (1.0 / d.sqrt()) } else { Vec3::ZERO }
     };
-    let m = [unit(u.x_axis).to_array(), unit(u.y_axis).to_array(), unit(u.z_axis).to_array()]; // [column][row]
+    normalized_quat_f32(&Mat3::from_cols(unit(u.x_axis), unit(u.y_axis), unit(u.z_axis)))
+}
+
+/// The quaternion `(w, x, y, z)` of a rotation matrix whose columns are unit, as Blender forms it in 32 bits
+/// (`mat3_normalized_to_quat_fast`).
+pub(crate) fn normalized_quat_f32(u: &Mat3) -> [f32; 4] {
+    let m = u.to_cols_array_2d(); // [column][row]
     let mut q = [0.0f32; 4];
     // The component of the largest magnitude first (from the diagonal's signs), then the rest from the off-diagonal
     // sums and differences; `w` kept non-negative.
@@ -592,7 +599,7 @@ fn rotation_quat_f32(u: &Mat3) -> [f32; 4] {
 }
 
 /// The 32-bit slerp the shorter way; within 1e-4 of the same rotation (`1 - |dot|`) the plain weights `1 - t`, `t`.
-fn slerp_f32(mut a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+pub(crate) fn slerp_f32(mut a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let mut cos = ((a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]) + a[3] * b[3];
     if cos < 0.0 {
         cos = -cos;

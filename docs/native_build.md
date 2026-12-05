@@ -86,8 +86,8 @@ the .blend or there is no .blend, else the .blend. `mk build --native --bake` ba
 whole build, [the part maker](#the-part-maker)); frames or layers mkr does not draw (`mk render` hands those to
 Blender, which draws from a .blend: after a native build it says so and asks for `mk build --blender`).
 
-**The native build's stamp** (`mkmmd/native/stamps.py`) is opt-in (`native_stamps = true` in the user config, or
-`MK_NATIVE_STAMPS=1`; `MK_NATIVE_STAMPS=0` turns it off whatever the config says): per stage it records
+**The native build's stamp** (`mkmmd/native/stamps.py`) is on by default (`native_stamps = false` in the user config,
+or `MK_NATIVE_STAMPS=0`, turns it off; `MK_NATIVE_STAMPS=1` turns it on whatever the config says): per stage it records
 what the stage read (the mk.toml paths, files, code) and keeps some stages' results, so the next build runs the first
 stage whose reads changed and the stages after it, and nothing when nothing changed; `mk build --native
 --verify-stamps` builds whole beside it and compares at tolerance 0. Off, a native build always builds every stage.
@@ -153,6 +153,9 @@ uses, and every `AssembleError`). A job that does not say gets Blender's walk.
 | `MK_PARTS` | the part cache (else the project's `.mk/cache/parts/`) |
 | `MK_PART_TIMEOUT` | the part maker's wait for one part |
 | `MK_NATIVE_BORROW` | a Blender bake of the same scene to borrow from for what the native bake does not make yet ([The assembler](#the-assembler)) |
+| `MK_NATIVE_STAMPS` | `1` or `0`: the native build's stamp on or off, over the user config's `native_stamps` (on by default) |
+| `MK_NATIVE_KEEP` | `all`: a kept result after every stage (each restore boundary); `check`: each keep restored at once into a fresh scene and compared (`--verify-stamps` sets it) |
+| `MK_NATIVE_FROM` | a stage: run from it as if its reads changed, restored from the keep before it |
 | `MK_STAGE_DUMPS=DIR` | the scene file after every stage into `DIR/<NN>_<stage>/`, a line a stage into `DIR/stages.jsonl` (both backends); `MK_STAGE_DUMPS_SCENES=0` the lines only; `MK_STAGE_DUMPER=FILE` dumps with that `scene_dump.py` |
 | `MK_STAGE_PROFILE=DIR` | each native stage under cProfile on the CPU clock: `<stage>.prof` and its top 25 in `<stage>.txt` |
 
@@ -1082,8 +1085,8 @@ one last bit lost re-solves a grip (12 to 33 s) or moves a chaotic solve. What i
 | skinned and shape-keyed vertices | bit for bit | `skin` in Blender's order |
 | Mesh Cache positions, the bake's rows and bake.json | bit for bit; a row within one float32 step (numpy's inverse against glam's) | |
 | xf values and their array forms (inverse, products, normalisation, every rotation operation, BVH and KD queries) | bit for bit on recorded cases | `mkmmd/scn/_xf32.py`, `_xf_bvh.py` |
-| **bones under IK** | up to 5.4e-4 near the origin, 1.1e-3 at 400 m; on a test project's toes 2.4e-4 | THE IK FLOOR: an iterative solve stops on a threshold; ours 64-bit, Blender's 32-bit; Blender's own answer moves 4.2e-4 when a rig is moved 430 m out |
-| what rides IK bones | objects within 8e-6 (9.3e-5 at 400 m); marionette wrist and knee threads 4e-6; the yarn's ball 1.6e-5; a joint matrix's translation up to 0.35 for members 400 m out (the lever) | inherited from the IK floor; a constraint near its degenerate line or an integrating stage multiplies it |
+| bones under IK | bit for bit on the bench (3101 frames, 130 trees) and four test projects (every IK'd bone value, members 400 m out too) | Blender's 32-bit steps around the solve (setup, the goal from world space, the influence's blends, the write-back) and its 64-bit solve in its own operation order: Eigen's fixed-size 3x3 sums as its x86-64-v2 build sums them (no fused multiply-add) and Eigen's `JacobiSVD` ported; proved iteration by iteration against Blender's solver sources built standalone |
+| what rides IK bones | bit for bit where the bones under IK are | |
 | **hair (strand solves)** | another valid run, not Blender's | CHAOTIC: Blender's exact inputs give the cached result to the bit; the native inputs are Blender's but the columns of bones under IK (the IK floor); ONE float32 step (3e-7 m) on one knee moves the guitarist's hair up to 0.78 m from a contact 500 frames in (the hair lands on the other side of it). So a strand result is a deterministic function of its input, and the native build's hair must be deterministic (the same input solved alone and in a batch: equal bits) and valid (root pins, stretch, floor margins), not Blender's; the equality proof is the FED build (strands answered from Blender's results): on the bench it draws Blender's frames (0 to 40 pixels of 2 million over 2/255) |
 | the strap's point cache | 6.1e-7 m at the worst vertex | not chaotic: inherits the skinned points under IK |
 | **key handles** | 1 ulp (float32) on some Bezier handles at non-integer frames; the stepped closing key's right handle on some curves | Blender's smoothing order in `FCurve.update`, not recorded |
@@ -1293,8 +1296,11 @@ other native numbers on a loaded one.
   with a `reveal`, three screen-type cases, point rings.
 - **The IK floor and chaotic solves** ([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)): a native
   build is not Blender's to the bit wherever IK reaches, and its hair is another run of the same solve.
-- **The build stamp is opt-in natively** (`native_stamps`, `MK_NATIVE_STAMPS=1`) until its restores are proved on every bed and the
-  bench. A member build under the native bake join bakes whole (`"member": {"name", "bake": "whole (native)"}`);
+- **A breathing project gains nothing from the native stamp**: the breathe stage's probe build (`ctx.breath_probe`, a
+  handle of the native scene) cannot be kept, so no stage's result is kept and every build that finds a change runs
+  from the start; and the probe's scratch file (`.mk/cache/breathe/result.json`, read before the stages) is not as the
+  last build left it, so even a build with nothing changed runs every stage. The result is a whole build's.
+- **A member build under the native bake join bakes whole** (`"member": {"name", "bake": "whole (native)"}`);
   Blender's walk (`--baker blender`) keeps its per-member partial. A real per-member native bake would be the same
   rule of live objects computed on the scene file, a scoped `mkr-rig bake --scope NAMES --from LAST_BAKE`
   (`mkr-rig time --scope` evaluates one member's objects in 3 to 10 % of a frame's cost), the clip search scoped with

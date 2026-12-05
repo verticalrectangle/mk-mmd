@@ -129,11 +129,24 @@ fn run(case: &Case) -> anyhow::Result<Vec<DMat4>> {
     let mut out = pre.clone();
     let mut done = vec![false; out.len()];
     // every constraint, influence 0 too: Blender keeps it in its tree (its goal holds its chain's end)
+    let world = mat4_rows(&case.armature_world);
+    let world32 = world.as_mat4();
+    // a bone's `bone.matrix`: its rest rotation relative to its parent's (the cases keep the armature-space rests)
+    let parent_rest = |i: usize| match parents[i] {
+        Some(p) => Some(mat4_rows(&case.bones[p].rest)),
+        None if i == 0 => case.root_parent.as_ref().map(|p| mat4_rows(&p.rest)),
+        None => None,
+    };
+    let bone_matrix = |i: usize| {
+        let rest = DMat3::from_mat4(mat4_rows(&case.bones[i].rest));
+        parent_rest(i).map_or(rest, |p| DMat3::from_mat4(p).transpose() * rest).as_mat3()
+    };
+    let to_world = |p: [f64; 3]| world.transform_point3(DVec3::from_array(p)).as_vec3();
     for tree in ik::trees(&parents, &cons)? {
         let root = tree.bones[0];
         let root_parent = match parents[root] {
-            Some(p) => Some(RootParent { rest: mat4_rows(&case.bones[p].rest), pose: out[p] }),
-            None => case.root_parent.as_ref().map(|p| RootParent { rest: mat4_rows(&p.rest), pose: mat4_rows(&p.pre) }),
+            Some(p) => Some(RootParent { pose: out[p].as_mat4() }),
+            None => case.root_parent.as_ref().map(|p| RootParent { pose: mat4_rows(&p.pre).as_mat4() }),
         };
         let bones: Vec<Bone> = tree
             .bones
@@ -143,9 +156,9 @@ fn run(case: &Case) -> anyhow::Result<Vec<DMat4>> {
                 let b = &case.bones[i];
                 Bone {
                     parent,
-                    rest: mat4_rows(&b.rest),
-                    pose: out[i],
-                    length: b.length,
+                    matrix: bone_matrix(i),
+                    pose: out[i].as_mat4(),
+                    length: b.length as f32,
                     joint: Joint { lock: b.lock, limit: b.limit, min: b.min, max: b.max, stiffness: b.stiffness, stretch: b.stretch },
                 }
             })
@@ -157,10 +170,10 @@ fn run(case: &Case) -> anyhow::Result<Vec<DMat4>> {
                 let c = &case.constraints[order[ci]];
                 Goal {
                     tip,
-                    target: DVec3::from_array(c.target),
-                    pole: c.pole.map(|p| Pole { position: DVec3::from_array(p), angle: c.pole_angle }),
-                    weight: c.weight,
-                    influence: c.influence,
+                    target: to_world(c.target),
+                    pole: c.pole.map(|p| Pole { position: to_world(p), angle: c.pole_angle as f32 }),
+                    weight: c.weight as f32,
+                    influence: c.influence as f32,
                     use_location: c.use_location,
                     use_rotation: c.use_rotation,
                     orient_weight: c.orient_weight,
@@ -168,9 +181,9 @@ fn run(case: &Case) -> anyhow::Result<Vec<DMat4>> {
                 }
             })
             .collect();
-        let posed = ik::solve(root_parent.as_ref(), &bones, &goals, tree.iterations)?;
+        let posed = ik::solve(&world32, root_parent.as_ref(), &bones, &goals, tree.iterations)?;
         for (&i, m) in tree.bones.iter().zip(posed) {
-            out[i] = m;
+            out[i] = m.as_dmat4();
             done[i] = true;
         }
         let mut moved = done.clone();

@@ -27,40 +27,39 @@
 //! - takes the influence into the solve: without a pole, the goal is moved from the end's place before IK toward
 //!   the target by the influence and solved for fully; with a pole, each bone's solved turn is slerped from none by
 //!   it. An influence of 0 still makes a tree: its goal holds its chain's end where it was (the other chains of the
-//!   tree solve around it).
-//! - gives a bone's matrix as its matrix relative to its parent's before IK, under its parent's after, turned by the
-//!   solve as if its scale were its y scale all round (x and z get theirs back after).
+//!   tree solve around it); a tree none of whose constraints has influence is not solved (its bones keep their poses
+//!   before IK as they are).
+//! - gives a bone's matrix as its matrix relative to its parent's before IK (the root's too), under its parent's
+//!   after, turned by the solve as if its scale were its y scale all round (x and z get theirs, times the turn's
+//!   column lengths, back after).
 //! - normalises several goals' weights to sum 1; solves a longer chain over a shorter one on the same root as a
 //!   tree of its own, after the shorter's, from where the shorter left their shared bones ([`trees`]).
 //!
-//! How close (tests/ik.rs): synthetic cases (chains of 1 to 4 bones, poles, every lock combination, limits,
-//! stiffness, influence, `use_tail` off, scaled bones, trees) within 3e-5 of Blender's matrices, but a hinge knee
-//! asked to fold its target onto its hip, which never settles (Blender's answer and ours are two moments of the same
-//! swing: 5e-2 apart). The scene's four kinds of chains (one bone, 100 and 50 iterations; a thigh and a limited
-//! knee; an upper arm, a locked twist bone and a forearm with a pole), every chain on 22 frames: within 1.4e-4 for
-//! armatures within 5 m of the world's origin and 9.5e-5 at 100 m, and up to 4.2e-4 (end 7.9e-5 m) at 400 to 431 m:
-//! Blender computes the goal in world space in 32-bit floats (0.03 mm apart there), and the same rig moved 430 m
-//! from the origin moves Blender's own answer by up to 4.2e-4. Ours is the solve in armature space, without that.
+//! Blender's 32-bit steps around the solve are its own, bit for bit: each bone's turn and offset from its pose and
+//! its parent's (`normalize_m3`, `invert_m3_m3`, `mul_m3_m3m3`, the length times the pose's y length), the goals
+//! from WORLD space into the root's frame (`invert_m4_m4` of the armature's world matrix times the root's parent's
+//! pose, its axes unit, at the root's head), the influence's blends, the stiffness's weight `1 - stiffness`, the
+//! solve's scale, and the write-back (`make_dmats`, `where_is_ik_bone`). The solve itself is in 64 bits, as
+//! Blender's, bit for bit too: its segments and its SDLS step in their forms; its 3x3 products and inverse summed
+//! as Eigen's fixed-size code sums them on Blender's x86-64-v2 build (no fused multiply-add); and Eigen's
+//! `JacobiSVD` (column-pivoting Householder QR, two-sided Jacobi sweeps) ported with its vectorised sums.
 //!
-//! Where Blender's answer itself is sensitive (measured in Blender on the scene): the stopping rule is a threshold, so
-//! a solve whose last step's largest turn lands within ~1.5% of 1e-3 rad stops a step earlier or later depending on
-//! the last bits. The scene's worst near the origin (a limited knee held still for a while, frames 650.. and
-//! 2820..): from Blender's own inputs ours stops one step after Blender (last step 1.0064e-3 and 1.0153e-3 rad):
-//! 2.1e-4 and 2.3e-4 at the knee (5.4e-4 at the toe tip it carries); stopped one step earlier, 1.4e-4 and 7.6e-5.
-//! The arm with a pole 100 m out (frame 1985): one 32-bit step of the goal there (7.6e-6 m) moves Blender's own
-//! forearm by 5.8e-5 and, through the wrist's Copy Rotation, Copy Location and Limit Rotation, its wrist and fingers
-//! by 2.5e-3; a 1e-6 m nudge of the leg goal moves Blender's thigh and knee by 1.8e-6 (no amplification there).
-//! A limited knee can also stand at a fork between reaching the goal and stopping short of it
-//! (`scene_chain2_leg_branch`: from Blender's inputs ours stops short with it, within 7.5e-6): moving its thigh's head
-//! by 1e-5 m on one axis turns Blender's own answer by 0.6 (and ours the same way), so a pose 1e-5 off before IK
-//! can land on the other branch.
+//! How close: every IK'd bone matrix on every frame bit for bit on five projects (the bench: 3101 frames, 130
+//! trees; four others: 46 to 102 trees, members up to 400 m out); a solve step by step, iteration by iteration,
+//! bit for bit against Blender's own solver. Synthetic cases (tests/ik.rs: chains of 1 to 4 bones, poles, every
+//! lock combination, limits, stiffness, influence, `use_tail` off, scaled bones, trees) within 3e-5 of Blender's
+//! matrices (their inputs are rounded to 9 digits), but a hinge knee asked to fold its target onto its hip, which
+//! never settles.
 //!
 //! Not implemented (an `Err`): stretch (`use_stretch` with a bone's `ik_stretch` > 0), orientation goals
 //! (`use_rotation` with `orient_weight` > 0), trees on different root bones sharing bones. iTaSC (`ik_type`) is the
 //! caller's to refuse.
 
-use crate::math::{DMat3, DMat4, DQuat, DVec3, DVec4};
+use crate::bone::{inverse_f32, mul_f32, quat_as_is_mat3_f32};
+use crate::conspace::{normalized_quat_f32, slerp_f32};
+use crate::math::{DMat3, DVec3};
 use anyhow::{Result, bail, ensure};
+use glam::{Mat3, Mat4, Vec3, Vec4};
 
 /// A bone's IK settings: the pose bone's `lock_ik_x/y/z`, `use_ik_limit_x/y/z`, `ik_min_x/y/z`, `ik_max_x/y/z`
 /// (radians), `ik_stiffness_x/y/z` and `ik_stretch`.
@@ -74,36 +73,35 @@ pub struct Joint {
     pub stretch: f64,
 }
 
-/// A bone of an IK tree, its pose before IK.
+/// A bone of an IK tree, its pose before IK. Blender's numbers: 32-bit.
 #[derive(Clone, Copy, Debug)]
 pub struct Bone {
     /// The parent's index in the tree's bones (which come parents first); `None` for the tree's root.
     pub parent: Option<usize>,
-    /// `bone.matrix_local`: the rest matrix, armature space.
-    pub rest: DMat4,
+    /// `bone.matrix`: the rest rotation relative to the parent's.
+    pub matrix: Mat3,
     /// `pose_bone.matrix` before IK (its own constraints, but the IK, applied), armature space.
-    pub pose: DMat4,
+    pub pose: Mat4,
     /// `bone.length` (rest).
-    pub length: f64,
+    pub length: f32,
     pub joint: Joint,
 }
 
 /// The parent of a tree's root bone (it is not in the tree: IK does not move it).
 #[derive(Clone, Copy, Debug)]
 pub struct RootParent {
-    /// `bone.matrix_local`.
-    pub rest: DMat4,
     /// `pose_bone.matrix`, armature space.
-    pub pose: DMat4,
+    pub pose: Mat4,
 }
 
 /// A pole target: where the chain's bend points.
 #[derive(Clone, Copy, Debug)]
 pub struct Pole {
-    /// The pole target's position, armature space.
-    pub position: DVec3,
+    /// The pole target's position, world space: an object's `matrix_world` translation, a bone's head through its
+    /// armature's `matrix_world` (Blender's 32-bit product).
+    pub position: Vec3,
     /// `pole_angle` (radians).
-    pub angle: f64,
+    pub angle: f32,
 }
 
 /// One IK constraint of a tree.
@@ -111,13 +109,13 @@ pub struct Pole {
 pub struct Goal {
     /// The tree bone whose tail is brought to the target ([`Tree::goals`]).
     pub tip: usize,
-    /// The target's position (an object's origin, a bone's head), armature space.
-    pub target: DVec3,
+    /// The target's position, world space (as [`Pole::position`]).
+    pub target: Vec3,
     pub pole: Option<Pole>,
     /// `weight` (position).
-    pub weight: f64,
+    pub weight: f32,
     /// The constraint's influence; 0 too (the goal then holds the chain's end where it was before IK).
-    pub influence: f64,
+    pub influence: f32,
     pub use_location: bool,
     pub use_rotation: bool,
     /// `orient_weight` (rotation).
@@ -240,10 +238,17 @@ pub fn trees(parents: &[Option<usize>], constraints: &[Constraint]) -> Result<Ve
     Ok(out)
 }
 
-/// The pose matrices after IK of a tree's bones (as [`Tree::bones`]), armature space. `root_parent` is the root
-/// bone's parent (`None` when the root has none); `iterations` the tree's ([`Tree::iterations`]).
-pub fn solve(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal], iterations: u32) -> Result<Vec<DMat4>> {
-    Ok(solve_into(root_parent, bones, goals, iterations, &mut Scratch::default())?.to_vec())
+/// The pose matrices after IK of a tree's bones (as [`Tree::bones`]), armature space. `world` is the armature
+/// object's `matrix_world`; `root_parent` the root bone's parent (`None` when the root has none); `iterations` the
+/// tree's ([`Tree::iterations`]).
+pub fn solve(
+    world: &Mat4,
+    root_parent: Option<&RootParent>,
+    bones: &[Bone],
+    goals: &[Goal],
+    iterations: u32,
+) -> Result<Vec<Mat4>> {
+    Ok(solve_into(world, root_parent, bones, goals, iterations, &mut Scratch::default())?.to_vec())
 }
 
 /// A solver's memory, reused from tree to tree and frame to frame ([`solve_into`]): the segments, the tasks, the
@@ -254,17 +259,18 @@ pub struct Scratch {
     tasks: Vec<Task>,
     jac: Jacobian,
     svd: Svd,
-    out: Vec<DMat4>,
+    out: Vec<Mat4>,
 }
 
 /// [`solve`] in `scratch` (the same arithmetic): no allocation once it has grown to the largest tree.
 pub fn solve_into<'s>(
+    world: &Mat4,
     root_parent: Option<&RootParent>,
     bones: &[Bone],
     goals: &[Goal],
     iterations: u32,
     scratch: &'s mut Scratch,
-) -> Result<&'s [DMat4]> {
+) -> Result<&'s [Mat4]> {
     ensure!(!bones.is_empty(), "an IK tree without bones");
     for (i, b) in bones.iter().enumerate() {
         match b.parent {
@@ -281,11 +287,17 @@ pub fn solve_into<'s>(
     if goals.iter().any(|g| g.use_stretch) && bones.iter().any(|b| b.joint.stretch > 0.0) {
         bail!("IK stretch (use_stretch with a bone's ik_stretch > 0) is not implemented");
     }
+    // Blender skips a tree none of whose constraints has influence: its bones keep their poses before IK, bit for bit
+    if goals.iter().all(|g| g.influence == 0.0) {
+        scratch.out.clear();
+        scratch.out.extend(bones.iter().map(|b| b.pose));
+        return Ok(&scratch.out);
+    }
     let segs = std::mem::take(&mut scratch.segs);
     let tasks = std::mem::take(&mut scratch.tasks);
-    let mut s = Solver::new(root_parent, bones, goals, segs, tasks);
+    let mut s = Solver::new(world, root_parent, bones, goals, segs, tasks);
     s.run(iterations, &mut scratch.jac, &mut scratch.svd);
-    s.poses(bones, &mut scratch.out);
+    s.poses(root_parent, bones, &mut scratch.out);
     scratch.segs = s.segs;
     scratch.tasks = s.tasks;
     Ok(&scratch.out)
@@ -364,14 +376,43 @@ fn twist(m: &DMat3) -> f64 {
     2.0 * (el(m, 0, 2) - el(m, 2, 0)).atan2(el(m, 0, 0) + el(m, 1, 1) + el(m, 2, 2) + 1.0)
 }
 
-/// A rotation without its twist about y.
+/// A rotation without its twist about y (`RemoveTwist`: `R * T.transpose()`).
 fn untwist(m: &DMat3) -> DMat3 {
-    *m * rot(1, twist(m)).transpose()
+    emul(m, &rot(1, twist(m)).transpose())
+}
+
+/// Eigen's 3x3 matrix times vector as Blender's solver gets it (Eigen 5, SSE packets of two doubles): rows 0 and 1
+/// by a packet, `(a0 b0 + a1 b1) + a2 b2`; row 2 by the scalar unroller, `a0 b0 + (a1 b1 + a2 b2)`.
+fn emulv(a: &DMat3, v: DVec3) -> DVec3 {
+    let (c0, c1, c2) = (a.x_axis, a.y_axis, a.z_axis);
+    DVec3::new(
+        c0.x * v.x + c1.x * v.y + c2.x * v.z,
+        c0.y * v.x + c1.y * v.y + c2.y * v.z,
+        c0.z * v.x + (c1.z * v.y + c2.z * v.z),
+    )
+}
+
+/// Eigen's 3x3 matrix product, each column as [`emulv`] (a transposed left factor sums every row in order, as
+/// glam's product does).
+fn emul(a: &DMat3, b: &DMat3) -> DMat3 {
+    DMat3::from_cols(emulv(a, b.x_axis), emulv(a, b.y_axis), emulv(a, b.z_axis))
+}
+
+/// Eigen's 3x3 `inverse()`: the cofactors over the determinant along the first column (summed in order).
+fn einv(m: &DMat3) -> DMat3 {
+    let cof = |i: usize, j: usize| {
+        let (i1, i2, j1, j2) = ((i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3);
+        el(m, i1, j1) * el(m, i2, j2) - el(m, i1, j2) * el(m, i2, j1)
+    };
+    let det = cof(0, 0) * el(m, 0, 0) + cof(1, 0) * el(m, 1, 0) + cof(2, 0) * el(m, 2, 0);
+    let invdet = 1.0 / det;
+    // inverse(r, c) = cofactor(c, r) / det
+    DMat3::from_cols_array_2d(&std::array::from_fn(|c| std::array::from_fn(|r| cof(c, r) * invdet)))
 }
 
 /// The angle about one axis Blender's hinge reads from a rotation (an Euler decomposition).
 fn hinge_angle(m: &DMat3, axis: usize) -> f64 {
-    let t = el(m, 0, 0).hypot(el(m, 0, 1));
+    let t = (el(m, 0, 0) * el(m, 0, 0) + el(m, 0, 1) * el(m, 0, 1)).sqrt();
     if t > 16.0 * EPS {
         match axis {
             0 => (-el(m, 1, 2)).atan2(el(m, 2, 2)),
@@ -425,10 +466,23 @@ fn log(m: &DMat3) -> DVec3 {
     if l > EPS { v * (c / l) } else { v }
 }
 
-/// The rotation of a rotation vector.
+/// The rotation of a rotation vector: Rodrigues' formula as Blender's segments write it out.
 fn exp(v: DVec3) -> DMat3 {
     let theta = v.length();
-    if theta < EPS { DMat3::IDENTITY } else { DMat3::from_axis_angle(v / theta, theta) }
+    if theta < EPS {
+        return DMat3::IDENTITY;
+    }
+    let w = v * (1.0 / theta);
+    let (s, c) = (theta.sin(), theta.cos());
+    let ci = 1.0 - c;
+    let (xs, ys, zs) = (w.x * s, w.y * s, w.z * s);
+    let (xx, xy, xz) = (w.x * w.x * ci, w.x * w.y * ci, w.x * w.z * ci);
+    let (yy, yz, zz) = (w.y * w.y * ci, w.y * w.z * ci, w.z * w.z * ci);
+    DMat3::from_cols(
+        DVec3::new(c + xx, zs + xy, -ys + xz),
+        DVec3::new(-zs + xy, c + yy, xs + yz),
+        DVec3::new(ys + xz, -xs + yz, c + zz),
+    )
 }
 
 /// Clamps a swing (x, z) into the ellipse of its limits: `lim_x`, `lim_z` are (low, high) of `sin(angle / 2)`.
@@ -530,7 +584,7 @@ impl Seg {
             Kind::Elbow(a) => {
                 tw = twist(&orig);
                 angle = hinge_angle(&orig, a);
-                basis = rot(a, angle) * rot(1, tw);
+                basis = emul(&rot(a, angle), &rot(1, tw));
             }
         }
         let mut limit = [None; 3];
@@ -545,10 +599,16 @@ impl Seg {
                 _ => (lo, hi),
             });
         }
+        // Blender's weight is `1 - stiffness` in 32 bits, the stiffness capped at 1 - STIFF_EPS (a negative one
+        // leaves the weight 1)
         let mut weight = [1.0; 3];
         if kind != Kind::Fixed {
             for (k, w) in weight.iter_mut().enumerate().take(kind.dofs()) {
-                *w = 1.0 - joint.stiffness[kind.axis(k)].clamp(0.0, 1.0 - STIFF_EPS);
+                let s = joint.stiffness[kind.axis(k)] as f32;
+                if s >= 0.0 {
+                    let s = if f64::from(s) > 1.0 - STIFF_EPS { (1.0 - STIFF_EPS) as f32 } else { s };
+                    *w = f64::from(1.0 - s);
+                }
             }
         }
         Seg {
@@ -586,7 +646,7 @@ impl Seg {
             Kind::Elbow(a) if k == 0 => {
                 // Blender reads the twist the bend axis turns with at the last step taken: 0 before the first
                 let (s, c) = self.axis_twist.sin_cos();
-                self.g_rot * if a == 0 { DVec3::new(c, 0.0, s) } else { DVec3::new(-s, 0.0, c) }
+                emulv(&self.g_rot, if a == 0 { DVec3::new(c, 0.0, s) } else { DVec3::new(-s, 0.0, c) })
             }
             kind => self.g_rot.col(kind.axis(k)),
         }
@@ -607,8 +667,10 @@ impl Seg {
                 if !clamp_range(&mut a, lim) {
                     return None;
                 }
-                self.next_angle = a;
-                Some(([a - self.angle, 0.0, 0.0], [true, false, false]))
+                // Blender's hinge steps to its limit as `angle + (limit - angle)`
+                let delta = a - self.angle;
+                self.next_angle = self.angle + delta;
+                Some(([delta, 0.0, 0.0], [true, false, false]))
             }
             Kind::Elbow(ax) => {
                 if self.locked[0] && self.locked[1] {
@@ -640,7 +702,7 @@ impl Seg {
                 if self.locked[0] && self.locked[1] {
                     return None;
                 }
-                self.next = untwist(&(self.basis * exp(DVec3::new(dq[0], 0.0, dq[1]))));
+                self.next = untwist(&emul(&self.basis, &exp(DVec3::new(dq[0], 0.0, dq[1]))));
                 let (lx, lz) = (self.limit[0], self.limit[2]);
                 if lx.is_none() && lz.is_none() {
                     return None;
@@ -667,7 +729,7 @@ impl Seg {
                 if self.locked.iter().all(|&l| l) {
                     return None;
                 }
-                self.next = self.basis * exp(DVec3::new(dq[0], dq[1], dq[2]));
+                self.next = emul(&self.basis, &exp(DVec3::new(dq[0], dq[1], dq[2])));
                 if self.limit.iter().all(Option::is_none) {
                     return None;
                 }
@@ -698,11 +760,11 @@ impl Seg {
                 }
                 if !clamp.iter().any(|&c| c) {
                     if self.locked.iter().any(|&l| l) {
-                        self.next = swing(sx, sz) * rot(1, tau);
+                        self.next = emul(&swing(sx, sz), &rot(1, tau));
                     }
                     return None;
                 }
-                self.next = swing(sx, sz) * rot(1, tau);
+                self.next = emul(&swing(sx, sz), &rot(1, tau));
                 let d = log(&(self.basis.transpose() * self.next));
                 if !(self.locked[0] || self.locked[2]) && (clamp[0] || clamp[2]) {
                     self.held[0] = sx;
@@ -739,7 +801,7 @@ impl Seg {
                 self.angle = self.next_angle;
                 self.twist = self.next_twist;
                 self.axis_twist = self.twist;
-                self.basis = rot(a, self.angle) * rot(1, self.twist);
+                self.basis = emul(&rot(a, self.angle), &rot(1, self.twist));
             }
             Kind::Swing | Kind::Ball => self.basis = self.next,
         }
@@ -773,76 +835,73 @@ struct Solver {
     tasks: Vec<Task>,
     /// The root's frame in solver space (turned by the pole).
     root_rot: DMat3,
+    /// The pole's tip, goal and target (solver space) and angle.
     pole: Option<(usize, DVec3, DVec3, f64)>,
     /// The influence the result is blended by (a tree with a pole), else 1.
-    blend: f64,
+    blend: f32,
     dofs: usize,
 }
 
-fn normalize_cols(m: DMat3) -> DMat3 {
-    DMat3::from_cols(m.x_axis.normalize_or_zero(), m.y_axis.normalize_or_zero(), m.z_axis.normalize_or_zero())
-}
-
-fn mat3(m: &DMat4) -> DMat3 {
-    DMat3::from_mat4(*m)
-}
-
-fn tail(m: &DMat4, length: f64) -> DVec3 {
-    m.transform_point3(DVec3::new(0.0, length, 0.0))
-}
-
 impl Solver {
-    fn new(root_parent: Option<&RootParent>, bones: &[Bone], goals: &[Goal], mut segs: Vec<Seg>, mut tasks: Vec<Task>) -> Solver {
+    fn new(
+        world: &Mat4,
+        root_parent: Option<&RootParent>,
+        bones: &[Bone],
+        goals: &[Goal],
+        mut segs: Vec<Seg>,
+        mut tasks: Vec<Task>,
+    ) -> Solver {
         segs.clear();
         tasks.clear();
+        // Blender's `execute_posetree`, in 32 bits: each bone's turn relative to its rest under its parent's pose
+        // (both rotations' columns made unit), its head's offset from the parent's tail in the parent's frame, its
+        // length scaled by its pose's y
         for b in bones {
-            let (p_pose, p_rest, p_len) = match b.parent {
-                Some(p) => (bones[p].pose, bones[p].rest, Some(bones[p].length)),
-                None => match root_parent {
-                    Some(rp) => (rp.pose, rp.rest, None),
-                    None => (DMat4::IDENTITY, DMat4::IDENTITY, None),
-                },
+            let (parent, start) = match b.parent {
+                Some(p) => (Some(bones[p].pose), b.pose.w_axis.truncate() - tail32(&bones[p])),
+                None => (root_parent.map(|rp| rp.pose), Vec3::ZERO),
             };
-            let r_par = normalize_cols(mat3(&p_pose));
-            let r_bone = normalize_cols(mat3(&b.pose));
-            let rest = mat3(&p_rest).transpose() * mat3(&b.rest);
-            let i_par = r_par.inverse();
-            let orig = rest.transpose() * (i_par * r_bone);
-            let start = match p_len {
-                Some(len) => normalize_cols(i_par) * (b.pose.w_axis.truncate() - tail(&p_pose, len)),
-                None => DVec3::ZERO,
-            };
-            let length = b.length * mat3(&b.pose).y_axis.length();
-            segs.push(Seg::new(b.parent, start, rest, orig, length, &b.joint));
+            let r_bone = Mat3::from_mat4(b.pose);
+            let length = b.length * len32(r_bone.y_axis);
+            let r_bone = normalize_m3_32(r_bone);
+            let i_par = invert_m3_32(&normalize_m3_32(parent.map_or(Mat3::IDENTITY, Mat3::from_mat4)));
+            let basis = mul3_32(&b.matrix.transpose(), &mul3_32(&i_par, &r_bone));
+            let start = mul3v_32(&i_par, start);
+            segs.push(Seg::new(b.parent, start.as_dvec3(), b.matrix.as_dmat3(), basis.as_dmat3(), f64::from(length), &b.joint));
         }
         let mut col = 0;
         for s in &mut segs {
             s.col = col;
             col += s.kind.dofs();
         }
-        let root_rot = normalize_cols(mat3(&root_parent.map_or(DMat4::IDENTITY, |rp| rp.pose)));
-        let origin = bones[0].pose.w_axis.truncate();
-        let total: f64 = segs.iter().map(Seg::extent).sum();
-        let scale = if total == 0.0 { 1.0 } else { 1.0 / total };
-        let inv = root_rot.inverse();
-        let local = |p: DVec3| inv * (p - origin) * scale;
-        let mut pole = None;
-        let mut blend = 1.0;
+        // the goals from world space into the frame of the root's parent (its axes unit) at the root's head, in 32 bits
+        let mut rootmat = root_parent.map_or(Mat4::IDENTITY, |rp| normalize_m4_32(rp.pose));
+        rootmat.w_axis = bones[0].pose.w_axis.truncate().extend(rootmat.w_axis.w);
+        let goalinv = inverse_f32(&mul_f32(world, &rootmat));
+        let local = |p: Vec3| mul_col32(&goalinv, p.extend(1.0)).truncate();
+        let (mut pole, mut blend, mut blended) = (None, 1.0, false);
         for g in goals {
+            let mut goal = local(g.target);
+            let pole_at = g.pole.map(|p| (local(p.position), p.angle));
+            if pole_at.is_some() {
+                // a tree with a pole blends the solve's result by the influence, not the goal
+                blended = true;
+                blend = g.influence;
+            }
+            if !blended && g.influence != 1.0 {
+                // the goal moved from the chain's end before IK toward the target by the influence
+                let (fac, mfac) = (g.influence, 1.0 - g.influence);
+                let tip = &bones[g.tip];
+                let mut end = tip.pose;
+                end.w_axis = tail32(tip).extend(end.w_axis.w);
+                let w = mul_f32(&mul_f32(&goalinv, world), &end).w_axis;
+                goal = Vec3::new(fac * goal.x + mfac * w.x, fac * goal.y + mfac * w.y, fac * goal.z + mfac * w.z);
+            }
             if !(g.use_location && g.weight != 0.0) {
                 continue;
             }
-            let mut target = g.target;
-            match g.pole {
-                Some(p) => {
-                    pole = Some((g.tip, local(g.target), local(p.position), p.angle));
-                    blend = g.influence;
-                }
-                None if g.influence != 1.0 => {
-                    let tip = tail(&bones[g.tip].pose, bones[g.tip].length);
-                    target = target * g.influence + tip * (1.0 - g.influence);
-                }
-                None => {}
+            if let Some((at, angle)) = pole_at {
+                pole = Some((g.tip, goal.as_dvec3(), at.as_dvec3(), f64::from(angle)));
             }
             let (mut ext, mut n, mut s) = (0.0, 0, Some(g.tip));
             while let Some(i) = s {
@@ -850,18 +909,33 @@ impl Solver {
                 n += 1;
                 s = segs[i].parent;
             }
-            tasks.push(Task { tip: g.tip, goal: local(target), weight: g.weight, clamp: ext / (2.0 * n as f64) * scale });
+            tasks.push(Task { tip: g.tip, goal: goal.as_dvec3(), weight: f64::from(g.weight), clamp: ext / (2.0 * n as f64) });
         }
         let wsum: f64 = tasks.iter().map(|t| t.weight).sum();
+        if wsum.abs() < EPS {
+            tasks.clear();
+        }
+        let rescale = 1.0 / wsum;
         for t in &mut tasks {
-            t.weight /= wsum;
+            t.weight *= rescale;
         }
         if tasks.len() > 1 {
             pole = None;
         }
+        // the solve's scale: the tree's bones (lengths and offsets) sum to 1 (Blender keeps the factor in 32 bits)
+        let total: f64 = segs.iter().map(Seg::extent).sum();
+        let scale = f64::from((if total == 0.0 { 1.0 } else { 1.0 / total }) as f32);
+        for t in &mut tasks {
+            t.goal *= scale;
+            t.clamp *= scale;
+        }
         for s in &mut segs {
             s.start *= scale;
             s.length *= scale;
+        }
+        if let Some((_, goal, at, _)) = &mut pole {
+            *goal *= scale;
+            *at *= scale;
         }
         Solver { segs, tasks, root_rot: DMat3::IDENTITY, pole, blend, dofs: col }
     }
@@ -874,26 +948,30 @@ impl Solver {
                 None => (self.root_rot, DVec3::ZERO),
             };
             let s = &mut self.segs[i];
-            s.g_head = p_tail + p_rot * s.start;
-            s.g_rot = p_rot * s.rest * s.basis;
+            s.g_head = p_tail + emulv(&p_rot, s.start);
+            s.g_rot = emul(&emul(&p_rot, &s.rest), &s.basis);
             s.g_tail = s.g_head + s.g_rot.y_axis * s.length;
         }
     }
 
-    /// Turns the root's frame so the chain's bend lies in the plane of the root, the goal and the pole.
+    /// Turns the root's frame so the chain's bend lies in the plane of the root, the goal and the pole: Blender's
+    /// "look-at" frames (rows: across, up, back) of the root-to-end line and of the root-to-goal line.
     fn aim_pole(&mut self) {
         let Some((tip, goal, pole, angle)) = self.pole else { return };
         self.place();
         let root = &self.segs[0];
-        let dir = (self.segs[tip].g_tail - root.g_head).normalize();
+        let dir = unit64(self.segs[tip].g_tail - root.g_head);
         let up = root.g_rot.x_axis * angle.cos() + root.g_rot.z_axis * angle.sin();
-        let pole_dir = (goal - root.g_head).normalize();
-        let pole_up = (pole - root.g_head).normalize();
-        let frame = |y: DVec3, up: DVec3| {
-            let x = y.cross(up).normalize();
-            DMat3::from_cols(x, y, x.cross(y))
+        let pole_dir = unit64(goal - root.g_head);
+        let pole_up = unit64(pole - root.g_head);
+        let rows = |y: DVec3, up: DVec3| {
+            let x = unit64(y.cross(up));
+            [x, x.cross(y), -y]
         };
-        let q = frame(pole_dir, pole_up) * frame(dir, up).transpose();
+        let [a, b, c] = rows(dir, up);
+        let [pa, pb, pc] = rows(pole_dir, pole_up);
+        // polemat^T * mat
+        let q = DMat3::from_cols(pa, pb, pc) * DMat3::from_cols(a, b, c).transpose();
         self.root_rot = q * self.root_rot;
     }
 
@@ -991,39 +1069,157 @@ impl Solver {
         }
     }
 
-    /// The bones' pose matrices after the solve, armature space.
-    fn poses(&self, bones: &[Bone], out: &mut Vec<DMat4>) {
+    /// The bones' pose matrices after the solve, armature space: Blender's `make_dmats` and `where_is_ik_bone`, in
+    /// 32 bits.
+    fn poses(&self, root_parent: Option<&RootParent>, bones: &[Bone], out: &mut Vec<Mat4>) {
         out.clear();
         for (i, (b, s)) in bones.iter().zip(&self.segs).enumerate() {
             let mut basis = s.basis;
             if i == 0 && self.pole.is_some() {
-                basis = s.rest.transpose() * self.root_rot * s.rest * basis;
+                basis = emul(&emul(&emul(&einv(&s.rest), &self.root_rot), &s.rest), &basis);
             }
-            let mut change = s.orig.transpose() * basis;
+            let mut change = (s.orig.transpose() * basis).as_mat3();
             if self.blend != 1.0 {
-                change = slerp_identity(&change, self.blend);
+                change = blend_identity32(&change, self.blend);
             }
-            // the bone's matrix relative to its parent's before IK, under the parent's after
-            let mut m = match b.parent {
-                Some(p) => out[p] * bones[p].pose.inverse() * b.pose,
+            // the bone's matrix relative to its parent's before IK (the root's too), under the parent's after
+            let parent = match b.parent {
+                Some(p) => Some((bones[p].pose, out[p])),
+                None => root_parent.map(|rp| (rp.pose, rp.pose)),
+            };
+            let mut m = match parent {
+                Some((before, after)) => mul_f32(&after, &mul_f32(&inverse_f32(&before), &b.pose)),
                 None => b.pose,
             };
-            // turned as if its scale were its y scale all round; x and z get theirs back after
-            let size = DVec3::new(m.x_axis.truncate().length(), m.y_axis.truncate().length(), m.z_axis.truncate().length());
-            let with_len = |v: DVec4, len: f64| (v.truncate().normalize_or_zero() * len).extend(0.0);
-            m.x_axis = with_len(m.x_axis, size.y);
-            m.z_axis = with_len(m.z_axis, size.y);
-            m *= DMat4::from_mat3(change);
-            m.x_axis = with_len(m.x_axis, size.x);
-            m.z_axis = with_len(m.z_axis, size.z);
+            // turned as if its scale were its y scale all round; x and z get theirs, and the turn's, back after
+            let size = Vec3::new(len32(m.x_axis.truncate()), len32(m.y_axis.truncate()), len32(m.z_axis.truncate()));
+            set_length32(&mut m.x_axis, size.y);
+            set_length32(&mut m.z_axis, size.y);
+            m = mul_f32(&m, &Mat4::from_mat3(change));
+            set_length32(&mut m.x_axis, size.x * len32(change.x_axis));
+            set_length32(&mut m.z_axis, size.z * len32(change.z_axis));
             out.push(m);
         }
     }
 }
 
-/// The rotation `t` of the way from the identity to `m`.
-fn slerp_identity(m: &DMat3, t: f64) -> DMat3 {
-    DMat3::from_quat(DQuat::IDENTITY.slerp(DQuat::from_mat3(m).normalize(), t))
+/// Blender's `blend_m3_m3m3(identity, m, t)` in 32 bits: the rotation slerped from none, the scale from 1.
+fn blend_identity32(m: &Mat3, t: f32) -> Mat3 {
+    let (x, sx) = unit_length32(m.x_axis, 1.0);
+    let (y, sy) = unit_length32(m.y_axis, 1.0);
+    let (z, sz) = unit_length32(m.z_axis, 1.0);
+    let (mut rot, mut size) = (Mat3::from_cols(x, y, z), Vec3::new(sx, sy, sz));
+    if det32(&rot) < 0.0 {
+        rot = rot * -1.0;
+        size = -size;
+    }
+    let q = slerp_f32([1.0, 0.0, 0.0, 0.0], normalized_quat_f32(&rot), t);
+    let s = 1.0 - t;
+    let size = Vec3::new(s + t * size.x, s + t * size.y, s + t * size.z);
+    mul3_32(&quat_as_is_mat3_f32(q), &Mat3::from_diagonal(size))
+}
+
+// ------------------------------------------------------------------------------------------------- 32-bit steps
+// Blender's float32 vector and matrix steps (`BLI_math`) as its builds compute them, bit for bit.
+
+fn dot32(a: Vec3, b: Vec3) -> f32 {
+    (a.x * b.x + a.y * b.y) + a.z * b.z
+}
+
+/// `len_v3`.
+fn len32(v: Vec3) -> f32 {
+    dot32(v, v).sqrt()
+}
+
+/// `normalize_v3_v3_length`: `v` at `length` and `v`'s length (zero, and 0, when `v` is about zero).
+fn unit_length32(v: Vec3, length: f32) -> (Vec3, f32) {
+    let d = dot32(v, v);
+    if d > 1.0e-35 {
+        let d = d.sqrt();
+        (v * (length / d), d)
+    } else {
+        (Vec3::ZERO, 0.0)
+    }
+}
+
+/// `normalize_v3_length` on a matrix column (its fourth number kept).
+fn set_length32(c: &mut Vec4, length: f32) {
+    *c = unit_length32(c.truncate(), length).0.extend(c.w);
+}
+
+/// `normalize_m3`.
+fn normalize_m3_32(m: Mat3) -> Mat3 {
+    Mat3::from_cols(unit_length32(m.x_axis, 1.0).0, unit_length32(m.y_axis, 1.0).0, unit_length32(m.z_axis, 1.0).0)
+}
+
+/// `normalize_m4`: the axes unit, each one's fourth number divided by its length.
+fn normalize_m4_32(m: Mat4) -> Mat4 {
+    let col = |c: Vec4| {
+        let (u, len) = unit_length32(c.truncate(), 1.0);
+        u.extend(if len != 0.0 { c.w / len } else { c.w })
+    };
+    Mat4::from_cols(col(m.x_axis), col(m.y_axis), col(m.z_axis), m.w_axis)
+}
+
+/// `mul_m3_m3m3`: each entry's three terms summed in order.
+fn mul3_32(a: &Mat3, b: &Mat3) -> Mat3 {
+    Mat3::from_cols(mul3v_32(a, b.x_axis), mul3v_32(a, b.y_axis), mul3v_32(a, b.z_axis))
+}
+
+/// `mul_m3_v3`.
+fn mul3v_32(a: &Mat3, v: Vec3) -> Vec3 {
+    (a.x_axis * v.x + a.y_axis * v.y) + a.z_axis * v.z
+}
+
+/// `determinant_m3_array`.
+fn det32(m: &Mat3) -> f32 {
+    let m = m.to_cols_array_2d();
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[1][0] * (m[0][1] * m[2][2] - m[0][2] * m[2][1])
+        + m[2][0] * (m[0][1] * m[1][2] - m[0][2] * m[1][1])
+}
+
+/// `invert_m3_m3`: the adjugate times the determinant's reciprocal.
+fn invert_m3_32(a: &Mat3) -> Mat3 {
+    let m = a.to_cols_array_2d();
+    let mut r = [
+        [
+            m[1][1] * m[2][2] - m[1][2] * m[2][1],
+            -m[0][1] * m[2][2] + m[0][2] * m[2][1],
+            m[0][1] * m[1][2] - m[0][2] * m[1][1],
+        ],
+        [
+            -m[1][0] * m[2][2] + m[1][2] * m[2][0],
+            m[0][0] * m[2][2] - m[0][2] * m[2][0],
+            -m[0][0] * m[1][2] + m[0][2] * m[1][0],
+        ],
+        [
+            m[1][0] * m[2][1] - m[1][1] * m[2][0],
+            -m[0][0] * m[2][1] + m[0][1] * m[2][0],
+            m[0][0] * m[1][1] - m[0][1] * m[1][0],
+        ],
+    ];
+    let det = det32(a);
+    if det != 0.0 {
+        let d = 1.0 / det;
+        r.iter_mut().flatten().for_each(|x| *x *= d);
+    }
+    Mat3::from_cols_array_2d(&r)
+}
+
+/// A column through a 4x4 matrix as `mul_m4_m4m4` forms it: the four terms summed in pairs.
+fn mul_col32(a: &Mat4, c: Vec4) -> Vec4 {
+    (a.x_axis * c.x + a.y_axis * c.y) + (a.z_axis * c.z + a.w_axis * c.w)
+}
+
+/// A bone's tail before IK: `pose_head + pose_mat[1] * length`.
+fn tail32(b: &Bone) -> Vec3 {
+    b.pose.w_axis.truncate() + b.pose.y_axis.truncate() * b.length
+}
+
+/// Eigen's `normalized` as Blender's solver takes it: zero for a vector of about zero length.
+fn unit64(v: DVec3) -> DVec3 {
+    let l = v.length();
+    if l < EPS { DVec3::ZERO } else { v / l }
 }
 
 // ------------------------------------------------------------------------------------------------- the step
@@ -1081,35 +1277,42 @@ impl Jacobian {
         }
     }
 
-    /// The step: SDLS over the singular vectors of the Jacobian.
+    /// The step: SDLS over the singular vectors of the Jacobian (`IK_QJacobian::InvertSDLS`, its sums in its order).
     fn invert(&mut self, svd: &mut Svd) {
         let (m, n) = (self.rows, self.cols);
         let transposed = svd.run(&self.j, m, n);
-        let (u, sigma, v) = if transposed { (&svd.v, &svd.sigma, &svd.w) } else { (&svd.w, &svd.sigma, &svd.v) };
-        let k = sigma.len();
+        // column-major: `u` is m x k, `v` is n x k (Blender: `matrixV`/`matrixU` of Jᵀ when it has fewer rows)
+        let (u, v) = if transposed { (&svd.v, &svd.u) } else { (&svd.u, &svd.v) };
+        let sigma = &svd.sigma;
         // each column's size: the sum over tasks of its 3-row blocks' lengths
         for c in 0..n {
-            self.norms[c] = (0..m / 3).map(|t| (0..3).map(|r| self.get(3 * t + r, c).powi(2)).sum::<f64>().sqrt()).sum();
+            self.norms[c] = (0..m / 3)
+                .map(|t| (0..3).map(|r| self.get(3 * t + r, c).powi(2)).fold(0.0, |a, x| a + x).sqrt())
+                .fold(0.0, |a, x| a + x);
         }
         self.dtheta.iter_mut().for_each(|x| *x = 0.0);
-        for i in 0..k {
-            let s = sigma[i];
+        for (i, &s) in sigma.iter().enumerate() {
             if s <= SINGULAR {
                 continue;
             }
-            let ui = |r: usize| u[r * k + i];
-            let alpha = (0..m).map(|r| ui(r) * self.e[r]).sum::<f64>() / s;
-            let big_n: f64 = (0..m / 3).map(|t| (0..3).map(|r| ui(3 * t + r).powi(2)).sum::<f64>().sqrt()).sum();
+            let ui = &u[i * m..(i + 1) * m];
+            let w_inv = 1.0 / s;
+            let alpha = ui.iter().zip(&self.e).fold(0.0, |a, (x, e)| a + x * e) * w_inv;
+            let big_n: f64 =
+                ui.chunks_exact(3).map(|b| (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt()).fold(0.0, |a, x| a + x);
             let mut big_m = 0.0;
             let mut max_d: f64 = 0.0;
             for c in 0..n {
-                let vc = v[c * k + i];
+                let vc = v[i * n + c];
                 big_m += vc.abs() * self.norms[c];
                 self.tmp[c] = vc * alpha;
                 max_d = max_d.max(self.tmp[c].abs() * self.weight_sqrt[c]);
             }
-            big_m /= s;
-            let gamma = if big_n < big_m { MAX_STEP * big_n / big_m } else { MAX_STEP };
+            big_m *= w_inv;
+            let mut gamma = MAX_STEP;
+            if big_n < big_m {
+                gamma *= big_n / big_m;
+            }
             let damp = if gamma < max_d { gamma / max_d } else { 1.0 };
             for c in 0..n {
                 let dd = (damp / self.weight[c]).min(1.0);
@@ -1128,87 +1331,459 @@ impl Jacobian {
     }
 }
 
-/// The thin singular value decomposition of an `m` x `n` row-major matrix, by one-sided Jacobi rotations, in reused
-/// memory: `u` (`m` x k), the singular values (k = min(m, n)) and `v` (`n` x k), both row-major.
+/// Eigen's `JacobiSVD<MatrixXd>(a, ComputeThinU | ComputeThinV)` as Blender's solver runs it (Eigen 5.0, x86-64-v2:
+/// SSE packets of two doubles, no fused multiply-add), bit for bit, in reused memory: the matrix scaled by its
+/// largest entry; a taller one reduced to its square `R` by a column-pivoting Householder QR (`U` = Q's first
+/// columns, `V` the pivots); two-sided 2x2 Jacobi sweeps to 2 ε of the largest diagonal entry; the diagonal made
+/// positive and sorted down. All matrices column-major.
 #[derive(Default)]
 struct Svd {
-    w: Vec<f64>,
+    /// The scaled matrix, then its QR (R above the diagonal, the reflectors' essential parts below).
+    qr: Vec<f64>,
+    /// The square matrix the sweeps diagonalise.
+    work: Vec<f64>,
+    /// `U` (rows x cols) and `V` (cols x cols).
+    u: Vec<f64>,
     v: Vec<f64>,
     sigma: Vec<f64>,
+    /// The reflectors' factors, the columns' norms (as updated, as last computed), the pivots, the reflectors'
+    /// workspace.
+    tau: Vec<f64>,
+    norms: Vec<f64>,
+    norms_direct: Vec<f64>,
+    perm: Vec<usize>,
+    tmp: Vec<f64>,
 }
 
-impl Svd {
-    /// Decomposes `a`. `false`: `u` is `w`, `v` is `v`; `true` (`m < n`: the transpose decomposed): `u` is `v`, `v`
-    /// is `w`.
-    fn run(&mut self, a: &[f64], m: usize, n: usize) -> bool {
-        if m < n {
-            refill(&mut self.w, n * m, 0.0);
-            for r in 0..m {
-                for c in 0..n {
-                    self.w[c * m + r] = a[r * n + c];
-                }
-            }
-            Self::jacobi(&mut self.w, &mut self.v, &mut self.sigma, n, m);
-            true
-        } else {
-            self.w.clear();
-            self.w.extend_from_slice(a);
-            Self::jacobi(&mut self.w, &mut self.v, &mut self.sigma, m, n);
-            false
+/// Eigen's 2x2 rotation `(c, s)`: on rows (`applyOnTheLeft`) `x' = c x + s y`, `y' = -s x + c y`.
+#[derive(Clone, Copy)]
+struct Rot {
+    c: f64,
+    s: f64,
+}
+
+impl Rot {
+    fn transpose(self) -> Rot {
+        Rot { c: self.c, s: -self.s }
+    }
+
+    /// `JacobiRotation::makeJacobi(x, y, z)`: diagonalises the symmetric `[x y; y z]`.
+    fn jacobi(x: f64, y: f64, z: f64) -> Rot {
+        let deno = 2.0 * y.abs();
+        if deno < f64::MIN_POSITIVE {
+            return Rot { c: 1.0, s: 0.0 };
+        }
+        let tau = (x - z) / deno;
+        let w = (tau * tau + 1.0).sqrt();
+        let t = if tau > 0.0 { 1.0 / (tau + w) } else { 1.0 / (tau - w) };
+        let sign_t = if t > 0.0 { 1.0 } else { -1.0 };
+        let n = 1.0 / (t * t + 1.0).sqrt();
+        Rot { c: n, s: -sign_t * (y / y.abs()) * t.abs() * n }
+    }
+
+    /// `internal::apply_rotation_in_the_plane` on `x` and `y` (nothing for the identity).
+    fn apply(self, x: &mut f64, y: &mut f64) {
+        let (xi, yi) = (*x, *y);
+        *x = self.c * xi + self.s * yi;
+        *y = -self.s * xi + self.c * yi;
+    }
+
+    fn is_identity(self) -> bool {
+        self.c == 1.0 && self.s == 0.0
+    }
+
+    /// `applyOnTheLeft(p, q, self)` on a column-major `ld`-row matrix of `cols` columns.
+    fn rows(self, a: &mut [f64], ld: usize, cols: usize, p: usize, q: usize) {
+        if self.is_identity() {
+            return;
+        }
+        for c in 0..cols {
+            let (x, y) = (a[c * ld + p], a[c * ld + q]);
+            let (mut x2, mut y2) = (x, y);
+            self.apply(&mut x2, &mut y2);
+            a[c * ld + p] = x2;
+            a[c * ld + q] = y2;
         }
     }
 
-    /// `w` (`m` x `n`, `m >= n`) into `u` (in place) and `sigma`; `v` accumulates the turns.
-    fn jacobi(w: &mut [f64], v: &mut Vec<f64>, sigma: &mut Vec<f64>, m: usize, n: usize) {
-        // columns of w turn until orthogonal; v accumulates the turns
-        refill(v, n * n, 0.0);
-        for i in 0..n {
-            v[i * n + i] = 1.0;
+    /// `applyOnTheRight(p, q, self)` on a column-major `ld`-row matrix (its columns turn by the transpose).
+    fn cols(self, a: &mut [f64], ld: usize, p: usize, q: usize) {
+        let j = self.transpose();
+        if j.is_identity() {
+            return;
         }
-        for _sweep in 0..60 {
-            let mut off: f64 = 0.0;
-            for p in 0..n {
-                for q in p + 1..n {
-                    let (mut alpha, mut beta, mut gamma) = (0.0, 0.0, 0.0);
-                    for r in 0..m {
-                        let (x, y) = (w[r * n + p], w[r * n + q]);
-                        alpha += x * x;
-                        beta += y * y;
-                        gamma += x * y;
-                    }
-                    if gamma == 0.0 || gamma.abs() <= 1e-15 * (alpha * beta).sqrt() {
-                        continue;
-                    }
-                    off = off.max(gamma.abs() / (alpha * beta).sqrt());
-                    let zeta = (beta - alpha) / (2.0 * gamma);
-                    let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
-                    let c = 1.0 / (1.0 + t * t).sqrt();
-                    let s = c * t;
-                    for r in 0..m {
-                        let (x, y) = (w[r * n + p], w[r * n + q]);
-                        w[r * n + p] = c * x - s * y;
-                        w[r * n + q] = s * x + c * y;
-                    }
-                    for r in 0..n {
-                        let (x, y) = (v[r * n + p], v[r * n + q]);
-                        v[r * n + p] = c * x - s * y;
-                        v[r * n + q] = s * x + c * y;
-                    }
+        for r in 0..ld {
+            let (mut x, mut y) = (a[p * ld + r], a[q * ld + r]);
+            j.apply(&mut x, &mut y);
+            a[p * ld + r] = x;
+            a[q * ld + r] = y;
+        }
+    }
+}
+
+/// `squaredNorm()`: the squares' sum as Eigen's vectorised reduction adds it (two lanes, a second pair of lanes
+/// from four entries on, the lanes added, the odd last entry after), plus the zero imaginary part.
+fn squared_norm(x: &[f64]) -> f64 {
+    let n = x.len();
+    let sq = |i: usize| x[i] * x[i];
+    let (end2, end) = (n / 4 * 4, n / 2 * 2);
+    let mut res;
+    if end == 0 {
+        res = sq(0);
+    } else {
+        let mut p0 = [sq(0), sq(1)];
+        if end > 2 {
+            let mut p1 = [sq(2), sq(3)];
+            for i in (4..end2).step_by(4) {
+                p0 = [p0[0] + sq(i), p0[1] + sq(i + 1)];
+                p1 = [p1[0] + sq(i + 2), p1[1] + sq(i + 3)];
+            }
+            p0 = [p0[0] + p1[0], p0[1] + p1[1]];
+            if end > end2 {
+                p0 = [p0[0] + sq(end2), p0[1] + sq(end2 + 1)];
+            }
+        }
+        res = p0[0] + p0[1];
+    }
+    for i in end.max(1)..n {
+        res += sq(i);
+    }
+    res + 0.0
+}
+
+/// `a.dot(b)` (`internal::inner_product_impl`): pairs of lanes in up to four accumulators, folded 3 into 2, 2 into
+/// 1, 1 into 0, the lanes added, the odd last entry after.
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len();
+    let pr = |k: usize| a[k] * b[k];
+    if n < 2 {
+        return pr(0);
+    }
+    let packets = n / 2;
+    let (end, quad_end) = (packets * 2, n / 8 * 8);
+    let rem = (end - quad_end) / 2;
+    let pk = |k: usize| [pr(k), pr(k + 1)];
+    let acc = |p: [f64; 2], k: usize| [pr(k) + p[0], pr(k + 1) + p[1]];
+    let add = |p: [f64; 2], q: [f64; 2]| [p[0] + q[0], p[1] + q[1]];
+    let mut p0 = pk(0);
+    let mut p1 = if packets >= 2 { pk(2) } else { [0.0; 2] };
+    let mut p2 = if packets >= 3 { pk(4) } else { [0.0; 2] };
+    if packets >= 4 {
+        let mut p3 = pk(6);
+        for k in (8..quad_end).step_by(8) {
+            p0 = acc(p0, k);
+            p1 = acc(p1, k + 2);
+            p2 = acc(p2, k + 4);
+            p3 = acc(p3, k + 6);
+        }
+        if rem >= 1 {
+            p0 = acc(p0, quad_end);
+        }
+        if rem >= 2 {
+            p1 = acc(p1, quad_end + 2);
+        }
+        if rem == 3 {
+            p2 = acc(p2, quad_end + 4);
+        }
+        p2 = add(p2, p3);
+    }
+    if packets >= 3 {
+        p1 = add(p1, p2);
+    }
+    if packets >= 2 {
+        p0 = add(p0, p1);
+    }
+    let mut res = p0[0] + p0[1];
+    for k in end..n {
+        res += pr(k);
+    }
+    res
+}
+
+/// One entry of Eigen's row-major matrix-vector product (`general_matrix_vector_product`): two lanes from zero,
+/// added, the odd last entry after.
+fn gemv_entry(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len();
+    let end = n / 2 * 2;
+    let mut c = [0.0f64; 2];
+    for j in (0..end).step_by(2) {
+        c = [a[j] * b[j] + c[0], a[j + 1] * b[j + 1] + c[1]];
+    }
+    let mut cc = c[0] + c[1];
+    for j in end..n {
+        cc += a[j] * b[j];
+    }
+    cc
+}
+
+/// `applyHouseholderOnTheLeft(essential, tau, tmp)` on the `rows` x `cols` block at row `r0` of the first `cols`
+/// columns of the column-major `ld`-row `a`: `H = I - tau v vᵀ`, `v = [1 essential]`.
+#[allow(clippy::too_many_arguments)]
+fn householder_left(
+    a: &mut [f64],
+    ld: usize,
+    r0: usize,
+    rows: usize,
+    cols: usize,
+    ess: &[f64],
+    tau: f64,
+    tmp: &mut [f64],
+) {
+    debug_assert!(rows > 1 && ess.len() == rows - 1);
+    if tau == 0.0 {
+        return;
+    }
+    let col = |j: usize| j * ld + r0;
+    let tmp = &mut tmp[..cols];
+    for (j, t) in tmp.iter_mut().enumerate() {
+        let bottom = &a[col(j) + 1..col(j) + rows];
+        // a one-column product is a dot product; the product lands on zeros, times 1
+        let p = if cols == 1 { dot(ess, bottom) } else { gemv_entry(ess, bottom) };
+        *t = 0.0 + p + a[col(j)];
+    }
+    for (j, t) in tmp.iter().enumerate() {
+        a[col(j)] -= tau * t;
+        let k = col(j) + 1;
+        for (x, e) in a[k..k + ess.len()].iter_mut().zip(ess) {
+            *x -= t * (tau * e);
+        }
+    }
+}
+
+/// The index of the first largest of `x`.
+fn arg_max(x: &[f64]) -> usize {
+    let mut pos = 0;
+    for (i, &v) in x.iter().enumerate().skip(1) {
+        if v > x[pos] {
+            pos = i;
+        }
+    }
+    pos
+}
+
+impl Svd {
+    /// Decomposes the row-major `m` x `n` `a` as Blender does: `a` itself when `m >= n`, else `aᵀ` (then `true`).
+    fn run(&mut self, a: &[f64], m: usize, n: usize) -> bool {
+        let transposed = m < n;
+        let (rows, cols) = if transposed { (n, m) } else { (m, n) };
+        // a's largest size (Eigen returns nothing for one not finite: Blender's Jacobian never is)
+        let mut scale = a.iter().fold(0.0f64, |s, x| s.max(x.abs()));
+        if scale == 0.0 {
+            scale = 1.0;
+        }
+        // column-major: the transpose of a row-major matrix is its own memory
+        refill(&mut self.qr, rows * cols, 0.0);
+        if transposed {
+            for (q, x) in self.qr.iter_mut().zip(a) {
+                *q = x / scale;
+            }
+        } else {
+            for r in 0..rows {
+                for c in 0..cols {
+                    self.qr[c * rows + r] = a[r * cols + c] / scale;
                 }
             }
-            if off <= 1e-15 {
+        }
+        refill(&mut self.work, cols * cols, 0.0);
+        refill(&mut self.u, rows * cols, 0.0);
+        refill(&mut self.v, cols * cols, 0.0);
+        if rows == cols {
+            self.work.copy_from_slice(&self.qr);
+            for i in 0..cols {
+                self.u[i * rows + i] = 1.0;
+                self.v[i * cols + i] = 1.0;
+            }
+        } else {
+            self.col_piv_qr(rows, cols);
+        }
+        self.sweeps(rows, cols);
+        for x in self.sigma.iter_mut() {
+            *x *= scale;
+        }
+        // sorted down
+        for i in 0..cols {
+            let pos = i + arg_max(&self.sigma[i..]);
+            if self.sigma[pos] == 0.0 {
                 break;
             }
-        }
-        refill(sigma, n, 0.0);
-        for c in 0..n {
-            let len = (0..m).map(|r| w[r * n + c].powi(2)).sum::<f64>().sqrt();
-            sigma[c] = len;
-            if len > 0.0 {
-                for r in 0..m {
-                    w[r * n + c] /= len;
+            if pos != i {
+                self.sigma.swap(i, pos);
+                for r in 0..rows {
+                    self.u.swap(i * rows + r, pos * rows + r);
+                }
+                for r in 0..cols {
+                    self.v.swap(i * cols + r, pos * cols + r);
                 }
             }
+        }
+        transposed
+    }
+
+    /// `qr_preconditioner_impl<ColPivHouseholderQRPreconditioner, PreconditionIfMoreRowsThanCols>`:
+    /// `ColPivHouseholderQR::computeInPlace` on `qr`, `work` = R, `u` = Q's first `cols` columns (the reflectors
+    /// applied last to first to the identity), `v` = the pivots.
+    fn col_piv_qr(&mut self, rows: usize, cols: usize) {
+        let qr = &mut self.qr;
+        refill(&mut self.tau, cols, 0.0);
+        refill(&mut self.tmp, cols, 0.0);
+        refill(&mut self.norms, cols, 0.0);
+        refill(&mut self.norms_direct, cols, 0.0);
+        self.perm.clear();
+        self.perm.extend(0..cols);
+        for k in 0..cols {
+            self.norms_direct[k] = squared_norm(&qr[k * rows..(k + 1) * rows]).sqrt();
+            self.norms[k] = self.norms_direct[k];
+        }
+        let downdate_threshold = f64::EPSILON.sqrt();
+        for k in 0..cols {
+            let big = k + arg_max(&self.norms[k..]);
+            if big != k {
+                for r in 0..rows {
+                    qr.swap(k * rows + r, big * rows + r);
+                }
+                self.norms.swap(k, big);
+                self.norms_direct.swap(k, big);
+                self.perm.swap(k, big);
+            }
+            // makeHouseholderInPlace on the column's part from the diagonal down
+            let (left, right) = qr.split_at_mut((k + 1) * rows);
+            let x = &mut left[k * rows + k..];
+            let tail_sq = if x.len() == 1 { 0.0 } else { squared_norm(&x[1..]) };
+            let c0 = x[0];
+            let beta = if tail_sq <= f64::MIN_POSITIVE {
+                self.tau[k] = 0.0;
+                x[1..].iter_mut().for_each(|e| *e = 0.0);
+                c0
+            } else {
+                let mut beta = (c0 * c0 + tail_sq).sqrt();
+                if c0 >= 0.0 {
+                    beta = -beta;
+                }
+                let d = c0 - beta;
+                x[1..].iter_mut().for_each(|e| *e /= d);
+                self.tau[k] = (beta - c0) / beta;
+                beta
+            };
+            x[0] = beta;
+            // the reflection on the columns right of k, from the diagonal down (`right` starts at column k + 1)
+            householder_left(right, rows, k, rows - k, cols - k - 1, &x[1..], self.tau[k], &mut self.tmp[k + 1..]);
+            for j in k + 1..cols {
+                if self.norms[j] != 0.0 {
+                    let mut temp = qr[j * rows + k].abs() / self.norms[j];
+                    temp = (1.0 + temp) * (1.0 - temp);
+                    temp = if temp < 0.0 { 0.0 } else { temp };
+                    let ratio = self.norms[j] / self.norms_direct[j];
+                    let temp2 = temp * (ratio * ratio);
+                    if temp2 <= downdate_threshold {
+                        self.norms_direct[j] = squared_norm(&qr[j * rows + k + 1..(j + 1) * rows]).sqrt();
+                        self.norms[j] = self.norms_direct[j];
+                    } else {
+                        self.norms[j] *= temp.sqrt();
+                    }
+                }
+            }
+        }
+        for c in 0..cols {
+            for r in 0..=c {
+                self.work[c * cols + r] = qr[c * rows + r];
+            }
+        }
+        // thin U: the identity's first columns, the reflectors applied last to first
+        for i in 0..cols {
+            self.u[i * rows + i] = 1.0;
+        }
+        refill(&mut self.tmp, cols, 0.0);
+        for k in (0..cols).rev() {
+            let ess = &qr[k * rows + k + 1..(k + 1) * rows];
+            householder_left(&mut self.u, rows, k, rows - k, cols, ess, self.tau[k], &mut self.tmp);
+        }
+        for (i, &p) in self.perm.iter().enumerate() {
+            self.v[i * cols + p] = 1.0;
+        }
+    }
+
+    /// The two-sided Jacobi sweeps on `work` (`cols` square), turning `u` and `v` along; then the singular values,
+    /// `u`'s columns flipped where the diagonal is negative.
+    fn sweeps(&mut self, rows: usize, cols: usize) {
+        let n = cols;
+        let w = &mut self.work;
+        let precision = 2.0 * f64::EPSILON;
+        let mut max_diag = (0..n).map(|i| w[i * n + i].abs()).fold(f64::NEG_INFINITY, f64::max);
+        let mut finished = false;
+        while !finished {
+            finished = true;
+            for p in 1..n {
+                for q in 0..p {
+                    let threshold = f64::MIN_POSITIVE.max(precision * max_diag);
+                    if w[q * n + p].abs() > threshold || w[p * n + q].abs() > threshold {
+                        finished = false;
+                        // real_2x2_jacobi_svd
+                        let (mut m00, mut m01) = (w[p * n + p], w[q * n + p]);
+                        let (mut m10, mut m11) = (w[p * n + q], w[q * n + q]);
+                        let t = m00 + m11;
+                        let d = m10 - m01;
+                        let rot1 = if d.abs() < f64::MIN_POSITIVE {
+                            Rot { c: 1.0, s: 0.0 }
+                        } else {
+                            let u = t / d;
+                            let tmp = (1.0 + u * u).sqrt();
+                            Rot { c: u / tmp, s: 1.0 / tmp }
+                        };
+                        if !rot1.is_identity() {
+                            rot1.apply(&mut m00, &mut m10);
+                            rot1.apply(&mut m01, &mut m11);
+                        }
+                        let right = Rot::jacobi(m00, m01, m11);
+                        let rt = right.transpose();
+                        let left = Rot { c: rot1.c * rt.c - rot1.s * rt.s, s: rot1.c * rt.s + rot1.s * rt.c };
+                        left.rows(w, n, n, p, q);
+                        left.transpose().cols(&mut self.u, rows, p, q);
+                        right.cols(w, n, p, q);
+                        right.cols(&mut self.v, n, p, q);
+                        max_diag = max_diag.max(w[p * n + p].abs().max(w[q * n + q].abs()));
+                    }
+                }
+            }
+        }
+        refill(&mut self.sigma, n, 0.0);
+        for i in 0..n {
+            let a = w[i * n + i];
+            self.sigma[i] = a.abs();
+            if a < 0.0 {
+                self.u[i * rows..(i + 1) * rows].iter_mut().for_each(|x| *x = -*x);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Svd;
+
+    /// `Svd` against Eigen's own `JacobiSVD` as Blender's `IK_QJacobian::Invert` calls it, bit for bit:
+    /// `tests/data/ik/eigen_jacobi_svd.txt` holds Jacobians (m x n, row-major) and Blender's `m_svd_u` (m x k),
+    /// `m_svd_w`, `m_svd_v` (n x k), recorded by `eigen_jacobi_svd.cpp` built against the Eigen Blender 5.2.3 is
+    /// built with (5.0.1) and Blender's flags (`g++ -O2 -march=x86-64-v2`): square, tall and wide shapes, one
+    /// column, sums of up to 11 entries, zero columns, a rank-deficient one.
+    #[test]
+    fn jacobi_svd_is_eigens() {
+        let hex = |s: &str| f64::from_bits(u64::from_str_radix(s, 16).unwrap());
+        let mut svd = Svd::default();
+        for (case, line) in include_str!("../tests/data/ik/eigen_jacobi_svd.txt").lines().enumerate() {
+            let mut parts = line.split('|');
+            let input: Vec<&str> = parts.next().unwrap().split_whitespace().collect();
+            let (m, n): (usize, usize) = (input[0].parse().unwrap(), input[1].parse().unwrap());
+            let a: Vec<f64> = input[2..].iter().map(|s| hex(s)).collect();
+            let want: Vec<Vec<u64>> =
+                parts.map(|p| p.split_whitespace().map(|s| hex(s).to_bits()).collect()).collect();
+            let transposed = svd.run(&a, m, n);
+            let (u, v) = if transposed { (&svd.v, &svd.u) } else { (&svd.u, &svd.v) };
+            let k = svd.sigma.len();
+            let rows = |x: &[f64], r: usize| (0..r * k).map(|e| x[(e % k) * r + e / k].to_bits()).collect::<Vec<_>>();
+            assert_eq!(rows(u, m), want[0], "case {case} ({m} x {n}): U");
+            let sigma: Vec<u64> = svd.sigma.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(sigma, want[1], "case {case}: singular values");
+            assert_eq!(rows(v, n), want[2], "case {case} ({m} x {n}): V");
         }
     }
 }

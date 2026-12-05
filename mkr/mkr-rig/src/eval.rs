@@ -225,8 +225,6 @@ pub struct State {
     parent_tf: Vec<Vec<ParentTransform32>>,
     /// Per object: its `LOCAL` space this frame.
     obj_space: Vec<ObjectSpaces>,
-    /// Per armature: the inverse of its object's world matrix this frame.
-    arm_inv: Vec<DMat4>,
     /// Per armature: its object's world matrix in 32 bits and its 32-bit inverse (`bone::inverse_f32`) this frame.
     arm32: Vec<(Mat4, Mat4)>,
     /// An IK tree's bones and goals, reused.
@@ -946,7 +944,6 @@ impl<'a> Evaluator<'a> {
             parent_tf: self.arms.iter().map(|a| vec![tf; a.bones.len()]).collect(),
             obj_space: self.objects.iter().map(|o| ObjectSpaces::Free(o.saved)).collect(),
             // An armature object outside the depsgraph keeps its saved matrix.
-            arm_inv: self.arms.iter().map(|a| self.objects[a.object].saved.inverse()).collect(),
             arm32: self.arms.iter().map(|a| Self::world32(&self.objects[a.object].saved)).collect(),
             ik_bones: Vec::new(),
             ik_goals: Vec::new(),
@@ -1144,7 +1141,6 @@ impl<'a> Evaluator<'a> {
         out.matrix_world[o] = c.matrix;
         st.obj_space[o] = c.space;
         if let Some(a) = self.objects[o].arm {
-            st.arm_inv[a] = c.matrix.inverse();
             st.arm32[a] = Self::world32(&c.matrix);
         }
         Ok(())
@@ -1206,7 +1202,6 @@ impl<'a> Evaluator<'a> {
         }
         out.matrix_world[o] = m;
         if let Some(a) = n.arm {
-            st.arm_inv[a] = m.inverse();
             st.arm32[a] = Self::world32(&m);
         }
         Ok(())

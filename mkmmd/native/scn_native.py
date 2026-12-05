@@ -1598,9 +1598,9 @@ def _mul_f32(A, B):
 
 def _stored_curve_box(cu):
     """Curve record `cu`'s box [8, 3] float32 from its stored control points, Blender's when its object holds no
-    evaluated geometry (recorded, Blender 5.2: ~/mk-scratch/native/SimState2/blcase.py; bed_a sim's cable bit for
-    bit): every spline's points each widened by its radius on every axis (a NURBS or poly point's weight left
-    out), a Bezier point's handles as they stand. None without a point."""
+    evaluated geometry (recorded, Blender 5.2: ~/mk-scratch/native/nativekeep/cases/curve_box_after_modifier.py; bed_a
+    sim's cable bit for bit): every spline's points each widened by its radius on every axis (a NURBS or poly
+    point's weight left out), a Bezier point's handles as they stand. None without a point."""
     P = []
     for s in cu["splines"]:
         for pt in s.get("points") or ():
