@@ -20,7 +20,8 @@ machine CPU seconds are the figure to read). [Measured speeds](#measured-speeds)
 **The test scenes.** *The bench* is a whole production build: 624 objects, 19 armatures with 4,893 bones, 31 million
 keys, 25 cameras, frames 1 to 3101 at 60 fps; Blender built it in 591 s on 3 Dec (wall, quiet machine) and in 444 s on
 5 Dec beside other jobs. *The small test projects* (A to E, [The bed](#the-bed-every-stage-against-blenders-golden))
-are cut from real projects to run every stage in a minute or two.
+are cut from real projects to run every stage in a minute or two; *project H* is a whole clip of 1,975 frames kept
+beside them.
 
 ## Contents
 
@@ -511,8 +512,9 @@ way with `"evaluated": true`. `meshcache::Mesh::read` reads it.
   pays a frame change.
 - **Saved bounds** are rules run lazily on the frame change: a made mesh's box, curves' boxes (the bevel mesh's,
   `curvemesh`), an auto texture space, `dimensions` (the box's extent times the world matrix's float32 column lengths,
-  Blender's bits), an armature's box (the pose bones' heads and tails of its visible bones, carried back by the inverse
-  world matrix).
+  Blender's bits), an armature's box (the heads and tails of its visible pose bones taken to world space, the two
+  corners of their box carried back by the world matrix's inverse: Blender's float32 order and its 4×4 inverse, so its
+  bits 300 m from the origin too).
 - **`world(ob)`** pays that object's owed frame change, then returns its stored `matrix_world` (the evaluator's
   float32 result, or the matrix `place` gave). **`place(ob, M)`** stores `M` as `matrix_world` (Blender keeps it) and
   writes the channels, `matrix_basis` and `matrix_local` from it with Blender's object code (`rig.apply_world`, 4,200
@@ -555,19 +557,26 @@ Every lazy and every patched path is checked against the eager one: a run that p
 the same bytes, and patch on or off gives identical trees on every stage of three projects. Counts and times are in
 `sc.sync.counts` and `sc.sync.times`; tests `tests/test_scn_speed.py`.
 
-**What a walk leaves.** A `sample(..., then="last")` ends inside Blender's `scope.only`: every visible object outside
-what the walk reads and depends on was hidden for the walk and is put back on leaving, then the view layer is updated
-on the walk's last frame. Putting back animates nothing again (recorded through Blender on a sim stage: no stored
-value changes at a scope's exit). So the exit writes that frame's values into the walk's objects, those changed since
-the frame change before (keys written: Blender keeps their update while they are hidden), the objects whose
-hide_viewport is keyed and the scene's cameras; what depends on those (an armature's meshes, a parent's children)
-gets matrices and bounds only, and its own keyed values (`hide_render`, shape keys) stay those of the frame change
-before it. Its bounds follow: a mesh that deforms by its shape keys alone keeps the box of its stored key values (the
-last frame change that wrote them), whatever the walk's last frame would give. Removing a modifier frees an object's
-evaluated geometry in Blender: until a frame change evaluates it again, a curve's saved box is that of its stored
-control points, each widened by its radius on every axis (a Bezier point's handles as they stand, a NURBS point's
-weight left out), read when the scene is saved (recorded through Blender 5.2; bed_a sim's cable, keyed after its hook
-is removed).
+**What a walk leaves.** A `sample` first updates the view layer where the scene stands, as Blender's backend does
+(`update`): what was keyed or changed since its last evaluation is evaluated there, so an object the walk leaves out
+keeps that, not one of the walk's frames. A `sample(..., then="last")` ends inside Blender's `scope.only`: every
+visible object outside what the walk reads and depends on was hidden for the walk and is put back on leaving, then
+the view layer is updated on the walk's last frame. Putting back animates nothing again (recorded through Blender on
+a sim stage: no stored value changes at a scope's exit). So the exit writes that frame's values into the walk's
+objects, those changed since the frame change before (keys written: Blender keeps their update while they are
+hidden), the objects whose hide_viewport is keyed and what the scene's cameras read; what depends on any of those (an
+armature's meshes, a parent's children, a bone's child) gets matrices and bounds only, and its own keyed values
+(`hide_render`, shape keys, its own channels) stay those of the frame change before it: a keyed object put back keeps
+its stored channels and its unanimated child follows them. An `update` works the same way: the keyed objects'
+animation is evaluated, what depends on them gets its matrices and its drivers' results. An object its keyed
+hide_viewport hides on the frame is left out of all of it and keeps what it had, unless an evaluated object needs it
+(its parent, a constraint's or a bone constraint's target, a transform variable of its drivers): Blender evaluates
+that one all the same. Bounds follow: a mesh that deforms by its shape keys alone keeps the box of its stored key
+values (the last frame change that wrote them), whatever the walk's last frame would give. Removing a modifier frees
+an object's evaluated geometry in Blender: until a frame change evaluates it again, a curve's saved box is that of its
+stored control points, each widened by its radius on every axis (a Bezier point's handles as they stand, a NURBS
+point's weight left out), read when the scene is saved (recorded through Blender 5.2; bed_a sim's cable, keyed after
+its hook is removed).
 
 **What a look costs.** Preparing the document for a patch costs what changed since the last look: a kept array (a
 value handed out that writes through) is flushed into its record when first seen or when its record was logged since
@@ -589,6 +598,10 @@ the dependency order, about 30 ms on the bench) are built again whole: their ind
 (`tests/scene_patch.rs`): seeded chains of changes as the model makes them, each sent as a patch AND written whole
 and read again: the same records, name index, `unsupported`, slot list and bits on five frames, or the same refusal;
 200 patches on four small scenes and 100 on the bench, all equal.
+A sampler moved to a new version derives its evaluator from the one before (the nodes, the IK trees and the tables
+shared) where the patch allows: an object whose record changed in what its node reads is built again, and so is an
+old object given its first animation data (an armature with every bone), which would else keep evaluating its stored
+channels; a dependency cut of the old evaluator is kept only when no node was built again.
 
 ### `mkr-rig` in-process (`mkr-rig`'s `cabi`, `mkmmd/native/rig.py`)
 
@@ -670,7 +683,8 @@ natively with `ast.unparse`: no import, no Blender), and its dependencies' keys.
 (`scene_dump`'s fragment, `mesh_dump`, `bake_lit`) makes every part stale once. Limit `makers=` to the maker itself: a
 stage module in `makers` puts the whole stage in the key, and the part goes stale at every edit of the stage.
 
-**The merge** (`parts.merge`): names unique as Blender 4.2.3 gives them (the lowest free `.NNN`), node groups and
+**The merge** (`parts.merge`): names unique as Blender 4.2.3 gives them (the lowest free `.NNN`; a record's stored
+`props.name` follows), node groups and
 images shared by name, a library part's materials shared by name and a model's made unique, every reference renamed
 with its owner; the placement of the root moves every object of the part; F-curves and keys appended; collections
 linked as the stages link them, their objects in link order. Proof (the bench's 29 parts merged in the build's order
@@ -1190,13 +1204,19 @@ tolerated or "structure", the proven cause, who proved and who approved it): not
 | C | vehicles (a car leaving the road), a model with rig.json folds on a motion strip, three ribbons, fractional start frames | 2 s at 30 fps |
 | D | B without `[look] breathe`: the native gate for motion, ribbons, text, the truck and the dragonfly | 120 |
 | E | screen-type words (lyric lines and calls, slam, flow, torn backing, glow), two outputs | 180 |
+| H | a whole clip: one model on six takes, each with strand hair (six solves), three marionettes on strings, gaze and hand-keyed lip shapes on drivers, paper props parented in a folding chain and one worn on the head, a set, twenty shots, picture effects with footage, stepped holds; pose, perform, sim, stepped, marionette | 1975 (360 pre-roll) |
 
-Natively (2026-12-05): every stage of the five passes from the golden's scene before it, with one accepted class
-(project A: twelve stored values of a hidden mesh's shape keys after the sim stage's walks, which Blender's stored
-values do not follow); at tolerance 0 project A's stages differ from the golden's in that class and in stored bound
-boxes alone (5.1e-6 at most), every key and handle the same. Built whole natively, C and E pass every stage and the
-bake (`bakediff` SAME within 1e-5); A, B and D pass every stage and differ in the bake alone, in curve tubes' normals
-([Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)).
+Natively (2026-12-05): every stage of the six passes from the golden's scene before it, with one accepted class
+(projects A and H: stored values of hidden meshes' shape keys and of their drivers' variables after a stage's walks,
+which Blender evaluates through an add-on pointer the scene file does not carry: twelve lines on A after the sim
+stage, fifteen and forty-two on H after the shots and sim stages); at tolerance 0 project A's stages differ from the
+golden's in that class and in stored bound boxes alone (5.1e-6 at most), project H's in that class, in stored boxes
+of round-bevel curves (4.7e-10 at most: Blender builds the bevel's ring in float32) and in three `matrix_basis`
+values after the cast stage (2.9e-8); every key and handle the same. Built whole natively, C and E pass every stage
+and the bake (`bakediff` SAME within 1e-5); A, B, D and H pass every stage and differ in the bake alone, in curve
+tubes' normals (on H its twelve marionette threads, 2.9e-3 at most;
+[Exactness](#exactness-what-is-blenders-to-the-bit-and-what-is-not)). H's six strand solves get Blender's keys, so
+its hair is the cached solves Blender's build made.
 
 **What counts as the same**: every stage's `scene.json` and every key array byte for byte, the bake's files byte for
 byte (bake.json after the normaliser) and `bakediff`. The normaliser takes out what two golden builds of the same code
