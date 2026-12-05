@@ -183,14 +183,16 @@ impl SceneCore {
         // SAFETY: the evaluator borrows the scene the `Arc` keeps alive; `whole` is dropped before `scene`.
         let sc: &'static Scene = unsafe { &*Arc::as_ptr(&self.scene) };
         let prev = self.from.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let derived = prev.as_ref().and_then(|p| Some((p, p.whole.get()?.derive(sc)?)));
+        let derived = prev.as_ref().and_then(|p| Some((p, p.whole.get()?.derive_cuts(sc)?)));
         let ev = match derived {
-            Some((p, ev)) => {
-                // A cut of the previous evaluator is a cut of the derived one.
-                let cuts = p.cuts.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let mut mine = self.cuts.lock().unwrap_or_else(|e| e.into_inner());
-                for (k, c) in cuts {
-                    mine.entry(k).or_insert(c);
+            Some((p, (ev, cuts_hold))) => {
+                // A cut of the previous evaluator is a cut of the derived one unless a node was built again.
+                if cuts_hold {
+                    let cuts = p.cuts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let mut mine = self.cuts.lock().unwrap_or_else(|e| e.into_inner());
+                    for (k, c) in cuts {
+                        mine.entry(k).or_insert(c);
+                    }
                 }
                 let _ = self.kept.set((p.version, kept_prefix(sc, &ev, &p.scene, p.whole.get().unwrap())));
                 ev

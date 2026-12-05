@@ -858,6 +858,47 @@ fn small_scenes() {
     );
 }
 
+/// Animation data given to an object the version before had none for (a stage keying an object, an armature's bones
+/// too, after the scene was sampled): each object's action data taken out of the scene file and patched back in. The
+/// derived evaluator moves it as the one built whole does, and says a cut of the old one is no cut of it (the old
+/// cut has no slot of its curves).
+#[test]
+fn first_animation_of_an_old_object() {
+    let (mut objects, mut armatures) = (0, 0);
+    for name in ["keyed_influence", "bone_target_empty", "cross_armature", "scaled_bone_parent"] {
+        let mut model = Model::read(&eval_dir(name));
+        let doc = model.doc.clone();
+        let start = model.reread().scene.frame_start as f64;
+        let frames = [start, start + 7.5, start + 23.0, start + 61.25, start + 140.0];
+        for (i, ad) in doc["anim"].as_array().unwrap().iter().enumerate() {
+            let plain = ad["drivers"].as_array().unwrap().is_empty() && ad["nla_tracks"].as_array().unwrap().is_empty();
+            if ad["owner"]["collection"] != "objects" || ad["action"].is_null() || !plain {
+                continue;
+            }
+            model.doc = doc.clone();
+            let taken = model.doc["anim"].as_array_mut().unwrap().remove(i);
+            let before = model.reread();
+            model.doc["anim"].as_array_mut().unwrap().push(taken);  // a patch appends it: the whole text so
+            let whole = model.reread();
+            let owner = ad["owner"]["name"].as_str().unwrap();
+            let rec = model.list("objects").iter().find(|o| o["name"] == owner).unwrap().clone();
+            let text = serde_json::to_vec(&json!({"records": {"objects": [rec]}, "anim": [ad]})).unwrap();
+            let patched = before.patch(&text, None).unwrap();
+            same_records(&patched, &whole);
+            let ev = Evaluator::new(&before, false).unwrap();
+            let (derived, cuts_hold) = ev.derive_cuts(&patched).unwrap_or_else(|| panic!("{name} '{owner}': not derived"));
+            assert!(!cuts_hold, "{name} '{owner}': the old cuts kept");
+            same_eval(&derived, &Evaluator::new(&whole, false).unwrap(), &frames);
+            if rec["type"] == "ARMATURE" {
+                armatures += 1;
+            } else {
+                objects += 1;
+            }
+        }
+    }
+    assert!(objects >= 3 && armatures >= 3, "{objects} objects, {armatures} armatures");
+}
+
 #[test]
 fn refusals() {
     let sc = Scene::read(eval_dir("keyed_influence")).unwrap();

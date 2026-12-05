@@ -343,7 +343,8 @@ impl<'a> Evaluator<'a> {
     ///   and no driver variable naming the object, whose stored value a variable may hold): their nodes' stored
     ///   channels and saved matrices, and their slots' stored values, are read again;
     /// - appended records (empties without data, actions, F-curves, collections, and the animation data of new
-    ///   objects: an action at most), objects' collections, the collections and the view layers: the new objects'
+    ///   objects and of old objects that had none: an action at most), objects' collections, the collections and the
+    ///   view layers: the new objects'
     ///   nodes are built, their action curves compiled and appended to the store (their slots appended: the slot list
     ///   is the whole build's by key, not by place), the depsgraph's membership is decided again over every object
     ///   and must leave each old one as it was, the values' tables and the order are built again (no old node
@@ -354,14 +355,20 @@ impl<'a> Evaluator<'a> {
     ///   pose bone is unchanged keep their nodes), the store re-reading their stored values, the membership decided
     ///   again (every other object as it was), the IK trees again (noting what the old ones noted), the values'
     ///   tables shared when no object or slot is new and no rebuilt stack a curve names moved, the order again. `None`
-    ///   when the old evaluator quoted such an object, a SINGLE_PROP variable names it, or the evaluator is scoped.
+    ///   when the old evaluator quoted such an object, a SINGLE_PROP variable names it, or the evaluator is scoped. An
+    ///   old object given animation data is built again so (an armature with every bone).
     ///
     /// Records are compared, not trusted: a record replaced by an equal one changes nothing. Shared by `Arc` with
     /// this evaluator: the nodes, the IK trees, the transform drivers, the store's tables, and (with no appended or
     /// regrouped records) the order, the values' tables and the kept objects. A scoped evaluator keeps its steps and
-    /// part; a [`Cut`] of this evaluator is a cut of the derived one. Its frames are bit for bit those of the
-    /// evaluator built whole for `scene` (`tests/scene_patch.rs`).
+    /// part. Its frames are bit for bit those of the evaluator built whole for `scene` (`tests/scene_patch.rs`).
     pub fn derive<'b>(&self, scene: &'b Scene) -> Option<Evaluator<'b>> {
+        self.derive_cuts(scene).map(|(ev, _)| ev)
+    }
+
+    /// [`Evaluator::derive`], and whether a [`Cut`] of this evaluator is a cut of the derived one: so unless an old
+    /// object's node was built again (its closure may hold new dependencies, its store part new slots).
+    pub fn derive_cuts<'b>(&self, scene: &'b Scene) -> Option<(Evaluator<'b>, bool)> {
         fn prefix<T: PartialEq>(a: &[Arc<T>], b: &[Arc<T>]) -> bool {
             a.len() <= b.len() && a.iter().zip(b).all(|(x, y)| Arc::ptr_eq(x, y) || **x == **y)
         }
@@ -478,6 +485,30 @@ impl<'a> Evaluator<'a> {
                 objects.push(o);
             }
         }
+        // An old object given animation data (its first keys, written after this evaluator was built): its node, and
+        // an armature's bones, take their channels' slots when they are built, so they are built again with the
+        // slots appended; else they would keep evaluating their stored channels.
+        for ad in &scene.anim[old.anim.len()..] {
+            if ad.owner.collection != "objects" || ad.owner.embedded.is_some() {
+                continue;
+            }
+            let Some(o) = old.objects.iter().position(|x| x.name == ad.owner.name) else { continue };
+            if rebuilt.contains(&o) {
+                continue;
+            }
+            let vars = scene.anim.iter().flat_map(|ad| &ad.drivers).flat_map(|d| &d.variables);
+            let name = &scene.objects[o].name;
+            if vars.filter(|v| v.kind == "SINGLE_PROP").any(|v| v.targets.iter().any(|t| t.id.as_ref().is_some_and(|id| &id.name == name)))
+                || quoted(name)
+            {
+                return None;
+            }
+            if let Some(p) = &scene.objects[o].pose {
+                arms_of.push((self.layout.armatures.iter().position(|&x| x == o)?, vec![true; p.bones.len()]));
+            }
+            objects.retain(|&x| x != o);
+            rebuilt.push(o);
+        }
         let owner = |o: &usize| scene.anim.iter().position(|ad| ad.owner.collection == "objects" && ad.owner.embedded.is_none() && ad.owner.name == scene.objects[*o].name);
         let owners: Vec<usize> = objects.iter().chain(&rebuilt).filter_map(owner).collect();
         let mut anim = self.anim.derive(scene, &curves, &owners)?;
@@ -497,7 +528,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         if !(grown || regroup) && rebuilt.is_empty() {
-            return Some(Evaluator {
+            return Some((Evaluator {
                 scene,
                 anim,
                 values: self.values.clone(),
@@ -518,7 +549,7 @@ impl<'a> Evaluator<'a> {
                 outside: self.outside.clone(),
                 frame_start: self.frame_start,
                 basis_read: self.basis_read.clone(),
-            });
+            }, true));
         }
         // A scope's closure may hold a rebuilt node's new dependencies.
         if !rebuilt.is_empty() && self.part.is_some() {
@@ -603,7 +634,7 @@ impl<'a> Evaluator<'a> {
             ev.steps = self.steps.clone();
             ev.part = self.part.clone();
         }
-        Some(ev)
+        Some((ev, rebuilt.is_empty()))
     }
 
     /// `trees` of the armatures `arms` and what [`Evaluator::check_trees`] notes of them (and turns off).
