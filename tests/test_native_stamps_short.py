@@ -180,3 +180,18 @@ def test_the_native_bakes_reads_through_the_cut_are_no_reads_of_the_shots(projec
     _build(project, _data())
     doc = ST._load(ST.path(str(project / ".mk" / "cache"), str(project / "build" / "x.blend")))
     assert doc["short"]["by"]["shot"] == ["shots"] and "cut" in doc["short"]["derived"]
+
+
+def test_a_change_no_short_path_takes_restarts_from_the_last_keep_before_it(project):
+    """The stamp's `base`: the last stage before the first changed one whose keep is still on disk."""
+    b = _build(project, _data())
+    keep = project / "keep_pose"
+    keep.mkdir()
+    doc = ST._load(b.dir)
+    doc["keeps"] = {"pose": {"folder": str(keep), "cpu": 0.0, "bytes": 0},
+                    "shots": {"folder": str(project / "gone"), "cpu": 0.0, "bytes": 0}}
+    ST._dump(b.dir, doc)
+    b2 = ST.Build(_job(project, dict(_data(), key=[{"value": 1.0}])), dry=True)
+    assert b2.short is None and STAGES[b2.first] == "keys" and STAGES[b2.base] == "pose"
+    keep.rmdir()
+    assert ST.Build(_job(project, dict(_data(), key=[{"value": 1.0}])), dry=True).base is None

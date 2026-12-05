@@ -1035,6 +1035,7 @@ class Build:
         if not self.unchanged and self.old is not None and self.first > 0:
             kept = [i for i, s in enumerate(self.stages[:self.first]) if s in self.old["keeps"]
                     and os.path.isdir(self.old["keeps"][s]["folder"])]
+            self.base = kept[-1] if kept else None
         self.short = self.short_why = None
         self._short_part = None
         if not self.unchanged:

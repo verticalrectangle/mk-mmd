@@ -1217,7 +1217,9 @@ class Scene(scn.Scene):
                          "rotation_euler": [0.0, 0.0, math.radians(float(table.get("yaw", 0.0)))],
                          "parent": table.get("parent")}
         m = self.m
-        in_step = self.sync.merging()                     # the evaluator in step: the merge goes over as a patch
+        in_step = None                                    # the evaluator opens again after a merge: a patch of the
+        #                                                   part (`Sync.merging`, `merged`) does not carry the curves
+        #                                                   of its node groups yet, and a sample of one then fails
         self.sync._doc()                                  # the model's pending writes into its doc
         before = {id(r) for r in m._doc["objects"]}
         scene = P.Scene(m._doc, {k: [m._keys[k]] for k in P.ARRAYS})
