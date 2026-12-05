@@ -188,7 +188,7 @@ collections|actions|objects` lists names; `--summary` prints min, max and mean.
 | `vaapi_device` | `MK_VAAPI_DEVICE` | `/dev/dri/renderD128`: the GPU `mk post --encoder vaapi` encodes on |
 | `blender_memory` | `MK_BLENDER_MEMORY` | `0.6`: the share of the RAM one Blender job may hold, in a systemd scope of its own ([The bridge](#the-bridge)); `0` or `"off"`: no scope |
 | `build` | `MK_BUILD` | `blender`: the backend of `mk build` without `--native` or `--blender` ([native_build.md](native_build.md#when-mk-build-builds-natively)): `blender`, `auto` (native unless the native side refuses the project, which `mk build` says in one line before building in Blender) or `native` (a stage the native side refuses fails the build) |
-| `native_stamps` | `MK_NATIVE_STAMPS` (`1` or `0`) | `false`: a native build records what each stage read and, the next time, restores the stages whose reads did not change instead of running them ([native_build.md](native_build.md#when-mk-build-builds-natively)) |
+| `native_stamps` | `MK_NATIVE_STAMPS` (`1` or `0`) | `true`: a native build records what each stage read and, the next time, restores the stages whose reads did not change instead of running them; `false` (or `MK_NATIVE_STAMPS=0`): every stage runs every time ([native_build.md](native_build.md#when-mk-build-builds-natively)) |
 
 Environment only: `MK_CONFIG` (the config file, default `~/.config/mk/config.toml`), `MK_CACHE` (the user scratch folder:
 job folders, serve sockets, samples, look output outside a project, reference downloads; default `~/.cache/mk`),
@@ -821,7 +821,7 @@ loop reads their values on every frame), or a reflection names an object no look
 was a mesh when the shots stage ran cannot be told on the finished scene). `tests/test_build_look.py`: a rule's
 `nearer`, a key of every shot's `cutout`, a tone's colour, each the bytes of a whole build.
 
-`mk build --native` with its stamp on takes both paths by the same rule (`buildstamp.camera_change`,
+`mk build --native` with its stamp on (the default) takes both paths by the same rule (`buildstamp.camera_change`,
 `buildstamp.look_change`), on what the native stamp keeps of the last native build (the tables each stage read, but
 those read only through the cut's plan; what the shots stage read; what reads a shot camera; the cast's materials), and
 every other read of every stage must be as it was: it starts from that build's state after `save`, makes the cameras

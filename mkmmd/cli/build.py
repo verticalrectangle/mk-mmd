@@ -96,9 +96,10 @@ def add(sub):
     p.add_argument("--force", action="store_true", help="build even when nothing it reads changed since the last build")
     p.add_argument("--native", action="store_true",
                    help="build in this process on the native scene, no Blender (mkmmd.native.build): the scene file "
-                        "<blend minus .blend>.scene/ instead of the .blend; with stamps on (native_stamps in the "
-                        "user config, or MK_NATIVE_STAMPS=1) a stage whose reads did not change since the last "
-                        "native build is restored, not run, and a change to some shots' cameras or to a look alone "
+                        "<blend minus .blend>.scene/ instead of the .blend; with stamps on (the default; "
+                        "native_stamps = false in the user config, or MK_NATIVE_STAMPS=0, turns them off) a stage "
+                        "whose reads did not change since the last native build is restored, not run, and a change "
+                        "to some shots' cameras or to a look alone "
                         "is made on the saved build as Blender's backend makes it (the report's \"stamps\" says which "
                         "ran and why, \"cameras\" or \"looks\" what was made again; --force runs every stage); a "
                         "stage the native side refuses fails the build")

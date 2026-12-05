@@ -871,7 +871,7 @@ def _cpu():
 
 
 def on():
-    """Whether native builds keep and use stamps: the user config's `native_stamps` (off by default), SWITCH over it."""
+    """Whether native builds keep and use stamps: the user config's `native_stamps` (on by default), SWITCH over it."""
     from .. import config as CFG
     return CFG.load()["native_stamps"]
 

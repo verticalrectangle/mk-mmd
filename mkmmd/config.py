@@ -12,7 +12,7 @@ DEFAULTS = {
     "blender_memory": 0.6,             # the share of the RAM a Blender job may hold (its own systemd scope); 0: no scope
     "build": "blender",                # mk build's backend without --native / --blender: "blender" (the reference),
     #                                    "auto" (native unless the native side refuses the project) or "native"
-    "native_stamps": False,            # a native build keeps stamps and restores the stages whose reads did not change
+    "native_stamps": True,             # a native build keeps stamps and restores the stages whose reads did not change
 }
 ENV = {"blender": "MK_BLENDER", "mmd_addon": "MK_MMD_ADDON", "assets": "MK_ASSETS", "player": "MK_PLAYER",
        "vaapi_device": "MK_VAAPI_DEVICE", "blender_memory": "MK_BLENDER_MEMORY", "build": "MK_BUILD",
@@ -32,7 +32,7 @@ def load() -> dict:
     for key, env in ENV.items():
         if os.environ.get(env):
             cfg[key] = os.environ[env]
-    cfg["native_stamps"] = cfg["native_stamps"] in (True, "1")     # the file's true, or MK_NATIVE_STAMPS=1 (0: off)
+    cfg["native_stamps"] = cfg["native_stamps"] in (True, "1")     # the file's true/false, or MK_NATIVE_STAMPS=1/0
     for key in ("blender", "assets"):
         cfg[key] = str(Path(cfg[key]).expanduser())
     return cfg
