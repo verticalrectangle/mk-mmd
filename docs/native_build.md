@@ -20,8 +20,8 @@ machine CPU seconds are the figure to read). [Measured speeds](#measured-speeds)
 **The test scenes.** *The bench* is a whole production build: 624 objects, 19 armatures with 4,893 bones, 31 million
 keys, 25 cameras, frames 1 to 3101 at 60 fps; Blender built it in 591 s on 3 Dec (wall, quiet machine) and in 444 s on
 5 Dec beside other jobs. *The small test projects* (A to E, [The bed](#the-bed-every-stage-against-blenders-golden))
-are cut from real projects to run every stage in a minute or two; *project H* is a whole clip of 1,975 frames kept
-beside them.
+are cut from real projects to run every stage in a minute or two; *project H* is a whole clip of 1,975 frames. All of
+them were kept beside the repository until 2026-12-05 ([How a change is proved](#how-a-change-is-proved)).
 
 ## Contents
 
@@ -1180,6 +1180,14 @@ natively: a scene file is read in a fraction of a second.
 - Tests: `tests/test_native_checks.py`.
 
 ## How a change is proved
+
+**The references are not kept any more.** The beds, the bench and Blender's dumps described below were deleted on
+2026-12-05, once the native build was the default, to free the disk (about 70 GB beside the repository). Every number
+on this page was measured on them before that. What still runs is the repository's own tests (the ones that read
+those references skip); `mk build --blender` remains the reference backend, and `--verify-stamps` the check of a
+stamped build against a whole one. To prove a change against Blender again the references have to be made again: the
+scripts that made and compared them, each bed's `mk.toml` and accepted list, the Blender recordings and the work
+notes are kept in `~/mk-scratch/native` (`notes/README_scratch.md` says how).
 
 A change to a stage, a verb or a native piece is proved against Blender, not against itself:
 
