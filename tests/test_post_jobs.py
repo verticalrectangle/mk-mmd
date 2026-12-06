@@ -84,16 +84,18 @@ class Encoder:
         pass
 
 
-def run_post(root, capsys, monkeypatch, *extra):
+def run_post(root, capsys, monkeypatch, *extra, cpu=True):
     """`mk post` on the project at `root` with the encoder stood in for: the card's encoder (the default) needs neither
-    the GPU lock nor a VAAPI device here."""
+    the GPU lock nor a VAAPI device here. `cpu`: the worker processes finish the frames (`--no-gpu`); else as mk post
+    chooses."""
     enc = Encoder()
     monkeypatch.setattr(POST, "encode", enc)
     monkeypatch.setattr(POST.GL, "held", lambda what: contextlib.nullcontext())
     cfg = POST.CFG.load
     monkeypatch.setattr(POST.CFG, "load", lambda: {**cfg(), "vaapi_device": __file__})
     with pytest.raises(SystemExit) as e:
-        MAIN.main(["post", "--preset", "draft", "--no-audio", "--allow-gaps", "--project", str(root), *extra])
+        MAIN.main(["post", "--preset", "draft", "--no-audio", "--allow-gaps", *(("--no-gpu",) if cpu else ()),
+                   "--project", str(root), *extra])
     out = capsys.readouterr().out
     rep = json.loads(out[out.index("{"):])
     return e.value.code, rep, enc
@@ -114,6 +116,18 @@ def test_workers_give_the_frames_one_process_gives_in_order(tmp_path, capsys, mo
     assert (a["jobs"], b["jobs"]) == (1, 3)
     assert {k: v for k, v in a.items() if k not in ("jobs", "seconds")} == \
         {k: v for k, v in b.items() if k not in ("jobs", "seconds")}
+
+
+def test_mkr_post_finishes_the_frames_unless_turned_off_and_the_cpu_does_where_it_is_not_built(tmp_path, capsys,
+                                                                                               monkeypatch):
+    project(tmp_path)
+    rendered(tmp_path)
+    monkeypatch.setenv("MK_MKR_POST", str(tmp_path / "not-built"))
+    code, rep, chosen = run_post(tmp_path, capsys, monkeypatch, cpu=False)   # mk post's choice: mkr-post, not built here
+    assert code == 0 and rep["outputs"]["wide"]["gpu"].startswith("no mkr-post binary"), rep
+    code, rep, off = run_post(tmp_path, capsys, monkeypatch)
+    assert code == 0 and rep["outputs"]["wide"]["gpu"].startswith("turned off"), rep
+    assert chosen.frames == off.frames and len(off.frames) == END + 1 - F0
 
 
 def test_the_encoder_and_the_processes_come_from_post_or_the_flags(tmp_path, capsys, monkeypatch):

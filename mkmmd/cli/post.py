@@ -82,13 +82,15 @@ output, <project>/out/<name>_<output>_<excerpt>[_<preset>].mp4: the frames of th
 is finished twice), with the clip's sound over them, faded out at the end unless `loop = true` (a loop for a feed runs
 back into its start).
 
-The frames are finished by worker processes over chunks of consecutive frames and handed to the encoder in order: the
-same frames whatever their number, --jobs or [post] jobs (default: up to 4, fewer when half the memory available would
-not hold them at a worker's peak, about 1.7 GB at 1920 x 1080; one process for a little work). With --gpu (or [post]
-gpu) mkr-post finishes what it can of each frame and writes it into the encoder itself, the workers (default up to 3)
-only planning the frames ahead of it. The outputs are finished one after another, each by workers of its own, counted
-when it starts (the workers of the output before have stopped); a run that uses the GPU (--gpu, or the vaapi encoder,
-the default) holds the GPU lock (mkmmd.gpulock) while it runs. The encoder is [post] encoder (or --encoder): "vaapi"
+The frames are finished on the GPU: mkr-post finishes what it can of each frame and writes it into the encoder itself,
+worker processes (default up to 3) planning the frames ahead of it and working out what it cannot draw. --no-gpu (or
+[post] gpu = false) has the worker processes finish every frame on the CPU instead, within a level of mkr-post's
+(default: up to 4, fewer when half the memory available would not hold them at a worker's peak, about 1.7 GB at 1920 x
+1080; one process for a little work), and so is an output mkr-post cannot finish (no mkr-post binary, [post] halation,
+streaks or spans: the report's `gpu` says why). The frames are the same whatever the number of processes (--jobs or
+[post] jobs). The outputs are finished one after another, each by workers of its own, counted when it starts (the
+workers of the output before have stopped); a run that uses the GPU (mkr-post, or the vaapi encoder, the default)
+holds the GPU lock (mkmmd.gpulock) while it runs. The encoder is [post] encoder (or --encoder): "vaapi"
 (the default for every preset: the card's H.264 encoder through VAAPI on the config's vaapi_device, constant QP --crf,
 by default 10 for the final preset, visually lossless (its file is uploaded and encoded again anyway), and 18 for the
 others) or "x264", only when asked (libx264 at [post] x264_preset or --x264-preset, CRF --crf, 15 by default; without
@@ -102,8 +104,8 @@ error.
 Examples:
   mk post --preset draft
   mk post --preset final --to ~/share
-  mk post --preset final --encoder x264 --jobs 3
-  mk post --preset final --gpu --follow
+  mk post --preset final --encoder x264 --no-gpu --jobs 3
+  mk post --preset final --follow
 """
 
 
@@ -126,10 +128,10 @@ def add(sub):
     p.add_argument("--x264-preset", choices=X264_PRESETS, help="x264's preset (default [post] x264_preset, else slow "
                    "for --preset final and veryfast for the others)")
     p.add_argument("--jobs", type=int, metavar="N", help="processes that finish the frames of an output (default [post] "
-                   "jobs, else up to 4 as the memory available allows; up to 3 with --gpu, which only plan them)")
+                   "jobs, else up to 3 planning for mkr-post; on the CPU up to 4 as the memory available allows)")
     p.add_argument("--gpu", action=argparse.BooleanOptionalAction, default=None,
                    help="finish what mkr-post can of each frame on the GPU, within a level of the CPU's (default "
-                   "[post] gpu, else off)")
+                   "[post] gpu, else on; --no-gpu: on the CPU)")
     p.add_argument("--follow", action="store_true", help="take the frames as a running mk render writes them (its "
                    "manifest in each output's folder)")
     add_project_arg(p)
@@ -237,7 +239,7 @@ def run(args):
         P.spans(post, proj.fps, proj.frame0, proj.last_frame)
     except P.SpanError as e:
         raise UsageError(str(e)) from None
-    gpu = bool(args.gpu if args.gpu is not None else post.get("gpu", False))
+    gpu = bool(args.gpu if args.gpu is not None else post.get("gpu", True))
     if not args.no_audio and au.get("file") and not still:
         f = Path(au["file"]).expanduser()
         if not f.exists():
@@ -408,7 +410,7 @@ def prepare(proj, t, s):
                         allow_gaps=s["allow_gaps"], follow=follow, breath=s["breath"])
     except PF.SetupError as e:
         raise UsageError(str(e)) from None
-    why_cpu = None if s["gpu"] else "not asked (--gpu, [post] gpu)"
+    why_cpu = None if s["gpu"] else "turned off (--no-gpu, [post] gpu = false)"
     if s["gpu"] and not still:
         why_cpu = PG.unusable(job, files=follow is None)
     if why_cpu is not None and job.ffx is not None:     # what mkr-post alone draws, refused before a frame is made
@@ -416,7 +418,7 @@ def prepare(proj, t, s):
                       or (e["kind"] == "paintapp" and e.get("grid") is not None)), None)
         if alone is not None:
             raise UsageError(f"{t['name']}: fx {alone['index']} ({alone['kind']}) is drawn by mkr-post alone, and "
-                             f"mkr-post is {why_cpu}: `mk post --gpu`")
+                             f"mkr-post is {why_cpu}")
     return {"size": size, "job": job, "why_cpu": why_cpu}
 
 

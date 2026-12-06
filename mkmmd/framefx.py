@@ -1076,10 +1076,10 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
         return (img + (out - img) * m).astype(np.float32)
 
     def _pixels(self, fx, frame, img):
-        raise FX.FxError(f"fx {fx['index']} (pixels) is drawn by mkr-post alone: `mk post --gpu`")
+        raise FX.FxError(f"fx {fx['index']} (pixels) is drawn by mkr-post alone (mk post without --no-gpu)")
 
     def _screens(self, fx, frame, img):
-        raise FX.FxError(f"fx {fx['index']} (screens) is drawn by mkr-post alone: `mk post --gpu`")
+        raise FX.FxError(f"fx {fx['index']} (screens) is drawn by mkr-post alone (mk post without --no-gpu)")
 
     # ---------------------------------------------------------------- inputs
     def _get(self, f):

@@ -123,7 +123,7 @@ others wait their turn, saying once on stderr who has it (`waiting for the GPU, 
 
 - `mkr` and `mkr-post` take it when they open the GPU (`Gpu::new`) and keep it until they exit;
 - the bridge's render jobs (`render_frames`, `look`, `lab_build`, `lab_variant`) hold it while Blender runs;
-- `mk render`, and `mk post` when it uses the GPU (`--gpu` or the vaapi encoder), hold it for the whole command, so what
+- `mk render`, and `mk post` when it uses the GPU (mkr-post or the vaapi encoder: both by default), hold it for the whole command, so what
   they start (mkr, mkr-post, Blender jobs, the encoder) runs inside their turn;
 - anything else that uses the GPU (a Blender script run by hand, GPU tests such as `cargo test` in `mkr/`, a scratch mkr
   build) goes through `mk gpu run [--what TEXT] -- CMD [ARG...]`: the command and everything it starts hold the lock until
@@ -9043,7 +9043,9 @@ by more than 2 (2.3 %), at 2.7 times the file (the file is uploaded and encoded 
 slow's size. x264 slow took 26 s for those frames on the machine's CPU, the card 11 s with the frames' YUV still made on
 the CPU.
 
-`--gpu` or `[post] gpu = true` hands what mkr-post can do of each frame to the GPU (`mkr/mkr-post`, driven by
+By default (`--no-gpu` or `[post] gpu = false` turns it off: every frame is then finished by the worker processes on
+the CPU, within a level of the GPU's; so is an output when no `mkr-post` is built, the report's `gpu` saying why)
+`mk post` hands what mkr-post can do of each frame to the GPU (`mkr/mkr-post`, driven by
 `mkmmd/postgpu.py`): the frame effects it draws, the screen type (the ordinary layer over the picture, then a frame's negative
 layer, `negative/<frame>.png`, inverting it: the job's `layer` and `negative`, kernels `composite` and `negate`), the keep mask, the grade and the bytes for the encoder,
 the rest of a frame (cut effects, the other kinds, entries before the last one it
