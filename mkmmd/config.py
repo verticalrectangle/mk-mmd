@@ -10,8 +10,8 @@ DEFAULTS = {
     "player": "",                      # mk play's command line; empty: the system's opener
     "vaapi_device": "/dev/dri/renderD128",   # the GPU mk post's VAAPI encoder runs on
     "blender_memory": 0.6,             # the share of the RAM a Blender job may hold (its own systemd scope); 0: no scope
-    "build": "blender",                # mk build's backend without --native / --blender: "blender" (the reference),
-    #                                    "auto" (native unless the native side refuses the project) or "native"
+    "build": "auto",                   # mk build's backend without --native / --blender: "auto" (native unless the
+    #                                    native side refuses the project or is not built), "native" or "blender"
     "native_stamps": True,             # a native build keeps stamps and restores the stages whose reads did not change
 }
 ENV = {"blender": "MK_BLENDER", "mmd_addon": "MK_MMD_ADDON", "assets": "MK_ASSETS", "player": "MK_PLAYER",

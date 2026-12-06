@@ -27,7 +27,7 @@ def add(sub):
 
 def run(args):
     proj = get_project(args)
-    blend = scene_path(args.scene, proj)
+    blend = scene_path(args.scene, proj, blender=None if args.stop else "mk serve")
     sock = bridge.serve_socket(blend)
     if args.stop:
         if not sock.exists():

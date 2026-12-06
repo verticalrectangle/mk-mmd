@@ -377,7 +377,11 @@ def _rgb(path):
 
 def run(args):
     proj = get_project(args)
-    blend = scene_path(args.scene, proj)
+    if args.engine == "mkr":                         # drawn from the bake: the scene is only named in the report
+        from ..native import checks as NC
+        blend = NC.scene_for(args.scene, proj) or scene_path(args.scene, proj)
+    else:
+        blend = scene_path(args.scene, proj, blender=f"mk look --engine {args.engine}")
     frames = parse_frames(args.frames, proj)
     refs = ref_paths(args.ref, proj) if args.ref else []
     cast_arm = None

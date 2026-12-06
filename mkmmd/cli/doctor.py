@@ -20,10 +20,12 @@ def add(sub):
                        description="Checks Blender + mmd_tools (and the Python wheels the extension bundles), ffmpeg, "
                                    "ffprobe, espeak-ng, Python packages, free disk space and API keys. Exits 1 if "
                                    "anything required is missing: Blender, mmd_tools, ffmpeg, ffprobe, numpy, scipy, "
-                                   "opencv, pillow. Optional (reported, never fail the exit code): espeak-ng (lip sync "
-                                   "from sung words), numba (faster solvers), mediapipe (mk ref), torch, demucs and "
-                                   "faster-whisper (mk timeline), the assets folder, 10 GB free disk, the Pexels key "
-                                   "(mk ref search), mk play's player (the player setting, else xdg-open / open). "
+                                   "opencv, pillow. Optional (reported, never fail the exit code): the native build "
+                                   "(mkr-rig's library and binary: without them mk build builds in Blender), espeak-ng "
+                                   "(lip sync from sung words), numba (faster solvers), mediapipe (mk ref), torch, "
+                                   "demucs and faster-whisper (mk timeline), the assets folder, 10 GB free disk, the "
+                                   "Pexels key (mk ref search), mk play's player (the player setting, else xdg-open / "
+                                   "open). "
                                    "--fix reinstalls missing mmd_tools wheels (a Blender started with "
                                    "--factory-startup deletes them, and PMX import then fails).")
     p.add_argument("--fix", action="store_true", help="reinstall mmd_tools' bundled wheels that are missing")
@@ -83,6 +85,9 @@ def run(args):
             items.append(_item("blender", False, str(e)))
     else:
         items.append(_item("blender", False, f"not found at {bl} (set MK_BLENDER)"))
+    from ..native import build as NB
+    why = NB.unready()
+    items.append(_item("native build", why is None, why or str(NB.rig_bin().parent), required=False))
     for tool, required in (("ffmpeg", True), ("ffprobe", True), ("espeak-ng", False)):
         path = shutil.which(tool)
         items.append(_item(tool, path, path or "not on PATH", required))

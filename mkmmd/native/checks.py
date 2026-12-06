@@ -3,9 +3,10 @@ questions on a built scene").
 
 `scene_for(arg, project)` picks the scene: an explicit path (a .blend, or a scene file: a folder holding scene.json),
 else the project's build by THE rule `mkmmd.native.build.last_build` (the native build's scene file when its record is
-newer than the .blend). `run(op, args, scene, project)` answers an op of `mkmmd.blender.ops_core` / `ops_sample`
-(`q`, `list`, `sample`, `visibility`): on a .blend through Blender (`bridge.run`, as always), on a scene file in this
-process on `mkmmd.native.scn_native` with no Blender (the same functions: they are written on the scene interface).
+newer than the .blend). `run(op, args, scene, project)` answers an op of `mkmmd.blender.ops_core` / `ops_sample` /
+`ops_hand` (`q`, `list`, `sample`, `visibility`, `hand_model`): on a .blend through Blender (`bridge.run`, as always),
+on a scene file in this process on `mkmmd.native.scn_native` with no Blender (the same functions: they are written on
+the scene interface).
 `mk serve` has no native twin: a scene file is read in a fraction of a second."""
 import json
 import os
@@ -74,6 +75,9 @@ def run(op, args, scene, project=None, timeout=None):
         got = OS.sample(args, sc, job)
     elif op == "visibility":
         got = OS.visibility(args, sc, job)
+    elif op == "hand_model":
+        from ..blender import ops_hand as OH
+        got = OH.hand_model(args)                          # on the current scene: `open_scene` made it so
     elif op == "ping":
         s = sc.scene
         got = {"blender": None, "native": True, "file": str(scene), "frame_range": [s.frame_start, s.frame_end],

@@ -825,7 +825,11 @@ def source(arg, cast=None):
     except ProjectError as e:
         raise LabError(str(e)) from None
     if not proj.blend or not proj.blend.is_file():
-        raise LabError(f"{p}: no built scene (run `mk build`)")
+        raise LabError(f"{p}: no built .blend (run `mk build --blender`)")
+    from ..native.build import last_build
+    if last_build(str(proj.blend))[0] == "native":
+        raise LabError(f"{p}: the mmd cases are built in Blender from a .blend: this scene was built natively since "
+                       f"(`mk build --blender` builds the .blend)")
     members = [c for c in proj.cast if cast is None or c.get("name") == cast]
     if len(members) != 1:
         raise LabError(f"{p}: name one cast member with --cast (it has {', '.join(c.get('name', '?') for c in proj.cast)})")

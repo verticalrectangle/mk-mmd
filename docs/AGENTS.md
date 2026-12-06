@@ -658,6 +658,9 @@ not call a prop done before step 6:
 - `mk check --keep-sample` keeps the sampled `.npz` and its JSON reply in `~/.cache/mk/samples/` for your own numpy.
 - A failing Blender job prints `error`, `log` (path) and `trace`; read the log before retrying.
 - `mk build --until STAGE` and `--skip STAGE` bisect a build; `mk doctor` checks the environment (`--fix` restores mmd_tools' wheels).
+- `mk build` builds natively (no Blender, seconds to a minute) unless the project asks for something only Blender does,
+  which it says in one line; `mk check`, `mk q`, `mk grip`, `mk look` and `mk render` read that build. `mk build
+  --blender` when you need the .blend: a Blender engine (`--engine eevee`, `cycles`, `workbench`), `mk serve`.
 
 ## Pitfalls
 

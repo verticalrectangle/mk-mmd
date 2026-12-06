@@ -35,19 +35,22 @@ beside them.
 - [The stages natively](#the-stages-natively)
 - [Exactness: what is Blender's to the bit, and what is not](#exactness-what-is-blenders-to-the-bit-and-what-is-not)
 - [The transform maths natively (`mkmmd.scn.xf`)](#the-transform-maths-natively-mkmmdscnxf)
-- [`mk check` and `mk q` natively](#mk-check-and-mk-q-natively)
+- [`mk check`, `mk q` and `mk grip` natively](#mk-check-mk-q-and-mk-grip-natively)
 - [How a change is proved](#how-a-change-is-proved)
 - [Measured speeds](#measured-speeds)
 - [Known limits](#known-limits)
 
 ## When `mk build` builds natively
 
-- `mk build --native` builds in mk's process with no Blender (`mkmmd/native/build.py`). A stage the native side
-  refuses fails the build.
-- `mk build --blender` builds in Blender, as before: the reference.
-- Without either, the backend is `build` in the user config (`~/.config/mk/config.toml`, or `MK_BUILD`): `"blender"`
-  (the default), `"native"` (as `--native`) or `"auto"`. In
-  auto, before anything is built, `mkmmd.native.build.refusal(job)` asks every stage the job runs for
+- `mk build` builds natively where it can: in mk's process with no Blender (`mkmmd/native/build.py`), and in Blender,
+  saying why in one line, when the native side refuses the project or is not built on the machine. That is `build =
+  "auto"`, the default of the user config (`~/.config/mk/config.toml`, or `MK_BUILD`); `"native"` there is as
+  `--native`, `"blender"` as `--blender`.
+- `mk build --native` builds natively or not at all: a stage the native side refuses fails the build.
+- `mk build --blender` builds in Blender, as before: the reference, and what saves a .blend.
+- In auto, before anything is built, `mkmmd.native.build.unready()` asks for the native binaries (`mkr-rig`'s library
+  and the binary beside it: missing, or of another interface version, gives `mk build: Blender builds this project:
+  the native build is not built here: <why>`), then `mkmmd.native.build.refusal(job)` asks every stage the job runs for
   `native_refuses(ctx) -> str | None` (a function of the stage's module; `mkmmd.native.bake`'s for the bake) on the
   build's context over the empty start scene: tables only, about a second for a small project. An answer makes `mk
   build` print one line (`mk build: Blender builds this project: native refuses <stage>: <why>`) and build in Blender.
@@ -80,12 +83,17 @@ given (`--until`, `--skip` alike). The report is Blender's (`stages` with second
 stops the build: `failed: {stage, error}`, the traceback on stderr, exit 1. Instead of the .blend the build saves a
 scene file, `<[project] blend minus .blend>.scene/`, with `build.json` beside it (`native`, `saved`, `blend`, the
 parts merged with their names, the mesh dumps). `mkmmd.native.build.last_build(out)` is the one rule for whatever
-reads a built scene (`mk check`, `mk q`, `mk render`, `mk build --bake`): the scene file when its record is newer than
-the .blend or there is no .blend, else the .blend. `mk build --native --bake` bakes the saved scene file again.
+reads a built scene (`mk check`, `mk q`, `mk grip`, `mk render`, `mk build --bake`): the scene file when its record is
+newer than the .blend or there is no .blend, else the .blend. `mk build --native --bake` bakes the saved scene file
+again.
 
 **What still needs Blender after a native build.** Modelling a part that is missing or stale (one Blender for the
 whole build, [the part maker](#the-part-maker)); frames or layers mkr does not draw (`mk render` hands those to
-Blender, which draws from a .blend: after a native build it says so and asks for `mk build --blender`).
+Blender, which draws from a .blend); a Blender render engine (`mk render` or `mk look` with `--engine eevee`,
+`cycles` or `workbench`); `mk serve`; the parity lab's cases from a project. Each says that the scene was built
+natively and asks for `mk build --blender`, rather than open the .blend an earlier build left. With no engine named
+(`--engine`, `[render] engine`), `mk render` draws a natively built scene with mkr: a scene file has no Blender
+engine of its own.
 
 **The native build's stamp** (`mkmmd/native/stamps.py`) is on by default (`native_stamps = false` in the user config,
 or `MK_NATIVE_STAMPS=0`, turns it off; `MK_NATIVE_STAMPS=1` turns it on whatever the config says): per stage it records
@@ -167,7 +175,7 @@ uses, and every `AssembleError`). A job that does not say gets Blender's walk.
 | 1 | **The evaluator** (`mkr/mkr-rig`): a saved scene's bones, objects, shape keys, cameras and curve points on every frame, from a scene file | every value of the bench on every frame against Blender's own evaluation (the truth dump) | done: every bone and object is Blender's to the bit on the bench's 3101 frames, those IK moves included |
 | 2 | **The walks**: the bake's rows and by-frame meshes, the clip search, the bend fit, the checks, read from the evaluator instead of Blender's frame changes | the bake's arrays against a Blender bake's (`bakediff`); mkr's frames | done for every kind but those [refused](#when-mk-build-builds-natively): one walk a bake (`mkr-rig bake --clip`) |
 | 3 | **The stages** on a scene interface with two backends, the assets taken from a part cache | each stage's scene against the one Blender's stages make (`mkr-rig diff`), the bake, frames | every stage ported; every stage runs natively but cloth; project A and the bench build end to end with no Blender |
-| 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | open: `build` is `"blender"` by default; `build = "auto"` in the user config is the cutover for one machine |
+| 4 | **The cutover**: the native build is `mk build`, Blender's the reference a parity bed runs | the beds; the bench's times | done on 5 Dec: `build` is `"auto"` by default (native unless the native side refuses the project or is not built), `--blender` and `build = "blender"` keep Blender's |
 
 The rules every piece of `mkr-rig` follows:
 
@@ -1148,13 +1156,13 @@ value at a time (`tests/test_fast_bits.py`).
   exactly through a vertex coordinate; `KDTree.find_range`'s order among equal distances; in-place `+=` on wrapped
   storage is not re-rounded. `BVHTree.overlap`, `FromBMesh`, `FromObject` and `ray_cast` with `epsilon > 0` raise.
 
-## `mk check` and `mk q` natively
+## `mk check`, `mk q` and `mk grip` natively
 
-`mk check` and `mk q` read the scene the last build left (`last_build`), or the one named (a .blend, a scene file, a
-folder with `scene.json`). On a .blend they run through Blender as before; on a scene file they run in this process on
-`scn_native` with no Blender (`mkmmd/native/checks.py`). The ops are written once on the scene interface
-(`mkmmd/blender/ops_core.py`, `ops_sample.py`: no `bpy` at import). `mk serve` is not needed natively: a scene file is
-read in a fraction of a second.
+`mk check`, `mk q` and `mk grip` read the scene the last build left (`last_build`), or the one named (a .blend, a
+scene file, a folder with `scene.json`). On a .blend they run through Blender as before; on a scene file they run in
+this process on `scn_native` with no Blender (`mkmmd/native/checks.py`). The ops are written once on the scene
+interface (`mkmmd/blender/ops_core.py`, `ops_sample.py`, `ops_hand.py`: no `bpy` at import). `mk serve` is not needed
+natively: a scene file is read in a fraction of a second.
 
 - **The namespace** (`ops_core.Space`): an expression's names with constant arguments (`bone`, `obj`, `morph`, `cam`,
   `screen`) are found in its text and read in ONE `sc.sample`; the expression is then evaluated once over all frames

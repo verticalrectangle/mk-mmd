@@ -22,7 +22,9 @@ mk doctor
 ```
 
 `mk doctor` tells you what is missing (and `mk doctor --fix` repairs mmd_tools' bundled wheels). Point mk at your Blender with
-`MK_BLENDER=/path/to/blender` or `~/.config/mk/config.toml` ([Configuration](docs/design.md#configuration)).
+`MK_BLENDER=/path/to/blender` or `~/.config/mk/config.toml` ([Configuration](docs/design.md#configuration)). The native
+build and mk's renderer are the Rust crates in `mkr/`: `cargo build --release` there builds them. Until then `mk build`
+builds in Blender and says so (`mk doctor`'s `native build` line).
 
 Briefs (`mk brief new`: a song, the part of it, what you want for each line) and reviews (`mk review open`: pictures to draw
 on, choices, notes and models to turn in 3D) open as a page mk serves on this machine, in Tern beside the agent's pane or in
@@ -78,7 +80,7 @@ min = 0.0
 ```
 
 ```sh
-mk build                      # mk.toml -> build/hello.blend
+mk build                      # mk.toml -> the built scene and its bake in build/
 mk check                      # exit 1 if a check fails
 mk look --frames 100          # a picture of the cut to look at
 ```
@@ -91,7 +93,7 @@ mk brief new ~/videos/blue --song blue.flac             # the project, its Brief
 mk assets add model.pmx --kind model --slug my_model --author NAME   # register a model (its rig.json comes with it)
 mk assets show my_model --terms                         # read its terms of use, then record licence and credit
 mk timeline analyze song.flac --start 15.59 --duration 30.6 --out audio/timeline.json
-mk build                                                # mk.toml -> build/<name>.blend
+mk build                                                # mk.toml -> the built scene and its bake in build/
 mk check                                                # every check of the project, exit 1 if one fails
 mk look --frames 200,400 --sheet                        # look at the cut in every output
 mk render --preset draft --jobs 2                       # frames per output, resumable
@@ -223,8 +225,8 @@ max = 8.0
 | `mk export web` | writes the project's scene and music as a static page any web server can host (the scene view, its timeline and the videos; the 3D scene packed and loaded on demand), with its credits and the models' readmes; refuses while an asset is unreviewed or forbids redistribution |
 | `mk timeline` | analyses a song span: `analyze` (tempo, beats, bars, loudness, note onsets, sung words by `(line, word)`), `show`, `onsets`, `hits` (kick, snare and hat hits, the stops, the bass's silences, the notes with their pitch: the `[audio] hits` lanes) |
 | `mk ref` | measures blinks, gaze, nods, sway and mouth in reference clips of real people (`search`, `add`, `track`, `measure`, `sheet`, `clean`; Pexels + MediaPipe); `mk ref photos` fetches licensed Wikimedia photos to model props from; `mk ref footage` downloads Pexels videos into a project for `[[fx]] kind = "footage"` and registers them for the credits |
-| `mk build` | builds the scene from `mk.toml`, stage by stage (`--until`, `--skip`), and bakes it for the site's scene viewer (`--bake` bakes a saved scene again) |
-| `mk q`, `mk serve` | ask a scene anything, frame by frame (`mk serve` keeps a big scene loaded for `q`, `check` and `grip`) |
+| `mk build` | builds the scene from `mk.toml`, stage by stage (`--until`, `--skip`): natively where it can (no Blender), else or with `--blender` in Blender (the .blend); bakes it for mk's renderers and the site's scene viewer (`--bake` bakes a saved scene again) |
+| `mk q`, `mk serve` | ask a scene anything, frame by frame (`mk serve` keeps a big .blend loaded for `q`, `check` and `grip`) |
 | `mk grip` | solves a hand grip (pen, wheel, pinch, rest, neck) on a model's hand |
 | `mk check` | runs the project's checks: jitter, contact, penetration, foot slide, joint limits, framing, occlusion, camera inside, flicker, palette, form (prop boxiness), strum, prop in body, and the hand rules of the moves (wrist bend, mirrored two-hand moves, a mic's palm turned in, hands' room); each names its worst frame, and the project's last results feed the site's Checks tab (`mk site --tab checks`) |
 | `mk look` | renders views without touching the file: the cut per output, cameras, orbit views of any target, sheets, A/B, reference photos side by side (`--ref`); `--map` writes beside each image what is at each pixel (material, object, the point in the world and on the model at rest, depth) |

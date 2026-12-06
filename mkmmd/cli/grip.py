@@ -4,13 +4,13 @@ import json
 import time
 from pathlib import Path
 
-from .. import bridge
 from .. import config as CFG
 from ..cache import Cache, key as cache_key
 from ..core import cast as CN
 from ..core import jsonx
+from ..native import checks as NC
 from ..project import ProjectError
-from .common import CHECK_FAILED, add_project_arg, emit, get_project, scene_path, UsageError
+from .common import CHECK_FAILED, add_project_arg, emit, get_project, UsageError
 
 STYLES = ("pen", "wheel", "pinch", "rest", "neck")
 PROP_FLAGS = {"pen": ("length", "radius", "tip", "nib_offset"), "wheel": ("radius", "tube"), "pinch": ("width",),
@@ -20,8 +20,9 @@ EXPORT_VERSION = 1          # bump with the `hand_model` op's output
 
 HELP = """Solve a grip: finger rotations and the hand/prop frame for a character's hand on a prop.
 
-The hand's rest skin and bones are exported from the scene (Blender op hand_model, cached), then solved with numpy and
-scipy on the model's own skin until the fingers touch the prop and nothing penetrates. The result is JSON:
+The hand's rest skin and bones are exported from the scene (op hand_model, cached: in Blender from a .blend, in this
+process from a native build's scene file), then solved with numpy and scipy on the model's own skin until the fingers
+touch the prop and nothing penetrates. The result is JSON:
 
   bones             {blender bone: [w, x, y, z]}  pose-bone rotation_quaternion for every finger joint bone (bone-local,
                     relative to rest: key them as they are, the wrist is not driven)
@@ -64,7 +65,8 @@ def add(sub):
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("style", choices=STYLES, help="what the hand holds: pen, wheel (a ring), pinch (a strap, a pick), rest "
                                                  "(a surface), neck (a guitar neck)")
-    p.add_argument("scene", nargs="?", metavar="SCENE.blend", help="default: the project's scene")
+    p.add_argument("scene", nargs="?", metavar="SCENE",
+                   help="a .blend or a native build's scene file (default: the project's last build)")
     who = p.add_argument_group("whose hand")
     who.add_argument("--cast", metavar="NAME", help="cast member of the project (default: its only member)")
     who.add_argument("--armature", metavar="NAME", help="armature object (default: the scene's only MMD armature)")
@@ -180,6 +182,12 @@ def _armature(args, proj):
     return None
 
 
+def _scene_key(scene):
+    """What the hand model's cache key takes of the scene: the .blend, or a scene file's own files (its records, its
+    keys, the build's record)."""
+    return sorted(p for p in scene.iterdir() if p.is_file()) if scene.is_dir() else scene
+
+
 def problems(result, max_gap, max_penetration, max_clash):
     """What a grip misses: contact gaps, penetration and finger clash over their limits (mm)."""
     rep, out = result["report"], []
@@ -198,17 +206,20 @@ def run(args):
     from ..solvers import grip as G
     t0 = time.time()
     proj = get_project(args)
-    blend = scene_path(args.scene, proj)
+    blend = NC.scene_for(args.scene, proj)
+    if blend is None:
+        raise UsageError("no scene: pass a .blend or a scene file, or run inside a project whose mk.toml sets "
+                         "[project] blend")
     side = args.side.upper()
     armature = _armature(args, proj)
     prop, params = _prop(args), _params(args)
     cache = Cache(proj.mk_dir / "cache" if proj else CFG.cache_dir() / "cache")
-    model_key = cache_key("hand_model", EXPORT_VERSION, blend, armature, side, args.skin_radius, args.frame)
+    model_key = cache_key("hand_model", EXPORT_VERSION, _scene_key(blend), armature, side, args.skin_radius, args.frame)
     npz = cache.path("hand_model", model_key, "npz")
     if not npz.exists():
         tmp = npz.with_name(npz.stem + ".part.npz")
-        bridge.run("hand_model", {"armature": armature, "side": side, "radius": args.skin_radius,
-                                  "frame": args.frame, "out": str(tmp)}, blend=blend, project=proj, timeout=600)
+        NC.run("hand_model", {"armature": armature, "side": side, "radius": args.skin_radius, "frame": args.frame,
+                              "out": str(tmp)}, blend, proj, timeout=600)
         tmp.replace(npz)
     hand = G.HandModel.from_npz(npz)
     solve_key = cache_key("grip", G.VERSION, args.style, hand.digest(), prop,

@@ -171,6 +171,32 @@ def test_auto_does_not_hand_a_table_error_to_blender(proj, ran, blender, capsys)
     assert code == 1 and out["failed"]["stage"] == "sets" and blender == []
 
 
+def test_auto_leaves_the_build_to_blender_in_one_line_where_the_native_library_is_not_built(
+        proj, ran, blender, capsys, monkeypatch, tmp_path):
+    from mkmmd.native import rig
+    monkeypatch.setattr(rig, "_lib", None)
+    monkeypatch.setenv("MK_RIG_LIB", str(tmp_path / "libmkr_rig.so"))
+    with pytest.raises(SystemExit):
+        MAIN.main(["build", "--project", str(proj), "--force"])
+    err = capsys.readouterr().err
+    assert ran == [] and len(blender) == 1
+    assert "the native build is not built here: mkr-rig library not found" in err
+
+
+def test_what_opens_the_scene_in_blender_refuses_a_project_built_natively_since(proj, ran, capsys):
+    from mkmmd.cli.common import UsageError, scene_path
+    from mkmmd.project import Project
+    blend = proj / "build/t.blend"
+    blend.parent.mkdir()
+    blend.write_bytes(b"an older Blender build")
+    p = Project.load(proj)
+    assert scene_path(None, p, blender="mk serve") == blend
+    assert NB.build(job(proj, ["scene", "save"])).get("failed") is None
+    with pytest.raises(UsageError, match="mk serve opens the scene in Blender.*mk build --blender"):
+        scene_path(None, p, blender="mk serve")
+    assert scene_path(None, p) == blend and scene_path(str(blend), p, blender="mk serve") == blend
+
+
 def test_mk_build_native_honours_until_and_skip_and_exits_1_on_a_failure(proj, ran, capsys):
     code, out = cli(["build", "--native", "--project", str(proj), "--until", "pose", "--skip", "sets",
                      "--skip", "bake"], capsys)

@@ -63,11 +63,19 @@ def cut_breath(proj, plan):
         raise UsageError(f"[look] breathe: with the other palette: {e}") from None
 
 
-def scene_path(arg, proj):
-    """An explicit .blend path, else the project's scene."""
+def scene_path(arg, proj, blender=None):
+    """An explicit .blend path, else the project's scene. `blender`: what is about to open it in Blender (a command,
+    an option): the project's scene is then refused when its last build is the native one
+    (`mkmmd.native.build.last_build`), whose .blend is older than what was built, or not there."""
     if arg:
         return Path(arg).expanduser().resolve()
     if proj and proj.blend:
+        if blender:
+            from ..native import build as NB
+            last = NB.last_build(str(proj.blend))
+            if last is not None and last[0] == "native":
+                raise UsageError(f"{blender} opens the scene in Blender, which reads a .blend: this scene was built "
+                                 f"natively (`mk build --blender` builds the .blend)")
         return proj.blend
     raise UsageError("no scene: pass a .blend or run inside a project whose mk.toml sets [project] blend")
 

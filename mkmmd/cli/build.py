@@ -20,11 +20,19 @@ STAGES = ["scene", "sets", "props", "vehicles", "cast", "pose", "motion", "fligh
 BUILDING = STAGES[:-3]                     # what --until names; clip, save and bake follow
 PEAK_FILE = "build_memory.json"            # in the project's cache: the last build's peak (one Blender's resident memory)
 MARGIN = 2e9                               # bytes to spare beyond two Blenders at that peak
-BACKENDS = ("blender", "auto", "native")   # the user config's `build` (MK_BUILD), without --native / --blender:
-#                                            Blender; native unless the native side refuses the project (`_native`);
-#                                            native, a refused stage failing the build
+BACKENDS = ("auto", "native", "blender")   # the user config's `build` (MK_BUILD), without --native / --blender:
+#                                            native unless the native side refuses the project or is not built
+#                                            (`_native`), then Blender; native, a refused stage failing the build;
+#                                            Blender
 
-HELP = """Build the project's scene from mk.toml in one Blender session and save it to [project] blend.
+HELP = """Build the project's scene from mk.toml and save it beside [project] blend.
+
+Without --native or --blender the build is native (in this process, no Blender: it saves the scene file
+<blend minus .blend>.scene/ and the bake) unless the native side refuses something the project asks for or is not
+built here; then one line says why and Blender builds it (one Blender session, the .blend and the bake). `build` in
+the user config (MK_BUILD) chooses otherwise: "auto" (this), "native", "blender". mk check, mk q, mk grip, mk render
+and mk look read either build; what only Blender can do with a scene (a Blender render engine, mk serve) asks for
+`mk build --blender`.
 
 Stages, in order: """ + " ".join(STAGES) + """. Each reads its own sections of mk.toml:
   scene     [scene], [[output]]       fps, frame range with the pre-roll before frame0, render size
@@ -72,12 +80,12 @@ and the build log as JSON; WARNING lines in the log are worth reading (a hand sh
 limit, a pattern matching nothing).
 
 Examples:
-  mk build                         # everything, save to [project] blend
+  mk build                         # everything, natively where the native side takes the project
   mk build --until pose --out build/pose_test.blend
   mk build --skip sim              # no secondary motion (fast look at poses and performance)
   mk build --bake                  # bake the saved scene again (after an mk upgrade), without building it
-  mk build --native                # no Blender: the stages on the native scene in this process (mkmmd.native.build),
-                                   # the scene file <blend>.scene/ instead of the .blend, the bake by mkr-rig
+  mk build --blender               # in Blender (the reference): the .blend, for what draws or opens it in Blender
+  mk build --native                # natively or not at all: a stage the native side refuses fails the build
 """
 
 
@@ -108,7 +116,8 @@ def add(sub):
                         "whole (no stamps) into a scratch out and compare it with what this build left (scene file at "
                         "tolerance 0, bakediff at 0, the files beside it): the report's \"verify_stamps\"; exit 1 "
                         "when they differ")
-    p.add_argument("--blender", action="store_true", help="build in Blender (the reference backend)")
+    p.add_argument("--blender", action="store_true",
+                   help="build in Blender (the reference backend): saves the .blend")
     add_project_arg(p)
     p.set_defaults(func=run)
 
@@ -216,6 +225,11 @@ def _native(args, proj, out, auto=False):
         stages = [s for s in stages if s not in args.skip]
         job = {"project": proj.to_job(), "config": NB.config(), "args": {"stages": stages, "out": out, "cache": cache}}
         if auto:
+            why = NB.unready()
+            if why is not None:
+                print(f"mk build: Blender builds this project: the native build is not built here: {why}",
+                      file=sys.stderr)
+                return None
             why = NB.refusal(job)
             if why is not None:
                 print(f"mk build: Blender builds this project: native refuses {why[0]}: {why[1]}", file=sys.stderr)

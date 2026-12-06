@@ -107,7 +107,8 @@ blender -b SCENE.blend -y --python-exit-code 3 --python-expr BOOT -- job.json re
 - `mk serve SCENE.blend` keeps one Blender alive on a Unix socket. The bridge uses it automatically for the ops that
   leave the scene as they found it (`ping`, `list`, `q`, `sample`, `visibility`, `hand_model`), which matters for big files:
   `mk q`, `mk check` and `mk grip` answer in under a second. Ops that change scene state (`look` hides objects, removes markers,
-  adds a camera; `build`; `render_frames`) always get a fresh Blender.
+  adds a camera; `build`; `render_frames`) always get a fresh Blender. A scene built natively needs no server (those
+  commands read its scene file in their own process) and `mk serve` refuses it.
 - `sample` is how numbers leave Blender: one pass over a set of frames writes posed bone and object matrices, rest
   matrices, expression values, the active camera, resolved colliders, evaluated meshes (world-space triangles of what
   a render shows, for [`form`](#form)) and a character's skinned limbs on every frame, with their rest shape (for
@@ -187,7 +188,7 @@ collections|actions|objects` lists names; `--summary` prints min, max and mean.
 | `player` | `MK_PLAYER` | none: the system's opener (`mk play`) |
 | `vaapi_device` | `MK_VAAPI_DEVICE` | `/dev/dri/renderD128`: the GPU `mk post --encoder vaapi` encodes on |
 | `blender_memory` | `MK_BLENDER_MEMORY` | `0.6`: the share of the RAM one Blender job may hold, in a systemd scope of its own ([The bridge](#the-bridge)); `0` or `"off"`: no scope |
-| `build` | `MK_BUILD` | `blender`: the backend of `mk build` without `--native` or `--blender` ([native_build.md](native_build.md#when-mk-build-builds-natively)): `blender`, `auto` (native unless the native side refuses the project, which `mk build` says in one line before building in Blender) or `native` (a stage the native side refuses fails the build) |
+| `build` | `MK_BUILD` | `auto`: the backend of `mk build` without `--native` or `--blender` ([native_build.md](native_build.md#when-mk-build-builds-natively)): `auto` (native unless the native side refuses the project or is not built on the machine, which `mk build` says in one line before building in Blender), `native` (a stage the native side refuses fails the build) or `blender` |
 | `native_stamps` | `MK_NATIVE_STAMPS` (`1` or `0`) | `true`: a native build records what each stage read and, the next time, restores the stages whose reads did not change instead of running them; `false` (or `MK_NATIVE_STAMPS=0`): every stage runs every time ([native_build.md](native_build.md#when-mk-build-builds-natively)) |
 
 Environment only: `MK_CONFIG` (the config file, default `~/.config/mk/config.toml`), `MK_CACHE` (the user scratch folder:
@@ -733,7 +734,10 @@ height.
 
 ## Building
 
-`mk build` assembles the scene from `mk.toml` in one Blender session and saves it to `[project] blend` (`--out` saves elsewhere,
+`mk build` assembles the scene from `mk.toml` and saves it beside `[project] blend`: natively where it can (in mk's own
+process, no Blender: the scene file `<blend minus .blend>.scene/`), else, or with `--blender`, in one Blender session
+(the .blend); [native_build.md](native_build.md#when-mk-build-builds-natively) says which and why. Both write the bake,
+and `mk check`, `mk q`, `mk grip`, `mk look` and `mk render` read either (`--out` saves elsewhere,
 `--until STAGE` stops after a stage and saves, `--skip STAGE` leaves one out). It prints the per-stage report and the build log as
 JSON; `WARNING` lines in the log are findings (a hand short of its goal, a prop over its form limit, a pattern that matches
 nothing). Solvers (secondary motion, grips, the pen) run outside Blender as `python -m <module> IN.npz OUT.npz` on the CLI's
@@ -8241,8 +8245,9 @@ slots = { gold = "#f2c46d" }        # one slot overridden for this project
 
 With `engine = "mkr"` the final preset's own 64 samples are drawn as 36 of twice the scene's shadow rays ([mkr](#mkr): its samples).
 
-`[render]` (all optional) overrides the preset: `samples`, `shutter` (the motion blur shutter, 0.35), `engine` (`eevee`, the
-default (EEVEE Next), `cycles`, `workbench` or `mk`, below) and `fast_look` (true; `false` has mkr draw the vector look's
+`[render]` (all optional) overrides the preset: `samples`, `shutter` (the motion blur shutter, 0.35), `engine` (`eevee`,
+`cycles`, `workbench`, `mk` or `mkr`, below; without it the scene's own: a .blend's, EEVEE Next, and mkr for a scene built
+natively, which has no Blender engine) and `fast_look` (true; `false` has mkr draw the vector look's
 passes the exact way: [mkr's looks](#mkrs-looks)). A fisheye shot ([Fisheye shots](#fisheye-shots)) needs `cycles`:
 under another engine the render stops before it starts, naming the frame and the camera. `--samples`, `--percent` and `--engine` override both for one run; `--output NAME` renders some
 outputs, `--frames SPEC` some frames (default the whole clip), `--jobs N` runs N Blender processes per output that share the frames.

@@ -93,7 +93,7 @@ def add(sub):
     p.add_argument("--samples", type=int, help="render samples (default: the preset's, or [render] samples)")
     p.add_argument("--percent", type=int, help="resolution percentage (default: the preset's, 50 or 100)")
     p.add_argument("--engine", choices=ENGINES, help="the render engine for this run (default: [render] engine, else the "
-                   "scene's own)")
+                   "scene's own: a .blend's Blender engine, mkr for a scene built natively)")
     p.add_argument("--no-styles", action="store_true", help="ignore the shots' silhouette / reflection looks")
     p.add_argument("--no-transitions", action="store_true",
                    help="do not render the layers of [[transition]] / [[insert]] / [[glitch]]")
@@ -293,6 +293,8 @@ def run(args):
         cfg["percent"] = args.percent
     if args.engine:
         cfg["engine"] = args.engine
+    if not cfg.get("engine") and kind == "native":
+        cfg["engine"] = "mkr"                              # a scene file has no Blender engine of its own: mkr draws it
     if args.samples:
         cfg["samples"] = args.samples
     if args.percent:

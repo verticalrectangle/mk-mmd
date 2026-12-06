@@ -101,6 +101,18 @@ def rig_bin():
     return rig.library_path().parent / "mkr-rig"
 
 
+def unready():
+    """Why the native build cannot run here, else None: its library is missing or of another interface version
+    (`mkmmd.native.rig.lib`), or the `mkr-rig` beside it (the bake's) is not built."""
+    from . import rig
+    try:
+        rig.lib()
+    except rig.RigError as e:
+        return str(e)
+    b = rig_bin()
+    return None if b.is_file() else f"mkr-rig not found: {b} (build it: cargo build --release -p mkr-rig)"
+
+
 def config():
     """The job's configuration as `mkmmd.bridge.run` gives Blender's build: the model addon, the assets, the solvers'
     Python (this one), Blender's memory share."""
