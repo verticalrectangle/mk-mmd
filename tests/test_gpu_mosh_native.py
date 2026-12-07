@@ -1,7 +1,8 @@
 """What a viewer sees of the mosh fields mkr-post alone draws (core.framefx.native_only: there is no CPU path to compare
-with): `clear = "edges"`, a held picture file with its alpha, `clear = "figure"` and a flow `add`ed to the cut's own
-motion, each on synthetic pictures moved by a uniform drift of a known number of pixels a frame, the frames sent in
-order to one plain mkr-post as mk post sends them (tests/gpu_fixtures.py). Skipped without the binary or a GPU."""
+with): `clear = "edges"`, a held picture file with its alpha (and of another size, fitted to cover), `clear = "figure"`
+and a flow `add`ed to the cut's own motion, each on synthetic pictures moved by a uniform drift of a known number of
+pixels a frame, the frames sent in order to one plain mkr-post as mk post sends them (tests/gpu_fixtures.py). Skipped
+without the binary or a GPU."""
 import numpy as np
 import pytest
 from PIL import Image
@@ -91,6 +92,37 @@ def test_a_held_picture_file_is_laid_by_its_alpha_and_carried(gpu, tmp_path):
     assert close(out[30:60, 100 + n:130 + n], want), "the half-alpha square is not mixed by its alpha"
     assert close(out[70:, :], u8(live[70:, :])), "the plate's transparent part covers the live frame"
     assert close(out[30:60, 40:40 + n], u8(live[30:60, 40:40 + n])), "the plate did not move"
+
+
+def test_a_held_picture_file_of_another_size_is_fitted_to_cover_the_output(gpu, tmp_path):
+    """A plate of another size is fitted to cover the output about its middle, the overflow cut: twice the output's
+    size it is its 2 x 2 area average; four times its width and twice its height the same, its middle half kept; a
+    quarter of its height and half its width, two flat halves, it is scaled up 4 x with the halves meeting in the
+    frame's middle. Seen on the mosh's first frame, carried K px."""
+    w, h = SIZE
+    noise = np.random.default_rng(3).integers(0, 256, (2 * h, 4 * w, 3), np.uint8)
+    a, b = np.int16([230, 51, 77]), np.int16([51, 128, 230])
+    halves = np.zeros((h // 4, w // 2, 3), np.uint8)
+    halves[:, :w // 4], halves[:, w // 4:] = a, b
+
+    def area(pic):                                                     # 2 x 2 average
+        return pic.astype(np.float64).reshape(pic.shape[0] // 2, 2, pic.shape[1] // 2, 2, 3).mean((1, 3))
+    cases = {"twice": (noise[:, :2 * w], area(noise[:, :2 * w])),
+             "wide": (noise, area(noise)[:, w // 2:w // 2 + w]),
+             "small": (halves, None)}
+    for name, (pic, want) in cases.items():
+        path = tmp_path / f"{name}.png"
+        Image.fromarray(pic, "RGB").save(path)
+        spec = {"kind": "mosh", "from": 0.1, "to": 1.0, "block": 40, "flow": DRIFT, "hold": str(path)}
+        ffx = GF.frame_fx(plan(spec)["fx"], SIZE, tmp_path / name, fps=FPS, frame0=F0, hits={},
+                          sprite_of=lambda refs: list(refs))
+        f0 = ffx.fxs[0]["f0"]
+        out = run(gpu, ffx, [f0], lambda f: picture(f))[f0][:, K:]
+        if want is not None:
+            assert close(out, np.round(want[:, :-K]).astype(np.int16)), f"{name}: not fitted to cover"
+        else:
+            assert close(out[:, :w // 2 - 8 - K], np.broadcast_to(a, (h, w // 2 - 8 - K, 3))), "small: left half"
+            assert close(out[:, w // 2 + 8:], np.broadcast_to(b, (h, w // 2 - 8 - K, 3))), "small: right half"
 
 
 def test_her_figure_sweeps_the_held_picture_away_and_the_flow_carries_the_hole_on(gpu, tmp_path):

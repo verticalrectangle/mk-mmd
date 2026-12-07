@@ -331,9 +331,17 @@ pub fn area_tab(ssize: u32, dsize: u32) -> Vec<Vec<(u32, f32)>> {
 /// cv2.resize(src, (dw, dh), interpolation=INTER_AREA) of a float plane shrunk (sw x sh -> dw x dh), by OpenCV's
 /// general tables (its fast path for whole factors adds in another order: within an ulp).
 pub fn resize_area(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu::Buffer, (dw, dh): (u32, u32)) {
-    let xs = area_tab(sw, dw);
-    let ys = area_tab(sh, dh);
-    let head = (dw + 1 + dh + 1) as usize;
+    resize_area_box(cx, src, (sw, sh), dst, (dw, dh), [0, 0, dw, dh]);
+}
+
+/// The box [x0, x1) x [y0, y1) of `resize_area`'s dw x dh result into `dst` (a plane of the box's size), the rest
+/// not worked out.
+pub fn resize_area_box(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu::Buffer, (dw, dh): (u32, u32),
+                       [x0, y0, x1, y1]: [u32; 4]) {
+    let xs = &area_tab(sw, dw)[x0 as usize..x1 as usize];
+    let ys = &area_tab(sh, dh)[y0 as usize..y1 as usize];
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let head = (bw + 1 + bh + 1) as usize;
     let mut tab: Vec<u32> = vec![0; head];
     let put = |list: &[Vec<(u32, f32)>], at: usize, tab: &mut Vec<u32>| {
         for (i, taps) in list.iter().enumerate() {
@@ -345,10 +353,10 @@ pub fn resize_area(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: 
         }
         tab[at + list.len()] = tab.len() as u32;
     };
-    put(&xs, 0, &mut tab);
-    put(&ys, dw as usize + 1, &mut tab);
+    put(xs, 0, &mut tab);
+    put(ys, bw as usize + 1, &mut tab);
     let t = cx.table("area", &tab);
-    let p = Params { sw, sh, flag: dw + 1, ..Params::size(dw, dh) };
+    let p = Params { sw, sh, flag: bw + 1, ..Params::size(bw, bh) };
     run(cx, "resize_area", p, &[(1, src), (2, dst), (5, &t)]);
 }
 

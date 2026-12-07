@@ -623,10 +623,14 @@ def _flow(v, what):
 
 def _hold(v, what):
     """A mosh's `hold`: None (the cut's frame before the span, or with a `flow` its first), a clip second (the cut's
-    frame there, as it reached the mosh) or a picture file (str: project-relative, absolute or ~/..., fitted to cover
-    the frame and laid over it by its alpha, carried with its alpha)."""
-    if v is None or (isinstance(v, str) and v.strip()):
-        return v.strip() if isinstance(v, str) else None
+    frame there, as it reached the mosh) or a picture file (str: project-relative, absolute or ~/...; a PNG of any size,
+    fitted to cover the frame by mkr-post and laid over it by its alpha, carried with its alpha)."""
+    if isinstance(v, str) and v.strip():
+        if not v.strip().lower().endswith(".png"):
+            raise FxError(f"{what}: hold = {v!r}: a picture file a mosh holds is a PNG (mkr-post reads no other)")
+        return v.strip()
+    if v is None:
+        return None
     return float(_num(v, f"{what} hold", lo=0.0))
 
 

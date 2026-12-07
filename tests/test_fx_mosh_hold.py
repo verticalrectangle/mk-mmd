@@ -33,6 +33,7 @@ def runner(pl, frames):
     ({"hold": -1.0}, "hold"),
     ({"hold": "  "}, "hold"),
     ({"clear": "blocks"}, "clear"),
+    ({"hold": "plate.jpg"}, "is a PNG"),
     ({"clear": ["edges", "x"]}, "clear"),
     ({"clear": "figure"}, "needs the figure's `objects`"),
     ({"flow": {"kind": "drift", "add": 1}}, "flow add"),

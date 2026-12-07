@@ -10,22 +10,24 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 /// How a file is read: a picture (RGB: alpha 255), a layer (straight RGBA, cut to the size when a pixel or two larger,
-/// as read_rgba does), a mask (grey: its first channel) or a luma (Pillow's convert("L"): (19595 r + 38470 g + 7471 b
-/// + 0x8000) >> 16, one byte a pixel: `read_luma`; a figure's coverage as mkmmd.cutfx.read_figure reads it).
+/// as read_rgba does), a mask (grey: its first channel), a luma (Pillow's convert("L"): (19595 r + 38470 g + 7471 b
+/// + 0x8000) >> 16, one byte a pixel: `read_luma`; a figure's coverage as mkmmd.cutfx.read_figure reads it) or a
+/// picture at its own size (straight RGBA, any size: `read_own`; a mosh's held picture file).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Picture,
     Layer,
     Mask,
     Luma,
+    Own,
 }
 
-/// The file at `path` as w * h packed RGBA8 words (`kind` says how: not Luma, which `read_luma` reads), or an error
-/// naming the file when it cannot be read or is another size than mk post would read without resampling. Each row is
-/// packed as it is decoded (an interlaced file whole first).
+/// The file at `path` as w * h packed RGBA8 words (`kind` says how: not Luma, which `read_luma` reads, nor Own:
+/// `read_own`), or an error naming the file when it cannot be read or is another size than mk post would read without
+/// resampling. Each row is packed as it is decoded (an interlaced file whole first).
 pub fn read(path: &Path, w: u32, h: u32, kind: Kind) -> Result<Vec<u32>> {
-    if kind == Kind::Luma {
-        bail!("{}: a luma is read by read_luma", path.display());
+    if kind == Kind::Luma || kind == Kind::Own {
+        bail!("{}: a luma is read by read_luma, a picture at its own size by read_own", path.display());
     }
     let mut out = Vec::with_capacity(w as usize * h as usize);
     rows(path, w, h, kind, |row, channels| pack_row(row, &mut out, channels, kind))?;
@@ -39,15 +41,23 @@ pub fn read_luma(path: &Path, w: u32, h: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The file at `path` at its own size (Kind::Own): its packed RGBA8 words, straight, and that size (w, h).
+pub fn read_own(path: &Path) -> Result<(Vec<u32>, [u32; 2])> {
+    let mut out = Vec::new();
+    let size = rows(path, 0, 0, Kind::Own, |row, channels| pack_row(row, &mut out, channels, Kind::Own))?;
+    Ok((out, size))
+}
+
 /// Each of the first h rows of the file at `path` (its first w pixels, `channels` 8-bit samples each) handed to `each`
 /// as it is decoded (an interlaced file whole first), once the file is a PNG of w x h (`kind` Layer: a pixel or two
-/// larger) with 8-bit samples after expanding.
-fn rows(path: &Path, w: u32, h: u32, kind: Kind, mut each: impl FnMut(&[u8], usize)) -> Result<()> {
+/// larger; Own: any size, all of it) with 8-bit samples after expanding; the size read.
+fn rows(path: &Path, w: u32, h: u32, kind: Kind, mut each: impl FnMut(&[u8], usize)) -> Result<[u32; 2]> {
     let file = File::open(path).with_context(|| format!("{}: cannot open", path.display()))?;
     let mut decoder = png::Decoder::new(BufReader::with_capacity(1 << 20, file));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().with_context(|| format!("{}: not a PNG", path.display()))?;
     let (fw, fh) = (reader.info().width, reader.info().height);
+    let (w, h) = if kind == Kind::Own { (fw, fh) } else { (w, h) };
     let fits = match kind {
         Kind::Layer => fw >= w && fh >= h && fw - w <= 1 && fh - h <= 1,
         _ => fw == w && fh == h,
@@ -66,6 +76,7 @@ fn rows(path: &Path, w: u32, h: u32, kind: Kind, mut each: impl FnMut(&[u8], usi
     if depth != png::BitDepth::Eight {
         bail!("{}: {:?} samples after expanding", path.display(), depth);
     }
+    let size = [w, h];
     let (w, h) = (w as usize, h as usize);
     if reader.info().interlaced {
         let mut buf = vec![0u8; reader.output_buffer_size()];
@@ -73,14 +84,14 @@ fn rows(path: &Path, w: u32, h: u32, kind: Kind, mut each: impl FnMut(&[u8], usi
         for y in 0..h {
             each(&buf[y * info.line_size..y * info.line_size + w * channels], channels);
         }
-        return Ok(());
+        return Ok(size);
     }
     for _ in 0..h {
         let row = reader.next_row().with_context(|| format!("{}: cannot decode", path.display()))?
             .with_context(|| format!("{}: rows missing", path.display()))?;
         each(&row.data()[..w * channels], channels);
     }
-    Ok(())
+    Ok(size)
 }
 
 /// Pillow's convert("L") of an 8-bit RGB pixel.

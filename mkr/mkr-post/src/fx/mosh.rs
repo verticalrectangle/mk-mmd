@@ -6,10 +6,10 @@
 //! With a flow, the picture as it reaches the op on the span's first frame (or the held second's frame) is held and
 //! carried its `carries` whole-pixel steps along the flow's fixed block moves on every frame; with `add` the flow is
 //! carried after each step of the cut's own motion instead. A held picture may carry an alpha (`alpha`: a picture
-//! file it holds, `plate`, premultiplied; or a mosh that clears): what is read past the frame's edges is then empty
-//! (`edges`) and her figure on each frame empties what lies under it (`sweeps`), so the motion drags the held picture
-//! off the frame and carries what she swept away on. The held picture stays here from one frame to the next
-//! (Ctx::held).
+//! file it holds, `plate`, a PNG of any size read here, premultiplied and fitted to cover the frame; or a mosh that
+//! clears): what is read past the frame's edges is then empty (`edges`) and her figure on each frame empties what lies
+//! under it (`sweeps`), so the motion drags the held picture off the frame and carries what she swept away on. The
+//! held picture stays here from one frame to the next (Ctx::held).
 
 use std::sync::Arc;
 
@@ -17,9 +17,9 @@ use anyhow::{Result, bail};
 use bytemuck::{Pod, Zeroable};
 use serde::Deserialize;
 
-use super::figure::{self, plane_bytes};
+use super::figure::{self, BORDER_REPLICATE, plane_bytes};
 use super::pixelsort::Mask;
-use super::{Ctx, Decoded, Drawn, Effect, Input};
+use super::{Ctx, Decoded, Drawn, Effect, Input, sky};
 use crate::pngio::Kind;
 
 const SRC: &str = concat!(include_str!("../shaders/sample.wgsl"), "\n", include_str!("../shaders/fx_mosh.wgsl"));
@@ -34,13 +34,13 @@ pub struct Flow {
     pub carries: u32,
 }
 
-/// Mosh `id` on `frame`. Held from `plate` (a picture file of the frame's size, RGBA, premultiplied here), else
-/// `start` (the cut's frame, a PNG), else the picture as it reaches the op, and carried along `steps` ((frame g, the
-/// blocks of the motion into g: gw x gh x 2 float32 kept on disk), every one since the start) and/or a `flow` (its
-/// moves on every frame, or with `add` after each step). `sweeps` ((frame g, her figure layer there)) empty the held
-/// picture under her after frame g's motion; `edges` empties what is read past the frame; `alpha`: the held picture
-/// carries an alpha and is laid by it. `cols` and `rows` the block each pixel's column and row read; mixed in by the
-/// strength `s` (0: the held picture goes on, the frame is left as it is), with a mask by the figure.
+/// Mosh `id` on `frame`. Held from `plate` (a PNG of any size, RGBA, premultiplied and fitted to cover the frame here:
+/// `plate`), else `start` (the cut's frame, a PNG), else the picture as it reaches the op, and carried along `steps`
+/// ((frame g, the blocks of the motion into g: gw x gh x 2 float32 kept on disk), every one since the start) and/or a
+/// `flow` (its moves on every frame, or with `add` after each step). `sweeps` ((frame g, her figure layer there)) empty
+/// the held picture under her after frame g's motion; `edges` empties what is read past the frame; `alpha`: the held
+/// picture carries an alpha and is laid by it. `cols` and `rows` the block each pixel's column and row read; mixed in
+/// by the strength `s` (0: the held picture goes on, the frame is left as it is), with a mask by the figure.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Mosh {
     pub id: u32,
@@ -90,7 +90,7 @@ impl Effect for Mosh {
     fn inputs(&self) -> Vec<Input> {
         let n = (self.gw * self.gh * 2) as usize;
         let mut out: Vec<Input> = self.start.iter().map(|p| Input::Png(p.clone(), Kind::Picture)).collect();
-        out.extend(self.plate.iter().map(|p| Input::Png(p.clone(), Kind::Layer)));
+        out.extend(self.plate.iter().map(|p| Input::Png(p.clone(), Kind::Own)));
         out.extend(self.steps.iter().map(|(_, p)| Input::Kept { path: p.clone(), count: n }));
         out.extend(self.flow.iter().map(|f| Input::Kept { path: f.moves.clone(), count: n }));
         out.extend(self.sweeps.iter().map(|(_, p)| Input::Png(p.clone(), Kind::Luma)));
@@ -110,7 +110,7 @@ impl Effect for Mosh {
         let p = Params {
             w, h, gw: self.gw, masked: self.mask.as_ref().map_or(0, |m| if m.inside { 1 } else { 2 }),
             s: self.s as f32, one_minus: (1.0 - self.s) as f32, carries: self.flow.as_ref().map_or(0, |f| f.carries),
-            edges: self.edges as u32, alpha: self.alpha as u32, plate: self.plate.is_some() as u32,
+            edges: self.edges as u32, alpha: self.alpha as u32,
             ..Default::default()
         };
         let u = cx.uniform(&p);
@@ -138,20 +138,21 @@ impl Effect for Mosh {
         };
         if restart {
             // the picture it starts from: the plate, the start, or the picture as it reaches the op
-            let target = if self.alpha { &tmp } else { &held };
             if self.plate.is_some() {
-                let b = cx.upload(&all[plate_k], &inputs[plate_k]);
-                figure::unpack(cx, &b, target, w, h);
-            } else if self.start.is_some() {
-                let b = cx.upload(&all[start_k], &inputs[start_k]);
-                figure::unpack(cx, &b, target, w, h);
+                plate(cx, &all[plate_k], &inputs[plate_k], &held, (w, h))?;
             } else {
-                let src = cx.src.clone();
-                figure::copy(cx, &src, target, w, h);
-            }
-            if self.alpha {                               // premultiplied by the plate's alpha, or opaque
-                let ready = cx.kernel("fx_mosh", SRC, "ready");
-                cx.pass(&ready, &[(0, &u), (1, &tmp), (2, &held)], crate::gpu::tiles(w, h));
+                let target = if self.alpha { &tmp } else { &held };
+                if self.start.is_some() {
+                    let b = cx.upload(&all[start_k], &inputs[start_k]);
+                    figure::unpack(cx, &b, target, w, h);
+                } else {
+                    let src = cx.src.clone();
+                    figure::copy(cx, &src, target, w, h);
+                }
+                if self.alpha {                           // made opaque
+                    let ready = cx.kernel("fx_mosh", SRC, "ready");
+                    cx.pass(&ready, &[(0, &u), (1, &tmp), (2, &held)], crate::gpu::tiles(w, h));
+                }
             }
         }
         let moves = if self.flow.is_some() { Some(cx.upload(&all[flow_k], &inputs[flow_k])) } else { None };
@@ -205,4 +206,45 @@ impl Effect for Mosh {
         cx.pass(&mix, &[(0, &u), (1, &held), (2, &dst), (6, &img), (7, &fig), (8, &lut)], crate::gpu::tiles(w, h));
         Ok(Drawn::Dst)
     }
+}
+
+/// The picture file a mosh holds (`input`, read at its own size pw x ph: Kind::Own) into `held` (the frame's w x h),
+/// premultiplied by its alpha (the `ready` kernel) and fitted to cover the frame (`cover`): shrunk by area (INTER_AREA,
+/// the frame's box of it alone worked out) when larger, else bicubic (the sky's warp, its edges replicated: a
+/// whole-pixel crop when it is scaled by 1). A picture of the frame's size is held as it is.
+fn plate(cx: &mut Ctx, input: &Input, decoded: &Arc<Decoded>, held: &wgpu::Buffer, (w, h): (u32, u32)) -> Result<()> {
+    let Decoded::Sized(_, [pw, ph]) = **decoded else {
+        bail!("mosh: {input:?}: not read at its own size");
+    };
+    let same = (pw, ph) == (w, h);
+    let b = cx.upload(input, decoded);
+    let pic = cx.scratch("mosh_plate", plane_bytes(pw, ph));
+    figure::unpack(cx, &b, &pic, pw, ph);
+    let pre = if same { held.clone() } else { cx.scratch("mosh_plate_pre", plane_bytes(pw, ph)) };
+    let u = cx.uniform(&Params { w: pw, h: ph, plate: 1, ..Default::default() });
+    let ready = cx.kernel("fx_mosh", SRC, "ready");
+    cx.pass(&ready, &[(0, &u), (1, &pic), (2, &pre)], crate::gpu::tiles(pw, ph));
+    if same {
+        return Ok(());
+    }
+    let ((cw, ch), (x0, y0)) = cover((pw, ph), (w, h));
+    if cw < pw {
+        figure::resize_area_box(cx, &pre, (pw, ph), held, (cw, ch), [x0, y0, x0 + w, y0 + h]);
+    } else {
+        let (sx, sy) = (pw as f64 / cw as f64, ph as f64 / ch as f64);
+        let m = [sx as f32, 0.0, ((x0 as f64 + 0.5) * sx - 0.5) as f32,
+                 0.0, sy as f32, ((y0 as f64 + 0.5) * sy - 0.5) as f32];
+        sky::cubic(cx, &pre, (pw, ph), held, (w, h), &m, BORDER_REPLICATE, [0.0; 3]);
+    }
+    Ok(())
+}
+
+/// How a pw x ph picture covers a w x h frame: scaled about its middle by k = max(w / pw, h / ph) to (max(w, ceil(pw
+/// k)), max(h, ceil(ph k))) (a hair over a whole px taken as that px), and where the frame's box starts in that (the
+/// overflow cut evenly).
+fn cover((pw, ph): (u32, u32), (w, h): (u32, u32)) -> ((u32, u32), (u32, u32)) {
+    let k = (w as f64 / pw as f64).max(h as f64 / ph as f64);
+    let side = |p: u32, f: u32| ((p as f64 * k - 1e-6).ceil() as u32).max(f);
+    let (cw, ch) = (side(pw, w), side(ph, h));
+    ((cw, ch), ((cw - w) / 2, (ch - h) / 2))
 }

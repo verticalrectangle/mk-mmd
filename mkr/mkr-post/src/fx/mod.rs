@@ -208,7 +208,8 @@ pub enum Drawn {
 /// A file an op reads besides the picture.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Input {
-    /// An 8-bit PNG of the output's size, read as mk post reads it (pngio::Kind); cached by path.
+    /// An 8-bit PNG of the output's size, read as mk post reads it (pngio::Kind), or of any size (Kind::Own); cached
+    /// by path.
     Png(String, Kind),
     /// `count` float32 (little endian) Python wrote for this frame, removed once read; never cached.
     F32 { path: String, count: usize },
@@ -227,6 +228,8 @@ pub enum Input {
 pub enum Decoded {
     /// One packed RGBA8 word per pixel (pngio::read).
     Packed(Vec<u32>),
+    /// One packed RGBA8 word per pixel of a picture read at its own size (pngio::read_own), and that size (w, h).
+    Sized(Vec<u32>, [u32; 2]),
     /// A figure layer (read as pngio::Kind::Luma): its luma, one byte a pixel (uploaded so, widened on the GPU to the
     /// words the kernels read: Ctx::upload), and where it covers anything.
     Figure(Vec<u8>, Cover),
@@ -238,7 +241,7 @@ pub enum Decoded {
 impl Decoded {
     pub fn bytes(&self) -> &[u8] {
         match self {
-            Decoded::Packed(v) => bytemuck::cast_slice(v),
+            Decoded::Packed(v) | Decoded::Sized(v, _) => bytemuck::cast_slice(v),
             Decoded::Figure(v, _) => v,
             Decoded::Floats(v) => bytemuck::cast_slice(v),
             Decoded::Planes(v) => v,
@@ -380,6 +383,10 @@ pub fn read(input: &Input, w: u32, h: u32) -> Result<Arc<Decoded>> {
                     let px = pngio::read_luma(std::path::Path::new(path), w, h)?;
                     let cover = Cover::new(&px, w, h);          // on the reader's thread, beside the bytes
                     Decoded::Figure(px, cover)
+                }
+                Input::Png(path, Kind::Own) => {
+                    let (px, size) = pngio::read_own(std::path::Path::new(path))?;
+                    Decoded::Sized(px, size)
                 }
                 Input::Png(path, kind) => Decoded::Packed(pngio::read(std::path::Path::new(path), w, h, *kind)?),
                 Input::Kept { path, count } => Decoded::Floats(floats(path, *count)?),

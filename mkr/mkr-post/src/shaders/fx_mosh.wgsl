@@ -9,7 +9,8 @@
 //          INTER_NEAREST, BORDER_REPLICATE, again and again): each step a pixel takes the one its block's move behind
 //          it, so the steps chain into one read through where each lands; with `edges` a read that passes the
 //          frame's edge on the way is empty
-//   ready  the picture a mosh starts from, into `dst`: premultiplied by its alpha (a plate) or made opaque
+//   ready  the picture a mosh starts from, into `dst`: premultiplied by its alpha (a plate, at its own size, before it
+//          is fitted to the frame) or made opaque
 //   sweep  the held picture emptied under her figure (times 1 - its coverage), premultiplied as it is
 //   mix    img * (1 - a) + held * a, a the strength (times the mask's region: the figure's coverage or 1 - it); a held
 //          picture with an alpha (premultiplied) is laid by it: img * (1 - a * A) + held * a

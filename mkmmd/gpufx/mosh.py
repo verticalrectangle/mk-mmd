@@ -5,9 +5,10 @@ it starts from; mkr-post keeps the held picture from frame to frame and takes on
 frame before. With a made-up `flow`: its block moves (FrameFx._flow) written once, the picture carried along them
 frame after frame from the span's first frame as it reaches the mosh (or the held second's frame); a flow that `add`s
 is carried after each step of the cut's own motion. What mkr-post alone draws (core.framefx.native_only): a picture
-file held (`plate`, the output's size, laid by its alpha), `clear` (`edges`: what comes from past the frame is empty;
-`figure`: her figure layer on each frame empties what lies under it, `sweeps`). A frame the cut has not rendered, or a
-flowing mosh whose frame before went another way, is drawn on the CPU (which refuses what is native only)."""
+file held (`plate`: the PNG's path; mkr-post reads it, fits it to cover the output and lays it by its alpha), `clear`
+(`edges`: what comes from past the frame is empty; `figure`: her figure layer on each frame empties what lies under it,
+`sweeps`). A frame the cut has not rendered, or a flowing mosh whose frame before went another way, is drawn on the
+CPU (which refuses what is native only)."""
 import os
 from pathlib import Path
 
@@ -82,7 +83,7 @@ def ops(ffx, fx, frame):
             return None
         op["mask"] = {"figure": str(fig), "inside": fx["mask"] == "figure"}
     if isinstance(fx["hold"], str):
-        op["plate"] = _plate(ffx, fx)
+        op["plate"] = str(ffx._sprite_of([fx["hold"]])[0])
     op["alpha"] = isinstance(fx["hold"], str) or bool(fx["clear"])
     op["edges"] = "edges" in fx["clear"]
     if "figure" in fx["clear"]:
@@ -108,30 +109,6 @@ def dropped(ffx, frame):
     for notes in (st["flowed"], st.get("swept", {}), st.get("handed", {})):
         for i in [i for i, g in notes.items() if g == frame]:
             del notes[i]
-
-
-def _plate(ffx, fx):
-    """The picture file a mosh holds, as mkr-post reads it: a PNG of the output's size, the file itself when it is one,
-    else fitted to cover the output (scaled about its middle, the overflow cut) and written once to the scratch folder,
-    as a sticker's tiles are (mkmmd.gpufx.figure.tile_files)."""
-    from PIL import Image
-    path = str(ffx._sprite_of([fx["hold"]])[0])
-    with Image.open(path) as im:
-        size, fmt = im.size, im.format
-    if fmt == "PNG" and tuple(size) == tuple(ffx.size):
-        return path
-    st, key = _state(ffx), (fx["index"], "plate")
-    if key not in st["blocks"]:
-        W, H = ffx.size
-        with Image.open(path) as im:
-            im = im.convert("RGBA")
-            k = max(W / im.width, H / im.height)
-            w, h = max(W, int(np.ceil(im.width * k))), max(H, int(np.ceil(im.height * k)))
-            im = im.resize((w, h), Image.LANCZOS).crop(((w - W) // 2, (h - H) // 2, (w - W) // 2 + W, (h - H) // 2 + H))
-            out = Path(ffx.paths.scratch) / f"{os.getpid()}-moshplate{fx['index']}.png"
-            im.save(out)
-        st["blocks"][key] = str(out)
-    return st["blocks"][key]
 
 
 def _flowing(ffx, fx, frame):
