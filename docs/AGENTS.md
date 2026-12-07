@@ -115,6 +115,11 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    beside her with a cup that `rattle`s and a `scissors` anchor): a tall window right behind her head onto a blue paper sky
    and a low skyline, pendant lamps, bunting, a shelf of cups, a chalkboard, and a border of sky over the room whose old
    taped rip over her bursts open on `cafe.hole` and is taped across on `cafe.slap` (a hand rides `obj('<set>_slap').loc`).
+   `cafe.coffee` dresses the café as a coffee house of wood, brick and rusty iron instead (plain brick round her head, a
+   tall iron window at frame left whose `<set>_pane` a `key` burns a street into, bulbs on cords, a chalkboard, a shelf of
+   cups, her little table, and a paper audience whose penlights come on at `raise` and rock to each `sway` move ON its
+   time, the arcs leaning inward of the dolls): its card's `theatre.cafe.coffee.dolls[].inner_edge` is where a medium's
+   camera must stop to show no sliver of a doll.
    With `office` it is a little office-classroom: a plain wall behind her head, a window whose pane a `key` burns footage
    into, bunting, a framed picture, a flip chart whose sheet goes over the top ON each `flip` (the list under it, a red
    check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
@@ -124,6 +129,11 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, stand folded
    at `zigzag`, hop `jump` high, wear hats; the figure in the middle holds the first two at `hold_R` / `hold_L`: size the
    dolls so their hands are where hers hang, and fit `count` and `zigzag` to the curtains and the safe area).
+   A café table's things (`library:paper_toy_theatre`: a child's card theatre whose opening is a true rectangle for a
+   picture, its control cross and threads keyed by `lift`, `tilt`, `rock`; `library:paper_speech_balloon`: a blank
+   balloon with a scribble on a thread, `swing`, `hoist`, `sag`, `drop`; `library:paper_coffee_cup`: held on `hold`,
+   its coffee leaping ON `leap`) key themselves on her step grid: give them her [[stepped]] `step_from` and `on`. Her
+   wrists go on `toy:wrist_L` / `_R` (resting on the theatre's roof) or `cup:wrist_L` / `_R` (`ride = "cup_cup"`).
 5. **Model what is missing** with the loop under [Modelling props](#modelling-props), and measure it with `form`.
 6. **Measure real people (optional, for performances).** `mk ref search "woman singing in car"`, `mk ref add ID...`, `mk ref track`, `mk ref measure`
    give blink, gaze, nod, sway and mouth numbers shaped like `[perform.<cast>]`, each with a confidence; `mk ref sheet` shows what was
@@ -156,6 +166,10 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   a `crouch` before it to brace. One that floats for seconds (`rise`) gets `air` with `kicks` too (`every = 2` lands them on the
   beats), so its legs tread lazily in turns instead of holding the tuck like a statue, and a `point` past the tucked shin's slope
   (about 55) so its feet hang pointed, not flexed.
+  A dancer's own legs (an arabesque, a retiré, a développé, a foot pointed in front, a rise onto the half toe, a hip
+  out) are `legs` keys in her frame (ankle offsets with `point` and `heel`, `hips`, `pelvis`): they add to a spin's and a
+  marionette's, so a puppet can dance on her threads; seen from the front a leg straight back hides behind her, so take
+  it out to the side of back (x as large as y) and lift it until the knee is straight (the hip to the ankle her leg's length).
   A walk walks with its whole body: `walk = {steps, arms = 0.11}` swings the arms from the shoulders (the hands need a `rest`
   move), turns the pelvis with the legs and the chest against it; a strut is `cross = 1, sway = 0.035, twist = 8, list = 4,
   arms = 0.13` (the feet on one line, the hips over the foot that is down and swinging). Do not play a walk VMD's arms on her
@@ -296,6 +310,12 @@ fingertip bone's `.tail` and the prop.
   wrapped round her, a `neon` `swoop` hoop for the lens to fly through; `draw = [t0, t1]`, `retract` or `chase`, `pulse = { lane =
   "kick" }`. Each is pushed clear of the cast's bodies; read `clear.least_gap_mm` in the report and add a `ribbon_clear` check (it
   measures the scene after the sim). `library:toothbrush` is the giant brush (`use.grip` `hold`, `use.anchor` `brush`).
+- **Line capitals** ([Line capitals](design.md#line-capitals)): `mkmmd/core/linecaps.py` sets words (from the timeline, never
+  printed) as single-stroke capitals in rows and times them in the wake of a pass, a word whole on its pass's last moment;
+  a project script turns the pieces into `[[ribbon]]` `swoop`s with `draw` windows (one material `group` with the surface).
+- **Dust** ([Dust](design.md#dust-a-floor-written-in-with-a-foot)): `[[fx]] kind = "dust"` (mkr-post only): boards under a
+  skin of dust on a floor rectangle projected through the shot's camera, strokes (linecaps' timed points, a JSON file)
+  cleared in it as banded outline letters, rules as ridges, thrown specks, `breaths` that soften; `objects` keeps her clean.
 - **Yarn** ([Yarn](design.md#yarn)): `[[yarn]]` ties a thread of yarn from a bow at a target (`from = "guitar:strap_top"`, the
   worn guitar's horn) to a ball another figure holds (`ball = {at}`: a target or several, their middle: her two wrists and an
   `offset` out to where her palms close; `ball.keys` hand it to another member on a cut), drawn and keyed on the set's `step`
@@ -342,6 +362,10 @@ fingertip bone's `.tail` and the prop.
   they are drawn before it and go with the outgoing shot, while the rest (a hand riding the corner) stays on top. Mark what makes the next
   picture (the sky the paper tears open onto) `under = "incoming"`, from the window's first frame: it is laid on the incoming shot's plate,
   so the transition uncovers it as the frames after the cut show it.
+  A `shape = "quad"` insert pins another shot into an opening of the scene (four world `corners`: a toy theatre's stage) in perspective on
+  every frame, under what `front` names (the valance, the fingers), the shot widened to the opening's shape (a plate shot `<shot>__wide`
+  the library adds); `out = "dive"` pushes the host's camera in until the shot is the frame and the cut, `in = "dive"` pulls back out.
+  Drawn by mkr-post only (`mk post` on the GPU).
 - **Glitches** ([Glitches](design.md#glitches)): `[[glitch]] {from, to, objects}` makes a character (its meshes, `"Rin_*"`, and what it holds) break up in
   jumping slices and colour ghosts and vanish by `to`; the build keeps it hidden after that. Start it on a hit; `seed` gives another take.
 - **Frame effects** ([Frame effects](design.md#frame-effects)): `[[fx]]` bends, smears and draws over the finished pictures: `lens` (a black hole's
@@ -351,7 +375,9 @@ fingertip bone's `.tail` and the prop.
   running out from a point), `slab` (Persona's slanted panels slamming in and flung off), `tint` (the Dark Hour's green over a stop),
   `halftone` (comic print: Ben-Day dots in the shadows, the plates off register), `split` (a broken signal: torn bands, RGB apart) and
   `mosh` (a datamosh: the frame before a cut, graded as it was, dragged along the new shot's motion; with a `flow`, a drift, zoom, swirl or noise,
-  a still's own picture dragged in blocks, and `mask = "ground"` keeps her clean). The collages cut a figure (`objects = "Rin_*"`) out
+  a still's own picture dragged in blocks, and `mask = "ground"` keeps her clean; `hold` drags another picture, a second's frame
+  or a plate of words laid by its alpha; `clear = ["edges", "figure"]` lets the motion drag it off the frame and her body sweep it away, and a
+  flow's `add = true` tears it where the shot stands still; mkr-post alone draws those). The collages cut a figure (`objects = "Rin_*"`) out
   onto flat colour and step on the hits: `grid` (a chessboard of clones, a knight hopping across it), `orbit` (clones on a ring round
   her), `mirror` (folded about a line: with `place` beside it, two of her face each other), `panels` (slanted split screen), `stack`
   (a banded echo; `mirror = true` adds its mirror image about `center`, so one figure flanks her on both sides; its bands may be
@@ -481,6 +507,11 @@ fingertip bone's `.tail` and the prop.
   in a plate, `sheet = "<the sheet's name>"` after that sheet: the light rides the sticker.
   `star` draws a star with four rays (the lower long, the edges split into colours) at a frame or scene point, twinkling,
   pulsing ON `times`, its `size` keyed (grown past the frame it takes the picture white): put a `lens` with its `center` before it.
+  `sleeve` ([Sleeves](design.md#sleeves-a-record-sleeves-hard-copy)) prints a shot as a record sleeve in two inks: her
+  figure (`objects`) copied hard onto a cream page (eyes, nose and mouth kept by a threshold that follows the picture's
+  mean), a `reflection` under a water line (a fraction, keys, or `{point}` under her feet) torn by paper strips, `blocks`
+  of cut paper and `rules` keyed to slide and be laid again on twos, a `spot` part in a second ink; `solid = true` with
+  `ground = "picture"` is her ink silhouette over colour (`mk post` on the GPU only).
   A photo `booth` with `look = "purikura"` ([Picture effects](design.md#picture-effects-pixel-sort-film-camcorder-doodles-photo-booth)) is a
   purikura strip: captures on a `lane` through a beauty filter, pastel frames on dotted paper, sticker stamps (the doodle shapes, now with
   `bow`, `flower`, `twinkle`, `bubble`, `note`, `bunny_ears`, `whiskers`, `blush`), `purikura.marks` (ears on her head) and a date or a word
