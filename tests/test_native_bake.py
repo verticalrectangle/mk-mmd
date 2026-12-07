@@ -274,33 +274,45 @@ def test_a_handed_over_mesh_is_drawn_from_its_dump(built, tmp_path):
     assert tris.tolist() == [[0, 1, 2], [0, 2, 3]]
 
 
-def test_a_ribbons_constants_are_read_off_its_node_group_part():
-    """members_in.json's "ribbons" entry (the walk's by-frame ribbon maker): the numbers ribbon_nodes.tree put in
-    the group, not the module's defaults."""
+def test_a_ribbons_constants_are_read_off_its_node_group_graph():
+    """members_in.json's "ribbons" entry (the walk's by-frame ribbon maker): the numbers ribbon_nodes.tree stored in
+    the group's nodes, from any capture of it (the whole-scene capture of a Blender build has no part table)."""
     from types import SimpleNamespace
     from mkmmd.native import bake as NB
 
     def node(name, kind, ins, **props):
-        return {"name": name, "type": kind, "props": props,
+        return {"name": name, "bl_idname": kind, "props": props,
                 "inputs": [{"identifier": i, "linked": lk, "value": v} for i, lk, v in ins]}
-    tree = {"nodes": [node("Circle", "CURVE_PRIMITIVE_CIRCLE", [("Resolution", False, 7)]),
-                      node("Sub", "SUBDIVIDE_CURVE", [("Curve", True, None), ("Cuts", True, 1)]),
-                      node("Cuts", "MATH", [("Value", True, 0.5), ("Value_001", False, 3.0)], operation="MULTIPLY"),
-                      node("Cap", "MATH", [("Value", True, 0.5), ("Value_001", False, 1.5)], operation="MULTIPLY"),
-                      node("Floor", "MATH", [("Value", True, 0.5), ("Value_001", False, 1e-6)], operation="MAXIMUM")],
-            "links": [["Cuts", "Value", "Sub", "Cuts"], ["Cap", "Value", "Floor", "Value"]]}
+
+    def math(name, op, value):                      # operand 0 linked, operand 1 stored
+        return node(name, "ShaderNodeMath", [("Value", True, 0.5), ("Value_001", False, value)], operation=op)
+    tree = {"nodes": [node("Circle", "GeometryNodeCurvePrimitiveCircle", [("Resolution", False, 7)]),
+                      node("Resample", "GeometryNodeResampleCurve", [("Curve", True, None), ("Count", True, 10)]),
+                      math("Count", "ADD", 1.0), math("Ceil", "CEIL", 0.5), math("Step", "DIVIDE", 0.02),
+                      node("Sub", "GeometryNodeSubdivideCurve", [("Curve", True, None), ("Cuts", True, 1)]),
+                      math("Cuts", "MULTIPLY", 3.0), math("Near", "LESS_THAN", 0.03125),
+                      math("Radius", "MULTIPLY", 0.03), math("Cap", "MULTIPLY", 1.5), math("Floor", "MAXIMUM", 1e-6),
+                      node("Profile", "GeometryNodeTransform", [("Geometry", True, None), ("Scale", False, [0.5, 1, 1])]),
+                      node("Mat", "GeometryNodeSetMaterial", [("Geometry", True, None)]),
+                      node("Mat.001", "GeometryNodeSetMaterial", [("Geometry", True, None)]),
+                      node("Length", "GeometryNodeSplineLength", [])],
+            "links": [[a, "Value", b, s] for a, b, s in (("Count", "Resample", "Count"), ("Ceil", "Count", "Value"),
+                                                         ("Step", "Ceil", "Value"), ("Length", "Step", "Value"),
+                                                         ("Resample", "Sub", "Curve"), ("Cuts", "Sub", "Cuts"),
+                                                         ("Near", "Cuts", "Value"), ("Length", "Near", "Value"),
+                                                         ("Cap", "Floor", "Value"), ("Radius", "Cap", "Value"),
+                                                         ("Length", "Radius", "Value"))]}
     rec = {"interface": [["INPUT", "Geometry", "Socket_0", "NodeSocketGeometry", None],
                          ["INPUT", "Tail", "Socket_7", "NodeSocketFloat", 0.0],
                          ["INPUT", "Grow", "Socket_9", "NodeSocketFloat", 1.0],
                          ["INPUT", "Thick", "Socket_4", "NodeSocketFloat", 1.0]], "tree": tree}
-    part = SimpleNamespace(meta={"table": {"style": "x", "half": 0.03, "aspect": 0.5, "spacing": 0.02,
-                                           "materials": ["a", "b"]}})
+    capture = SimpleNamespace(meta={"kind": "scene"})
     o = {"name": "r_ribbon", "modifiers": [{"type": "NODES", "name": "Ribbon",
                                             "props": {"node_group": {"name": "mk_ribbon_r"}}}]}
-    assert NB._ribbon(o, {"mk_ribbon_r": (part, rec)}) == {
-        "resolution": 7, "half": 0.03, "aspect": 0.5, "spacing": 0.02, "cap": 1.5, "cap_cuts": 3, "materials": 2,
-        "inputs": {"Tail": "Socket_7", "Grow": "Socket_9", "Thick": "Socket_4"}, "modifier": "Ribbon"}
-    with pytest.raises(NB.AssembleError, match="no part holds its node group"):
+    assert NB._ribbon(o, {"mk_ribbon_r": (capture, rec)}) == {
+        "resolution": 7, "half": 0.03, "aspect": 0.5, "spacing": 0.02, "near": 0.03125, "cap": 1.5, "cap_cuts": 3,
+        "materials": 2, "inputs": {"Tail": "Socket_7", "Grow": "Socket_9", "Thick": "Socket_4"}, "modifier": "Ribbon"}
+    with pytest.raises(NB.AssembleError, match="no capture holds its node group"):
         NB._ribbon(o, {})
 
 

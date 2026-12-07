@@ -17,7 +17,8 @@
 //! - **Resample Curve** (COUNT `ceil(L / spacing) + 1` on the trimmed curve's length): point `i` at `x = i · (L / (n
 //!   − 1))` (the last point's `x` may pass `L` by a step: `t` stops at 1).
 //! - **Subdivide Curve**: segment `i` gets the cut count of its first point (`CAP_CUTS` where `min(s, L − s) − radius ·
-//!   cap < 1.5 · spacing`, `s` the point's arc length on the resampled curve, `radius = (mk_w · Thick) · half`, else
+//!   cap < near`, `near` the tree's stored `1.5 · spacing`, `s` the point's arc length on the resampled curve, `radius
+//!   = (mk_w · Thick) · half`, else
 //!   0); cut `k` of `c` at `t = (k + 1) · (1 / (c + 1))`.
 //! - **Frames** (the curve's Normal and Tangent, minimum twist): tangents `normalize(p_1 − p_0)`, `normalize(p_{n−1}
 //!   − p_{n−2})` at the ends, inside `normalize(normalize(p_i − p_{i−1}) + normalize(p_{i+1} − p_i))` (Blender's bits);
@@ -55,7 +56,7 @@ use anyhow::{Result, bail, ensure};
 type V3 = [f32; 3];
 
 /// The tree's constants (ribbon_nodes.py: `tree(name, style, half, aspect, spacing, mats, cap)`, `RESOLUTION[style]`,
-/// `CAP_CUTS`), as the ribbons stage's part table records them.
+/// `CAP_CUTS`), the values its nodes store (the assembler reads them off the tree's graph).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     /// Profile points (`RESOLUTION[style]`).
@@ -66,6 +67,8 @@ pub struct Settings {
     pub aspect: f64,
     /// The resample distance (m).
     pub spacing: f64,
+    /// The distance from an end under which a segment is cut (the tree's `1.5 · spacing`, stored on its own).
+    pub near: f64,
     /// The rounded ends' length in radii.
     pub cap: f64,
     /// Points added to each segment near an end.
@@ -158,7 +161,7 @@ impl Ribbon {
             unit,
             profile,
             spacing,
-            near: (1.5 * settings.spacing) as f32,
+            near: settings.near as f32,
             half: settings.half as f32,
             cap: settings.cap as f32,
             cap_cuts: settings.cap_cuts,

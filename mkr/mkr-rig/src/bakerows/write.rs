@@ -1240,7 +1240,9 @@ pub fn write_with<F: Frames>(
                 true => {
                     let bi = plan.by_frame.iter().position(|b| b.name == lm.name && b.lit).expect("a by-frame lit mesh's object");
                     let c = ctx.cols.by_frame[bi] + 17;
+                    // bake_lit leaves out a by-frame mesh with no geometry on any frame (`not fx.geoms`)
                     (0..n).any(|k| scratch[k * stride + c] != 0.0)
+                        && lit_frames(&made[bi], &plan.by_frame[bi])?.iter().any(|&g| g >= 0)
                 }
             };
             if !on {
@@ -1306,11 +1308,7 @@ pub fn write_with<F: Frames>(
             .iter()
             .position(|b| b.name == m.name && b.lit)
             .ok_or_else(|| anyhow!("lit mesh '{}' is by frame, and the plan has no by-frame object of that name", m.name))?;
-        let f: &[i64] = match (&made[i], &plan.by_frame[i].make) {
-            (Some(md), _) => &md.lit_frames,
-            (None, Make::Copy { lit_frames: Some(f), .. }) => f,
-            _ => bail!("lit mesh '{}': its by-frame frames are not known", m.name),
-        };
+        let f = lit_frames(&made[i], &plan.by_frame[i])?;
         let sh = ctx.cols.lit[li].1;
         for k in 0..n {
             scratch[k * stride + sh] = (f[k] >= 0) as u8 as f64;
@@ -1572,6 +1570,15 @@ pub fn write_with<F: Frames>(
 
 fn made_by_name<'a>(plan: &'a Plan, made: &'a [Option<Made>]) -> Vec<(&'a str, Option<&'a Made>)> {
     plan.by_frame.iter().zip(made).filter(|(b, _)| b.lit).map(|(b, m)| (b.name.as_str(), m.as_ref())).collect()
+}
+
+/// A by-frame lit mesh's geometry per frame (-1: none): made by the walk, or the source bake's when copied.
+fn lit_frames<'a>(made: &'a Option<Made>, b: &'a byframe::ByFrame) -> Result<&'a [i64]> {
+    match (made, &b.make) {
+        (Some(md), _) => Ok(&md.lit_frames),
+        (None, Make::Copy { lit_frames: Some(f), .. }) => Ok(f),
+        _ => bail!("lit mesh '{}': its by-frame frames are not known", b.name),
+    }
 }
 
 /// Every offset (`offset` members, under `attributes` and `triangles`) of a lit by-frame record's geometries, moved.

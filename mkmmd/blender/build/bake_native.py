@@ -10,7 +10,8 @@ capture/`, the work folder beside the bake):
                  with the same vertex groups is dumped once), materials by name, nothing renamed
   scene/         the scene file (scene_dump): the part's fragment IS the scene the assembler reads
   meshes/NNN/    mesh_dump of each mesh (what `mkr-rig bake --meshes` and `--clip` read)
-  lit.json, lit.bin, images/   part_dump.lit of every object (the bake's static capture by bake_lit's functions)
+  lit.json, lit.bin, images/   part_dump.lit of every object (the bake's static capture by bake_lit's functions),
+                 with the ribbons' node groups (`mk_ribbon_*`: the walk's ribbon maker reads its constants off them)
   blender/       what only Blender computes today, in the borrowed bake's own format (the assembler's `borrow`):
                  bake.json {lit: {view, film, render, eevee, world, meshes: the bend fit's records}, workbench,
                  looks: {lut}}, lit.bin (the bend fit's arrays), view_lut.bin, looks_lut.bin; no scene.glb (the site
@@ -165,8 +166,10 @@ def capture(ctx, sc, cap, out_dir, clock):
                                    [g.name for g in o.vertex_groups] if o.type == "MESH" else ()) for o in objs])
         for name, rel in dumps:
             MD.dump(bpy.data.objects[name], os.path.join(cap, rel))
-    with clock("lit"):
-        lit = PD.lit(objs, cap)
+    with clock("lit"):                             # with the ribbons' node groups, as their parts hold them natively
+        lit = PD.lit(objs, cap, node_groups=[md.node_group for o in objs for md in o.modifiers if md.type == "NODES"
+                                             and md.node_group is not None
+                                             and md.node_group.name.startswith("mk_ribbon_")])
     PD.write_meta(cap, part_meta(os.path.splitext(os.path.basename(bpy.data.filepath))[0],
                                  [o.name for o in objs], where, PD.FORMAT))
     blender = os.path.join(cap, "blender")

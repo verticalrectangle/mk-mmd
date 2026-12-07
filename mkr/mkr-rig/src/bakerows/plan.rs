@@ -134,7 +134,7 @@ pub struct RibbonTree {
 }
 
 /// What the assembler gives the walk in `members_in.json` (the source bake's folder; nothing without the file or
-/// the keys) into `inputs`: `"ribbons": {object: {resolution, half, aspect, spacing, cap, cap_cuts, materials,
+/// the keys) into `inputs`: `"ribbons": {object: {resolution, half, aspect, spacing, near, cap, cap_cuts, materials,
 /// inputs: {Grow, Tail, Thick: id}, modifier}}` ([`Inputs::ribbons`]), `"reads": {object: [key, ...]}`
 /// ([`Inputs::reads`]).
 pub fn read_members_in(src: &Path, inputs: &mut Inputs) -> Result<()> {
@@ -163,6 +163,7 @@ pub fn read_members_in(src: &Path, inputs: &mut Inputs) -> Result<()> {
             half: f("half")?,
             aspect: f("aspect")?,
             spacing: f("spacing")?,
+            near: f("near")?,
             cap: f("cap")?,
             cap_cuts: u("cap_cuts")? as u32,
             materials: u("materials")? as usize,

@@ -2119,35 +2119,46 @@ def _ribbon_group(o):
 
 def _ribbon(o, group_src):
     """members_in.json's "ribbons" entry of a ribbon object (agreed with the walk's by-frame ribbon maker): the
-    constants of its node group read off the group's part (ribbon_nodes.tree): the part's table (half, aspect,
-    spacing, its materials), the profile circle's Resolution, the Cuts multiplier near the ends (CAP_CUTS), the cap
-    length in radii (the multiplier under the 1e-6 floor), and the modifier's property ids of Grow, Tail, Thick."""
+    constants of its node group (ribbon_nodes.tree) read off the group's graph, the float32 values Blender evaluates
+    (the group's record is its part's in a native build, the whole-scene capture's after Blender's): the profile
+    circle's Resolution, the half width (the radius's multiplier), the profile's x scale (aspect), the resample
+    distance (spacing), the distance from an end under which segments are cut (near) and the Cuts multiplier there
+    (CAP_CUTS), the cap length in radii (the multiplier under the 1e-6 floor), the Set Material nodes (materials),
+    and the modifier's property ids of Grow, Tail, Thick."""
     md, g = _ribbon_group(o)
-    if g not in group_src or group_src[g][0] is None:
-        raise AssembleError(f"ribbon {o['name']!r}: no part holds its node group {g!r} (ribbon_nodes.tree)")
-    c, rec = group_src[g]
-    tab = c.meta["table"]
+    if g not in group_src:
+        raise AssembleError(f"ribbon {o['name']!r}: no capture holds its node group {g!r} (ribbon_nodes.tree)")
+    rec = group_src[g][1]
     nodes = {nd["name"]: nd for nd in rec["tree"]["nodes"]}
     into = {(l[2], l[3]): nodes[l[0]] for l in rec["tree"]["links"]}
+    of = lambda kind: [nd for nd in nodes.values() if nd["bl_idname"] == kind]
 
-    def free(nd):
-        """A two-operand math node's unlinked operand."""
-        vals = [s["value"] for s in nd["inputs"][:2] if not s["linked"]]
-        if len(vals) != 1:
-            raise AssembleError(f"ribbon {o['name']!r}: node group {g!r}: node {nd['name']!r} is not ribbon_nodes.tree's")
-        return float(vals[0])
+    def math(nd, op):
+        """A math node `op` with one operand linked: (the node linked into it, the other operand's value)."""
+        lk = [s for s in nd["inputs"][:2] if s["linked"]]
+        free = [s for s in nd["inputs"][:2] if not s["linked"]]
+        if nd["bl_idname"] != "ShaderNodeMath" or nd["props"].get("operation") != op or len(lk) != 1:
+            raise KeyError(nd["name"])
+        return into[(nd["name"], lk[0]["identifier"])], float(free[0]["value"])
     try:
-        res = next(int(s["value"]) for nd in nodes.values() if nd["type"] == "CURVE_PRIMITIVE_CIRCLE"
-                   for s in nd["inputs"] if s["identifier"] == "Resolution")
-        cuts = next(free(into[(nd["name"], "Cuts")]) for nd in nodes.values() if nd["type"] == "SUBDIVIDE_CURVE")
-        floor = next(nd for nd in nodes.values() if nd["type"] == "MATH" and nd["props"].get("operation") == "MAXIMUM"
+        (circle,), (sub,), (shape,) = (of(k) for k in ("GeometryNodeCurvePrimitiveCircle", "GeometryNodeSubdivideCurve",
+                                                       "GeometryNodeTransform"))
+        res = int(next(s["value"] for s in circle["inputs"] if s["identifier"] == "Resolution"))
+        aspect = float(next(s["value"] for s in shape["inputs"] if s["identifier"] == "Scale")[0])
+        cut, cuts = math(into[(sub["name"], "Cuts")], "MULTIPLY")
+        _, near = math(cut, "LESS_THAN")
+        ceil, _ = math(into[(into[(sub["name"], "Curve")]["name"], "Count")], "ADD")
+        _, spacing = math(math(ceil, "CEIL")[0], "DIVIDE")
+        floor = next(nd for nd in of("ShaderNodeMath") if nd["props"].get("operation") == "MAXIMUM"
                      and any(not s["linked"] and abs(s["value"] - 1e-6) < 1e-9 for s in nd["inputs"][:2]))
-        cap = free(into[(floor["name"], "Value")])
-    except (StopIteration, KeyError):
+        radius, cap = math(into[(floor["name"], "Value")], "MULTIPLY")
+        _, half = math(radius, "MULTIPLY")
+    except (StopIteration, KeyError, ValueError):
         raise AssembleError(f"ribbon {o['name']!r}: node group {g!r} is not ribbon_nodes.tree's") from None
     ins = {name: ident for io, name, ident, *_ in rec["interface"] if io == "INPUT" and name in ("Grow", "Tail", "Thick")}
-    return {"resolution": res, "half": tab["half"], "aspect": tab["aspect"], "spacing": tab["spacing"], "cap": cap,
-            "cap_cuts": int(cuts), "materials": len(tab["materials"]), "inputs": ins, "modifier": md["name"]}
+    return {"resolution": res, "half": half, "aspect": aspect, "spacing": spacing, "near": near, "cap": cap,
+            "cap_cuts": int(cuts), "materials": len(of("GeometryNodeSetMaterial")), "inputs": ins,
+            "modifier": md["name"]}
 
 
 def _screen_rows(bin_path, screen_doc, n):

@@ -259,6 +259,7 @@ fn tree_cases() {
                 half: c.half,
                 aspect: c.aspect,
                 spacing: c.spacing,
+                near: 1.5 * c.spacing, // the case's tree stored the product of its f64 spacing as f32
                 cap: c.cap,
                 cap_cuts: c.cap_cuts,
                 materials: c.materials,
@@ -357,6 +358,7 @@ fn bed() {
             half: r["half"].as_f64().unwrap(),
             aspect: r["aspect"].as_f64().unwrap(),
             spacing: r["spacing"].as_f64().unwrap(),
+            near: 1.5 * r["spacing"].as_f64().unwrap(),
             cap: 1.0,
             cap_cuts: 5,
             materials: r["materials"].as_u64().unwrap() as usize,

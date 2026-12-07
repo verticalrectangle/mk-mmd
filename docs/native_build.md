@@ -829,9 +829,10 @@ and which records ever show.
 - **The bend fit**: one `mkr-rig bend` call for every bending lit mesh ([The bend fit](#the-bend-fit)), started
   before the walk and taken after it (its tables and `lit.check`'s meshes are written with the members).
 - **Membership**: the assembler writes `members_in.json` (every object and shape-key datablock that may show, and
-  the ribbons' constants read off their node group part); the walk answers `members.json` (each object's shown
-  frames, each datablock's blocks that are ever non-zero); the assembler then writes the members' static lit.bin in
-  front of the walk's by-frame part and prunes records, materials, groups and images to what is kept.
+  the ribbons' constants read off their node group's graph); the walk answers `members.json` (each object's shown
+  frames, each datablock's blocks that are ever non-zero; a by-frame lit mesh with no geometry on any frame is left
+  out, as Blender's bake leaves it: a ribbon that never grows); the assembler then writes the members' static lit.bin
+  in front of the walk's by-frame part and prunes records, materials, groups and images to what is kept.
 - **Borrowing**: what is not native yet is taken from a Blender bake of the same scene (`borrow=`,
   `MK_NATIVE_BORROW`) and named in `report["borrowed"]` by kind; with `borrow=None` the first thing still needed is an
   `AssembleError` naming it. Still borrowed: view spans of `[[look.span]]` (keyed view LUTs), the materials of a stage's
@@ -896,13 +897,18 @@ of corners above 1e-4, none flipped. What is left lies in open fans: a boundary 
 carries its 32-bit rounding) and fans closed but for one sharp edge (cause not found).
 
 **A ribbon's surface** (`ribbonmesh::Ribbon`): the mesh a ribbon's node group makes from the object's edge-only centre
-line and the group part's constants (resolution, half width, aspect, spacing, caps, materials): float32 arc lengths,
-Trim, Resample and Subdivide as Blender's nodes place points, bisector tangents, minimum twist, tilt, rings, faces
-ring by ring, a toothpaste's stripe by the face's mean `mk_pv`, Blender's float32 vertex normals. Proof
-(`tests/blender/ribbonmesh_cases.py`, each node alone and the whole tree in its four styles; two test projects'
-golden bakes over 330 frames): counts, triangles, slots and `mk_pv` equal; positions within 1.5e-7 (89 to 97 % bit
-for bit); normals within 5.1e-4. `Err`: a centre line under 2 points or with a zero-length segment, a profile under 3
-points. Not wired into the walk yet: ribbons are refused by the bake.
+line and the constants its nodes store (resolution, half width, aspect, spacing, the cut distance near the ends, caps,
+materials; read off the group's graph, from its part in a native build and from the whole-scene capture after a
+Blender build): float32 arc lengths, Trim, Resample and Subdivide as Blender's nodes place points, bisector tangents,
+minimum twist, tilt, rings, faces ring by ring, a toothpaste's stripe by the face's mean `mk_pv`, Blender's float32
+vertex normals. Proof (`tests/blender/ribbonmesh_cases.py`, each node alone and the whole tree in its four styles; two
+test projects' golden bakes over 330 frames): counts, triangles, slots and `mk_pv` equal; positions within 1.5e-7 (89
+to 97 % bit for bit); normals within 5.1e-4. On a production whose ribbons lie 40 m from their origin (318 ribbons,
+2838 frames, against Blender's walk): positions within one float32 step (3.8e-6), normals within 1.5e-3 (Blender's
+float32 Newell sums there are noise of that size: 2e-4 to 1.3e-3 at the worst vertices against float64), but on the
+first grown frame of two ribbons, whose trimmed curve was 2.2e-4 m long (segments of 3.8e-5 m): there Blender's
+rings lie square to an axis, not to the curve (a 1.6 mm blob, normals turned; no recorded case holds a curve that
+short). `Err`: a centre line under 2 points or with a zero-length segment, a profile under 3 points.
 
 **Text states**: a `value` or `reveal` text is a static mesh per string (per prefix) the keys reach, captured by the
 part maker (`mk_states`); natively a frame picks its state's mesh (a by-frame record whose geometry index per frame is
