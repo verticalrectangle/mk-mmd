@@ -276,12 +276,23 @@ def _follow(FX, v, what):
 
 
 def sources(fx, frame):
-    """The cut's frames a key reads at `frame`: those its `burn` keys again (the trail), and the frame before that shows
-    through with a `delay`."""
+    """The cut's frames a key reads at `frame`: those its `burn` keys again (the trail), the frame before that shows
+    through with a `delay`, and the frames the colours it keys `frame` by are picked from (picks)."""
     out = [frame - j for j in range(1, fx["burn"] + 1)]
     if fx["source"] == "delay" and frame - fx["delay"] not in out:
         out.append(frame - fx["delay"])
-    return out
+    return out + [g for g in picks(fx, frame) if g not in out]
+
+
+def picks(fx, frame):
+    """The frames the colours a key keys `frame` by are picked from: color_at's keys there (the one it holds and the
+    next one travelling to it), as mkmmd.core.framefx.plan times them; none without a pick."""
+    keys = fx["colors"] or []
+    if not keys:
+        return []
+    j = max((i for i, k in enumerate(keys) if k["tf"] <= frame), default=0)
+    used = [j] + ([j + 1] if j + 1 < len(keys) and keys[j + 1]["travel"] > 0.0 and keys[j + 1]["go"] < frame else [])
+    return list(dict.fromkeys(keys[i]["frame"] for i in used if keys[i]["frame"] is not None))
 
 
 def levels(samples, rate, pre, t0, t1, fps, smooth, range_db):
@@ -328,11 +339,14 @@ def grown(fx):
 
 def unported(fx):
     """Whether a key uses what mkr-post does not draw (UNPORTED: a mend; a clip's view without its true-colour grade or
-    a grade without a view, which read the clip as OpenCV decodes it or fit it to cover; a colour that moves or is
-    picked; blocks round a figure its `ground` mask keeps, read pixel by pixel there by mkmmd.colorkey.own_distance, on
-    the frames of a `burn` trail): such an entry is drawn on the CPU (mkmmd.gpufx.key leaves it there, as it leaves a
-    sky mkmmd.gpufx.sky does not draw), never differently on the GPU."""
-    return (any(fx.get(k) is not None for k in UNPORTED) or fx["colors"] is not None
+    a grade without a view, which read the clip as OpenCV decodes it or fit it to cover; colours that move under a
+    `burn` trail, whose frames the CPU keys each by its own colour; blocks round a figure its `ground` mask keeps, read
+    pixel by pixel there by mkmmd.colorkey.own_distance, on the frames of a `burn` trail): such an entry is drawn on the
+    CPU (mkmmd.gpufx.key leaves it there, as it leaves a sky mkmmd.gpufx.sky does not draw), never differently on the
+    GPU. A picked colour, or colours that move without a trail, go to mkr-post as each frame's colour (KeyFx.key_color,
+    a pick read once off the picture as it reached the key)."""
+    return (any(fx.get(k) is not None for k in UNPORTED)
+            or (fx["colors"] is not None and len(fx["colors"]) > 1 and fx["burn"] > 0)
             or (fx.get("view") is None) != (fx.get("grade") is None)
             or (fx["block"] > 0.0 and fx["mask"] == "ground" and fx["space"] != "luma" and fx["burn"] > 0))
 

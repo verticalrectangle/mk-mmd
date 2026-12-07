@@ -53,13 +53,14 @@ _LAY = {"blend", "opacity", "mask", "objects", "key"}   # how a field is laid on
 KEY = {"tolerance": 0.1, "soft": 0.08}   # a field's colour key: the picture within `tolerance` of the colour (RGB
 #                                          distance over sqrt 3, display space) takes it whole, past `tolerance` + `soft` not
 KEYS = {"liquid": _LAY | HITS | {"inks", "light", "scale", "speed", "pulse", "decay", "cells", "bubbles", "center",
-                                 "seed", "soft"},
+                                 "seed", "soft", "hang"},
         "spiral": _LAY | HITS | set(PATTERN) | set(_OWN),
         "flood": {"mask", "objects", "key", "color", "center", "grow", "hold", "recede", "fade", "soft", "wobble",
                   "seed"} | HITS}
 DEFAULTS = {"liquid": {"inks": ["love", "gold", "foam", "iris"], "light": "base", "blend": "over", "opacity": 1.0,
                        "scale": 1.0, "speed": 1.0, "pulse": 0.15, "decay": 0.45, "cells": 0.35, "bubbles": 6, "soft": 0.0,
-                       "center": [0.5, 0.5], "seed": 1, "mask": None, "key": None, "min_db": None, "every": 1},
+                       "center": [0.5, 0.5], "seed": 1, "mask": None, "key": None, "min_db": None, "every": 1,
+                       "hang": []},
             "spiral": {**PATTERN, **{k: None for k in _OWN}, "blend": "over", "opacity": 1.0, "mask": None,
                        "key": None, "min_db": None, "every": 1},
             "flood": {"color": "love", "center": [0.5, 0.5], "grow": 0.8, "hold": 0.4, "recede": 0.6, "fade": 0.0,
@@ -110,6 +111,12 @@ def _liquid(FX, spec, out, palette, what):
     out["soft"] = FX._num(out["soft"], f"{what} soft", 0.0, 1.0)
     out["center"] = FX._center(out["center"], f"{what} center")
     out["seed"] = FX._num(out["seed"], f"{what} seed", lo=0, integer=True)
+    hang = out["hang"]
+    if not isinstance(hang, (list, tuple)) or not all(isinstance(w, (list, tuple)) and len(w) == 2 for w in hang):
+        raise FX.FxError(f"{what}: hang = {hang!r}: expected [[from, to], ...] clip seconds")
+    out["hang"] = [[FX._num(a, f"{what} hang"), FX._num(b, f"{what} hang")] for a, b in hang]
+    if any(b <= a for a, b in out["hang"]) or any(n[0] < p[1] for p, n in zip(out["hang"], out["hang"][1:])):
+        raise FX.FxError(f"{what}: hang = {hang!r}: each window's `to` after its `from`, the windows in order and apart")
     FX._hits(spec, out, what, required=False)
 
 
@@ -249,6 +256,12 @@ def flood_drops(fx, t, times):
         if share > 0 and alpha > 0:
             out.append((k, share, alpha))
     return out
+
+
+def clock(fx, t):
+    """The second a liquid's light show is at, at clip second `t`: the clip second, stood still through each of its
+    `hang` windows (a hit-stop: it hangs with the world) and carried on from where it hung after them."""
+    return t - sum(min(max(t - a, 0.0), b - a) for a, b in fx.get("hang") or ())
 
 
 def swell(t, times, decay):

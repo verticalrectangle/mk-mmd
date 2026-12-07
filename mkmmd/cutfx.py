@@ -51,6 +51,7 @@ from . import tear as TEAR
 from . import post as P
 from .core import glitch as GL
 from .core import iris as IR
+from .core import quad as QD
 from .core import transition as TR
 from .core import tween as TW
 
@@ -122,11 +123,53 @@ class CutFx:
                 self.at[f] = ("glitch", g)
         self._top, self._grown, self._centre, self._clips = {}, {}, {}, {}
         self._sprites, self._tiles, self._hits = {}, {}, {}
+        self._plate_noted = set()
         self.notes = []
 
     # ---------------------------------------------------------------- what is there
     def active(self, frame):
         return frame in self.at
+
+    def quad_op(self, frame, ffx=None):
+        """mkr-post's op for a quad insert on `frame` (mkmmd.core.quad.op), or None when no quad insert is on it; a
+        FileNotFoundError when a layer it reads is missing. The frame effects on its shot's plate (`[[fx]] shots`) come
+        from `ffx` (the output's mkmmd.framefx.FrameFx) and are drawn on the plate first (mkmmd.gpufx.onplate); one
+        left out of it there is noted once."""
+        hit = self.at.get(frame)
+        if hit is None or hit[0] != "insert" or hit[1]["shape"] != "quad":
+            return None
+        ins = hit[1]
+        points = []
+        for key in QD.point_keys(ins):
+            rel = TR.point_rel(key, frame)
+            try:
+                data = json.loads((self.dir / rel).read_text(encoding="utf-8"))
+                points.append((*M.frac_to_px(data["p"], self.size), float(data["depth"])))
+            except (OSError, ValueError, KeyError):
+                raise FileNotFoundError(f"{self.dir / rel}: layer missing or unreadable (mk render makes it)") from None
+        plate_ops, edge = [], bool(QD.plate_fx(self.plan, ins["shot"], frame)) or not ins.get("wide", True)
+        if QD.plate_fx(self.plan, ins["shot"], frame):   # its frame effects, drawn on its own plate
+            if ffx is None or ffx.paths is None:
+                raise TR.TransitionError(f"insert {ins['index']} (quad): the frame effects on shot {ins['shot']!r} are "
+                                         f"drawn on its plate by mkr-post: mk post on the GPU")
+            from .gpufx import onplate as ONP
+            plate_ops, left = ONP.ops(ffx, self.plan, ins["shot"], frame)
+            for e in left:
+                if ("plate", e["index"], ins["shot"]) not in self._plate_noted:
+                    self._plate_noted.add(("plate", e["index"], ins["shot"]))
+                    self.notes.append({"transition": f"plate {ins['shot']}: fx {e['index']}", "kind": e["kind"],
+                                       "left_out_of_plate": ins["shot"]})   # (keyed so the workers' notes merge)
+        if edge:                                          # the shot's own plate is the whole picture
+            paths = {"wide": None, "narrow": self.dir / TR.plate_rel(ins["shot"], frame)}
+        else:
+            plates = QD.plates(ins, frame, self.plan)
+            paths = {"wide": self.dir / TR.plate_rel(plates[0], frame),
+                     "narrow": self.dir / TR.plate_rel(plates[1], frame) if len(plates) > 1 else None}
+        paths["front"] = self.dir / TR.figure_rel(QD.front_key(ins), frame) if ins["front"] else None
+        for p in paths.values():
+            if p is not None and not p.exists():
+                raise FileNotFoundError(f"{p}: layer missing (mk render makes it)")
+        return QD.op(ins, frame, points, self.size, paths, edge=edge, plate_ops=plate_ops)
 
     def under(self, frame, entries):
         """The frame effects marked `under` among `entries` (those on `frame`, in table order) by the picture they are
@@ -189,7 +232,7 @@ class CutFx:
         if self.breath is not None:
             spec = self.breath.at(kind, spec, frame)
         if kind == "insert":
-            draw = {"split": self._split, "iris": self._iris}.get(spec["shape"], self._insert)
+            draw = {"split": self._split, "iris": self._iris, "quad": self._quad}.get(spec["shape"], self._insert)
             return draw(spec, frame, main)
         if kind == "glitch":
             return GL.frame(main, self._rgb(TR.bare_rel(f"g{spec['index']}", frame)), frame - spec["f0"],
@@ -542,6 +585,13 @@ class CutFx:
                 band = np.clip(np.minimum(edges + 1.0, s + half) - np.maximum(edges, s - half), 0.0, 1.0)
                 out = M.paint(out, div["color"], np.broadcast_to(band[None, :] if across else band[:, None], (h, w)))
         return out
+
+    # ---------------------------------------------------------------- quad
+    def _quad(self, ins, frame, main):
+        """A quad insert is drawn by mkr-post alone (quad_op), never here."""
+        raise TR.TransitionError(f"insert {ins['index']} (quad {ins['from']}-{ins['to']} s): drawn by mkr-post: on its "
+                                 f"frames mk post must finish on the GPU, with no `under` frame effect and none that "
+                                 f"mkr-post cannot draw")
 
     # ---------------------------------------------------------------- iris
     def _iris(self, ins, frame, main):

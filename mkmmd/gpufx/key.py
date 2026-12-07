@@ -16,9 +16,10 @@ through IPP), and its ember's constants; mkr-post works out every block's tolera
 4:2:0 video (distance420), the mattes and the ember. Blocks round a figure its ground mask keeps go with the constants
 of KeyFx.key_round and own_distance (`_round`): mkr-post reads each pixel there alone, its figure's nearest body pixel
 found by an exact nearest-seed transform where the CPU takes OpenCV's labelled chamfer distance. One mkr-post does not
-draw (mkmmd.core.colorkey.unported: a mend, a view without its grade or a grade without a view, a colour that moves or
-is picked, blocks round a figure its ground mask keeps on a burn's trail frames; a sky mkmmd.gpufx.sky leaves to the
-CPU), or with blocks or an ember wider than it reads (CELLS, REACH), is left to the CPU, whole."""
+draw (mkmmd.core.colorkey.unported: a mend, a view without its grade or a grade without a view, colours that move under
+a burn's trail, blocks round a figure its ground mask keeps on a burn's trail frames; a sky mkmmd.gpufx.sky leaves to
+the CPU), or with blocks or an ember wider than it reads (CELLS, REACH), is left to the CPU, whole. A picked colour is
+each frame's KeyFx.key_color (read once off the picture as it reached the key, on the CPU as the CPU path reads it)."""
 import hashlib
 import math
 import os
@@ -108,16 +109,38 @@ def _grid(ffx, fx, g, b):
     return out
 
 
+def _too_wide(ffx, fx, b):
+    """Whether a grown key's ember on blocks of `b` px reaches farther than mkr-post reads (REACH)."""
+    reach = ffx.size[1] * fx["ember"]["width"] / b
+    return math.ceil(reach + 0.5) + 1 > REACH or 2 * max(int(round(reach)), 1) + 1 > 2 * REACH + 1
+
+
+def cpu_frames(ffx, fx):
+    """[(first, past)] frames on which key `fx` is always left to the CPU (mkmmd.postgpu.cpu_alone): its whole span when
+    it uses what mkr-post does not draw (CK.unported) or blocks or an ember wider than it reads (CELLS, REACH), and
+    where it shows a sky, the frames that sky is (mkmmd.gpufx.sky.cpu_frames)."""
+    whole = [(fx["f0"], fx["f1"])]
+    b = ffx.key_cell(fx) if CK.grown(fx) else 1
+    if CK.unported(fx) or b > CELLS or (CK.grown(fx) and fx["ember"] is not None and _too_wide(ffx, fx, b)):
+        return whole
+    if fx["source"] != "sky":
+        return []
+    e = SY.named(ffx.fxs, fx["sky"])
+    if e is None or e["kind"] not in SY.KINDS:
+        return whole
+    return [(max(a, fx["f0"]), min(z, fx["f1"])) for a, z in GS.cpu_frames(ffx, e) if max(a, fx["f0"]) < min(z, fx["f1"])]
+
+
 def _ember(ffx, fx, frame, b):
     """A grown key's ember on `frame` as KeyFx.key_ember and ember_of work it out on blocks of `b` px: its reach in
     cells, the box its share is blurred over, the Gaussian of its light (None: none), its colours and constants, and
     the leading edge of its front (a wedge's tip); None when mkr-post does not reach that far (REACH)."""
+    if _too_wide(ffx, fx, b):
+        return None
     em = fx["ember"]
     h = ffx.size[1]
     reach = h * em["width"] / b
     box = 2 * max(int(round(reach)), 1) + 1
-    if math.ceil(reach + 0.5) + 1 > REACH or box > 2 * REACH + 1:
-        return None
     sigma = CKF.GLOW * em["width"] * h / b
     lead = None
     if fx["spread"] > 0.0:
@@ -205,7 +228,7 @@ def ops(ffx, fx, frame):
             clip = {"name": fx["clip"], "index": int(i), "fit": "cover", "focus": [float(v) for v in fx["focus"]],
                     "mirror": bool(fx["mirror"])}
             back = {"source": "clip"}
-    col = np.asarray(fx["color"], np.float32)
+    col = np.asarray(ffx.key_color(fx, frame), np.float32)  # its colour, or its keys' there (a pick read once)
     yc = np.float32(col @ CKF.LUMA)
     kb, kr = np.float32((col[2] - yc) / CKF.CB), np.float32((col[0] - yc) / CKF.CR)
     ref = [f32(yc), f32(kb), f32(kr), f32(1.0 / CKF.CB), f32(1.0 / CKF.CR)]
@@ -227,6 +250,6 @@ def ops(ffx, fx, frame):
                 return None
         op["grown"] = {"cell": b, "grid": _grid(ffx, fx, frame, b), "spread": f32(fx["spread"]), "ember": ember,
                        "third": f32(1.0 / 3.0), "luma": f32s(CKF.LUMA), "green": f32(1.0 / CKF.LUMA[1]),
-                       "round": (_round(ffx, fx, fx["color"]) if b > 1 and fx["mask"] == "ground"
+                       "round": (_round(ffx, fx, col) if b > 1 and fx["mask"] == "ground"
                                  and fx["space"] != "luma" else None)}
     return [op]

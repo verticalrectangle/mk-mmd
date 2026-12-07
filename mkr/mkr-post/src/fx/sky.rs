@@ -79,10 +79,26 @@ pub struct Grade {
     pub knee: Option<f32>,
 }
 
+/// A grade by ramps as mkmmd.table.painted lays it on what mkmmd.table.carried reads (mkmmd.gpufx.sky.ramps): each
+/// pixel's luma (the carried colours times the weights `luma`, which carry 255), its step rint(luma * `step`) of the
+/// lookup tables in `luts` (a kept file of `count` RGB steps a table: a gradient map's, or the cool ramp's then the warm
+/// one's) clipped to them; by warmth (`warmth`: float32 of warmth / 255 and 0.5 + lean) the two mixed by each pixel's
+/// warmth (red less blue, times 255) times the first plus the second, clipped to 0..1.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Ramps {
+    pub luts: String,
+    pub count: u32,
+    pub luma: [f32; 3],
+    pub step: f32,
+    #[serde(default)]
+    pub warmth: Option<[f32; 2]>,
+}
+
 /// A clip layer on a frame (mkmmd.gpufx.sky.layer: mkmmd.table.carry_plan's numbers): frame `index` of `source`, the
 /// part of it read (`crop`: x0, y0, x1, y1), shrunk by area to `shrink` first, blurred by a Gaussian of `blur` (0:
 /// none), warped into the frame by `m` (each frame pixel's place in that picture: the inverse of the view's map as
-/// cv2.warpAffine works it out, float32), bicubic or bilinear (`cubic`), through the `grade`.
+/// cv2.warpAffine works it out, float32), bicubic or bilinear (`cubic`), through the true-colour `grade` or the grade
+/// by `ramps` (one of them).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Layer {
     pub source: Source,
@@ -94,13 +110,19 @@ pub struct Layer {
     pub blur: f64,
     pub m: [f32; 6],
     pub cubic: bool,
-    pub grade: Grade,
+    #[serde(default)]
+    pub grade: Option<Grade>,
+    #[serde(default)]
+    pub ramps: Option<Ramps>,
 }
 
 impl Layer {
-    /// The clip's frame, its planes decoded by mkr-post's reader.
+    /// The clip's frame, its planes decoded by mkr-post's reader, and a grade by ramps' lookup tables.
     pub fn inputs(&self) -> Vec<Input> {
-        vec![Input::Clip { source: self.source.clone(), index: self.index }]
+        let mut v = vec![Input::Clip { source: self.source.clone(), index: self.index }];
+        v.extend(self.ramps.iter().map(|r| Input::Kept { path: r.luts.clone(), count: r.count as usize * 3
+            * if r.warmth.is_some() { 2 } else { 1 } }));
+        v
     }
 }
 
@@ -126,36 +148,50 @@ pub fn cubic(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu:
     run(cx, "cubic", p, &[(1, src), (2, dst), (4, &rows), (5, &cols)], crate::gpu::tiles(dw, dh));
 }
 
-/// Clip layer `spec` on this frame into `out` (a plane of the frame's size), `inputs` what Layer::inputs names.
-pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Buffer) -> Result<()> {
-    let (w, h) = (cx.w, cx.h);
-    let s = &spec.source;
+/// Frame `index` of `s` (its planes `decoded`, read as `input`: Input::Clip) as the true read decodes it (the
+/// fx_sky.wgsl `yuv` kernel through the source's matrix and range), the part `crop` (x0, y0, x1, y1 px) alone, into the
+/// scratch plane `label` of the crop's size.
+pub fn decode(cx: &mut Ctx, s: &Source, input: &Input, decoded: &Arc<Decoded>, crop: [u32; 4], label: &'static str)
+              -> Result<wgpu::Buffer> {
     let [fw, fh] = s.size;
-    let [x0, y0, x1, y1] = spec.crop;
+    let [x0, y0, x1, y1] = crop;
     if x1 <= x0 || y1 <= y0 || x1 > fw || y1 > fh {
-        bail!("sky: crop {:?} is no part of {}'s {fw}x{fh} frame", spec.crop, s.path);
+        bail!("clip: crop {crop:?} is no part of {}'s {fw}x{fh} frame", s.path);
     }
     if s.depth < 8 || s.depth > 16 || s.sub[0] == 0 || s.sub[1] == 0 {
-        bail!("sky: {}: {} bits, subsampling {:?}: no true read of it", s.path, s.depth, s.sub);
+        bail!("clip: {}: {} bits, subsampling {:?}: no true read of it", s.path, s.depth, s.sub);
     }
-    let Some(Decoded::Planes(bytes)) = inputs.first().map(|d| &**d) else {
-        bail!("sky: {}: frame {} was not read", s.path, spec.index);
+    let Decoded::Planes(bytes) = &**decoded else {
+        bail!("clip: {}: its frame was not read", s.path);
     };
     if bytes.len() != s.frame_bytes() {
-        bail!("sky: {}: frame {} has {} bytes, not the {} of its planes", s.path, spec.index, bytes.len(), s.frame_bytes());
+        bail!("clip: {}: a frame of {} bytes, not the {} of its planes", s.path, bytes.len(), s.frame_bytes());
     }
-    cx.mark("sky start");
-    let planes = cx.upload(&spec.inputs()[0], &inputs[0]);
+    let planes = cx.upload(input, decoded);
     let luts = cx.table("luts", &s.luts());
     let (cw, ch) = (x1 - x0, y1 - y0);
-    let crop = cx.scratch("sky.crop", plane_bytes(cw, ch));
+    let out = cx.scratch(label, plane_bytes(cw, ch));
     let (chroma_w, chroma_h) = s.chroma();
     let p = Params {
         w: cw, h: ch, sw: fw, sh: fh, x0, y0, n: 1 << s.depth, flags: (s.depth > 8) as u32, cw: chroma_w,
         sx: s.sub[0], sy: s.sub[1], u_at: fw * fh, v_at: fw * fh + chroma_w * chroma_h, a: (1.0f64 / 255.0) as f32,
         ..Default::default()
     };
-    run(cx, "yuv", p, &[(2, &crop), (3, &planes), (4, &luts)], crate::gpu::tiles(cw, ch));
+    run(cx, "yuv", p, &[(2, &out), (3, &planes), (4, &luts)], crate::gpu::tiles(cw, ch));
+    Ok(out)
+}
+
+/// Clip layer `spec` on this frame into `out` (a plane of the frame's size), `inputs` what Layer::inputs names.
+pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Buffer) -> Result<()> {
+    let (w, h) = (cx.w, cx.h);
+    let s = &spec.source;
+    let Some(first) = inputs.first() else {
+        bail!("sky: {}: frame {} was not read", spec.source.path, spec.index);
+    };
+    cx.mark("sky start");
+    let crop = decode(cx, &spec.source, &spec.inputs()[0], first, spec.crop, "sky.crop")?;
+    let [x0, y0, x1, y1] = spec.crop;
+    let (cw, ch) = (x1 - x0, y1 - y0);
     cx.mark("sky yuv");
     let (mut pic, mut size) = (crop, (cw, ch));
     if let Some([sw, sh]) = spec.shrink {
@@ -174,7 +210,24 @@ pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Bu
         warp::warp(cx, &pic, size, &warped, (w, h), &spec.m, REFLECT_101, [0.0; 3]);
     }
     cx.mark("sky warp");
-    let g = &spec.grade;
+    if let Some(r) = &spec.ramps {
+        let names = spec.inputs();
+        let Some(tables) = inputs.get(1) else {
+            bail!("sky: {}: the ramps' lookup tables were not read", s.path);
+        };
+        let luts = cx.upload(&names[1], tables);
+        let [wa, wb] = r.warmth.unwrap_or([0.0, 0.0]);
+        let p = Params {
+            w, h, n: r.count, flags: r.warmth.is_some() as u32, a: wa, b: wb, c: r.step,
+            v0: [r.luma[0], r.luma[1], r.luma[2], 0.0], ..Default::default()
+        };
+        run(cx, "ramp", p, &[(1, &warped), (2, out), (4, &luts)], crate::gpu::tiles(w, h));
+        cx.mark("sky ramp");
+        return Ok(());
+    }
+    let Some(g) = &spec.grade else {
+        bail!("sky: {}: a layer with neither a true-colour grade nor ramps", s.path);
+    };
     let flags = g.gain.is_some() as u32 | (g.power.is_some() as u32) << 1 | (g.saturation.is_some() as u32) << 2
         | (g.knee.is_some() as u32) << 3;
     let gain = g.gain.unwrap_or([1.0; 3]);
@@ -276,7 +329,7 @@ impl Segment {
 
 /// Segment `seg` into `out` (a plane of the frame's size).
 fn segment(cx: &mut Ctx, seg: &Segment, files: &mut Files, out: &wgpu::Buffer) -> Result<()> {
-    let got = files.take(1)?;
+    let got = files.take(seg.layer.inputs().len())?;
     layer(cx, &seg.layer, got, out)?;
     if !seg.melts.is_empty() {
         let tmp = cx.scratch("sky.melt", plane_bytes(cx.w, cx.h));

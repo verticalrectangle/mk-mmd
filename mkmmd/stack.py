@@ -519,7 +519,7 @@ class StackFx:
         got = figs.get(d)
         if got is not None and (got[0] is not None or not need):
             return got
-        g = frame - d
+        g = SK.copy_frame(fx, frame, d)
         mg = self._figure(fx, g)
         if mg is None:
             got = (None, None)

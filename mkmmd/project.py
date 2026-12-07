@@ -4,6 +4,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .core import dust as DU
+from .core import quad as QD
+
 FILENAME = "mk.toml"
 LOOK = "look:"                                              # an include by name: a look of the library
 LOOKS = Path(__file__).resolve().parent / "looks"           # mkmmd/looks/<name>.toml
@@ -112,6 +115,8 @@ class Project:
             raise ProjectError(f"{path} not found")
         data = _read(path)
         _clip_grades(data)
+        QD.add_wide_shots(data)                  # a quad insert's widened view of its shot, a plate shot of its own
+        DU.inline(data, path.parent)             # a dust entry's strokes file read into it
         root = path.parent
         p = data.get("project") or {}
         missing = [k for k in ("fps", "frame0", "duration") if k not in p]

@@ -10,7 +10,6 @@ import pytest
 from mkmmd import assets as A
 from mkmmd import footage as FT
 from mkmmd import framefx as FF
-from mkmmd import gpufx as GFX
 from mkmmd import postgpu as PG
 from mkmmd import videosticker as VSF
 from mkmmd.cli.assets import footage_clips, project_credits
@@ -330,8 +329,10 @@ def test_credits_count_its_clip_and_post_checks_it_before_encoding(tmp_path, mon
         ffx.frame(frame(1.0), grey())
 
 
-def test_it_reads_no_layers_and_mk_post_draws_it_on_the_cpu():
+def test_it_reads_no_layers_and_mk_post_leaves_only_a_negative_face_to_the_cpu():
     pl = plan(entry(keys=[{"t": 1.2, "turn": 10}]))
     fx = pl["fx"][0]
     assert not FX.uses_figure(fx) and FX.points(fx) == [] and FX.sources(fx, frame(1.5), F0) == []
-    assert "clip" not in GFX.KINDS and PG.ops(run(pl, Clip()), fx, frame(1.5)) is None
+    assert PG.cpu_alone(run(pl, Clip()), fx) == []
+    neg = plan({k: v for k, v in entry(blend="negative").items() if k != "clip"})["fx"][0]
+    assert PG.cpu_alone(run(pl, Clip()), neg) == [(neg["f0"], neg["f1"])]

@@ -69,14 +69,20 @@ pub mod sky;
 pub mod paintapp;
 pub mod pixels;
 pub mod screens;
+pub mod sleeve;
+pub mod dust;
+pub mod quad;
+pub mod vsticker;
 
 /// The ops mkr-post draws (`mkr-post info`).
 pub const OPS: &[&str] = &["warp", "echo", "slitscan", "lens", "shock", "push", "slab", "split", "melt", "footage", "flood",
                            "spiral", "kaleido", "liquid", "tunnel", "mandala", "trails", "scope", "grid", "stack",
                            "pixelsort", "doodle", "mosh", "film", "tint", "halftone", "invert", "inks", "camcorder",
                            "paintapp",
-                           "pixels", "screens",
-                           "shapes", "key", "rect", "star", "mist", "sheet", "fuse", "thread", "sky"];
+                           "pixels", "screens", "sleeve",
+                           "dust",
+                           "shapes", "key", "rect", "star", "mist", "sheet", "fuse", "thread", "sky", "quad",
+                           "vsticker"];
 
 /// One frame effect's picture work.
 #[derive(Debug, Clone, Deserialize)]
@@ -120,9 +126,13 @@ pub enum Op {
     Fuse(fuse::Fuse),
     Thread(thread::Thread),
     Sky(sky::Sky),
+    Quad(quad::Quad),
+    Vsticker(vsticker::Vsticker),
     Paintapp(paintapp::Paintapp),
     Pixels(pixels::Pixels),
     Screens(screens::Screens),
+    Sleeve(sleeve::Sleeve),
+    Dust(dust::Dust),
 }
 
 impl Op {
@@ -166,9 +176,13 @@ impl Op {
             Op::Fuse(o) => o,
             Op::Thread(o) => o,
             Op::Sky(o) => o,
+            Op::Quad(o) => o,
+            Op::Vsticker(o) => o,
             Op::Paintapp(o) => o,
             Op::Pixels(o) => o,
             Op::Screens(o) => o,
+            Op::Sleeve(o) => o,
+            Op::Dust(o) => o,
         }
     }
 }

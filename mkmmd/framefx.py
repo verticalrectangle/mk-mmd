@@ -1036,8 +1036,11 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
             if kind == "paintapp" and any(e["frame"] <= frame < e["frame"] + e["frames"] for e in fx["eraser"]):
                 return False
             if kind == "mosh" and (frame != fx["f0"] if fx["flow"] is not None else
-                                   any(g not in rendered for g in range(max(fx["f0"] - 1, self.frame0), frame + 1))):
+                                   any(g not in rendered for g in FX.sources(fx, frame, self.frame0))):
                 return False
+            g0 = FX.hold_frame(fx) if kind == "mosh" else None
+            if g0 is not None and frame != g0 and any(e["index"] < fx["index"] for e in FX.at(self.fxs, g0)):
+                return False      # it holds that frame as it reached it: mkr-post took it there and carries it on
             if kind == "zap" and not ZPF.ZP.safe(fx, frame):
                 return False
             if kind == "trails" and fx.get("sheet") is not None and not ZPF.EC.safe(fx, frame):
@@ -1080,6 +1083,12 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
 
     def _screens(self, fx, frame, img):
         raise FX.FxError(f"fx {fx['index']} (screens) is drawn by mkr-post alone (mk post without --no-gpu)")
+
+    def _sleeve(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (sleeve) is drawn by mkr-post alone (mk post without --no-gpu)")
+
+    def _dust(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (dust) is drawn by mkr-post alone (mk post without --no-gpu)")
 
     # ---------------------------------------------------------------- inputs
     def _get(self, f):
@@ -1262,7 +1271,12 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
 
     def _mosh(self, fx, frame, img):
         """The held picture mixed over the frame by the strength, and with a `mask` by the figure's coverage too: the
-        figure's outline as antialiased as it is, a figure under a ground mask left exactly as it was."""
+        figure's outline as antialiased as it is, a figure under a ground mask left exactly as it was. What mkr-post
+        alone draws (FX.native_only: a held picture file, `clear`, a flow's `add`, a held second along a flow) is
+        refused."""
+        why = FX.native_only(fx)
+        if why is not None:
+            raise FX.FxError(why)
         held = self._moshed(fx, frame, img)
         s = float(np.clip(FX.strength(fx, self._t(frame)), 0.0, 1.0))
         if s <= 0.0:
@@ -1277,10 +1291,10 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
         """The picture a mosh holds at `frame`. With a `flow`: the span's first frame as it reached the mosh, carried
         `steps` steps along the flow's block moves on that frame and as many more on each frame after (a P-frame played
         again and again: a still moshes too). Without: the cut's frame before its span (its first when the clip starts
-        inside it) as it reached the mosh at its own time (the effects before the mosh in the table on it: the
-        outgoing picture keeps its grade), carried along the cut's own motion from each frame to the next since its
-        first frame (the motion across the cut itself is the key frame a mosh loses). One step on from the frame before
-        when that was the last asked, else worked out again from the start."""
+        inside it; with a `hold`, the cut's frame of that second) as it reached the mosh at its own time (the effects
+        before the mosh in the table on it: the outgoing picture keeps its grade), carried along the cut's own motion
+        from each frame to the next since its first frame (the motion across the cut itself is the key frame a mosh
+        loses). One step on from the frame before when that was the last asked, else worked out again from the start."""
         i, f0 = fx["index"], fx["f0"]
         state = self._held.get(i)
         if fx["flow"] is not None:
@@ -1296,6 +1310,8 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
         pic = lambda g: (img if g == frame else None) if self._get(g) is None else self._get(g)     # noqa: E731
         if state is not None and state[0] == frame - 1:
             held, first = state[1], frame
+        elif fx["hold"] is not None:
+            held, first = self._reached(fx, FX.hold_frame(fx), frame, img), f0 + 1
         else:
             held, first = self._reached(fx, f0 - 1, frame, img), f0 + 1
             if held is None:

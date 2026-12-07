@@ -83,7 +83,7 @@ def test_bad_moshes_say_what_is_wrong(spec, frag):
 def test_a_flow_takes_its_defaults_and_its_kind_s_own_key():
     fx = FX.normalize(mosh(flow={"kind": "drift", "amount": 4, "angle": 30}), MOON)
     assert fx["flow"] == {"kind": "drift", "amount": 4.0, "steps": 12, "jitter": 0.25, "stuck": 0.3, "seed": 1,
-                          "angle": 30.0}
+                          "add": False, "angle": 30.0}
     assert FX.normalize(mosh(flow={"kind": "zoom"}), MOON)["flow"]["center"] == [0.5, 0.5]
     assert FX.normalize(mosh(flow={"kind": "noise"}), MOON)["flow"]["size"] == 0.3
     plain = FX.normalize(mosh(), MOON)

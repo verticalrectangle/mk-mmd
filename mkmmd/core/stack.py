@@ -29,9 +29,11 @@ from . import mandala as MD
 from . import tween as TW
 
 LOOKS = ("none", "halftone", "flat", "vhs", "pixel", "chrome")
-KEYS = ("count", "step", "scale", "center", "bands", "delay", "mirror", "looks", "recede", "peel", "squash")
+KEYS = ("count", "step", "scale", "center", "bands", "delay", "mirror", "looks", "recede", "peel", "squash", "hang",
+        "since")
 DEFAULTS = {"count": 5, "step": [-0.02, -0.006], "scale": 1.0, "center": [0.5, 0.5], "bands": ["text", "base"],
-            "delay": 0, "mirror": False, "looks": None, "recede": None, "peel": None, "squash": None}
+            "delay": 0, "mirror": False, "looks": None, "recede": None, "peel": None, "squash": None, "hang": [],
+            "since": None}
 BAND = {"size": 0.1, "scroll": [0.02, -0.04], "tint": 0.3, "line": 6.0, "seed": 1}    # with `color` and `sprites`
 RECEDE = {"count": 16, "scale": 0.8, "fade": 0.3, "speed": 0.0, "snap": 0.15}
 PEEL = {"t": None, "dur": 0.45, "gap": 0.12, "scale": 1.0, "ease": "back"}          # with `at`
@@ -51,6 +53,14 @@ def normalize(spec, out, palette, what):
     out["center"] = FX._center(out["center"], f"{what} center")
     out["bands"] = _bands(FX, out["bands"], palette, what)
     out["delay"] = _delay(FX, out["delay"], what)
+    hang = out["hang"]
+    if not isinstance(hang, (list, tuple)) or not all(isinstance(w, (list, tuple)) and len(w) == 2 for w in hang):
+        raise FX.FxError(f"{what}: hang = {hang!r}: expected [[from, to], ...] clip seconds")
+    out["hang"] = [[FX._num(a, f"{what} hang"), FX._num(b, f"{what} hang")] for a, b in hang]
+    if any(b <= a for a, b in out["hang"]) or any(n[0] < p[1] for p, n in zip(out["hang"], out["hang"][1:])):
+        raise FX.FxError(f"{what}: hang = {hang!r}: each window's `to` after its `from`, the windows in order and apart")
+    if out["since"] is not None:
+        out["since"] = FX._num(out["since"], f"{what} since", lo=0.0)
     if not isinstance(out["mirror"], bool):
         raise FX.FxError(f"{what}: mirror is true or false (true: the stack again, reflected about `center`)")
     out["looks"] = _looks(FX, out["looks"], what)
@@ -294,9 +304,34 @@ def sources(fx, frame, frame0, hits=None):
             ds = [c["delay"] for c in reversed(copies(fx, (frame - frame0) / fps, 0, times, fps, frame0))]
     out = []
     for d in ds:
-        if d > 0 and frame - d not in out:
-            out.append(frame - d)
+        g = copy_frame(fx, frame, d)
+        if d > 0 and g != frame and g not in out:
+            out.append(g)
     return out
+
+
+def timed(fx, fps, frame0):
+    """A stack's `hang` windows and its `since` as Blender frames (`hang_frames`, `since_frame`), in place."""
+    from . import framefx as FX
+    fx["hang_frames"] = [[FX.frame_of(a, fps, frame0), FX.frame_of(b, fps, frame0)] for a, b in fx.get("hang") or ()]
+    fx["since_frame"] = None if fx.get("since") is None else FX.frame_of(fx["since"], fps, frame0)
+
+
+def copy_frame(fx, frame, d):
+    """The cut's frame a copy `d` frames behind shows on `frame`: d before it; through a `hang` window d before the
+    window's first frame (the world hangs, and so do its echoes: nothing settles into her while the rest is still);
+    and never before `since` (a copy that would reach back past it shows that frame: no copy of the shot before a cut,
+    the copies fanning out from her as she moves)."""
+    if d <= 0:
+        return frame
+    base = frame
+    for a, b in fx.get("hang_frames") or ():
+        if a <= frame < b:
+            base = a
+            break
+    g = base - d
+    s = fx.get("since_frame")
+    return g if s is None else max(g, s)
 
 
 def squash_reach(fx, fps):

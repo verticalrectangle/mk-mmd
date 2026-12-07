@@ -414,11 +414,13 @@ def prepare(proj, t, s):
     if s["gpu"] and not still:
         why_cpu = PG.unusable(job, files=follow is None)
     if why_cpu is not None and job.ffx is not None:     # what mkr-post alone draws, refused before a frame is made
-        alone = next((e for e in job.ffx.fxs if e["kind"] in ("pixels", "screens")
-                      or (e["kind"] == "paintapp" and e.get("grid") is not None)), None)
-        if alone is not None:
-            raise UsageError(f"{t['name']}: fx {alone['index']} ({alone['kind']}) is drawn by mkr-post alone, and "
-                             f"mkr-post is {why_cpu}")
+        why = next((w for w in map(FX.native_only, job.ffx.fxs) if w is not None), None)
+        if why is not None:
+            raise UsageError(f"{t['name']}: {why}, and mkr-post is {why_cpu}")
+    elif job.ffx is not None:                           # a chain whose first part would fall to the CPU: refused now
+        why = PG.clash(job.ffx)
+        if why is not None:
+            raise UsageError(f"{t['name']}: {why}")
     return {"size": size, "job": job, "why_cpu": why_cpu}
 
 
@@ -506,5 +508,9 @@ def finish(proj, t, s, clips, ready):
     if job.fx:
         rep["effects"] = {"transitions": len(plan["transitions"]), "inserts": len(plan["inserts"]),
                           "glitches": len(plan["glitches"]), "fx": len(plan.get("fx") or []),
-                          "frames_without_layers": bare, "matte_scale": job.notes}
+                          "frames_without_layers": bare,
+                          "matte_scale": [n for n in job.notes if "left_out_of_plate" not in n]}
+        left = [n for n in job.notes if "left_out_of_plate" in n]      # once a run: an entry a quad's plate goes without
+        if left:
+            rep["effects"]["left_out_of_plates"] = [{"fx": n["transition"], "kind": n["kind"]} for n in left]
     return rep, ff

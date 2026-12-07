@@ -757,7 +757,8 @@ class FieldFx:
     def _liquid(self, fx, frame, img):
         t = self._t(frame)
         swell = CF.swell(t, self._on(fx), fx["decay"])
-        return self._lay(fx, frame, img, liquid(fx, self.size, t, self._at(fx, frame)[0], swell, self._memo))
+        return self._lay(fx, frame, img, liquid(fx, self.size, CF.clock(fx, t), self._at(fx, frame)[0], swell,
+                                                self._memo))
 
     def _spiral(self, fx, frame, img):
         q = CF.phase(fx, self._t(frame), fx["from"], self._on(fx, first=False))

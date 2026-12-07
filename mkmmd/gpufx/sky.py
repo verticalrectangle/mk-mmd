@@ -1,22 +1,31 @@
 """sky on the GPU (mkr-post fx/sky.rs, its clips decoded by fx/clip.rs): each frame's numbers worked out with the CPU
 path's own code (mkmmd.sky.SkyFx: the segment on the frame, its clip's frame index, the melts going on and their
 columns' shares; mkmmd.core.table.view_map, the view's map; mkmmd.table.carry_plan, how carried_rgb reads the clip
-through it; the true-colour grade's float32 numbers as mkmmd.table.trued and toe use them), mkr-post decoding the
-clip's own planes (one long-lived ffmpeg a clip, as mkmmd.footage's true read; on the card where it gives the very
-planes) and drawing every pixel.
+through it; the true-colour grade's float32 numbers as mkmmd.table.trued and toe use them; a grade by ramps' lookup
+tables as SkyFx._sky_layer makes them), mkr-post decoding the clip's own planes (one long-lived ffmpeg a clip, as
+mkmmd.footage's true read; on the card where it gives the very planes) and drawing every pixel.
 
-    source(clip)                    a mkmmd.footage.Clip as fx/clip.rs Source reads it
-    layer(ffx, clip, n, view, grade, soften, frame)   a clip layer (fx/sky.rs Layer): clip frame n through `view` at
-                                    the frame's second and the true-colour `grade`, softened `soften` clip px
+    source(clip, opencv)            a mkmmd.footage.Clip as fx/clip.rs Source reads it (with `opencv`, through the
+                                    matrix OpenCV's decode takes)
+    layer(ffx, clip, n, view, grade, soften, frame, ramps)   a clip layer (fx/sky.rs Layer): clip frame n through
+                                    `view` at the frame's second, softened `soften` clip px, through the true-colour
+                                    `grade` or the grade by `ramps` (ramps)
+    ramps(ffx, fx, i, j)            layer j of segment i's grade by ramps (fx/sky.rs Ramps)
     melt(ffx, key, m, s)            a melt at strength s (fx/sky.rs Melt)
     picture(ffx, fx, frame)         what sky `fx` draws on `frame` (fx/sky.rs Picture), None where mkr-post cannot
     ops(ffx, fx, frame)             the sky entry's op
 
+A grade by ramps (a grade by warmth, or a gradient map: mkmmd.table.painted on what carried reads) reads the clip as
+OpenCV decodes it: its planes through the matrix OpenCV takes (the clip's tag; untagged, swscale's BT.601), carried as
+RGB (carrying is linear: the luma and the warmth of the carried colours are the carried luma and warmth), then each
+pixel's luma and warmth through the ramps' lookup tables. A tagged clip comes out within a code value or two of
+OpenCV's own decode (swscale's fixed point), its luma within a step of the tables.
+
 A smear's held picture stays in mkr-post from frame to frame; each frame's op carries every step of its window, so
 mkr-post works it out again from its start when the frame before went another way, as the CPU path does. Its own
 motion is Farneback's flow worked out on the GPU (fx/farneback.rs: OpenCV's algorithm in float32, not its bits).
-Left to the CPU (picture None): a grade by warmth (it reads OpenCV's decode, swscale's YUV to RGB, not the true read),
-the clear sky's paper, a segment of layers, a clip's trails, a table's segment, a smear out of a table."""
+Left to the CPU (picture None): the clear sky's paper, a segment of layers, a clip's trails, a table's segment, a smear
+out of a table, a melt of every pixel under a grade by ramps (SkyFx._sky_melt grades it again through the ramps)."""
 import hashlib
 import math
 import os
@@ -65,12 +74,13 @@ def _card():
     return _CARDS[key]
 
 
-def source(clip):
+def source(clip, opencv=False):
     """Clip `clip` (mkmmd.footage.Clip) as mkr-post's reader takes it (fx/clip.rs Source): its true read's planes
     (mkmmd.footage.true_format: pixel format, depth, subsampling, range, matrix, start), the frame rate and count
-    OpenCV gives it, and the card that decodes it (an H.264 clip; None: ffmpeg's software decoder)."""
+    OpenCV gives it, and the card that decodes it (an H.264 clip; None: ffmpeg's software decoder). With `opencv` the
+    planes go through the matrix OpenCV's decode takes: the clip's tag, or untagged swscale's default, BT.601."""
     fmt = clip.true_format()
-    kr, kb = FT.MATRICES[fmt["matrix"]]
+    kr, kb = FT.MATRICES[fmt["matrix"] if fmt["tagged"] or not opencv else "smpte170m"]
     card = _card() if _codec(clip.path) in CARD else None
     return {"path": str(clip.path), "pix": fmt["pix"], "size": [int(clip.size[0]), int(clip.size[1])],
             "depth": int(fmt["depth"]), "sub": [int(v) for v in fmt["sub"]], "full": bool(fmt["full"]), "kr": kr,
@@ -103,15 +113,33 @@ def inverse(M):
     return f32s(m)
 
 
-def layer(ffx, clip, n, view, grade, soften, frame):
-    """Frame `n` of `clip` (a mkmmd.footage.Clip) seen through `view` (a table's) at `frame`'s second and graded by the
-    true-colour `grade`, softened by `soften` clip px: TBF.trued(TBF.carried_rgb(clip.frame(n, true=True), D, ...))
-    as fx/sky.rs Layer draws it."""
+def layer(ffx, clip, n, view, grade, soften, frame, ramps=None):
+    """Frame `n` of `clip` (a mkmmd.footage.Clip) seen through `view` (a table's) at `frame`'s second, softened by
+    `soften` clip px and graded by the true-colour `grade` (TBF.trued(TBF.carried_rgb(clip.frame(n, true=True), D,
+    ...))) or by `ramps` (ramps': TBF.painted(TBF.carried(clip.frame(n), D, ...)), OpenCV's read) as fx/sky.rs Layer
+    draws it."""
     D = TB.view_map(view, ffx._t(frame), ffx.size, clip.size, 0.5 / ffx.fps)
     p = TBF.carry_plan(D, ffx.size, clip.size, soften)
-    return {"source": source(clip), "index": int(n), "crop": [int(v) for v in p["crop"]],
+    return {"source": source(clip, opencv=ramps is not None), "index": int(n), "crop": [int(v) for v in p["crop"]],
             "shrink": None if p["shrink"] is None else [int(v) for v in p["shrink"]], "blur": float(p["blur"]),
-            "m": inverse(p["M"]), "cubic": bool(p["cubic"]), "grade": _grade(grade)}
+            "m": inverse(p["M"]), "cubic": bool(p["cubic"]), "grade": None if ramps is not None else _grade(grade),
+            "ramps": ramps}
+
+
+def ramps(ffx, fx, i, j):
+    """Layer `j` of segment `i` of sky `fx` graded by ramps (SkyFx._sky_layer's lookup tables on its clip's own stretch,
+    its grade with the layer's `lean`) as fx/sky.rs Ramps takes them: the tables in a kept file (a gradient map's, or
+    the cool ramp's then the warm one's), their steps, the luma's weights times 255 (OpenCV's for a map, as luma8
+    reads; Rec. 709's by warmth, as luma_warmth reads), the step a luma code is (float32 of (steps - 1) / 255, as
+    graded and warmed take it), and by warmth the float32 numbers warmed mixes the two by."""
+    _, tables, g = ffx._sky_layer(fx, i, j)
+    by = g["cool"] is not None
+    luts = np.concatenate(tables) if by else tables
+    count = len(tables[0]) if by else len(tables)
+    weights = TBF.WARM709[0] if by else np.float32([0.299, 0.587, 0.114])
+    return {"luts": _kept(ffx, luts), "count": int(count), "luma": f32s(weights * np.float32(255.0)),
+            "step": f32(np.float32((count - 1) / 255.0)),
+            "warmth": [f32(np.float32(g["warmth"] / 255.0)), f32(np.float32(0.5 + g["lean"]))] if by else None}
 
 
 def _kept(ffx, values):
@@ -156,28 +184,36 @@ def _scratch(ffx):
 
 def _segment(ffx, fx, i, frame):
     """Segment `i` of sky `fx` on `frame` (SkyFx.sky_segment) as fx/sky.rs Segment draws it: its clip layer with the
-    layer's melts; None when it is no clip layer through a true-colour grade, or its clip's trails run there."""
+    layer's melts; None when it is no clip layer, its clip's trails run there, or a melt of every pixel runs under a
+    grade by ramps."""
     t = ffx._t(frame)
     seg = fx["clips"][i]
     if seg["table"] is not None or len(seg["layers"]) != 1:
         return None
     lay = seg["layers"][0]
-    if lay["paper"] is not None or lay["true"] is None:
+    if lay["paper"] is not None:
         return None
     melts = [((fx["index"], i, 0, k), m, s) for k, m, s in SY.melts_at(lay, t)]
-    if melts and not _scratch(ffx):
+    by_ramps = lay["true"] is None
+    if (melts or by_ramps) and not _scratch(ffx):
+        return None
+    if by_ramps and any(m["run"] != "light" for _, m, _ in melts):
         return None
     clip = ffx._sky_layer(fx, i, 0)[0]
     if SY.trail_window(lay, seg["t"], t, clip.fps) is not None:
         return None
     n = clip.index(t - seg["t"], lay["in"], lay["rate"], lay["loop"])
     soften = fx["grade"]["soften"] * clip.size[1]
-    return {"layer": layer(ffx, clip, n, lay["view"], lay["true"], soften, frame), "melts": _melts(ffx, melts)}
+    return {"layer": layer(ffx, clip, n, lay["view"], lay["true"], soften, frame,
+                           ramps(ffx, fx, i, 0) if by_ramps else None), "melts": _melts(ffx, melts)}
 
 
 def _sky_melts(ffx, fx, frame):
-    """The sky's own melts on `frame` as fx/sky.rs Melts (None: they need the scratch folder there is not)."""
+    """The sky's own melts on `frame` as fx/sky.rs Melts (None: they need the scratch folder there is not, or one of
+    every pixel runs under a grade by ramps)."""
     keyed = [((fx["index"], k), m, s) for k, m, s in SY.melts_at(fx, ffx._t(frame))]
+    if fx["grade"]["true"] is None and any(m["run"] != "light" for _, m, _ in keyed):
+        return None
     return None if keyed and not _scratch(ffx) else _melts(ffx, keyed)
 
 
@@ -254,6 +290,24 @@ def picture(ffx, fx, frame):
         return None
     return {"id": int(fx["index"]), "frame": int(frame), "size": [int(v) for v in ffx.size], "segment": segment,
             "smear": smear, "melts": melts}
+
+
+def cpu_frames(ffx, fx):
+    """[(first, past)] frames on which sky `fx` is always left to the CPU (mkmmd.postgpu.cpu_alone), whatever the files
+    say: its segments of several layers or of the clear sky's paper, and those of a grade by ramps under a melt of every
+    pixel (its own or the sky's); a clip's trails and a smear's ways are worked out frame by frame and not counted."""
+    ramps = fx["grade"]["true"] is None
+    if ramps and any(m["run"] != "light" for m in fx.get("melt") or ()):
+        return [(fx["f0"], fx["f1"])]
+    out = []
+    for i, seg in enumerate(fx["clips"]):
+        a = max(FX.frame_of(seg["t"], ffx.fps, ffx.frame0), fx["f0"]) if i else fx["f0"]
+        z = FX.frame_of(fx["clips"][i + 1]["t"], ffx.fps, ffx.frame0) if i + 1 < len(fx["clips"]) else fx["f1"]
+        lay = seg["layers"]
+        if seg["table"] is None and (len(lay) != 1 or lay[0]["paper"] is not None or (
+                lay[0]["true"] is None and any(m["run"] != "light" for m in lay[0].get("melt") or ()))) and a < z:
+            out.append((a, min(z, fx["f1"])))
+    return out
 
 
 def ops(ffx, fx, frame):

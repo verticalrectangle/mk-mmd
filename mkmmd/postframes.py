@@ -357,13 +357,19 @@ class Output:
         entries = ffx.entries(f) if ffx else []
         if fx and fx.active(f) and any(e.get("under") for e in entries):   # `under` effects in a window: here
             return ("cpu", *self.finish(k))
-        img, bare, ops = None, 0, []
+        img, bare, ops, quad = None, 0, [], None
         if fx and fx.active(f):
-            img = self._picture(g)
             try:
-                img = fx.frame(f, img)
-            except FileNotFoundError:                             # layers missing (allowed): the plain cut shows
+                quad = fx.quad_op(f, ffx)                         # a quad insert: mkr-post draws it, before the rest
+            except FileNotFoundError:                             # its layers missing (allowed): the plain cut shows
                 bare += 1
+            else:
+                if quad is None:
+                    img = self._picture(g)
+                    try:
+                        img = fx.frame(f, img)
+                    except FileNotFoundError:                     # layers missing (allowed): the plain cut shows
+                        bare += 1
         under = groups.get(-1, [])
         if under:                                                 # craft type under the frame effects: in the picture
             img = CRF.lay(self._picture(g) if img is None else img, under)
@@ -387,6 +393,11 @@ class Output:
             except FileNotFoundError:                             # a point or a frame missing (allowed): left out there
                 img, ops, bare = before, [], bare + 1
                 PG.dropped(ffx, f)
+        if quad is not None:
+            if img is not None:                                   # something drawn here would lie under the insert
+                raise TR.TransitionError(f"frame {f}: a quad insert is drawn by mkr-post first, and this frame has craft "
+                                         f"type under its effects or a frame effect mkr-post cannot draw")
+            ops = [quad] + ops
         job = {"k": k, "ops": ops}
         if self._grades is not None and not self._grades.pair.static:    # the grade's colours breathe: this frame's
             job["grade"] = PG.grade(self.graded(f))

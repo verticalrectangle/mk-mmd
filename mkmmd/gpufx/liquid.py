@@ -11,6 +11,11 @@ from ..core import framefx as FX
 from .fields import BLENDS, call, f32, region
 
 
+def cpu_frames(ffx, fx):
+    """[(first, past)] frames this kind always leaves to the CPU (mkmmd.postgpu.cpu_alone): all of a soft edge's."""
+    return [(fx["f0"], fx["f1"])] if fx.get("soft", 0.0) > 0 else []
+
+
 def ops(ffx, fx, frame):
     t = ffx._t(frame)
     s = float(np.clip(FX.strength(fx, t), 0.0, 1.0)) * fx.get("opacity", 1.0)
@@ -21,6 +26,7 @@ def ops(ffx, fx, frame):
         return None
     swell = CF.swell(t, ffx._on(fx), fx["decay"])
     centre = ffx._at(fx, frame)[0]
+    t = CF.clock(fx, t)                             # the show's own second: it stands still through a `hang`
     w, h = ffx.size
     unit = float(min(w, h))
     div = max(1, int(math.ceil(unit / FL.RENDER - 1e-9)))

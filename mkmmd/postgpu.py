@@ -9,6 +9,8 @@ output.
     unusable(out)               why mkr-post cannot finish the frames of `out` (a mkmmd.postframes.Output), or None
     ops(ffx, fx, frame)         the ops of entry `fx` of a mkmmd.framefx.FrameFx on `frame`, None when mkr-post cannot
                                 draw it; a FileNotFoundError when its inputs are missing (the chain is left out)
+    cpu_alone(ffx, fx)          the frames on which mkr-post never draws entry `fx`, whatever the files say
+    clash(ffx)                  an entry mkr-post alone draws before one the CPU alone draws on the same frames, or None
     hand(ffx, ops, folder, footage_of, kept)   those ops made ready to send by the process that sends them (a clip's
                                 frame decoded, or taken from what an output before fitted for this one)
     Server(out, folder, sink=None)   `mkr-post serve` for `out`: send(job), receive() -> (k, darkest luma, rgb24 bytes);
@@ -155,6 +157,41 @@ def first(fx, ops):
     drawn here (mkmmd.postframes.Output.plan): a kind whose module says FIRST (a pixel sort) is chaotic in its input,
     so its GPU draw matches the CPU's only on the very picture the CPU path would sort (mkmmd.gpufx.pixelsort)."""
     return bool(ops) and getattr(GFX.KINDS.get(fx["kind"]), "FIRST", False)
+
+
+def cpu_alone(ffx, fx):
+    """[(first, past)] Blender frames on which mkr-post never draws entry `fx` of `ffx` (a mkmmd.framefx.FrameFx),
+    whatever the files say: its whole span for a kind it lacks (mkmmd.gpufx.KINDS) or one it draws only first on its
+    frame (FIRST: the entries before are drawn here then), else what its kind's module says (`cpu_frames`)."""
+    kind = GFX.KINDS.get(fx["kind"])
+    if kind is None or getattr(kind, "FIRST", False):
+        return [(fx["f0"], fx["f1"])]
+    frames = getattr(kind, "cpu_frames", None)
+    return [] if frames is None else frames(ffx, fx)
+
+
+def clash(ffx):
+    """Why mk post cannot draw the frame effects of `ffx` on some frames, in one sentence, or None: an entry mkr-post
+    alone draws (core.framefx.native_only) and one after it in the table the CPU alone draws on the same frames
+    (cpu_alone), so that the first would fall to the CPU with the rest before the second (mkmmd.postframes.Output.plan
+    draws those here). Asked before a frame is made, so a run never stops half way on it."""
+    from .core import framefx as FX
+    alone = [e for e in ffx.fxs if FX.native_only(e) is not None]
+    for b in ffx.fxs if alone else ():
+        for f0, f1 in cpu_alone(ffx, b):
+            for a in alone:
+                lo, hi = max(f0, a["f0"]), min(f1, a["f1"])
+                if a["index"] < b["index"] and lo < hi:
+                    s0, s1 = ((f - ffx.frame0) / ffx.fps for f in (lo, hi - 1))
+                    return (f"{_entry(a)} is drawn by mkr-post alone and {_entry(b)} after it in the table by the CPU "
+                            f"alone on the same frames {lo}..{hi - 1} ({s0:.2f} - {s1:.2f} s), so the CPU would have to "
+                            f"draw the first: put the second before it, or make it one mkr-post draws")
+    return None
+
+
+def _entry(e):
+    """An effect entry as a refusal names it: fx <index> (<kind> '<name>')."""
+    return f"fx {e['index']} ({e['kind']}{' ' + repr(e['name']) if e.get('name') else ''})"
 
 
 def grade(g):

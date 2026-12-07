@@ -16,6 +16,17 @@ from . import figure as GF
 from .mandala import back as back_of
 
 
+def cpu_frames(ffx, fx):
+    """[(first, past)] frames this kind always leaves to the CPU (mkmmd.postgpu.cpu_alone): all of a squash's, of a back
+    mkr-post does not draw, of wallpaper or silkscreen bands and of era looks."""
+    bands = fx["bands"] if isinstance(fx["bands"], list) else [fx["bands"]]
+    looks = [] if fx["looks"] is None else fx["looks"] if isinstance(fx["looks"], list) else [fx["looks"]]
+    if (fx["squash"] is not None or not GFL.backs_drawable(fx) or any(SK.is_sprites(b) or b == FX.SILK for b in bands)
+            or any(lk not in (None, "none") for lk in looks)):
+        return [(fx["f0"], fx["f1"])]
+    return []
+
+
 def ops(ffx, fx, frame):
     t = ffx._t(frame)
     s = float(np.clip(FX.strength(fx, t), 0.0, 1.0))
@@ -35,7 +46,7 @@ def ops(ffx, fx, frame):
         look = None if fx["looks"] is None else FX.pick(fx["looks"], cp["band"])
         if SK.is_sprites(band) or band == FX.SILK or look not in (None, "none"):
             return None
-        g = frame - cp["delay"]
+        g = SK.copy_frame(fx, frame, cp["delay"])
         if g < ffx.frame0:
             continue
         fill = ffx._fill(fx, cp["band"], fx["bands"])

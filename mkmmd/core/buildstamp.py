@@ -185,6 +185,7 @@ def cut(project):
     {error: the plan's}, the plan or None)."""
     from . import palette as PAL
     from . import transition as TR
+    from . import quad as QD
     data = copy.deepcopy(project.get("data") or {})
     look = data.get("look", {})
     try:
@@ -195,7 +196,11 @@ def cut(project):
     dem = TR.demands(pl)
     points = [[f, it["key"], it["expr"], it["shot"]] for f, items in dem.items() for it in items
               if it["kind"] == "point"] if TR.has_effects(pl) else []
-    return {"needs": TR.needs(pl, dem), "points": points}, pl
+    got = {"needs": TR.needs(pl, dem), "points": points}
+    dives = QD.stamp(pl)                                   # a quad insert's dive keys its host's camera
+    if dives:
+        got["dives"] = dives
+    return got, pl
 
 
 DERIVED = {"cut": cut}                        # what Ctx takes from mk.toml through these, by name (build.reads.derived)
@@ -206,7 +211,10 @@ def cut_frames(value):
     move of a cut's time changes in it, besides the cameras (mkmmd.blender.build.bake.recamera writes those again)."""
     if not isinstance(value, dict) or "points" not in value:
         return value
-    return {"needs": value["needs"], "points": [p[:3] for p in value["points"]]}
+    got = {"needs": value["needs"], "points": [p[:3] for p in value["points"]]}
+    if value.get("dives"):
+        got["dives"] = value["dives"]
+    return got
 
 
 def derived(project, names, values=None):

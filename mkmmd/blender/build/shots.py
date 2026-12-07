@@ -63,6 +63,7 @@ from ...core import perform as PF
 from ...core import rings as RG
 from ...core import shotspec as SP
 from ...core import shotstyle as SS
+from ...core import quad as QD
 from ...core import transition as TR
 from .. import keys as K
 from .. import scene as S
@@ -682,6 +683,7 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
             pos = aim + (pos - aim) * scale[:, None]
             away = EX.norm(np.array(middle) - pos, axis=1)
             moved["dolly_m"] = [round(float(away.min()), 3), round(float(away.max()), 3)]
+    pos, aim, rolls = _dive(ctx, name, out, frames, pos, aim, lens, rolls)
     shake = float(sp.get("shake", 0.0))
     rng = np.random.default_rng(zlib.crc32(f"{name}@{asp}".encode()))
     jit = PF.lowpass(rng.normal(0, 1, (len(frames), 3)), 6.0) * math.radians(shake) * 2.5 if shake else None
@@ -724,6 +726,19 @@ def _camera(ctx, spec, out, frames, own, f_from, S, coll, fisheyes):
             dist.append(max((S.point(sp["dof"]["focus"]) - xf.Vector(pos[i])).length - off, 0.05))
         K.set_fcurve(cd, "dof.focus_distance", 0, frames, dist, interp="LINEAR")
     return cam.name, moved or None
+
+
+def _dive(ctx, name, out, frames, pos, aim, lens, rolls):
+    """(pos, aim, rolls) of shot `name`'s camera in output `out` with the dives of the quad inserts it hosts keyed in
+    (mkmmd.core.quad.dive: pushed into the opening until the inserted shot is the frame, or pulled back from there)."""
+    try:
+        plan = ctx.cut_plan()
+    except TR.TransitionError:                     # `run` reports it
+        return pos, aim, rolls
+    if not any(i.get("shape") == "quad" and i.get("n_dive") and i["host"] == name for i in plan["inserts"]):
+        return pos, aim, rolls
+    p, a, r = QD.dive(plan, name, tuple(out["size"]), [int(f) for f in frames], pos, aim, lens, rolls)
+    return np.array(p), np.array(a), r
 
 
 def _fisheye_media(table, media, fisheyes):

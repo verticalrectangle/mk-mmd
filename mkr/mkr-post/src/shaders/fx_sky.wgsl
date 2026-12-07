@@ -11,6 +11,11 @@
 //            and sums of bicubicVec (A = -0.75, fused multiply-adds), OpenCV's border rule outside
 //   grade    carried_rgb's clip to 0..1, then trued: gain, x ** (1 / gamma), the saturation about the BT.709 luma, the
 //            clip, the toe onto the floor
+//   ramp     a grade by ramps (mkmmd.table.painted on what carried reads): each pixel's luma (P.v0: the weights times
+//            255) of the carried colours, unclipped as carried reads it, its step rint(luma * P.c) of the lookup
+//            tables `tab` (P.n RGB steps each: a gradient map's, or the cool ramp's then the warm one's) clipped to
+//            them; by warmth (P.flags 1) the two mixed by clip(warmth * P.a + P.b, 0, 1), the warmth red less blue
+//            times 255 (mkmmd.table.warmed)
 //   melt_light, melt_sums, melt_all   the melts, a column a thread (fx/sky.rs Melt)
 //   carry_made, carry_own, smear_step, bled   a smear's step: the held picture carried a whole pixel a block along a
 //            made-up flow or the new picture's own (mkmmd.framefx.mosh_carry, mkmmd.sky.carry), the new picture's
@@ -168,6 +173,26 @@ fn grade(@builtin(global_invocation_id) id: vec3<u32>) {
         x = min(x + exact3(w * P.v1.xyz), vec3<f32>(1.0));
     }
     dst[i] = vec4<f32>(x, 0.0);
+}
+
+@compute @workgroup_size(16, 16)
+fn ramp(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let i = id.y * P.w + id.x;
+    let c = src[i].xyz;
+    let luma = exact(c.x * P.v0.x) + exact(c.y * P.v0.y) + exact(c.z * P.v0.z);
+    let k = u32(clamp(round(exact(luma * P.c)), 0.0, f32(P.n - 1u)));
+    let lo = vec3<f32>(tab[3u * k], tab[3u * k + 1u], tab[3u * k + 2u]);
+    if ((P.flags & 1u) == 0u) {
+        dst[i] = vec4<f32>(lo, 0.0);
+        return;
+    }
+    let j = 3u * (P.n + k);
+    let hi = vec3<f32>(tab[j], tab[j + 1u], tab[j + 2u]);
+    let u = clamp(exact(exact((c.x - c.z) * 255.0) * P.a) + P.b, 0.0, 1.0);
+    dst[i] = vec4<f32>(lo + exact3((hi - lo) * u), 0.0);
 }
 
 // ---------------------------------------------------------------- melts

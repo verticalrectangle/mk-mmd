@@ -59,6 +59,7 @@ from . import echoes as EC
 from . import framefx as FX
 from . import iris as IR
 from . import pageturn as PG
+from . import quad as QD
 from . import peel as PL
 from . import shatter as SH
 from . import tear as TE
@@ -67,7 +68,7 @@ from . import shotstyle as SS
 from . import tween as TW
 
 KINDS = ("expand", "collapse", "slash", "whip", "slice", "spin", "page", "peel", "shatter", "tear")
-SHAPES = ("thought", "split", "iris")
+SHAPES = ("thought", "split", "iris", "quad")
 SLASH_DIRS = ("right", "left")
 WHIP_DIRS = ("left", "right", "up", "down")   # the way the pictures travel: a pan to the right sends them left
 SIDES = ("left", "right", "top", "bottom")    # where a split's inner half sits
@@ -273,6 +274,8 @@ def normalize_insert(spec, palette):
         return normalize_split(spec, palette, what)
     if shape == "iris":
         return IR.normalize(spec, palette, what)
+    if shape == "quad":
+        return QD.normalize(spec, palette, what)
     _unknown(spec, INSERT_KEYS, what)
     for k in ("from", "to", "shot", "anchor"):
         if k not in spec:
@@ -588,6 +591,10 @@ def plan(data, fps, frame0, palette):
             ins.update(_split_frames(ins, what, f0, f1, fps, frame0))
         elif ins["shape"] == "iris":
             ins.update(IR.frames(ins, what, f0, f1, fps, cuts))
+        elif ins["shape"] == "quad":
+            QD.place(ins, data, what)                           # the corners as world points, checked
+            QD.check_wide(ins, by_name, what, data)
+            ins.update(QD.frames(ins, what, f0, f1, fps, cuts, host))
         else:
             n_in = max(MIN_WINDOW, int(round(ins["pop"]["dur"] * fps)))
             if ins["out"] == "expand":
@@ -638,6 +645,7 @@ def plan(data, fps, frame0, palette):
         FX.RW.check_windows(out["fx"], windows)                   # a rewind shows rendered frames, no cut effect's
     except FX.FxError as e:
         raise TransitionError(str(e)) from None
+    QD.fx_shots(out["fx"], cuts, by_name)                         # entries drawn on named shots and their plates
     for fx in out["fx"]:
         sh = fx.get("shot")
         if sh is None:
@@ -745,6 +753,12 @@ def demands(pl, frames=None):
                               "shot": tr["out"]}, always=True)
     for ins in pl["inserts"]:
         for f in range(ins["f0"], ins["f1"]):
+            if ins["shape"] == "quad":                       # the widened view, the shot's own on the dive's frames
+                for s in QD.plates(ins, f, pl):
+                    plate(f, s)
+                for item in QD.items(ins, f, pl):                # the corners and the coverage in front, through the host
+                    add(f, item)
+                continue
             if ins["shot"] is not None:                      # a split's or an iris's video comes from its file
                 plate(f, ins["shot"])
             if ins["shape"] in ("thought", "iris"):          # the anchor through the host's camera
@@ -779,6 +793,12 @@ def demands(pl, frames=None):
         if mf is not None:
             for f in range(fx["f0"], fx["f1"]):
                 item = figure_item(pl, mf, f)
+                if item is not None:
+                    add(f, item)
+        sf = FX.SV.spot_figure(fx) if fx["kind"] in FX.SV.KINDS else None   # a sleeve's spot part: its own layer
+        if sf is not None:
+            for f in range(fx["f0"], fx["f1"]):
+                item = figure_item(pl, sf, f)
                 if item is not None:
                     add(f, item)
         if fx["kind"] in TH.KINDS or fx["kind"] in FX.FU.KINDS or fx["kind"] in FX.PA.KINDS:

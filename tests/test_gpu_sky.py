@@ -197,9 +197,30 @@ def test_a_smear_along_the_new_clips_own_motion_moves_as_the_cpus(gpu, tmp_path)
         assert (d > 1).mean() < 0.15 and d.mean() < 3.0, f"frame {f}: {(d > 1).mean():.3f} off, mean {d.mean():.2f}"
 
 
+@pytest.mark.parametrize("grade", [None, {"lean": 0.2}])
+def test_a_grade_by_warmth_is_drawn_from_the_clip_as_opencv_reads_it(gpu, tmp_path, grade):
+    """The CPU grades by warmth what OpenCV decodes (swscale's fixed point); mkr-post takes the clip's planes through the
+    same matrix in float32, a code value or two from it, and the mix of the two ramps by each pixel's warmth widens that
+    to a few levels on a pixel in a hundred: never a step one sees."""
+    write(tmp_path / "c.mp4", 20)
+    sky = {"to": 1.0, **({} if grade is None else {"grade": grade}),
+           "clips": [{"t": 0.0, "clip": "c.mp4", "view": {"height": 1.3, "turn": 3.0}}]}
+    ffx = sky_fx(tmp_path, sky)
+    fx = ffx.fxs[0]
+    for f in (F0, F0 + 9, F0 + 17):
+        ops = GF.PG.ops(ffx, fx, f)
+        assert ops is not None, "a grade by warmth: left to the CPU"
+        got = np.frombuffer(gpu.draw(under(f), GF.PG.hand(ffx, ops)), np.uint8).reshape(H, W, 3).astype(np.int16)
+        d = np.abs(got - GF.P.to_u8(ffx._apply(fx, f, under(f))).astype(np.int16))
+        assert d.max() <= 12 and (d > 4).mean() < 0.01 and d.mean() < 1.5, \
+            f"frame {f}: worst {d.max()}, {(d > 4).mean():.4f} off by more than 4, mean {d.mean():.2f}"
+
+
 def test_what_stays_on_the_cpu_and_what_draws_nothing(tmp_path):
     write(tmp_path / "c.mp4", 6)
-    for sky, why in (({"to": 1.0, "clips": [{"t": 0.0, "clip": "c.mp4"}]}, "a grade by warmth"),
+    every = [{"from": 0.0, "to": 1.0, "run": "all", "length": 0.2}]
+    for sky, why in (({"to": 1.0, "melt": every, "clips": [{"t": 0.0, "clip": "c.mp4"}]},
+                      "a melt of every pixel under a grade by ramps"),
                      ({"to": 1.0, "grade": {"floor": "text"}, "clips": [{"t": 0.0, "paper": True}]}, "the paper")):
         ffx = sky_fx(tmp_path, sky)
         assert GFX.KINDS["sky"].ops(ffx, ffx.fxs[0], F0 + 1) is None, why

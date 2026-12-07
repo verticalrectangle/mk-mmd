@@ -20,7 +20,9 @@ they are applied in the order of the table. The picture work is mkmmd/framefx.py
     mosh      a datamosh: the frame before the span carried along the cut's own motion in blocks, smeared over the new
               shot as a codec does when the key frame of a cut is lost; or, with a `flow`, the span's first frame carried
               along a made-up motion (a drift, a zoom, a swirl, noise) as a P-frame played again and again: a still moshes
-              too. A `mask` keeps it to the figure or the ground
+              too. A `mask` keeps it to the figure or the ground; a `hold` holds another picture (the cut's frame at a
+              second, or a picture file laid over the frame by its alpha); `clear` lets the motion drag the held picture
+              off the frame (`edges`) and the figure sweep it away (`figure`), and a flow may `add` to the cut's motion
 
 The collages cut a figure (`objects`, drawn as its coverage beside the frame by `mk render`) out of the picture and lay it
 on flat colour, its picture, a flat silhouette or a silkscreen print of it (`fill`); on each hit (`times`, or a `lane`, as
@@ -94,6 +96,8 @@ from . import mitosis as MT
 from . import paintapp as PA
 from . import picturefx as PF
 from . import pixels as PX
+from . import sleeve as SV
+from . import dust as DU
 from . import prints as PR
 from . import remap as RM
 from . import rewind as RW
@@ -113,6 +117,8 @@ KINDS = ("lens", "echo", "slitscan", "push", "scope", "zoom", "shock", "slab", "
     LZ.KINDS + VS.KINDS + PR.KINDS + CK.KINDS + SH.KINDS + HZ.KINDS + MT.KINDS + IN.KINDS + ST.KINDS + RW.KINDS + \
     ZP.KINDS + SY.KINDS + FU.KINDS + SR.KINDS
 KINDS += PX.KINDS                                      # the canvas's pixel look: mkr-post only
+KINDS += SV.KINDS                                      # a record sleeve's hard copy: mkr-post only
+KINDS += DU.KINDS                                      # a floor under dust written in: mkr-post only
 CLIPS = ("footage",) + VS.KINDS + CK.KINDS + IN.KINDS + ("sheet",)   # the kinds that show a video `clip` (mkmmd.footage
 #                                                                       reads it; a sheet's when it is a table)
 PICTURE = "picture"                                     # a collage's fill: the figure as the frame shows it
@@ -123,7 +129,7 @@ EASES = ("log", "smooth", "linear")
 BORDERS = ("mirror", "extend", "fill")  # a push's disc round the frame inside it: that frame mirrored, its edge drawn
 #                                         on, or nothing (the frame fills the disc)
 STEMS = ("drums", "bass", "other", "vocals", "mix")
-_COMMON = {"kind", "from", "to", "strength", "aspect", "rect", "feather"}
+_COMMON = {"kind", "from", "to", "strength", "aspect", "rect", "feather", "shots"}   # shots: mkmmd.core.quad
 _HITS = {"times", "lane", "min_db", "every"}            # zoom and shock fire on these, a collage steps on them
 _FIGURE = {"objects", "back", "fill", "edge", "shadow", "keys", "pivot", "inks", "offset", "shot", "at",
            "height"} | _HITS      # a collage's figure, the shot it comes from and where it stands in the frame, its
@@ -140,7 +146,7 @@ KEYS = {"lens": _COMMON | {"center", "radius", "radius_m", "shadow"},
         "tint": _COMMON | {"color", "dark", "light"},
         "halftone": _COMMON | {"cell", "angle", "level", "ink", "lift", "offset"},
         "split": _COMMON | {"bands", "shift", "share", "rgb", "hold", "seed"},
-        "mosh": _COMMON | {"block", "flow", "mask", "objects"},
+        "mosh": _COMMON | {"block", "flow", "mask", "objects", "hold", "clear"},
         "grid": _COMMON | _FIGURE | {"cells", "piece", "seed", "divide"},
         "orbit": _COMMON | _FIGURE | {"center", "count", "radius", "tilt", "scale", "size", "turn", "spin"},
         "mirror": _COMMON | _FIGURE | {"center", "axes", "place"},
@@ -174,7 +180,7 @@ DEFAULTS = {"lens": {"radius": 0.1, "shadow": 0.0},
             "tint": {"color": "#46E07A", "dark": "#000000", "light": "#FFFFFF"},
             "halftone": {"cell": 9.0, "angle": 45.0, "level": 0.5, "ink": "#000000", "lift": 0.35, "offset": [3.0, 2.0]},
             "split": {"bands": 14, "shift": 0.08, "share": 0.35, "rgb": 10.0, "hold": 0.05, "seed": 1},
-            "mosh": {"block": 16.0, "flow": None, "mask": None},
+            "mosh": {"block": 16.0, "flow": None, "mask": None, "hold": None, "clear": []},
             "grid": {**_FIGURE_DEFAULTS, "cells": 3, "piece": None, "seed": 1, "divide": 0.0},
             "orbit": {**_FIGURE_DEFAULTS, "center": [0.5, 0.5], "count": 6, "radius": 0.36, "tilt": 60.0, "scale": 1.0,
                       "size": 0.6, "turn": 30.0, "spin": 0.0},
@@ -235,6 +241,10 @@ KEYS.update({k: _COMMON | own for k, own in {**FU.KEYS, **SR.KEYS}.items()})
 DEFAULTS.update({**FU.DEFAULTS, **SR.DEFAULTS})
 KEYS.update({k: _COMMON | own for k, own in PX.KEYS.items()})
 DEFAULTS.update(PX.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in SV.KEYS.items()})
+DEFAULTS.update(SV.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in DU.KEYS.items()})
+DEFAULTS.update(DU.DEFAULTS)
 SLAB_DIRS = ("right", "left", "up", "down")            # the way a slab travels: in from the other side, out this way
 AXES = ("x", "y", "xy")                                 # a mirror's fold: about a vertical line, a horizontal one, both
 FITS = ("cover", "contain")                             # how footage meets the frame: filled and cropped, or whole
@@ -247,9 +257,10 @@ SHADOW = {"color": "#000000", "offset": [0.008, 0.012], "blur": 10.0, "alpha": 0
 INKS = (("love", "gold"), ("pine", "rose"), ("iris", "foam"), ("gold", "love"))   # the default inks after the key
 MASKS = ("figure", "ground")                            # a pixel sort's or a mosh's mask: inside the figure, outside it
 FLOWS = ("drift", "zoom", "swirl", "noise")             # a mosh's made-up motions
-FLOW = {"amount": 6.0, "steps": 12, "jitter": 0.25, "stuck": 0.3, "seed": 1}   # every flow's keys and defaults
+FLOW = {"amount": 6.0, "steps": 12, "jitter": 0.25, "stuck": 0.3, "seed": 1, "add": False}   # every flow's keys
 FLOW_OWN = {"drift": {"angle": 0.0}, "zoom": {"center": [0.5, 0.5]}, "swirl": {"center": [0.5, 0.5]},
             "noise": {"size": 0.3}}                     # and each kind's own
+CLEARS = ("edges", "figure")                            # what clears a mosh's held picture: its motion, her figure
 
 
 class FxError(ValueError):
@@ -450,7 +461,9 @@ def normalize(spec, palette, what="fx"):
     elif kind == "mosh":
         out["block"] = _num(out["block"], f"{what} block", lo=1.0)
         out["flow"] = _flow(out["flow"], what)
-        _mask(spec, out, what)
+        out["clear"] = _clear(out["clear"], what)
+        _mask(spec, out, what, also="figure" in out["clear"])
+        out["hold"] = _hold(out["hold"], what)
     elif kind in FIGURES:
         _figure(spec, out, palette, what)
     elif kind in PF.KINDS:
@@ -499,6 +512,10 @@ def normalize(spec, palette, what="fx"):
         SR.normalize(spec, out, palette, what)
     elif kind in PX.KINDS:
         PX.normalize(spec, out, palette, what)
+    elif kind in SV.KINDS:
+        SV.normalize(spec, out, palette, what)
+    elif kind in DU.KINDS:
+        DU.normalize(spec, out, palette, what)
     out["aspect"] = _aspects(spec, palette, label, what)
     return out
 
@@ -554,15 +571,17 @@ def _hits(spec, out, what, required=True):
     out.update(lane=c["lane"], min_db=c["min_db"], every=c["every"])
 
 
-def _mask(spec, out, what):
+def _mask(spec, out, what, also=False):
     """A pixel sort's or a mosh's `mask` and the `objects` of its figure (the figure layer mk render draws): "figure"
     works inside the figure's coverage, "ground" outside it; both or neither."""
     if out["mask"] is not None and out["mask"] not in MASKS:
         raise FxError(f"{what}: mask {out['mask']!r} is none of {', '.join(MASKS)}")
-    if (out["mask"] is None) != ("objects" not in spec):
+    need = out["mask"] is not None or also          # `also`: another key reads the figure (a mosh's clear "figure")
+    if need != ("objects" in spec):
         raise FxError(f"{what}: a `mask` (figure: inside the figure, ground: outside it) needs the figure's `objects`, "
-                      f"and `objects` is only the figure of a mask: give both or neither")
-    if out["mask"] is None:
+                      f"and `objects` is only the figure of a mask (or of a mosh's `clear = \"figure\"`): give both or "
+                      f"neither")
+    if not need:
         return
     objs = [spec["objects"]] if isinstance(spec["objects"], str) else spec["objects"]
     if not isinstance(objs, (list, tuple)) or not objs or not all(isinstance(p, str) and p.strip() for p in objs):
@@ -590,6 +609,9 @@ def _flow(v, what):
            "jitter": _num(f["jitter"], f"{what} flow jitter", 0.0, 4.0),
            "stuck": _num(f["stuck"], f"{what} flow stuck", 0.0, 1.0),
            "seed": _num(f["seed"], f"{what} flow seed", lo=0, integer=True)}
+    if not isinstance(f["add"], bool):
+        raise FxError(f"{what}: flow add = {f['add']!r}: true (the flow carried on top of the cut's own motion) or false")
+    out["add"] = f["add"]
     if kind == "drift":
         out["angle"] = _num(f["angle"], f"{what} flow angle")
     elif kind == "noise":
@@ -597,6 +619,52 @@ def _flow(v, what):
     else:
         out["center"] = _pair(f["center"], f"{what} flow center")
     return out
+
+
+def _hold(v, what):
+    """A mosh's `hold`: None (the cut's frame before the span, or with a `flow` its first), a clip second (the cut's
+    frame there, as it reached the mosh) or a picture file (str: project-relative, absolute or ~/..., fitted to cover
+    the frame and laid over it by its alpha, carried with its alpha)."""
+    if v is None or (isinstance(v, str) and v.strip()):
+        return v.strip() if isinstance(v, str) else None
+    return float(_num(v, f"{what} hold", lo=0.0))
+
+
+def _clear(v, what):
+    """A mosh's `clear`: what clears its held picture, none (the default: it holds to the span's end), `"edges"` (what
+    the motion reads from past the frame's edges is empty, so the motion drags the held picture off the frame),
+    `"figure"` (the figure, `objects`, empties it where she stands on each frame, and the motion carries that on), or
+    both as a list. Drawn by mkr-post alone."""
+    items = [] if v is None or v is False else [v] if isinstance(v, str) else v
+    if not isinstance(items, (list, tuple)) or not all(c in CLEARS for c in items):
+        raise FxError(f"{what}: clear = {v!r}: one of {', '.join(CLEARS)}, or a list of them")
+    return [c for c in CLEARS if c in items]
+
+
+ALONE = ("pixels", "screens", "sleeve", "dust")   # kinds mkr-post alone draws: the CPU path refuses them
+
+
+def native_only(fx):
+    """Why the CPU does not draw entry `fx`, or None: a kind mkr-post alone draws (ALONE), a paint app's pixel style
+    (`grid`), and of a mosh a picture file it holds, a `clear`, a flow it `add`s to the cut's motion and a held second
+    carried along a flow (mkmmd.gpufx.mosh)."""
+    k = fx["kind"]
+    if k in ALONE:
+        return f"fx {fx['index']} ({k}) is drawn by mkr-post alone (mk post without --no-gpu)"
+    if k == "paintapp" and fx.get("grid") is not None:
+        return f"fx {fx['index']} (paintapp): the pixel style (`grid`) is drawn by mkr-post alone (mk post without --no-gpu)"
+    if k != "mosh":
+        return None
+    if isinstance(fx["hold"], str) or fx["clear"] or (fx["flow"] is not None and (fx["flow"]["add"] or fx["hold"]
+                                                                                   is not None)):
+        return (f"fx {fx['index']} (mosh): a held picture file, `clear`, a flow `add` and a held second along a flow "
+                f"are drawn by mkr-post alone (mk post without --no-gpu)")
+    return None
+
+
+def hold_frame(fx):
+    """The cut's frame a mosh holds (its `hold` second's; None for a picture file or no `hold`)."""
+    return fx.get("hold_frame")
 
 
 def _colours(v, palette, what, picture=False):
@@ -831,8 +899,18 @@ def plan(data, fps, frame0, palette, last_frame=None):
             raise FxError(f"fx {i} ({fx['kind']}): frames {f0}..{f1 - 1} reach outside the clip ({frame0}..{last_frame})")
         for e in [fx, *fx["aspect"].values()]:
             e.update(index=i, f0=f0, f1=f1)
+            if e["kind"] == "stack":
+                SK.timed(e, fps, frame0)
+            if e["kind"] == "mosh" and isinstance(e["hold"], float):
+                e["hold_frame"] = frame_of(e["hold"], fps, frame0)
+                if e["hold_frame"] < frame0 or (last_frame is not None and e["hold_frame"] > last_frame):
+                    raise FxError(f"fx {i} (mosh): hold = {e['hold']:g} s lies outside the clip")
             if e["kind"] == "push":
                 e["inside_frame"] = frame_of(e["inside"], fps, frame0)
+            if e["kind"] in CK.KINDS and e["colors"] is not None:
+                for k in e["colors"]:            # each colour key's frame, the frame it sets off on, its pick's frame
+                    k.update(tf=frame_of(k["t"], fps, frame0), go=frame_of(k["t"] - k["travel"], fps, frame0),
+                             frame=None if k["pick"] is None else frame_of(k["at"], fps, frame0))
             if e["kind"] in PF.HOLDS or e["kind"] in ("stack", "sheet"):
                 e["frame_rate"] = float(fps)
             if e["kind"] in ER.KINDS:
@@ -900,6 +978,10 @@ def points(fx):
         out += CK.points(fx)
     if fx["kind"] == "sheet":
         out += ST.TB.points(fx)
+    if fx["kind"] in SV.KINDS:
+        out += SV.point_keys(fx)
+    if fx["kind"] in DU.KINDS:
+        out += DU.point_keys(fx)
     return out
 
 
@@ -922,8 +1004,13 @@ def uses_figure(fx):
     """Whether an effect reads the layer of its figure (figure/<key>/): a collage, or an effect with a `mask` (a pixel
     sort, a mosh, a colour field) kept inside or outside the figure, a mandala of it, its trails, an activity page
     tracing her silhouette, a mitosis, a sheet's live sticker."""
+    if fx["kind"] in SV.KINDS:                       # a sleeve's hard copy is of its figure
+        return True
+    if fx["kind"] in DU.KINDS:                       # the dust is kept off its figure
+        return True
     return fx["kind"] in FIGURES or fx.get("mask") is not None or (fx["kind"] in MD.KINDS and MD.uses_figure(fx)) or \
-        (fx["kind"] in AC.KINDS and AC.uses_figure(fx)) or fx["kind"] in MT.KINDS or ST.uses_figure(fx)
+        (fx["kind"] in AC.KINDS and AC.uses_figure(fx)) or fx["kind"] in MT.KINDS or ST.uses_figure(fx) or \
+        "figure" in (fx.get("clear") or ())
 
 
 def holds(fx):
@@ -938,7 +1025,12 @@ def holds(fx):
 def held(fx, frame):
     """Whether `frame`, one the effect reads (`sources`), is shown as it reached the effect: any a holder reads, but for
     a mosh along the cut's own motion, which holds the frame it starts from (the one before its span, or its first
-    where the clip starts there) and reads those after it for their motion alone."""
+    where the clip starts there) and reads those after it for their motion alone; and the frames a key's colours are
+    picked from (as they reached the key)."""
+    if fx["kind"] in CK.KINDS:
+        return any(k["frame"] == frame for k in fx["colors"] or ())
+    if fx["kind"] == "mosh" and fx["hold"] is not None:
+        return frame == hold_frame(fx)
     return holds(fx) and (fx["kind"] != "mosh" or fx["flow"] is not None or frame <= fx["f0"])
 
 
@@ -987,7 +1079,15 @@ def sources(fx, frame, frame0, hits=None):
     elif k == "push":
         out = [fx["inside_frame"] + (frame - fx["f0"] if fx["play"] else 0)]
     elif k == "mosh":
-        out = [fx["f0"]] if fx["flow"] is not None else list(range(fx["f0"] - 1, frame + 1))
+        cut = fx["flow"] is None or fx["flow"]["add"]
+        if fx["hold"] is None and not cut:
+            out = [fx["f0"]] + (list(range(fx["f0"] + 1, frame + 1)) if "figure" in fx["clear"] else [])
+        elif fx["hold"] is None:
+            out = list(range(fx["f0"] - 1, frame + 1))
+        else:                               # the frame it holds (none for a picture file), and the motion's frames
+            out = ([] if hold_frame(fx) is None else [hold_frame(fx)]) + \
+                (list(range(fx["f0"], frame + 1)) if cut or "figure" in fx["clear"] else [fx["f0"]])
+        out = list(dict.fromkeys(out))
     elif k == "panels" and fx["delay"] > 0:
         out = [frame - j * fx["delay"] for j in range(1, fx["count"])]
     elif k == "stack":
