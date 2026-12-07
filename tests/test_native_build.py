@@ -271,3 +271,27 @@ def test_mk_render_takes_its_built_scene_and_its_time_from_the_last_build(proj):
     assert R.built_scene(p) == ("blender", str(blend), 2000)                        # a Blender build after it
     os.utime(rec, (3000, 3000))
     assert R.built_scene(p)[0::2] == ("native", 3000)                                # a native build after that
+
+
+def test_baking_again_takes_a_props_part_kept_from_another_place_and_scale_but_not_another_card(proj):
+    """`mk build --bake` after a prop's `scale` (or `at`) changed: the part is kept (its key leaves out what places it),
+    so it holds the table it was made from, which placed it elsewhere; the bake's context takes it. A part made from
+    another card is still refused."""
+    from types import SimpleNamespace
+    (proj / "mk.toml").write_text(TOML + '\n[[prop]]\nname = "table"\ncard = "library:paper_cafe_table"\n'
+                                  'at = [0.0, -0.5, 0.0]\nscale = 1.065\n', encoding="utf-8")
+    parts = proj / "parts"
+
+    def made(table):
+        (parts / "prop_table").mkdir(parents=True, exist_ok=True)
+        (parts / "prop_table" / "part.json").write_text(json.dumps(
+            {"root": "table", "table": table, "card": {"size": [0.48, 0.48, 0.69]},
+             "measure": {"local_bounds": [[-0.24, -0.24, 0.0], [0.24, 0.24, 0.69]], "local_layers": []}}))
+        sc = SimpleNamespace(objects={"table": SimpleNamespace(name="table")}, part_origin={}, mesh_dirs={},
+                             filepath="")
+        return NB.context(str(proj), sc, parts=str(parts), config_={"python": None, "assets": None})
+
+    ctx = made({"name": "table", "card": "library:paper_cafe_table", "at": [0.0, -0.4, 0.0]})
+    assert ctx.props["table"].card["size"] == [0.48, 0.48, 0.69]
+    with pytest.raises(ValueError, match="another table"):
+        made({"name": "table", "card": "library:paper_cafe_chair", "at": [0.0, -0.5, 0.0], "scale": 1.065})

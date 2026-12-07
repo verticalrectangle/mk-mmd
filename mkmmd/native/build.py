@@ -442,11 +442,18 @@ def build(job, project=None, force=False):
 
 def bake_again(project_dir, scene, out, cache):
     """`mk build --native --bake`: the saved scene file `scene` baked again (the bake stage alone, as `mk build
-    --bake`: the clip keys the scene holds), with the context a stage proof has (the parts merged, by `context`)."""
+    --bake`: the clip keys the scene holds), with the context a stage proof has (the parts merged, by `context`) and
+    the build's part maker, as `build` has it: the bake takes its LUT parts from the part cache (Blender starts only
+    for a part missing or stale), never borrowing them."""
+    from . import partmaker
     from .scn_native import Scene
     sc = Scene.read(scene)
     ctx = context(project_dir, sc, args={"out": out, "cache": cache, "stages": ["bake"]}, scene=scene)
-    return _result(ctx, *run(ctx, ["bake"]))
+    ctx.part_maker = partmaker.Maker(ctx)
+    try:
+        return _result(ctx, *run(ctx, ["bake"]), parts=ctx.part_maker.stats)
+    finally:
+        ctx.part_maker.close()
 
 
 def _result(ctx, report, failed, **more):
@@ -523,7 +530,11 @@ def context(project_dir, sc, parts=None, args=None, config_=None, scene=None):
                                                          part["card"])        # a part made before `returns`
             ctx.sets[name] = SETS.Set(name, root, card)
         else:
-            if json.dumps(part.get("table"), sort_keys=True) != json.dumps(spec, sort_keys=True):
+            made = (part.get("request") or {}).get("files") or ()
+            if (json.dumps(P.unplaced("prop", part.get("table") or {}, made), sort_keys=True)
+                    != json.dumps(P.unplaced("prop", spec, made), sort_keys=True)):
+                # a part is kept while what makes it is the same (its key leaves out what places it, `at` to
+                # `scale`): it holds the table it was made from, which may place it elsewhere
                 raise ValueError(f"prop {name!r}: its part was made from another table: its card is not this build's")
             if got is not None:
                 root, card = got

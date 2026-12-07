@@ -751,17 +751,23 @@ PLACING = {"set": {"at", "yaw"}, "prop": {"at", "yaw", "rot", "place", "parent"}
            "model": {"at", "yaw", "parent", "shows"}}
 
 
-def key(kind, table, code, files=(), palette=None, clock=None, versions=None, memo=None):
-    """A part's key: its table less what places it (`PLACING`; a library prop's `scale` is its root's), the contents
-    of the files it names, the code that makes it (`code_of`), the palette its builder colours by, the scene's clock
-    (frame range, fps, frame0: builders key their motion on it) and the versions of Blender and mmd_tools. `memo`:
-    as `code_of`'s, a file's fingerprint kept by its size and time."""
-    from .. import cache as CA
+def unplaced(kind, table, files=()):
+    """`table` less what places the part (`PLACING`; a library prop's `scale` is its root's, a PMX prop's is its
+    import's): what makes it. Two tables with the same `unplaced` make the same part."""
     skip = set(PLACING.get(kind, ()))                   # a kind no stage places (motion, lut, material): all of it
     if kind == "prop" and not str(table.get("card", "")).startswith("pmx:") and not any(
             str(f).lower().endswith((".pmx", ".pmd")) for f in files):
         skip.add("scale")
-    t = {k: v for k, v in table.items() if k not in skip}
+    return {k: v for k, v in table.items() if k not in skip}
+
+
+def key(kind, table, code, files=(), palette=None, clock=None, versions=None, memo=None):
+    """A part's key: its table less what places it (`unplaced`), the contents of the files it names, the code that
+    makes it (`code_of`), the palette its builder colours by, the scene's clock (frame range, fps, frame0: builders
+    key their motion on it) and the versions of Blender and mmd_tools. `memo`: as `code_of`'s, a file's fingerprint
+    kept by its size and time."""
+    from .. import cache as CA
+    t = unplaced(kind, table, files)
     memo = {} if memo is None else memo
     ids = []
     for f in files:
