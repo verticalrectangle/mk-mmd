@@ -253,8 +253,51 @@ OFFICE_ROLES = {
     "candle": ("foam", "the candle"),
     "flame": ("gold", "its flame"),
 }
+# the coffee house's roles (paper_theatre_coffee), used only by a café with `coffee`: wood in gold and rose papers, rust
+# love toward text, brick rose on overlay, iron text, plants pine; COFFEE_TONES give ten of the café's and the theatre's
+# roles the coffee house's own defaults
+COFFEE_ROLES = {
+    "mortar": ("overlay", "the brick wall's card: the mortar between the bricks"),
+    "brick": ("rose", "the bricks"),
+    "brick2": ("rose:love:0.3", "a darker brick here and there, the soldier course over the window"),
+    "brick3": ("rose:overlay:0.35", "a paler brick here and there"),
+    "plank": ("gold:surface:0.3", "floor boards, the shelf, the sill, the chairs' cane"),
+    "plank2": ("rose:gold:0.45", "floor boards, the tables' tops"),
+    "plank3": ("gold:text:0.3", "floor boards, the chalkboard's frame, the tables' edges, the chairs' bentwood"),
+    "iron": ("text", "iron: the window's frame and bars, the beam's flanges, brackets, table legs, sockets"),
+    "rust": ("love:gold:0.45", "rust's orange-brown body: the column, the tables' legs and rings, flecks on the window's "
+                               "iron, the beam's face, the rivets"),
+    "glass": ("foam:surface:0.45", "the window's opening: one flat card of one colour, the object `<name>_pane` (a key "
+                                   "burns a street into it)"),
+    "glow": ("gold:surface:0.72", "the paper light behind each bulb: its outer disc"),
+    "glow2": ("gold:surface:0.45", "its inner disc"),
+    "doll": ("pine:surface:0.5", "the audience's sweaters"),
+    "doll2": ("subtle:surface:0.6", "the audience's other sweaters"),
+    "doll_hair": ("text:iris:0.2", "the audience's hair"),
+    "doll_face": ("surface:gold:0.12", "the audience's faces and fists"),
+    "doll_ink": ("text", "the audience's eyes (a dot) and legs"),
+    "light": ("foam", "penlights' tubes"),
+    "light2": ("gold", "penlights' tubes"),
+    "light3": ("iris", "one penlight's tube"),
+    "halo": ("foam:surface:0.5", "the rim of paper glow round a `light` tube"),
+    "halo2": ("gold:surface:0.5", "round a `light2` tube"),
+    "halo3": ("iris:surface:0.5", "round a `light3` tube"),
+    "haze": ("surface", "the softer rim round every penlight's glow"),
+    "stain": ("gold:text:0.45", "the ring a cup has left on her table"),
+    "rust_dark": ("love:text:0.3", "rust's darker flecks on the column and the tables' legs and rings"),
+}
+COFFEE_TONES = {"floor": ("gold:text:0.6", "the floor's card: dark in the seams between the boards"),
+                "bulb": ("gold:surface:0.3", "the bare bulbs"),
+                "board": ("pine:text:0.45", "the chalkboard"),
+                "board_chalk": ("surface:pine:0.08", "the drawings chalked on it"),
+                "cup": ("surface", "cups"),
+                "cup2": ("rose:surface:0.25", "cups"),
+                "cup3": ("foam:surface:0.3", "cups"),
+                "pot": ("love:gold:0.45", "the hanging plant's pot"),
+                "leaf": ("pine", "its leaves and strands"),
+                "leaf2": ("pine:surface:0.3", "its lighter leaves")}
 MATS = (tuple(ROLES) + tuple(POND_ROLES) + tuple(CAFE_ROLES) + tuple(FARM_ROLES) + tuple(STAGE_ROLES) +
-        tuple(OFFICE_ROLES))   # index -> role
+        tuple(OFFICE_ROLES) + tuple(COFFEE_ROLES))   # index -> role
 
 # --- the frame (fixed parts of the layout; the opening's size, the depth and the seed are options)
 YP = -0.95                              # the proscenium's face
@@ -371,12 +414,15 @@ def options(spec):
 def roles(opts):
     """The colour roles a theatre uses: ROLES, and POND_ROLES with any of the pond's keys, CAFE_ROLES with `cafe`
     (where the sky's default is CAFE_SKY) and STAGE_ROLES with its `stage` (STAGE_TONES its defaults of six of
-    them), or FARM_ROLES with `farm` (FARM_TONES its defaults of five of them)."""
+    them) or COFFEE_ROLES with its `coffee` (COFFEE_TONES its defaults of ten of them), or FARM_ROLES with `farm`
+    (FARM_TONES its defaults of five of them)."""
     from . import paper_theatre_pond as PP
     if opts.get("cafe") is not None:
         sky = (CAFE_SKY, "the paper sky: the backdrop and the border over the café")
         if opts["cafe"].get("stage") is not None:
             return {**ROLES, "sky": sky, **CAFE_ROLES, **STAGE_TONES, **STAGE_ROLES}
+        if opts["cafe"].get("coffee") is not None:
+            return {**ROLES, "sky": sky, **CAFE_ROLES, **COFFEE_TONES, **COFFEE_ROLES}
         return dict(ROLES, sky=sky, **CAFE_ROLES)
     if opts.get("farm") is not None:
         return dict(ROLES, **FARM_TONES, **FARM_ROLES)

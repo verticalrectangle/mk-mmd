@@ -40,6 +40,7 @@ from collections import namedtuple
 import numpy as np
 
 from . import paper_theatre as PT
+from . import paper_theatre_coffee as PCO
 from . import paper_theatre_pond as PP
 from . import shell as S
 
@@ -90,14 +91,15 @@ SKY_RIP = (0.23, 1.48, 0.075, 0.26, 14.0)   # the old taped rip on the window's 
 #                                             (x, z at her depth: upper right of her head, over her left ear), how far
 #                                             it stands in front of the backdrop, its length and turn on it (degrees)
 SKY_RIP_W = (0.009, 0.007, 0.055)  # its crack's width, the white fibres' (more or less) each side, its tape's width
-CAFE = {"hole": None, "slap": None, "stage": None}
+CAFE = {"hole": None, "slap": None, "stage": None, "coffee": None}
 
 Flap = namedtuple("Flap", "plate hinge angle")      # a torn flap: its Plate on the border's face (u, v), its hinge
 #                                                     ((u, v), (u, v)), the degrees it folds down
-Cafe = namedtuple("Cafe", "frame hole flaps rim patch slap slap_rest slap_R slap_start stage patch_tape at",
-                  defaults=(None, None, HOLE[:2]))   # rim: the white torn rim's Plate on the border's face; slap_R: the
-#                                                     strip's turn; stage: paper_theatre_stage's Stage (with `stage`),
-#                                                     patch_tape the rip's tape apart then; at: the hole's middle (x, y)
+Cafe = namedtuple("Cafe", "frame hole flaps rim patch slap slap_rest slap_R slap_start stage patch_tape at coffee",
+                  defaults=(None, None, HOLE[:2], None))   # rim: the white torn rim's Plate on the border's face; slap_R:
+#                                                     the strip's turn; stage: paper_theatre_stage's Stage (with `stage`),
+#                                                     patch_tape the rip's tape apart then; at: the hole's middle (x, y);
+#                                                     coffee: paper_theatre_coffee's Coffee (with `coffee`)
 
 
 def _err(msg):
@@ -105,8 +107,9 @@ def _err(msg):
 
 
 def check(v):
-    """`cafe`: true or a table {hole, slap, stage} (hole, slap: clip seconds; absent: the rip stays taped shut, no tape
-    is slapped; stage: paper_theatre_stage.check's); None or false: no café."""
+    """`cafe`: true or a table {hole, slap, stage, coffee} (hole, slap: clip seconds; absent: the rip stays taped shut, no
+    tape is slapped; stage: paper_theatre_stage.check's; coffee: paper_theatre_coffee.check's, without `stage`, `hole`
+    or `slap`); None or false: no café."""
     if v is None or v is False:
         return None
     if v is True:
@@ -124,6 +127,10 @@ def check(v):
                    f"{o['hole']:g})")
     from . import paper_theatre_stage as PS
     o["stage"] = PS.check(o["stage"])
+    o["coffee"] = PCO.check(o["coffee"])
+    if o["coffee"] is not None and (o["stage"] is not None or o["hole"] is not None or o["slap"] is not None):
+        raise _err("cafe: the coffee house is a dressing of its own, with no sky over the room: give `coffee` without "
+                   "`stage`, `hole` or `slap`")
     return o
 
 
@@ -547,16 +554,21 @@ def scene(opts):
     """(Layout, Cafe) of a theatre with `cafe`: paper_theatre's layout with the café's statics in place of the hills,
     the grass, the sun and the battens, the lamps for its hanging pieces (no sun: `sun` None), and the Cafe (what moves:
     the hole's patch, flaps and rim, the tape strip); with `cafe.stage` paper_theatre_stage's statics and hangs (the
-    stage and the house), the hole at its place over the stage and the Stage (the crowd)."""
+    stage and the house), the hole at its place over the stage and the Stage (the crowd); with `cafe.coffee`
+    paper_theatre_coffee's statics and hangs (the coffee house: no sky over the room, the hole's pieces made but never
+    shown) and the Coffee (the audience)."""
     from . import paper_theatre_stage as PS
-    return _scene(opts["width"], opts["height"], opts["depth"], opts["seed"], PS.layout_key(opts["cafe"]["stage"]))
+    return _scene(opts["width"], opts["height"], opts["depth"], opts["seed"], PS.layout_key(opts["cafe"]["stage"]),
+                  PCO.layout_key(opts["cafe"].get("coffee")))
 
 
 @functools.lru_cache(maxsize=4)
-def _scene(width, height, depth, seed, stage=None):
+def _scene(width, height, depth, seed, stage=None, coffee=None):
     base = PT.layout(width, height, depth, seed)
-    at, st = HOLE[:2], None
-    if stage is None:
+    at, st, co = HOLE[:2], None, None
+    if coffee is not None:
+        statics, hangs, co = PCO.scene_of(base, seed, coffee)
+    elif stage is None:
         statics = []
         for p in base.statics:
             if p.name == "sky":                            # the backdrop: no compass circle round a sun now
@@ -586,7 +598,7 @@ def _scene(width, height, depth, seed, stage=None):
     start = rest + SLAP_FROM * border_normal() + np.array([0.0, -0.12, 0.0])
     R, _t = on_border(um, vm, SLAP[2])
     return lay, Cafe(frame, outline, flap_list, rim, patch, slap, tuple(float(v) for v in rest), R,
-                     tuple(float(v) for v in start), st, patch_tape, tuple(at))
+                     tuple(float(v) for v in start), st, patch_tape, tuple(at), co)
 
 
 def _strip(role, path_uv, width, below, frame=None):
@@ -1003,6 +1015,10 @@ def motion(opts, lay, cafe, t):
     if cafe.stage is not None:
         from . import paper_theatre_stage as PS
         ch, hidden = PS.motion(opts, lay, cafe.stage, t, ch, hidden)
+    if cafe.coffee is not None:                           # no sky over the room: the hole's pieces are never shown
+        for nm in ("patch", "flaps", "slap"):
+            hidden[nm] = np.ones(t.shape, bool)
+        ch, hidden = PCO.motion(opts, lay, cafe.coffee, t, ch, hidden)
     return ch, hidden, flips
 
 
@@ -1014,6 +1030,8 @@ def objects(name, lay, cafe):
     if cafe.stage is not None:
         from . import paper_theatre_stage as PS
         out += PS.objects(name, cafe.stage)
+    if cafe.coffee is not None:
+        out += PCO.objects(name, cafe.coffee)
     return out
 
 
@@ -1021,7 +1039,10 @@ def card_extra(name, opts, lay, cafe):
     """What the café adds to the card: use.look `window` (the window's middle: with `stage` the rose window's), `hole`
     (the hole's middle on the border's face) and `slap` (the tape strip's middle, riding `<name>_slap`: a hand's point),
     and the `theatre` entry `cafe` (its times and where its pieces stand); with `stage` what paper_theatre_stage adds
-    (`cafe.stage` in the entry)."""
+    (`cafe.stage` in the entry); with `coffee` what paper_theatre_coffee adds in their place (`cafe.coffee`)."""
+    if cafe.coffee is not None:
+        look, extra = PCO.card_extra(name, opts, cafe.coffee)
+        return look, {"cafe": {"coffee": extra}}
     hw, sill, spring, rise = WINDOW
     u0, v0 = border_uv(*cafe.at)
     hole = border_point(u0, v0)

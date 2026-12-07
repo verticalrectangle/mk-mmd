@@ -37,6 +37,11 @@ by their part's `yaw`), `house_flies`, `patch_tape` (the rip's tape apart), the 
 `star1`..`star6` hung as the pieces are, and the crowd: `crowd<i>` (body and stick, turned to face the stage) with
 `crowd<i>_head` on its neck's hinge, and `card<i>`, a card cut round the figure of its front picture, its two pictures
 printed on its faces (packed images on the base colour, so the bake carries them and a cel tone draws them).
+Dressed as a coffee house (mkmmd.core.paper_theatre_coffee: `cafe.coffee`) the café has instead `boards`,
+`brick_wall`, `window`, `pane`, `beam`, `chalkboard`, `shelf`, `table` and the audience's `table1`.., the bulbs
+`bulb1`.. and the `plant` hung as the pieces are, the hole's pieces (always hidden), and per doll `doll<i>` with its
+arms `doll<i>_arm_L` / `_R` (turned about y on its shoulders, their length seen from the front their scale z) and in
+each fist its penlight `doll<i>_light_L` / `_R` (hidden while it is off).
 
 The farm (mkmmd.core.paper_theatre_farm: `farm`) has no grass, hills, clouds or plain sun: `lawn_bits`, the rows
 `grass1`..`grass4` (a shape key `flex` each: they sway), `hills1`..`hills3`, `barn` with the window's slip `window`,
@@ -279,7 +284,28 @@ def _cafe(name, coll, root, cafe, seed, mat_of, obs, flips, colours):
     obs["slap"] = o
     if cafe.stage is not None:
         _stage(name, coll, root, cafe.stage, seed, mat_of, obs, colours["card_edge"])
+    if cafe.coffee is not None:
+        _coffee(name, coll, root, cafe.coffee, seed, mat_of, obs)
     return {"flaps": positions}
+
+
+def _coffee(name, coll, root, coffee, seed, mat_of, obs):
+    """The coffee house's audience (mkmmd.core.paper_theatre_coffee) into `obs`: each doll an object on its seat line,
+    its arms objects on its shoulders (turned about y, their length seen from the front their scale z), the penlight in
+    each fist an object under its arm (its origin at the fist)."""
+    for d in coffee.dolls:
+        o = SH.exempt(SH.mesh_object(f"{name}_{d.name}", P.part_mesh(d.body, seed), coll, root, mat_of, loc=d.at), FLAT)
+        o.rotation_mode = "XYZ"
+        obs[d.name] = o
+        for side in ("L", "R"):
+            arm = SH.exempt(SH.mesh_object(f"{name}_{d.name}_arm_{side}", P.part_mesh(d.arms[side], seed), coll, o,
+                                           mat_of, loc=d.shoulders[side]), FLAT)
+            arm.rotation_mode = "XYZ"
+            obs[f"{d.name}_arm_{side}"] = arm
+            if side in d.lights:                          # the light in the doll's inner hand
+                obs[f"{d.name}_light_{side}"] = SH.exempt(SH.mesh_object(
+                    f"{name}_{d.name}_light_{side}", P.part_mesh(d.lights[side], seed), coll, arm, mat_of,
+                    loc=d.fist), FLAT)
 
 
 def _stage(name, coll, root, stage, seed, mat_of, obs, paper):
