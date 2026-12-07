@@ -844,7 +844,8 @@ class Scene(scn.Scene):
         if _is_strip(owner):
             fc = owner.fcurves.find(path, index=index)
             if fc is None and create:
-                raise NotModelled(f"strip {owner.name!r} curve {path!r}", "set use_animated_influence first")
+                raise NotModelled(f"strip {owner.name!r} curve {path!r}",
+                                  "set use_animated_time / use_animated_influence first")
             return fc
         if not create:
             ad = getattr(owner, "animation_data", None)

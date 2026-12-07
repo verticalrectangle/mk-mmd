@@ -1220,6 +1220,43 @@ def test_nla_strip_frames_follow_each_other_as_blender(sc):
             assert got == step["after"], (case, step)
 
 
+@needs_rig
+def test_nla_strip_animated_time_makes_its_curve_and_plays_by_it(sc):
+    c = json.loads((ROOT / "tests/data/native_model_nla_curves.json").read_text())
+    act = sc.actions.new("a")
+    g = act.fcurves.new("location", index=0)
+    g.keyframe_points.add(2)
+    g.keyframe_points[0].co = (10.0, 0.0)
+    g.keyframe_points[1].co = (30.0, 1.0)
+    ad = sc.objects.new("o", None).animation_data_create()
+    for case in c:
+        st = ad.nla_tracks.new().strips.new("s", case["start"], act)
+        st.scale = case["scale"]
+        st.influence = 0.75
+        for step in case["steps"]:
+            f = step["set"]
+            setattr(st, f.lstrip("-"), not f.startswith("-"))
+            keys = ("co", "handle_left", "handle_right", "interpolation", "handle_left_type", "handle_right_type",
+                    "easing")
+            got = [{"data_path": fc.data_path, "array_index": fc.array_index, "extrapolation": fc.extrapolation,
+                    "group": fc.group, "keys": [{a: getattr(k, a) if isinstance(getattr(k, a), str)
+                                                 else list(getattr(k, a)) for a in keys} for k in fc.keyframe_points]}
+                   for fc in st.fcurves]
+            want = [dict(w, keys=[{a: x[a] for a in keys} for x in w["keys"]]) for w in step["curves"]]
+            assert got == want, (case, step)
+    from mkmmd import scn
+    from mkmmd.native.scn_native import Scene as Native
+    ns = Native.read(SMALL)
+    src = ns.make("empty", "Src", None)
+    ns.key(src, "location", 0, [10.0, 30.0], [0.0, 1.0], interp="LINEAR")
+    e = ns.make("empty", "Played", None)
+    st = e.animation_data_create().nla_tracks.new().strips.new("s", 5, src.animation_data.action)
+    st.use_animated_time = True
+    ns.key(st, "strip_time", 0, [5.0, 25.0], [30.0, 10.0], interp="LINEAR")  # the action played backward
+    got = ns.sample(scn.Request().world(e), [5, 15, 25]).matrix_world(e)[:, 0, 3]
+    np.testing.assert_allclose(got, [1.0, 0.5, 0.0], atol=1e-6)
+
+
 def test_scene_objects_and_all_objects_in_blenders_order(sc):
     c = json.loads((ROOT / "tests/data/native_model_scene_objects.json").read_text())
     for o in list(sc.objects):

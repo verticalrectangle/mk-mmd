@@ -1062,8 +1062,10 @@ What each needed:
 - **folds**: keys equal to the golden's on project C.
 - **stepped, marionette**: `sc.ext("stepped").hold(sc, curves)` holds every curve under a stepped member (with its NLA
   strips' clocks and its strap's cache clock) in one call: natively one `sc.key_columns`, one `rig.hold` (`held`,
-  below), one `sc.put_columns`. The marionette's threads are arrays (`core.marionette.sags`, `points_at`, `twangs`:
-  the one-at-a-time numbers bit for bit).
+  below), one `sc.put_columns`. A strip's clock is its own curve `strip_time`: the native model's `NlaStrip` makes it
+  when `use_animated_time` is set, as it makes `influence` for `use_animated_influence` (Blender's curves, recorded in
+  `tests/data/native_model_nla_curves.json`), and mkr-rig plays the strip by it. The marionette's threads are arrays
+  (`core.marionette.sags`, `points_at`, `twangs`: the one-at-a-time numbers bit for bit).
 - **flight, wire**: the wire's film keys live in `library/props/dragonfly_films.py` (no Blender); `wire` needs
   `flight`'s `ctx.flights` from the same run or `--state-in`.
 - **yarn**: the pilot of the port; one `sample` a yarn; every F-curve it leaves is Blender's bit for bit on project A

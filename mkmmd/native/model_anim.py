@@ -872,7 +872,11 @@ class NlaStrip(Struct):
     (an action length of 0 counts 1); `frame_start_ui` moves the strip (its length kept); `frame_end_ui` sets the end
     and the action end that gives it; `frame_start`, `frame_end` set only themselves; a blend is kept within the
     length less the other blend (after a change of length: in first, then out); `use_auto_blend = False` zeroes the
-    blends. Another strip of the track is not moved (overlaps are not checked: not recorded)."""
+    blends. Another strip of the track is not moved (overlaps are not checked: not recorded). Setting
+    `use_animated_time` / `use_animated_influence` True gives the strip its own curve `strip_time` / `influence` when
+    it has none (appended to its curves; unsetting keeps it): `strip_time` without keys, `influence` with one key at
+    the strip's start holding its influence (a new key's defaults, handles at (0, 0)); both extrapolated constant
+    (recorded: tests/data/native_model_nla_curves.json)."""
 
     __slots__ = ("_ad",)
     STRUCT = "NlaStrip"
@@ -888,6 +892,11 @@ class NlaStrip(Struct):
             self._put("use_auto_blend", False)
             self._put("blend_in", 0.0)
             self._put("blend_out", 0.0)
+            return
+        if name in ("use_animated_time", "use_animated_influence"):
+            super()._set(name, v)
+            if self._get(name):
+                self._own_curve("strip_time" if name == "use_animated_time" else "influence")
             return
         if name not in STRIP_FRAMES and name not in ("blend_in", "blend_out"):
             return super()._set(name, v)
@@ -934,6 +943,21 @@ class NlaStrip(Struct):
         bi = min(max(_f(r["blend_in"]), np.float32(0)), max(np.float32(n - _f(r["blend_out"])), np.float32(0)))
         self._put("blend_in", float(bi))
         self._put("blend_out", float(min(max(_f(r["blend_out"]), np.float32(0)), max(np.float32(n - bi), np.float32(0)))))
+
+    def _own_curve(self, path):
+        """The strip's curve `path` made as Blender's flag makes it, unless it has one."""
+        if self.fcurves.find(path) is not None:
+            return
+        sc, idx = self._sc, self._rec["fcurves"]
+        rec = table().record("fcurve")
+        rec["data_path"] = path
+        idx.append(sc._new_fcurve(rec))
+        sc._fc_index.pop(id(idx), None)
+        sc._adopt(rec, self._rec)
+        if path == "influence":
+            kp = self.fcurves.find(path).keyframe_points
+            kp.add(1)
+            kp[0].co = (self.frame_start, self.influence)
 
     def _put(self, name, raw):
         """Stored where the record keeps it (its top level and `props`)."""
