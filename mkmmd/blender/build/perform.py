@@ -104,6 +104,7 @@ from ...core import exact as EX
 from ...core import families as FAM
 from ...core import lanes as LN
 from ...core import lipsync as LS
+from ...core import legkeys as LK
 from ...core import perform as PF
 from ...core import timeline as TL
 from ...scn import Request, _xf32, current, xf
@@ -850,7 +851,8 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
     rocks = [(r, win) for r, win in _rocks(spec, "rock", name) if float(r.get("hips", 0.0))]
     if walk and walk.get("air"):
         ai = (list(ai) if isinstance(ai, list) else [ai] if ai else []) + [{"from": a, "to": b} for a, b in walk["air"]]
-    if not (bn or rs or kk or cr or rocks or ai or turn or (walk and walk.get("feet")) or groove or mario):
+    lg = spec.get("legs")
+    if not (bn or rs or kk or cr or rocks or ai or turn or (walk and walk.get("feet")) or groove or mario or lg):
         return {}
     arm = m.arm
     smap = S.semantic_map(arm)
@@ -893,6 +895,14 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
     if rs:
         lift = PF.eased_keys(ts, rs)
         info["rise_mm"] = round(float(np.abs(lift).max()) * 1000, 1)
+    legs = None
+    if lg:                                                       # her own keyed feet, hips and pelvis (a dancer's legs)
+        try:
+            legs = LK.plan(ts, lg, f"perform.{name}.legs")
+        except ValueError as e:
+            raise BuildError(str(e)) from None
+        side, behind, dip = side + legs["hips"][:, 0], behind + legs["hips"][:, 1], dip - legs["hips"][:, 2]
+        info["legs"] = {s: round(float(np.linalg.norm(legs["feet"][s], axis=1).max()) * 1000, 1) for s in ("L", "R")}
     if mario is not None:                                        # hung on threads: lifted, swung, dropped into the knees
         lift, side, behind, dip = lift + mario["rise"], side + mario["side"], behind + mario["behind"], dip + mario["dip"]
     kick_side, kick, reach = None, None, np.zeros(3)
@@ -920,7 +930,7 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
         if kicks:
             info["air"]["kicks"] = kicks
     feet, flat = {}, {}                                          # {side: (leg IK bone, offsets, yaw, heel)}: the feet's part
-    for s in ("L", "R") if rs or kk or ai or turn or (walk and walk.get("feet")) or groove or mario else ():
+    for s in ("L", "R") if rs or kk or ai or turn or (walk and walk.get("feet")) or groove or mario or legs else ():
         ik = smap.get(f"leg_ik.{s}")
         if not ik:
             continue
@@ -944,9 +954,14 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
             d[:, :2] += walk["feet"][s] - np.asarray(walk["feet0"][s], float)
             d[:, 2] += walk["lift"][s]
         heel = (turn["pitch"][s] if turn and s in turn["pitch"] else np.zeros(n)).copy()
+        if legs is not None:                                     # a keyed foot off the floor goes with the hips (a leg
+            d += legs["feet"][s]                                 # held out behind stays long as she sinks into her
+            d += LK.ride_move(legs["feet"][s][:, 2], legs["point"][s], lift, side, behind, dip)   # standing knee);
+            #                                                     one on the floor stays planted, none goes under it
         ball = _ball(m, smap, s)
-        if groove is not None:                                   # the free heel comes up: the ankle rises and goes forward,
-            h = groove["heel"][s]                                # the foot pitching about the toes' joint where the toes
+        if groove is not None or legs is not None:               # the free heel comes up (a groove's, a dancer's rise):
+            h = ((groove["heel"][s] if groove is not None else 0.0)     # the ankle rises and goes forward, the foot
+                 + (legs["heel"][s] if legs is not None else 0.0))     # pitching about the toes' joint where the toes
             ank = smap.get(f"ankle.{s}")                         # have their own skin (they stay flat on the floor), else
             a0 = arm.data.bones[ank].head_local if ank else Vector((0.0, 0.0, 0.1))     # about their tip
             if ball:
@@ -967,12 +982,15 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
         feet[s] = (ik, d, yaw_rel, heel)
     pelvis = None
     gait = walk is not None and (np.abs(walk["twist"]).max() > 0 or np.abs(walk["list"]).max() > 0)
-    if groove is not None or gait:                               # the pelvis, on top of the pose's own turn: a groove's
-        q0 = base.get("lower_body", Quaternion())               # standing hip up and free one forward; a walk's hip
-        up_a, back_a = Vector((0.0, 0.0, 1.0)), Vector((0.0, 1.0, 0.0))     # forward with its foot, the free one low
-        yaw = (groove["yaw"] if groove is not None else 0.0) + (walk["twist"] if gait else 0.0) + np.zeros(n)
-        roll = (groove["roll"] if groove is not None else 0.0) + (walk["list"] if gait else 0.0) + np.zeros(n)
-        pelvis = _qmul(_aa(up_a, yaw), _aa(back_a, roll), _toward(q0, settle))
+    if groove is not None or gait or (legs is not None and np.abs(legs["pelvis"]).max() > 0):
+        q0 = base.get("lower_body", Quaternion())               # the pelvis, on top of the pose's own turn: a groove's
+        up_a, back_a = Vector((0.0, 0.0, 1.0)), Vector((0.0, 1.0, 0.0))     # standing hip up and free one forward; a
+        yaw = (groove["yaw"] if groove is not None else 0.0) + (walk["twist"] if gait else 0.0) + np.zeros(n)   # walk's
+        roll = (groove["roll"] if groove is not None else 0.0) + (walk["list"] if gait else 0.0) + np.zeros(n)  # hip
+        pitch = np.zeros(n)                                     # forward with its foot, the free one low; keyed legs'
+        if legs is not None:
+            roll, yaw, pitch = roll + legs["pelvis"][:, 0], yaw + legs["pelvis"][:, 1], legs["pelvis"][:, 2]
+        pelvis = _qmul(_aa(up_a, yaw), _aa(back_a, roll), _aa(Vector((1.0, 0.0, 0.0)), pitch), _toward(q0, settle))
     if groove is not None:
         need, bend = _soft_knees(m, smap, W, centre0, feet0, settle, np.stack([side, behind, lift - dip], 1), pelvis,
                                  {s: f[1] for s, f in feet.items()}, groove["soft"], groove["dip"], groove["win"])
@@ -992,6 +1010,8 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
     K.key_bone_locs(arm, smap["center"], frames, centre, interp="LINEAR")
     if pelvis is not None and "lower_body" in smap:
         K.key_bone_arm(arm, smap["lower_body"], frames, pelvis, interp="LINEAR")
+    reach = _legs(m, smap, W, centre0, feet0, f"perform.{name}.legs") if legs is not None else None
+    hips_move = np.stack([side, behind, lift - dip], 1)
     for s, (ik, d, yaw_rel, heel) in feet.items():
         f0 = feet0.get(s, Vector())
         K.key_bone_locs(arm, ik, frames, np.array(f0, f32) * st32 + _xf32.matvec(W32, np.asarray(d, float).astype(f32)),
@@ -1001,11 +1021,21 @@ def _body(ctx, name, m, spec, ts, frames, settle, turn=None, walk=None, groove=N
             pitch = pitch + mario["point"][s]
         lat = Vector((1.0, 0.0, 0.0))
         across = turn["toe_axis"].get(s, lat) if turn else lat      # a spin's heel lifts about the foot's own across
-        if (turn and s in turn["feet"]) or pitch.any() or heel.any():   # the foot's yaw and its toes, on top of the pose's
-            toes = toes0.get(s, 0.0) * np.asarray(settle, float)
-            up = Vector((0.0, 0.0, 1.0))
-            K.key_bone_arm(arm, ik, frames, _qmul(_aa(up, yaw_rel + toes), _aa(lat, pitch), _aa(across, heel)),
-                           interp="LINEAR")
+        toes = toes0.get(s, 0.0) * np.asarray(settle, float)
+        point = None
+        if legs is not None and legs["point"][s].any():         # a keyed foot pointed along its leg: its toes turned
+            ank, toe = smap.get(f"ankle.{s}"), smap.get(f"toe.{s}")      # from where the pose's yaw left them toward
+            if ank and toe:                                      # the line from her hip joint to the ankle
+                t0 = np.array(arm.data.bones[toe].head_local - arm.data.bones[ank].head_local, float)
+                y = yaw_rel + toes
+                cy, sy = np.cos(y), np.sin(y)
+                toe_dir = np.stack([cy * t0[0] - sy * t0[1], sy * t0[0] + cy * t0[1], np.full(n, t0[2])], 1)
+                leg = np.asarray(d, float) - np.asarray(reach[s]["hip"], float) - hips_move
+                point = LK.aim(toe_dir, leg, legs["point"][s] / (0.5 * np.pi)).astype(np.float32)
+        if (turn and s in turn["feet"]) or pitch.any() or heel.any() or point is not None:   # the foot's yaw and its
+            up = Vector((0.0, 0.0, 1.0))                                                      # toes, on top of the pose's
+            q = _qmul(_aa(up, yaw_rel + toes), _aa(lat, pitch), _aa(across, heel))
+            K.key_bone_arm(arm, ik, frames, q if point is None else _qmul(point, q), interp="LINEAR")
         if s in flat:
             K.key_bone_arm(arm, flat[s][0], frames, _aa(across, -np.asarray(flat[s][1], float)), interp="LINEAR")
     if walk and any(np.abs(v).max() > 0 for v in walk.get("swing", {}).values()):
@@ -1219,13 +1249,15 @@ def run(ctx):
         body = spec.get("body", True)                 # false: the face alone, the spine and head left to a motion
         if not isinstance(body, bool):
             raise BuildError(f"perform.{name}.body: true or false (false: the face alone, the body left to its motion)")
-        moving = [] if body else sorted(set(spec) - FACE)
+        mar = spec.get("marionette")              # a marionette of tails alone (no control, no `from`) keys none of her
+        tails = not body and isinstance(mar, dict) and "from" not in mar        # body: it only ties threads to her
+        moving = [] if body else sorted(set(spec) - FACE - ({"marionette"} if tails else set()))
         if moving:
             raise BuildError(f"perform.{name}: body = false leaves the spine, head and eyes to the member's motion: drop "
                              f"{', '.join(moving)} (the face's keys stay: {', '.join(sorted(FACE - {'body'}))})")
         plan, turn_info = _turn(ctx, name, m, spec, ts, frames)  # the root turns before the gaze is sampled
         wplan, walk_info = _walk(ctx, name, m, spec, ts, frames, plan)    # and walks, hops and tumbles
-        mp = MAR.prepare(ctx, name, m, ts, frames) if body else None      # on threads: the cross keyed before the gaze
+        mp = MAR.prepare(ctx, name, m, ts, frames) if body or tails else None   # on threads: the cross keyed before the gaze
         lat, back, up = Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((0, 0, 1))     # armature axes (faces -Y)
         fwd = -back
         # ---- targets: idle look + gaze events (eye height, 3 m ahead by default)
@@ -1454,8 +1486,14 @@ def run(ctx):
                 bones = [S.resolve_bone(arm, b) for b in tw["bones"]]
             t0, dur, deg = float(tw["t"]), float(tw.get("dur", 0.22)), float(tw.get("deg", 14))
             axis = Vector(tw.get("axis", (1, 0, 0))).normalized()
-            fr = [ctx.frame(t0 - 0.02), ctx.frame(t0 + dur * 0.25), ctx.frame(t0 + dur * 0.55), ctx.frame(t0 + dur)]
-            amp = [0.0, 1.0, -0.25, 0.0]
+            hold = float(tw.get("hold", 0.0))
+            if hold > 0.0:                                 # held: out a tenth past, settled, held, home past rest
+                fr = [ctx.frame(t0 - 0.02), ctx.frame(t0 + dur * 0.25), ctx.frame(t0 + dur * 0.4),
+                      ctx.frame(t0 + dur * 0.4 + hold), ctx.frame(t0 + hold + dur * 0.8), ctx.frame(t0 + hold + dur)]
+                amp = [0.0, 1.1, 1.0, 1.0, -0.15, 0.0]
+            else:
+                fr = [ctx.frame(t0 - 0.02), ctx.frame(t0 + dur * 0.25), ctx.frame(t0 + dur * 0.55), ctx.frame(t0 + dur)]
+                amp = [0.0, 1.0, -0.25, 0.0]
             for b in bones:
                 R = arm.data.bones[b].matrix_local.to_3x3().normalized()
                 ax_l = (R.inverted() @ axis).normalized()

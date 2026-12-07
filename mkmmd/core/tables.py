@@ -9,6 +9,7 @@ tuple (the keys of a table, or of every table in a list of tables, e.g. `[[pose.
 the ones they read, so a key added to a stage is added here too."""
 from . import fretting
 from . import marionette
+from . import legkeys as LK
 from . import perform as PF
 from . import sticks
 from . import strum
@@ -40,10 +41,11 @@ PERFORM = {
     "head_rock": ("deg", "period", "phase", "axis", "from", "to", "ease"), "blink": ("per_min", "seed", "dur", "extra"),
     "lids": None,
     "sing": ("timeline", "lines", "words", "mouth", "lead", "voice", "hold"), "expressions": ("morph", "keys"), "mouth": None,
-    "twitch": ("bones", "family", "t", "deg", "axis", "dur"),
+    "twitch": ("bones", "family", "t", "deg", "axis", "dur", "hold"),
     "bounce": ("depth", "timeline", "beats", "downbeat_accent", "from", "to", "attack", "decay"), "rise": None, "crouch": None,
     "groove": PF.GROOVE_KEYS,
     "kick": ("foot", "height", "back", "hold", "timeline", "beats", "downbeat_accent", "from", "to", "attack", "decay"),
+    "legs": LK.KEYS,
     "air": {**{k: None for k in PF.AIR_KEYS}, "kicks": PF.KICKS_KEYS}, "step_turn": PF.TURN_KEYS, "spin": PF.SPIN_KEYS,
     "tumble": PF.TUMBLE_KEYS, "squash": PF.SQUASH_KEYS,
     "walk": {**{k: None for k in PF.WALK_KEYS}, "hops": PF.HOP_KEYS},

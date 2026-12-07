@@ -37,7 +37,7 @@ SWING_KEYS = ("deg", "m", "from", "to", "every", "lead", "beats", "first")
 KNEE_KEYS = ("t", "side", "height", "from", "to", "every", "first", "beats", "lead")
 CUT_KEYS = ("t", "threads", "at", "own", "back", "hang", "give", "catch")
 HOP_KEYS = ("t", "height", "land")
-SLACK_KEYS = ("t", "up", "threads", "give", "hang")
+SLACK_KEYS = ("t", "up", "threads", "give", "hang", "drop")
 # the keys that move her in the world (mkmmd.core.marionette_world): she lies, floats, is flown, falls, lands
 FLOAT_KEYS = ("from", "to", "bob", "period", "dips", "dip", "ease")
 KICKS_KEYS = ("from", "to", "period", "height", "first", "wander", "seed")
@@ -460,8 +460,12 @@ def _slack(v, P):
                 not isinstance(x, (list, tuple)) or len(x) != 3 for x in hang.values()):
             raise MarionetteError(f"marionette.{where}.hang: a table {{L = [x, y, z], R = [x, y, z]}} (m, her frame: "
                                   "where a hand let go hangs from where it played)")
+        drop = e.get("drop", True)
+        if not isinstance(drop, bool):
+            raise MarionetteError(f"marionette.{where}.drop: true (her hands drop off what they play) or false (they "
+                                  "keep to their own keys, only the threads hang)")
         out.append({"t": t, "up": ups, "give": _num(e.get("give", SLACK_GIVE), f"{where}.give", 0.0, 2.0),
-                    "hang": {s: [float(x) for x in hang.get(s, SLACK_HANG[s])] for s in SIDES}})
+                    "hang": {s: [float(x) for x in hang.get(s, SLACK_HANG[s])] for s in SIDES}, "drop": drop})
     out.sort(key=lambda e: e["t"])
     for a, b in zip(out, out[1:]):
         for th in sorted(set(a["up"]) & set(b["up"])):

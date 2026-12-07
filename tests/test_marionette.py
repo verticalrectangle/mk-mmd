@@ -121,6 +121,9 @@ def test_a_slack_lets_her_sink_as_a_puppet_at_rest_and_draws_her_up_thread_after
         _plan(slack={"t": 14.3, "up": 14.35})
     with pytest.raises(MR.MarionetteError, match="standing puppet"):
         _plan(slack={"t": 14.3, "up": 16.0}, lie=[[14.0, -90.0]])
+    assert _plan(slack={"t": 14.3, "up": 16.0, "drop": False})["slack"][0]["drop"] is False   # hands keep to their keys
+    with pytest.raises(MR.MarionetteError, match="keep to their own keys"):
+        _plan(slack={"t": 14.3, "up": 16.0, "drop": "no"})
 
 
 def test_a_cut_piece_on_the_cross_leaves_upward_and_the_one_on_her_lands_on_the_floor():

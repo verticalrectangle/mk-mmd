@@ -97,6 +97,13 @@ def _key_hidden(ob, frames, hidden):
     K.set_fcurve(ob, "hide_render", 0, frames, np.asarray(hidden, float), interp="CONSTANT")
 
 
+def _keyed_hidden(sc, ob, frames):
+    """Where a [[key]] already hides `ob` (a project hiding a thread over a span its lens would see it cross her
+    face): kept hidden. Without such keys nothing is hidden here."""
+    v = sc.curve(ob, "hide_render", 0, np.asarray(frames, float))
+    return v >= 0.5 if v is not None else np.zeros(len(frames), bool)
+
+
 def _basis(sc, ob):
     """`ob`'s matrix_basis (its channels as a matrix) where the scene stands."""
     return _m(sc.sample(Request().basis(ob), [sc.frame_current]).matrix_basis(ob)[0])
@@ -710,7 +717,8 @@ def hands(ctx, name, m, mp, ts, frames):
                 if side in m.ik and not grip.endswith(":neck"):      # a hand on a neck holds on to it
                     out[f"hang_{side}"] = _hang(ctx, m, mp, ts, frames, side, c)
     for e in mp["P"]["slack"]:                                    # let go, both hands drop off what they play (the
-        for th in e["up"]:                                        # fretting hand too) until drawn up again
+        for th in (e["up"] if e.get("drop", True) else ()):       # fretting hand too) until drawn up again; `drop`
+            #                                                       false: they keep to their keys, the threads hang
             side = th[-1]
             if th.startswith("wrist_") and side in m.ik and th in mp["P"].get("parts", MR.PARTS):
                 up = e["up"][th]
@@ -926,7 +934,7 @@ def _threads_world(ctx, m, P, prop, card, frames, ts, A, B, body, got):
             ob = ctx.sc.objects[f"{prop.name}_{kind}_{part}"]
             local = pts @ Ri[:3, :3].T + Ri[:3, 3]
             _key_points(ob.data, frames, local)
-            _key_hidden(ob, frames, ~shown | (part not in P.get("parts", MR.PARTS)))   # a thread it has not: never
+            _key_hidden(ob, frames, _keyed_hidden(ctx.sc, ob, frames) | ~shown | (part not in P.get("parts", MR.PARTS)))
         sn = ctx.sc.objects[f"{prop.name}_snip_{part}"]
         K.key_vec(sn, "location", frames, [tuple(v) for v in snip @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")
         rep[part] = {"length_m": round(L, 3), "cut": None if tc == math.inf else round(tc, 3), "snaps": len(snaps)}
@@ -1081,7 +1089,7 @@ def run(ctx):
                 local = pts @ Ri[:3, :3].T + Ri[:3, 3]
                 cu = ob.data
                 _key_points(cu, frames, local)
-                _key_hidden(ob, frames, ~shown | (part not in P.get("parts", MR.PARTS)))   # never one it has not
+                _key_hidden(ob, frames, _keyed_hidden(sc, ob, frames) | ~shown | (part not in P.get("parts", MR.PARTS)))
             sn = sc.objects[f"{prop.name}_snip_{part}"]
             K.key_vec(sn, "location", frames, [tuple(v) for v in snip @ Ri[:3, :3].T + Ri[:3, 3]], interp="LINEAR")
             rep[part] = {"length_m": round(L, 3), "cut": None if tc == math.inf else round(tc, 3)}
