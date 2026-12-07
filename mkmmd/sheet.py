@@ -675,7 +675,7 @@ class SheetFx:
         if st["doodles"] is not None:
             self._doodles(fx, t, out, D, st, shadow)
         if fx["objects"] is not None and fx["slap"]:
-            self._dust(fx, t, out, D, st)
+            self._slap_dust(fx, t, out, D, st)
         if fx["objects"] is not None and not ST.peeled(peel, t):
             m = self._figure(fx, frame)
             if m is not None:
@@ -775,7 +775,7 @@ class SheetFx:
                 box, rgb, al = acc
                 put(out, box, rgb / n, al / n)
 
-    def _dust(self, fx, t, out, D, st):
+    def _slap_dust(self, fx, t, out, D, st):
         """The paper dust a slap throws up: specks from round the sticker's outline flying out and settling."""
         W, H = self.size
         for k, sl in enumerate(fx["slap"]):

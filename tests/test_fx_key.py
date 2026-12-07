@@ -301,8 +301,8 @@ def test_a_key_shows_a_named_sky_which_is_then_drawn_through_its_keys_alone():
 
 def test_mkr_post_leaves_an_unported_key_whole_to_the_cpu():
     """A grown key (KeyFx._key_grown) goes to mkr-post (tests/test_gpu_keygrown.py) but for what it does not draw
-    (mkmmd.core.colorkey.unported): a colour that moves, blocks round a figure a ground mask keeps on a burn's trail
-    frames (on the frame itself mkr-post reads them, `round`)."""
+    (mkmmd.core.colorkey.unported): colours that move under a burn's trail, blocks round a figure a ground mask keeps on
+    a burn's trail frames (on the frame itself mkr-post reads them, `round`)."""
     from types import SimpleNamespace
     from mkmmd.gpufx import key as GK
     plain = entries(key(spread=1.0, center=[0.5, 0.5]))[0]
@@ -311,7 +311,7 @@ def test_mkr_post_leaves_an_unported_key_whole_to_the_cpu():
                   {"block": 8, "mask": "ground", "objects": "a*"}):
         fx = entries(key(**grown))[0]
         assert CK.grown(fx) and not CK.unported(fx)
-    for unported in ({"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}]},
+    for unported in ({"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}], "burn": 2},
                      {"block": 8, "mask": "ground", "objects": "a*", "burn": 2}):
         fx = entries(key(**unported))[0]
         r = runner([fx])

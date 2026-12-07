@@ -147,6 +147,14 @@ def test_grown_blocks_in_each_space(gpu, tmp_path, request, keys):
     note(request, check(gpu, tmp_path, spec, frames_of(spec)[1::4]))
 
 
+def test_a_grown_key_whose_colour_moves_without_a_trail(gpu, tmp_path, request):
+    """Each frame's colour goes to mkr-post (KeyFx.key_color): colours that move with no burn's trail are keyed there as
+    the CPU keys them."""
+    spec = key(color=[{"t": 0.0, "color": "#866bb0"}, {"t": 1.0, "color": "#b06b86"}], space="rgb", soft=0.03,
+               block=120.0, tolerance=0.25, spread=2.5, center=[0.4, 0.5], reach=[[0.0, 0.0], [1.0, 1.0]])
+    note(request, check(gpu, tmp_path, spec, frames_of(spec)[1::4]))
+
+
 @pytest.mark.parametrize("keys", [
     {"mask": "figure", "objects": "a*", "block": 100.0, "noise": {"amount": 0.05, "size": 240.0, "rate": 8.0},
      "ember": {**EMBER, "glow": 1.0}},                                                     # the tape: keyed in her alone
@@ -171,12 +179,12 @@ def test_grown_burn_keys_each_frame_before_at_its_own_front(gpu, tmp_path, reque
 
 
 def test_grown_keys_left_to_the_cpu():
-    """What mkr-post does not draw of a grown key stays on the CPU, whole: a mend, a moving colour, and blocks round a
-    figure a ground mask keeps on a burn's trail frames (own_distance on each of them)."""
+    """What mkr-post does not draw of a grown key stays on the CPU, whole: a mend, colours that move under a burn's
+    trail, and blocks round a figure a ground mask keeps on a burn's trail frames (own_distance on each of them)."""
     base = plan(ring(block=120.0))["fx"][0]
     assert CK.grown(base) and not CK.unported(base)
     for kw in ({"mend": True, "back": None, "mask": "figure", "objects": "a*"},
-               {"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}]},
+               {"color": [{"t": 0.0, "color": "rose"}, {"t": 1.0, "color": "gold"}], "burn": 2},
                {"mask": "ground", "objects": "a*", "space": "rgb", "block": 120.0, "burn": 2}):
         spec = ring(**kw)
         if spec.get("back") is None:
