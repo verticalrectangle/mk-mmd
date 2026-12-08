@@ -33,6 +33,37 @@ def test_thread_is_straight_when_taut_and_keeps_its_length_when_slack():
     assert _arc(vertical) == pytest.approx(1.2, rel=0.03) and vertical[12][0] > 0.05   # bows to its side
 
 
+def test_a_thread_let_go_sags_as_before_and_curls_only_when_asked():
+    # let go toward the camera (every chord in the y-z plane): a slack sags it in that plane, straight seen from the front
+    F, L, give, side = 6, 0.62, 0.3, np.array([1.0, 0.0, 0.0])
+    a = np.tile([0.0, 0.3, 2.0], (F, 1)) + np.linspace(0.0, 0.05, F)[:, None] * np.array([0.0, 1.0, 0.0])
+    b = np.tile([0.0, -0.1, 1.45], (F, 1))
+    sl = np.array([0.0, 0.0, 0.3, 0.8, 1.0, 1.0])
+    Ls = np.full(F, L)                                     # what a slack drew before `curl`, step by step
+    k = sl > 0.0
+    ex = np.sqrt(((a[k] - b[k]) ** 2).sum(1)) - L
+    Ls[k] = L + sl[k] * (give + np.maximum(ex, 0.0))
+    before = MR.sags(a, b, Ls, 24, side)
+    assert np.array_equal(MR.held_thread(a, b, L, sl, give, 0.0, 24, side), before)   # no `curl`: exactly as before
+    curled = MR.held_thread(a, b, L, sl, give, 0.3, 24, side)
+    assert np.array_equal(curled[:2], before[:2])          # taut frames untouched
+    assert np.allclose(curled[:, [0, -1]], before[:, [0, -1]])               # its ends on the cross and on her
+    assert np.abs(curled[4:, :, 0]).max() > 0.05 and np.all(before[:, :, 0] == 0.0)   # off its plane, seen sideways
+    assert MR.normalize({"prop": "strings", "from": 13.64, "slack": {"t": 14.3, "up": 16.0}}, BEATS)["slack"][0]["curl"] == 0.0
+
+def test_a_slack_seen_later_draws_its_threads_taut_until_then_and_paid_out_at_once():
+    ts = np.arange(14.0, 16.0, 1 / 60)
+    plain = _plan(slack={"t": 14.3, "up": 15.8})
+    assert np.array_equal(MR.slack_drawn(ts, plain, "head"), MR.slack_curve(ts, plain, "head"))   # as before
+    P = _plan(slack={"t": 14.3, "up": 15.8, "seen": 14.4})
+    drawn = MR.slack_drawn(ts, P, "head")
+    assert drawn[ts < 14.4].max() == 0.0 and drawn[(ts >= 14.4) & (ts < 15.7)].min() == 1.0   # no frame between
+    assert np.array_equal(MR.slack_curve(ts, P, "head"), MR.slack_curve(ts, plain, "head"))   # her body from `t`
+    with pytest.raises(MR.MarionetteError):
+        _plan(slack={"t": 14.3, "up": 15.8, "seen": 14.2})
+
+
+
 def test_follow_lags_and_settles_on_its_target():
     ts = np.arange(0.0, 3.0, 1 / 60)
     x = MR.follow(ts, MR.step(ts, 1.0), (0.4, 0.3))
@@ -183,3 +214,16 @@ def test_a_raised_wrist_lifts_its_end_of_the_hand_bar_and_its_thread_stays_taut(
     assert rise[up, 0].min() > 0.39 and np.all(rise[:, 1] == 0.0)  # its end risen; the other hand's untouched
     assert np.all(rise[ts < 0.85, 0] == 0.0)                     # nothing where no wrist rose (but the lead)
     assert rise[np.searchsorted(ts, 1.0) - 3, 0] > 0.39           # risen a little ahead of the hand
+
+
+def test_a_custom_crown_moves_only_the_head_threads_end():
+    from mkmmd.blender.build import marionette as MB
+    from mkmmd.scn.xf import Vector
+    bones = {b: Vector((0.1 * i, 0.02 * i, 0.3 + 0.1 * i)) for i, b in enumerate(MB.END_BONES)}
+    smap = {b: b for b in MB.END_BONES}
+    P = MR.normalize({"prop": "strings", "from": 1.0, "crown": [0.0, 0.02, 0.25]}, [])
+    base = MB._ends(smap, bones.__getitem__, MR.normalize({"prop": "strings", "from": 1.0}, [])["crown"])
+    moved = MB._ends(smap, bones.__getitem__, P["crown"])
+    d = moved["head"][1] - base["head"][1]
+    assert np.allclose([d.x, d.y, d.z], [0.0, 0.02, 0.25 - 0.175], atol=1e-6)
+    assert all(moved[k] == base[k] for k in base if k != "head")

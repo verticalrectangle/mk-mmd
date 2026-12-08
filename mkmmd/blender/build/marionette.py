@@ -182,7 +182,7 @@ def prepare(ctx, name, m, ts, frames):
     F, Frot = _frame(_m(got.matrix_world(m.root)[r]))
     Fi = F.inverted()
     her = _her(got, arm, smap, Fi, r)
-    ends = _ends(smap, her)
+    ends = _ends(smap, her, P.get("crown"))
     if not P["control"]:                                        # six tails, no control: tied on, drawn after stepped
         _tie(prop, arm, ends, F, f_s)
         return None
@@ -233,10 +233,13 @@ def _end_bones(smap, where):
         raise BuildError(f"{where}: the model has no {', '.join(missing)} bone (the threads are tied there)")
 
 
-def _ends(smap, her):
-    """{part: (bone, point in her frame)}: where each thread meets her at the settled pose (`her`: `_her`)."""
+def _ends(smap, her, crown=None):
+    """{part: (bone, point in her frame)}: where each thread meets her at the settled pose (`her`: `_her`); `crown` the
+    head thread's offset from her head bone (default ENDS')."""
     ends = {}
     for part, (bone, off) in ENDS.items():
+        if part == "head" and crown is not None:
+            off = crown
         p = (her("arm.L") + her("arm.R")) / 2 + Vector(BACK) if off is None else her(bone) + Vector(off)
         ends[part] = (smap[bone], p)
     return ends
@@ -1036,8 +1039,9 @@ def run(ctx):
             show_main, show_low = np.zeros(n, bool), np.zeros(n, bool)
             snip = np.empty((n, 3))
             L = float(lengths[j])
-            sl = MR.slack_curve(ts, P, part)                      # let go from above: paid out past her, in a curve
+            sl = MR.slack_drawn(ts, P, part)                      # let go from above: paid out past her, in a curve
             give = max((e["give"] for e in P["slack"] if part in e["up"]), default=0.0)
+            curl = max((e["curl"] for e in P["slack"] if part in e["up"]), default=0.0)
             ups = [e["up"][part] for e in P["slack"] if part in e["up"]]
             C = B_slide = None
             ta = P["from"] - P["drop"]
@@ -1045,12 +1049,7 @@ def run(ctx):
             on = np.flatnonzero((ts >= P["from"]) & (ts < tc))   # on her, held: every such frame at once
             if len(on):
                 a, b = A[on, j], B[on, j]
-                Ls = np.full(len(on), L)
-                k = sl[on] > 0.0                                  # let go: paid out past her
-                if k.any():
-                    ex = np.sqrt(MR._dot(a[k] - b[k], a[k] - b[k])) - L
-                    Ls[k] = L + sl[on][k] * (give + np.where(0.0 > ex, 0.0, ex))
-                main[on] = MR.sags(a, b, Ls, npts, side)
+                main[on] = MR.held_thread(a, b, L, sl[on], give, curl, npts, side)
                 main[on] += MR.twangs(npts, ts[on] - P["from"])[:, :, None] * side
                 for u in ups:                                     # drawn tight again: it twangs
                     main[on] += MR.twangs(npts, ts[on] - u)[:, :, None] * side
