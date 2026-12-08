@@ -145,7 +145,13 @@ def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="s
     `pix_fmt` "nv12" already BT.709 limited range (mkr-post makes them so on the GPU: mkmmd.postgpu.setup's `yuv`), only
     tagged here (TAGS). Each of `excerpts` (mkmmd.core.excerpt's entries, with the file each goes `out` to) is written
     beside it as the frames pass: its span cut out of the same stream and encoded alike."""
-    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    pad = None
+    if encoder == "vaapi" and (size[0] % 16 or size[1] % 16):
+        if size[0] % 2 or size[1] % 2:
+            raise UsageError(f"vaapi: {size[0]} x {size[1]} has an odd side, which H.264 4:2:0 cannot crop back to; "
+                             "give the output even sides or use --encoder x264")
+        pad = (-size[0] % 16, -size[1] % 16)                # whole macroblocks to the encoder, cropped off in each
+    cmd = ["ffmpeg", "-y", "-loglevel", "error"]          # stream: a partial one came out as green blocks
     if encoder == "vaapi":
         cmd += ["-vaapi_device", CFG.load()["vaapi_device"]]
     cmd += ["-f", "rawvideo", "-pix_fmt", pix_fmt, "-s", f"{size[0]}x{size[1]}", "-r", str(fps), "-i", "-"]
@@ -158,9 +164,16 @@ def encode(frames, size, fps, out, audio=None, crf=15, encoder="x264", preset="s
             args += ["-map", "0:v", "-map", "1:a", "-af", f"{sound},{RATES}", "-c:a", "aac", "-b:a", "320k"]
         colour = TAGS if pix_fmt == "nv12" else COLOUR.format("nv12" if encoder == "vaapi" else "yuv420p")
         chain = ([picture] if picture else []) + [colour]
+        if pad is not None:                                # after the excerpt's trim: it keeps the size. The padding
+            # repeats the picture's own edge (the encoder now and then predicts a block at the edge from it, and a
+            # flat colour there shows as a block); the fill takes planar frames, the encoder nv12
+            chain += ["format=yuv420p", f"pad={size[0] + pad[0]}:{size[1] + pad[1]}",
+                      f"fillborders=right={pad[0]}:bottom={pad[1]}:mode=smear", "format=nv12", TAGS]
         args += ["-vf", ",".join(chain + (["hwupload"] if encoder == "vaapi" else []))]
         if encoder == "vaapi":
             args += ["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", str(crf)]
+            if pad is not None:
+                args += ["-bsf:v", f"h264_metadata=crop_right={pad[0]}:crop_bottom={pad[1]}"]
         else:
             args += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p", "-tune", "film"]
         return args + ["-movflags", "+faststart", str(path)]
