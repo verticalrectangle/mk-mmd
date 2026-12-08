@@ -41,9 +41,18 @@ def _clock(sc, strip):
     return strip, "strip_time", 0
 
 
+def _ridden_goals(m):
+    """Her hands' goals and poles that are not under her root (a goal that rides a prop is parented to it)."""
+    root = m.root or m.arm
+    under = {ob.name for ob in [root, *root.children_recursive]} if root is not None else set()
+    return [ob for pair in m.ik.values() for ob in pair if ob is not None and ob.name not in under]
+
+
 def _curves(sc, m, windows):
     """[((owner, path, index), the windows it steps in)] of member `m`: every curve of the actions that move it, and
-    the clock of each NLA strip that plays under it (a VMD's bones and morphs) with the windows that overlap the strip."""
+    the clock of each NLA strip that plays under it (a VMD's bones and morphs) with the windows that overlap the strip;
+    with the windows that have `rides`, the curves of her goals that ride something outside her (their own keys on
+    what they ride: a hand let go drops off it on her steps; what they ride still moves on every frame)."""
     out, seen = [], set()
     for owner in _owners(m):
         ad = owner.animation_data
@@ -57,6 +66,12 @@ def _curves(sc, m, windows):
                 over = [w for w in windows if w["from"] < s.frame_end and w["to"] > s.frame_start]
                 if over:
                     out.append((_clock(sc, s), over))
+    riding = [w for w in windows if w.get("rides")]
+    for owner in _ridden_goals(m) if riding else ():
+        ad = owner.animation_data
+        if ad is not None and ad.action is not None and ad.action.name not in seen:
+            seen.add(ad.action.name)
+            out += [((owner, fc.data_path, fc.array_index), riding) for fc in ad.action.fcurves]
     return out
 
 

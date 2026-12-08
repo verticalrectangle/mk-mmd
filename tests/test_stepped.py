@@ -34,7 +34,8 @@ def test_a_window_without_a_cast_takes_everyone_and_windows_may_meet_but_not_ove
     ({"from": 0.0, "to": 1.0, "fps": 0}, "above 0"),
     ({"from": 0.0, "to": 1.0, "cast": "nobody"}, "no cast member 'nobody'"),
     ({"from": 0.0, "to": 1.0, "cast": []}, "a member's name or a list"),
-    ({"from": 0.0, "to": 1.0, "speed": 2}, "unknown keys")])
+    ({"from": 0.0, "to": 1.0, "speed": 2}, "unknown keys"),
+    ({"from": 0.0, "to": 1.0, "rides": 1}, "rides = 1")])
 def test_bad_entries_say_what_is_wrong(entry, frag):
     with pytest.raises(STP.StepError, match=frag):
         STP.normalize([entry], CAST, 60, 181, last_frame=1000)

@@ -3,7 +3,7 @@ window of clip seconds, the way hand-drawn animation is shot: a new pose `fps` t
 held until the next, while the cameras keep every frame. The build's `stepped` stage keys the holds
 (mkmmd/blender/build/stepped.py)."""
 
-KEYS = ("from", "to", "cast", "fps", "on")
+KEYS = ("from", "to", "cast", "fps", "on", "rides")
 FPS = 12.0                   # poses a second: on twos
 MIN_GAP = 3                 # frames: a step closer than this before an `on` moment is dropped (the pose before it holds)
 
@@ -86,8 +86,13 @@ def normalize(entries, cast, fps, frame0, last_frame=None):
         on = e.get("on", [])
         if not isinstance(on, list) or not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in on):
             raise StepError(f"{where}: on = {on!r}: a list of clip seconds, each drawn ON its frame")
+        rides = e.get("rides", False)
+        if not isinstance(rides, bool):
+            raise StepError(f"{where}: rides = {rides!r}: true (the goals of her hands that ride something outside "
+                            "her are held too) or false")
         out.append({"index": i, "cast": names, "from": f0, "to": f1, "fps": float(rate),
-                    "steps": phased(f0, f1, fps, float(rate), [frame0 + t * fps for t in on])})
+                    "steps": phased(f0, f1, fps, float(rate), [frame0 + t * fps for t in on]),
+                    **({"rides": True} if rides else {})})
     out.sort(key=lambda w: w["from"])
     for a in out:
         for b in out:
