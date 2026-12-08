@@ -126,6 +126,14 @@ fn clip(r: [i64; 4], w: [i64; 4]) -> [i64; 4] {
     [r[0].max(w[0]), r[1].max(w[1]), r[2].min(w[2]), r[3].min(w[3])]
 }
 
+/// Rectangle `r` (inside window `w`) moved by `d`, a side on the window's side held out to it: what the shader's `hold`
+/// repeats from the window's border line into what comes in from past it.
+fn moved(r: [i64; 4], d: [i64; 2], w: [i64; 4]) -> [i64; 4] {
+    let lo = |i: usize| if r[i] <= w[i] { w[i] } else { r[i] + d[i] };
+    let hi = |i: usize| if r[i + 2] >= w[i + 2] { w[i + 2] } else { r[i + 2] + d[i] };
+    clip([lo(0), lo(1), hi(0), hi(1)], w)
+}
+
 /// The pieces' tables for the laying by tiles from the boxes the cut left them (`boxes`: per group x0, y0, x1, y1,
 /// inclusive, box pixels; x0 > x1: none): each piece's window as the step-by-step laying takes it, the tiles its grown
 /// mask covers (its box and the growth's reach) and those its picture can change (that mask lifted, and its shadow:
@@ -158,12 +166,11 @@ fn lay_tables(plan: &Plan, boxes: &[u32], bw: usize, bh: usize) -> LayTables {
                 grow.push([k, tx as u32, ty as u32, slot]);
             }
         }
-        let (lx, ly) = (pc.lift[0] as i64, pc.lift[1] as i64);
-        let lifted = [grown[0] + lx, grown[1] + ly, grown[2] + lx, grown[3] + ly];
-        let colour = tiles_of(clip(lifted, win));
+        let lifted = moved(grown, [pc.lift[0] as i64, pc.lift[1] as i64], win);
+        let colour = tiles_of(lifted);
         let shadow = plan.piece_cast.and_then(|c| {
-            let (dx, dy, r) = (c.dx as i64, c.dy as i64, 2 * c.r as i64);
-            tiles_of(clip([lifted[0] + dx - r, lifted[1] + dy - r, lifted[2] + dx + r, lifted[3] + dy + r], win))
+            let (s, r) = (moved(lifted, [c.dx as i64, c.dy as i64], win), 2 * c.r as i64);
+            tiles_of(clip([s[0] - r, s[1] - r, s[2] + r, s[3] + r], win))
         });
         let cfirst = casts.len() as u32;
         if let Some(st) = shadow {

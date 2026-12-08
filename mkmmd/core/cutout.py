@@ -100,14 +100,13 @@ def _warped(a, dy, dx):
 
 
 def _shifted(a, dx, dy):
-    """`a` (h, w) moved by whole pixels (dx right, dy down), what comes in from outside empty."""
-    out = np.zeros_like(a)
+    """`a` ((h, w) or (h, w, c)) moved by whole pixels (dx right, dy down), its edges held: what comes in from outside
+    repeats the line on the border, so a piece the frame cuts goes on past the frame. A window's side inside the frame
+    has nothing on its border (`compose`'s margins reach past every lift and shadow), so only the frame's sides hold."""
     h, w = a.shape[:2]
-    dx, dy = int(dx), int(dy)
-    if abs(dx) >= w or abs(dy) >= h:
-        return out
-    out[max(dy, 0):h + min(dy, 0), max(dx, 0):w + min(dx, 0)] = a[max(-dy, 0):h - max(dy, 0), max(-dx, 0):w - max(dx, 0)]
-    return out
+    yy = np.clip(np.arange(h) - int(dy), 0, h - 1)
+    xx = np.clip(np.arange(w) - int(dx), 0, w - 1)
+    return a[yy[:, None], xx[None, :]]
 
 
 def _spread(colour, mask, inside, r):

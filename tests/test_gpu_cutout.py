@@ -224,6 +224,54 @@ def test_a_tucked_piece_grows_and_shades_only_over_what_lies_behind_it(tmp_path,
     assert (plain[thigh] == skin).all(2).all() and (tucked[thigh] != skin).any(2).sum() > 200    # the hem's edge on it
     assert (plain[chair] == skin).all(2).sum() > 20
 
+@pytest.mark.parametrize("engine", ["cpu", "gpu"])
+@pytest.mark.parametrize("lift", [12.0, 30.0])                  # the GPU lays these by tiles, then piece by piece
+@pytest.mark.parametrize("side", ["top", "bottom", "left", "right"])
+def test_a_piece_the_frame_cuts_goes_on_past_the_frame_when_it_lifts(tmp_path, engine, lift, side):
+    """A piece the frame cuts, lifted away from that side: what comes in at the frame's edge is the piece's own paper
+    (its edge held), never a band of the rim or the background; the GPU lays it as the CPU does (mkmmd.core.cutout)."""
+    exe = None
+    if engine == "gpu":
+        try:
+            exe = MKR.binary()
+        except MKR.EngineError as e:
+            pytest.skip(str(e))
+    h, w = 2 * H, 2 * W
+    ids = np.zeros((h, w), np.uint16)
+    strip = {"top": (slice(0, 100), slice(240, 720)), "bottom": (slice(h - 100, h), slice(240, 720)),
+             "left": (slice(180, 540), slice(0, 120)), "right": (slice(180, 540), slice(w - 120, w))}[side]
+    ids[strip] = 1
+    away = {"top": (0, 1), "bottom": (0, -1), "left": (1, 0), "right": (-1, 0)}[side]
+    # a seed whose turn lifts the piece (group 1) away from its side, as cutout.compose turns it
+    seed = next(s for s in range(1, 200)
+                if np.dot(away, (lambda a: (np.cos(a), np.sin(a)))(np.random.default_rng([s, 1, 31]).uniform(0.0, 2.0 * np.pi))) > 0.9)
+    passes = {"id": ids, "depth": np.full((h, w), 3.0, np.float32), "shade": np.full((h, w), 200, np.uint8),
+              "tex": np.full((h, w, 3), 128, np.uint8)}
+    job = _job({"lift": lift, "seed": seed}, tmp_path / "gpu.png", vec=dict(VEC, materials=[{"match": "skin", "tone": "red"}]),
+               materials=["skin"])
+    cpu = CO.compose_look(CO.look_passes(passes, "vector"), job)
+    cpu = (np.clip(cpu, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8).astype(np.int16)
+    band = int(np.ceil(lift * min(h, w) / 1080.0 / 2.0)) + 1                     # frame px the lift leaves at the edge
+    mid = {"top": (slice(0, band), slice(160, 320)), "bottom": (slice(H - band, H), slice(160, 320)),
+           "left": (slice(120, 240), slice(0, band)), "right": (slice(120, 240), slice(W - band, W))}[side]
+    assert ((cpu[mid][..., 0] - cpu[mid][..., 1]) > 60).all()                    # red paper to the edge: no rim, no sky
+    if exe is None:
+        return
+    _write_look(tmp_path / "0.look", 0, passes)
+    rec, why = CO.gpu_finish(job)
+    assert why is None
+    (tmp_path / "finish.json").write_text(json.dumps(rec))
+    r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / "0.look"), "--finish", str(tmp_path / "finish.json")],
+                       capture_output=True, text=True, timeout=600)
+    if r.returncode != 0 and any(s in r.stderr for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
+                                                         "the adapter")):
+        pytest.skip(f"mkr has no GPU: {r.stderr.strip()[-200:]}")
+    assert r.returncode == 0, r.stderr[-2000:]
+    gpu = np.asarray(Image.open(tmp_path / "gpu.png").convert("RGB")).astype(np.int16)
+    d = np.abs(gpu - cpu).max(2)
+    assert d.max() <= 1 and (d > 0).mean() < 1e-3, (int(d.max()), float((d > 0).mean()))
+
+
 
 def test_mkr_finishes_the_cut_out_paper_and_leaves_the_rest_to_the_cpu(monkeypatch, tmp_path):
     jobs = {0: _job(True, tmp_path / "a.png"), 1: _job(True, tmp_path / "b.png", role="plate"),

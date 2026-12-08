@@ -4456,8 +4456,9 @@ looks](#mkrs-looks)): no lines; every line group a piece of
 coloured paper with a mottle and fibres of its own (`grain` 0..1, 0.6), its edge cut by a wandering pair of scissors
 (`rough` px at 1080, 1.6) again `fps` times a second (8; 0: one cut, a stop-motion boil otherwise), grown a little and set
 off its place by up to `lift` px (3), laid far to near (by the median depth of each piece's pixels, `nearer` below), each
-casting a soft shadow on the pieces under it. The figure stands on a white paper `rim` (`{color, width}`, white, 10 px at
-1080; `false`: none) and casts a drop `shadow`
+casting a soft shadow on the pieces under it; a piece or shadow the frame cuts goes on past the frame as it is set off
+(its edge held), so no band of rim or background opens at the frame's edge. The figure stands on a white paper `rim`
+(`{color, width}`, white, 10 px at 1080; `false`: none) and casts a drop `shadow`
 (`{color, offset, blur, alpha}`: black, `[0.005, 0.008]` frame heights, 5 px, 0.35; `false`: none) on the background,
 the look's `background` colour as paper. Flat or two-tone tones read as paper colours; a drawn or cel tone keeps its
 picture on the piece. Rings flip a cut-out to its `opposite` palette as they flip a vector look. A construction-paper flash:

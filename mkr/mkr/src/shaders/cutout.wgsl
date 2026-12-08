@@ -227,6 +227,17 @@ fn in_win(x: i32, y: i32) -> bool {
     return x >= i32(op.win.x) && y >= i32(op.win.y) && x < i32(op.win.z) && y < i32(op.win.w);
 }
 
+// p held inside window w (x0, y0, x1, y1): what a shift brings in from past the window repeats the line on its border,
+// as cutout._shifted holds it (a window's side inside the frame has nothing on its border: only the frame's sides hold)
+fn hold(p: vec2<i32>, w: vec4<u32>) -> vec2<i32> {
+    return clamp(p, vec2<i32>(w.xy), vec2<i32>(w.zw) - vec2<i32>(1));
+}
+
+// the pixels region r (x0, y0, x1, y1) takes from when it reads d back, held inside window w
+fn held(r: vec4<i32>, d: vec2<i32>, w: vec4<u32>) -> vec4<i32> {
+    return vec4<i32>(hold(r.xy - d, w), hold(r.zw - vec2<i32>(1) - d, w) + vec2<i32>(1));
+}
+
 fn at(id: vec3<u32>) -> vec2<u32> {
     return id.xy + op.win.xy;
 }
@@ -585,11 +596,11 @@ fn spread(@builtin(global_invocation_id) id: vec3<u32>) {
 fn cast_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let p = at(id);
     if !inside(p) { return; }
-    let q = vec2<i32>(p) - op.a.xy;
-    let r = q - op.a.zw;
+    let q = hold(vec2<i32>(p) - op.a.xy, op.win);
+    let r = hold(q - op.a.zw, op.win);
     var v = 0.0;
     var z = 0.0;
-    if in_win(q.x, q.y) && in_win(r.x, r.y) && mask[half(op.b.x) + u32(r.y) * fr.bbox.z + u32(r.x)] != 0u {
+    if mask[half(op.b.x) + u32(r.y) * fr.bbox.z + u32(r.x)] != 0u {
         v = 1.0;
         if op.b.y != 0 {
             z = carried(u32(r.y) * fr.bbox.z + u32(r.x));
@@ -719,8 +730,8 @@ fn piece(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         c = shade(c, a);
     }
-    let q = vec2<i32>(p) - op.a.xy;
-    if in_win(q.x, q.y) {
+    let q = hold(vec2<i32>(p) - op.a.xy, op.win);
+    {
         let j = u32(q.y) * fr.bbox.z + u32(q.x);
         if mask[half(op.b.x) + j] != 0u {
             var z = 0.0;
@@ -1023,10 +1034,10 @@ fn c_cast(pc: LayPiece, co: vec2<i32>, cside: u32, shift: vec2<i32>, depth: bool
     let w = pc.win;
     let lift = pc.info.yz;
     for (var k = li; k < cside * cside; k += 256u) {
-        let q = co + vec2<i32>(i32(k % cside), i32(k / cside)) - shift;
-        let s = q - lift;
+        let q = hold(co + vec2<i32>(i32(k % cside), i32(k / cside)) - shift, w);
+        let s = hold(q - lift, w);
         var v = 0.0;
-        if in_w(q, w) && in_w(s, w) {
+        {
             let slot = gslot(pc, s);
             if grown_in(slot, s) {
                 if depth {
@@ -1099,8 +1110,8 @@ fn lay_cast(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
     // to that again: the slot holds no words
     if li == 0u {
         let rg = vec4<i32>(co, co + vec2<i32>(i32(cside)));
-        let qr = rg - vec4<i32>(shift, shift);
-        let sr = qr - vec4<i32>(lift, lift);
+        let qr = held(rg, shift, w);
+        let sr = held(qr, lift, w);
         var some = false;
         var whole = true;
         for (var ty = sr.y >> 4u; ty <= (sr.w - 1) >> 4u; ty++) {
@@ -1114,13 +1125,10 @@ fn lay_cast(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
                 whole = whole && f == FULL;
             }
         }
-        let wi = vec4<i32>(w);
-        let within = all(rg.xy >= wi.xy) && all(rg.zw <= wi.zw) && all(qr.xy >= wi.xy) && all(qr.zw <= wi.zw)
-                     && all(sr.xy >= wi.xy) && all(sr.zw <= wi.zw);
         var f = MIXED;
         if !some {
             f = EMPTY;
-        } else if whole && within {
+        } else if whole {
             f = FULL;
         }
         cflag[en.w] = f;
@@ -1169,8 +1177,8 @@ fn lay_compose(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
     var zt = 0.0;
     for (var n = n1; n > n0; n--) {
         let pc = lp[llist[items + 2u * (n - 1u)]];
-        let q = p - pc.info.yz;
-        if in_w(p, pc.win) && in_w(q, pc.win) {
+        let q = hold(p - pc.info.yz, pc.win);
+        if in_w(p, pc.win) {
             let slot = gslot(pc, q);
             if grown_in(slot, q) {
                 if tuck {
@@ -1223,8 +1231,8 @@ fn lay_compose(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_i
                     }
                 }
             }
-            let q = p - pc.info.yz;
-            if in_w(q, pc.win) && pw[i] != g {
+            let q = hold(p - pc.info.yz, pc.win);
+            if pw[i] != g {
                 let slot = gslot(pc, q);
                 if grown_in(slot, q) {
                     let z = carried_at(slot, q);

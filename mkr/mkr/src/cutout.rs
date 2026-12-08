@@ -297,9 +297,9 @@ pub struct Cast {
     pub alpha: f32,
 }
 
-/// A shift held to this many pixels either way: past every window (a pass is at most 16384 px a side), so it casts
-/// nothing there, as cutout._shifted gives an empty mask once a shift passes the window; and the shader's sums of a
-/// pixel and a shift stay well inside i32.
+/// A shift held to this many pixels either way: past every window (a pass is at most 16384 px a side), so a mask
+/// shifted that far is its border line held across the window, as cutout._shifted holds it; and the shader's sums of
+/// a pixel and a shift stay well inside i32.
 pub const SHIFT_MAX: i64 = 1 << 24;
 
 /// Pixels held to what a window can be (any margin past this takes the whole pass, as on the CPU).
