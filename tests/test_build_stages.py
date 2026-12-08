@@ -783,6 +783,27 @@ def test_an_attached_mic_hangs_its_cord_from_its_jack_to_the_floor_and_a_cable_n
     code, out = make(MIC.format(attach=""), until="pose")
     assert code == 3 and "`cable` goes with `attach`" in out["error"]
 
+def test_a_prop_attached_to_a_bone_keeps_its_scale_and_a_scale_not_a_positive_number_is_refused(make, capsys):
+    import numpy as np
+    plain = MIC.format(attach='attach = "mq:wrist.R"').replace("cable = true\n", "")
+    got = []
+    for text in (plain, plain + "scale = 2\n"):
+        code, out = make(text, until="pose")
+        assert code == 0, out.get("error")
+        code, q = cli(["q", str(make.root / "build" / "t.blend"),
+                       '[list(scene.objects["mic"].scale), [list(r) for r in obj("mic").matrix]]', "--frames", "61"], capsys)
+        assert code == 0, q
+        got.append(q["values"][0])
+    (s1, m1), (s2, m2) = got
+    assert s1 == [1.0, 1.0, 1.0] and s2 == pytest.approx([2.0, 2.0, 2.0])
+    m1, m2 = np.array(m1), np.array(m2)
+    assert m2[:3, :3] == pytest.approx(2 * m1[:3, :3], abs=1e-5)          # twice the size, turned the same (float32)
+    assert m2[:3, 3] == pytest.approx(m1[:3, 3], abs=1e-5)                # in the same place on the wrist
+    for bad in ('"big"', "0", "-1.5"):
+        code, out = make(plain + f"scale = {bad}\n", until="pose")
+        assert code == 3 and "prop 'mic': scale = " in out["error"] and "a positive number" in out["error"], out
+
+
 
 MOVES = """[pose.mq]
 feet = "floor"

@@ -192,9 +192,10 @@ def _prop(ctx, coll, placer, spec):
     if spec.get("place") is None:
         _explicit(ctx, root, spec)
         if "scale" in spec and resolve(ctx, name, ref)[0] != "pmx":
-            s = float(spec["scale"])
-            if s <= 0:
-                raise BuildError(f"{who}: scale must be positive")
+            s = spec["scale"]
+            if isinstance(s, bool) or not isinstance(s, (int, float)) or not math.isfinite(s) or s <= 0:
+                raise BuildError(f"{who}: scale = {s!r}: a positive number")
+            s = float(s)
             root.scale = (s, s, s)              # use points, surfaces and object colliders follow the root; bounds stay local
     elif "scale" in spec and resolve(ctx, name, ref)[0] != "pmx":
         raise BuildError(f"{who}: give `at` with `scale`: `place` fits the prop by its unscaled footprint")

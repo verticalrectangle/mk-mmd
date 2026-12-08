@@ -2130,9 +2130,12 @@ def attach_props(ctx):
             if m is None:
                 raise BuildError(f"prop {spec['name']!r}: attach to unknown cast member {cast_name!r}")
             b = S.resolve_bone(m.arm, bone)
+            root = ctx.props[spec["name"]].root
             rel = Matrix.Translation(Vector(spec.get("offset", (0, 0, 0)))) @ \
                 Euler([math.radians(a) for a in spec.get("attach_rot", (0, 0, 0))]).to_matrix().to_4x4()
-            attach_to_bone(ctx.props[spec["name"]].root, m.arm, b, rel)
+            if root.scale[0] != 1.0:                # the props stage's uniform `scale`: the bone parenting keeps it
+                rel = rel @ Matrix.Scale(float(root.scale[0]), 4)
+            attach_to_bone(root, m.arm, b, rel)
             done[spec["name"]] = f"{cast_name}:{b}"
             if cable is not None:
                 cable = {"anchor": "jack"} if cable is True else cable          # truthy: fit_cables and the sim skip {}
