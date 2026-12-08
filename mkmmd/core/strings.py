@@ -213,6 +213,25 @@ def chord_spans(strokes, p):
     return [(s.t, s.t + float(s.attack)) for s in strokes if not s.ghost and (s.string is None or s.strings is not None)]
 
 
+def held_spans(placed, pad=0.03):
+    """[(t0, t1)] the arpeggios of a placed line (mkmmd.core.fretting.hand_states: the runs of notes picked from a held chord,
+    marked `held`): from a run's first note to `pad` s past its last (its hit is half a pick's attack after the note; never
+    past half the gap to the next note), so that for `rings` they are one chord and ring on together."""
+    notes = sorted(placed or (), key=lambda n: n["t"])
+    out = []
+    for i, n in enumerate(notes):
+        run = n.get("held")
+        if run is None:
+            continue
+        nxt = notes[i + 1]["t"] if i + 1 < len(notes) else math.inf
+        end = float(n["t"]) + min(pad, 0.5 * (nxt - n["t"]))
+        if out and notes[i - 1].get("held") == run:
+            out[-1] = (out[-1][0], end)
+        else:
+            out.append((float(n["t"]) - 1e-4, end))
+    return out
+
+
 def rings(press_list, hit_list, mono=False, chords=()):
     """[(t0, t1, string, fret, gain)] of the hits (`hits`) on strings held down as `press_list` says (`presses`): each
     rings from its hit at the fret it is held at then (`fretted`) until the next hit on that string, the moment the finger

@@ -755,9 +755,11 @@ def hand_states(h, entry, hits=None):
     `placed` its notes), else `fret` and `chord` at the start and `keys` = [{t, fret, chord, move}] (a key without fret or
     chord keeps the one before; without both in the table the first key is the start; placed None). `notes` beside `keys`
     plays the line between the keyed chords (a rhythm part's chords and a lead's fills on one hand): each run of notes
-    between two keys is keyed as a line of its own (`hand_keys`; not `keep`), the hand coming from the chord to its first
-    note over `move` and going back to the next chord on that key. A move defaults to the hand's `move` (MOVE). `hits` are
-    the hits file's lanes for a `lane`. Raises FrettingError naming what is wrong."""
+    note over `move` and going back to the next chord on that key; a run whose every note is pinned to its string
+    (`[t, midi, string]`) and sounded there by the chord in place (`plays`) is an arpeggio: it makes no key, the hand
+    holds the chord, and each of its notes carries `held` (the run's number; its strings ring on together,
+    mkmmd.core.strings.held_spans). A move defaults to the hand's `move`
+    (MOVE). `hits` are the hits file's lanes for a `lane`. Raises FrettingError naming what is wrong."""
     move = float(h.get("move", MOVE))
     if h.get("notes") is not None and h.get("keys") is None:
         if any(h.get(k) is not None for k in ("fret", "chord")):
@@ -780,11 +782,29 @@ def hand_states(h, entry, hits=None):
     if h["notes"].get("keep"):
         raise FrettingError("`notes` beside `keys` plays a line between keyed chords, one shape a note: leave out keep")
     placed, _keys = line(h["notes"], entry, hits, move)
+    pins = strings_of(h["notes"], notes_of(h["notes"], hits))       # per note, in the order `line` placed them
+    pinned = {id(n) for n, p in zip(placed, pins) if p is not None}
     marks, runs = [s[0] for s in states[1:]], []
     for n in placed:                                 # the runs of notes no key comes between
         if runs and not any(runs[-1][-1]["t"] < m <= n["t"] for m in marks):
             runs[-1].append(n)
         else:
             runs.append([n])
-    notes = [(k["t"], k["fret"], k["chord"], k["move"]) for r in runs for k in hand_keys(r, move)]
+    notes = []
+    for i, r in enumerate(runs):
+        _t, fret, chord, _mv = max((s for s in states if s[0] is None or s[0] <= r[0]["t"] + 1e-6),
+                                   key=lambda s: -math.inf if s[0] is None else s[0])
+        if all(id(n) in pinned and plays(chord, fret, n, len(entry["strings"])) for n in r):
+            for n in r:                              # an arpeggio: the hand holds the chord, the pick picks its strings
+                n["held"] = i
+            continue
+        notes += [(k["t"], k["fret"], k["chord"], k["move"]) for k in hand_keys(r, move)]
     return states[:1] + sorted(states[1:] + notes, key=lambda s: s[0]), placed
+
+
+def plays(chord, fret, note, strings=6):
+    """True when the shape `chord` at position `fret` sounds a placed note (`place`) where it is: a pressing finger of the
+    shape on the note's string at the note's fret, or the note on an open string no pressing finger of the shape holds."""
+    free = hovering(chord)
+    held = {s: int(fret) + int(k) for f, (s, k) in shape(chord, strings).items() if f not in free}
+    return held.get(note["string"], 0) == note["fret"]

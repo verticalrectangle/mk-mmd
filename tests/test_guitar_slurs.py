@@ -269,3 +269,36 @@ def test_a_lead_between_keyed_chords(guitar):
         near = u[np.abs(np.arange(0.0, 3.2, 0.002) - s.t) <= 0.04]
         assert near.max() - near.min() < SM.DEFAULTS["span"]
     assert SM.plan(lead, TL, notes=picked)[0].own is None             # a hand that only picks: as before
+
+
+def test_an_arpeggio_is_picked_from_the_held_chord_and_rings_on(guitar):
+    neck, _strum = guitar
+    down = [p - 1 for p in TUNING]                                    # tuned a half step down: the shapes are the same
+    times = [[0.0, 47, 5], [0.25, 51, 4], [0.5, 54, 3], [0.75, 59, 2],                    # C shape: B2 D#3 F#3 B3
+             [2.0, 42, 6], [2.25, 46, 5], [2.5, 58, 2], [3.0, 68, 1]]                     # G shape, then off it: a line
+    h = {"keys": [{"t": 0.0, "fret": 1, "chord": "C"}, {"t": 2.0, "chord": "G"}], "notes": {"tuning": down, "times": times}}
+    states, placed = FR.hand_states(h, neck)
+    assert [s[:3] for s in states[:3]] == [(None, 1, "C"), (2.0, 1, "G"), (2.0, 1, {"ring": [6, 2]})]   # the C run: no key
+    assert [n.get("held") for n in placed] == [0, 0, 0, 0, None, None, None, None]   # one note off the chord: a line
+    assert [(n["string"], n["fret"]) for n in placed[:4]] == [(5, 3), (4, 2), (3, 0), (2, 1)]
+    spans = CS.held_spans(placed)
+    assert spans == [(pytest.approx(0.0, abs=1e-3), pytest.approx(0.78))]
+    pressed = CS.presses(states, 6)
+    hits = [(n["t"] + 0.006, n["string"], 1.0) for n in placed]
+    rung = CS.rings(pressed, hits, mono=True, chords=spans)
+    b2 = next(r for r in rung if r[2] == 5 and r[0] < 0.1)
+    assert b2[3] == 3 and 1.8 < b2[1] <= 2.0                         # rings under the held chord until the change
+    alone = CS.rings(pressed, hits, mono=True)
+    assert next(r for r in alone if r[2] == 5 and r[0] < 0.1)[1] < 0.3   # a line: the next note mutes it
+
+
+def test_an_unpinned_line_on_chord_tones_keeps_its_keys(guitar):
+    neck, _strum = guitar
+    down = [p - 1 for p in TUNING]
+    times = [[0.0, 47], [0.25, 51]]                  # placed on the C shape's A 3rd and D 2nd frets, no string pinned
+    h = {"keys": [{"t": 0.0, "fret": 1, "chord": "C"}], "notes": {"tuning": down, "times": times}}
+    states, placed = FR.hand_states(h, neck)
+    assert all(FR.plays("C", 1, n) for n in placed)                  # it lands on the held chord ...
+    assert all("held" not in n for n in placed) and CS.held_spans(placed) == []    # ... and is still a line
+    line = [(k["t"], k["fret"], k["chord"], k["move"]) for k in FR.hand_keys(FR.line(h["notes"], neck)[0], FR.MOVE)]
+    assert states == [(None, 1, "C", 0.0)] + sorted(line, key=lambda s: s[0])     # a line's keys, as before
