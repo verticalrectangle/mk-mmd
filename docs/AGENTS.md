@@ -125,7 +125,8 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
    line climbs to each `line` key and off the top, and a `party` lowered in; its props are `library:paper_pointer` and
    `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat`, `library:paper_star_sticker`
-   (a gold star stuck on from its `on` time) and
+   (a gold star stuck on from its `on` time), `library:paper_stick_mask` (the project's picture of a face printed on card
+   on a stick, worked from below: key its root on the set's steps) and
    `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, stand folded
    at `zigzag`, hop `jump` high, wear hats; the figure in the middle holds the first two at `hold_R` / `hold_L`: size the
    dolls so their hands are where hers hang, and fit `count` and `zigzag` to the curtains and the safe area).
@@ -134,6 +135,11 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    balloon with a scribble on a thread, `swing`, `hoist`, `sag`, `drop`; `library:paper_coffee_cup`: held on `hold`,
    its coffee leaping ON `leap`) key themselves on her step grid: give them her [[stepped]] `step_from` and `on`. Her
    wrists go on `toy:wrist_L` / `_R` (resting on the theatre's roof) or `cup:wrist_L` / `_R` (`ride = "cup_cup"`).
+   A maze seen from above (`library:paper_maze`): folded-paper partitions, two loops of corridor with pawns printed with
+   the project's pictures of a figure running round them on threads to one `control`, a carrot `bait` hung from it, the
+   board turned a full `turn` about the lens's axis (the picture goes round while a figure on strings before it stays);
+   `clear` keeps the threads off a face, and a `trails` entry on `<name>_pawn*` (its `mask` the figure before it) echoes
+   the pawns round the bends.
 5. **Model what is missing** with the loop under [Modelling props](#modelling-props), and measure it with `form`.
 6. **Measure real people (optional, for performances).** `mk ref search "woman singing in car"`, `mk ref add ID...`, `mk ref track`, `mk ref measure`
    give blink, gaze, nod, sway and mouth numbers shaped like `[perform.<cast>]`, each with a confidence; `mk ref sheet` shows what was
@@ -157,7 +163,10 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   `knee_deg` (8 to about 50) and look at it in a front strip a beat long and as curves, not in one still: a sway is right or
   wrong in time. A strum's rhythm comes from the guitar's stem, not from taste: measure the onset energy on each eighth of
   the bar; where every eighth sounds, strum them all and `accent` the loud ones, and where only some do, play those (`hits`)
-  and let the hand keep time over the strings on the rest (ghost strokes).
+  and let the hand keep time over the strings on the rest (ghost strokes). A part that picks the strings of a chord one at a
+  time (an arpeggio, ringing) is chord `keys` with `notes` beside them, each note pinned to the string its shape sounds it
+  on: the hand holds the chord and the strings ring on ([An arpeggio over a held chord](design.md#bass-lines-and-picking));
+  read which notes are open strings from the stem (they ring through the next notes) before choosing the shapes.
   A character that turns round uses `step_turn` (the head, chest and hips in turn, the feet stepping), and one that twirls (in the
   air or on the ground) `spin` (a wind-up, the head spotting the camera and whipping round ahead of the chest, the hips trailing,
   an overshoot settling back), not a `[[key]]` on its root's rotation: that spins it like a figure on a turntable. Look at a spin
@@ -286,6 +295,18 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   a brass split pin: `attach` it to her hand (it then steps with her `[[stepped]]` window), key its `open` (0 shut .. 1 a
   V of 60 degrees) so the blades shut ON the snip, run the thread through `"<prop>:cut"` (the blades close over it below
   open 0.27), and step through the snip frame by frame in the shot's camera.
+  `library:paper_surfboard` is a card longboard (anchors to stand on its deck, lie on it, carry it under an arm, stand it
+  on its tail held by one hand); `library:paper_sea` a free-standing wave machine of card rows sliding on the paper grid
+  over a floor and before a back cloth in a key colour (`level` cranks the rows up as a tide or down out of a top view);
+  `library:paper_great_wave` a woodcut-manner wave of layered flats that `rise`s and whose hinged lip `curl`s over a
+  camera in front of it; `library:paper_pointer_fish` flying fish cut as mouse pointers, one leaping ON each of `leaps`.
+  `library:paper_road` is a road of paper to a horizon of paper hills, a queue of card saloons standing on it (`cars`),
+  scenery on a runner its `crawl` pulls back a step at a time, and a back cloth in a key colour behind the hills;
+  `library:paper_car` an open toy car of card a puppet sits in (`sit = "<prop>:driver"`, both hands `grip` its `wheel`
+  and `ride` it while `steer` turns it; a high `cowl` reaching back over her knees, `cowl_depth`, hides her lap from a
+  camera above her hips, a wider `wheel_r` holding her hands over it, `bonnet_lines = true` a crease and vents on a plain bonnet) that `idle`s, `honk`s a paper blast and `cough`s puffs of paper smoke;
+  `library:paper_gauge` a dial with a needle and a picture, never a letter (`level` falls, knocks the pin): parent it
+  to the car's `<name>_body` and turn it to the house.
   `library:paper_plane` is a big folded paper dart she rides side-saddle (`sit = "<prop>:seat"`, her legs over its
   `side` wing): its `bank`, `pitch` and a landing's dip (`land` ON her landing) are keyed on its root on the theatre's
   `step` grid, so she rides them; keep it level on the scene's first frame (where she is seated), and draw trails from
