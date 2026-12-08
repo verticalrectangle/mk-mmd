@@ -117,3 +117,23 @@ def test_star_sticker_is_there_on_its_time_rimmed_behind():
     star, rim = m["star"][0].V, m["rim"][0].V
     assert np.ptp(rim[:, 0]) > np.ptp(star[:, 0]) and rim[:, 1].mean() > star[:, 1].mean()
     assert np.ptp(star[:, 2]) == pytest.approx(2 * 0.028, rel=0.15)
+
+
+def test_stick_mask_centres_its_face_and_holds_its_stick_below():
+    """The picture is cropped to its face with a margin (the rim runs round the chin too), the face `height` m tall
+    with its middle at the origin, and the stick's end (where a hand works it) `stick` m under the card's bottom."""
+    P = np.zeros((200, 300, 4))
+    P[50:150, 100:180, 3] = 1.0                            # a face 100 px tall off the picture's middle
+    crop, pad = PO.mask_picture(P)
+    assert crop.shape[:2] == (100 + 2 * pad, 80 + 2 * pad) and pad == 6
+    assert crop[:pad, :, 3].max() == 0.0 and crop[-pad:, :, 3].max() == 0.0
+    mpp, axis, lift = PO.mask_frame(crop.shape, pad, 0.3)
+    assert mpp * 100 == pytest.approx(0.3) and axis == pytest.approx(0.5 * (80 + 2 * pad - 1))
+    assert lift == pytest.approx(-0.5 * crop.shape[0] * mpp)
+    o = PO.mask_options({"picture": "face.png", "height": 0.3, "stick": 0.9})
+    stick = {a["name"]: a for a in PO.mask_card("mask", o, {}, 0.25)["use"]["anchor"]}["stick"]
+    assert stick["point"][2] == pytest.approx(-1.05)
+    m = PO.stick_meshes(o, 0)[0]
+    assert m.V[:, 2].min() == pytest.approx(-1.05) and m.V[:, 2].max() == pytest.approx(-0.15 + 0.45 * 0.3)
+    with pytest.raises(PO.OfficeError):
+        PO.mask_options({})

@@ -1,6 +1,6 @@
-"""paper_pointer, paper_stamp, paper_party_hat and paper_doll_chain: the paper office's props, of card and paper as the
-paper theatre is (the pieces, the motion and the cards are mkmmd/core/paper_office.py; docs/design.md: Props), sized
-round a figure 1.5 m tall.
+"""paper_pointer, paper_stamp, paper_party_hat, paper_doll_chain and paper_stick_mask: the paper office's props, of
+card and paper as the paper theatre is (the pieces, the motion and the cards are mkmmd/core/paper_office.py;
+docs/design.md: Props), sized round a figure 1.5 m tall.
 
     [[prop]]
     name = "pointer"
@@ -24,13 +24,19 @@ round a figure 1.5 m tall.
     slots = { picture = "pictures/her_arms_out.png", count = 4, open = [[7.0436, 0], [8.1652, 4]], hop = [8.39],
               hats = 23.025, step = 12 }
 
+    [[prop]]
+    name = "mask"
+    card = "library:paper_stick_mask"            # key its root (location, rotation_euler) to work it
+    slots = { picture = "pictures/face.png", height = 0.3, stick = 0.9 }
+
 The pointer: `<name>_stick` (turned wood, its cap and its tape), `<name>_tip` (the paper star or hand), the empty
 `<name>_tip_point`. The stamp: `<name>_stamp` (block, neck, knob, rubber) and `<name>_relief` (the hanamaru in relief on
 its face). The hat: `<name>_hat`. The chain: the empty `<name>_body` (the hop: its location z and scale z) and under it
 per side and place `<name>_R<p>` / `<name>_L<p>` (a doll: its origin the hand it hangs on, turned about z as it
 unfolds, keyed on the `step` grid), its hat `<name>_R<p>_hat` (hidden until `hats`), the empties `<name>_hand_R`,
-`<name>_hand_L` on the end dolls' free hands. Card and paper are flat on purpose (`mk_form_exempt`) but the turned
-pieces (the stick, the stamp, the hat's cone)."""
+`<name>_hand_L` on the end dolls' free hands. The stick mask: `<name>_card` (the printed card) and `<name>_stick` (the
+dowel). Card and paper are flat on purpose (`mk_form_exempt`) but the turned pieces (the sticks, the stamp, the hat's
+cone)."""
 import os
 from pathlib import Path
 
@@ -118,14 +124,14 @@ def paper_party_hat(name, coll, root, slots=None):
     return PO.hat_card(name, O, roles)
 
 
-def _picture(path):
+def _picture(path, kind="paper_doll_chain"):
     """The picture file as (h, w, 4) floats, row 0 its top."""
     from ...runtime import CTX
     project = (CTX.get("project") or {}).get("root")
     p = Path(path).expanduser()
     p = p if p.is_absolute() else Path(project or os.getcwd()) / p
     if not p.is_file():
-        raise PO.OfficeError(f"paper_doll_chain: picture {p} does not exist")
+        raise PO.OfficeError(f"{kind}: picture {p} does not exist")
     img = bpy.data.images.load(str(p), check_existing=False)
     w, h = img.size
     px = np.empty(w * h * 4, np.float32)
@@ -217,6 +223,32 @@ def paper_doll_chain(name, coll, root, slots=None):
             parent, at = o, (side * (xr - xl), PO.FOLD_GAP, 0.0)
         ends.append(_empty(f"{name}_hand_{tag}", coll, parent, at).name)
     return PO.chain_card(name, O, roles, hands, z_hand, ends, {"body": body.name, "dolls": made})
+
+
+@register("paper_stick_mask")
+def paper_stick_mask(name, coll, root, slots=None):
+    from ..sets.paper_theatre import _print
+    slots = dict(slots or {})
+    O = PO.mask_options(slots)
+    roles = SK.roles(slots, PO.MASK_ROLES, "paper_stick_mask")
+    mats = _mats(name, roles, slots, "paper_stick_mask")
+    rgba, pad = PO.mask_picture(_picture(O["picture"], "paper_stick_mask"))
+    alpha = rgba[..., 3]
+    mpp, axis, lift = PO.mask_frame(rgba.shape, pad, O["height"])
+    outline = PS.card_outline(alpha, alpha[:, ::-1], mpp, axis)
+    paper = tuple(float(v) for v in SK.SS.resolve_colour(roles["card_edge"], SK.palette(slots, False)))
+    art = _print(f"{name}_print", PS.on_card(rgba, paper))
+    plate = PT._plate("card_edge", PT.ccw(outline), -0.5 * PO.CARD, PO.CARD, PT.SNIP_FINE)
+
+    def uv(V):
+        return PS.card_uv(V, mpp, axis, rgba.shape[:2])
+    m = PTP.card_mesh(plate, PTP.seed_of(O["seed"], name, "mask"), uv, uv)
+    mesh = S.Mesh(m.V + (0.0, 0.0, lift), m.Q, m.T, np.where(m.Qm == 2, 1, 0), np.where(m.Tm == 2, 1, 0), UV=m.UV)
+    order = [art, mats["card_edge"], mats["wood"]]
+    SH.exempt(SH.mesh_object(f"{name}_card", mesh, coll, root, lambda i: order[i]), FLAT)
+    _object(f"{name}_stick", PO.stick_meshes(O, 0), coll, root, mats, ("wood",))
+    width = float(np.ptp(outline[:, 0]))
+    return PO.mask_card(name, O, roles, width)
 
 
 def _key_shown(o, keys, shown):

@@ -13,6 +13,9 @@ Sized round a figure 1.5 m tall (the paper theatre's):
     `face`, pointing down);
   * the party hat: a cone of card, rings of a second card round it, a paper pompom on its tip and an elastic under it;
     its origin the middle of its rim, +Z up: `attach` it to a head bone or put it anywhere (use.anchor `rim`, `tip`);
+  * the stick mask: a face printed on card, cut round with a rim of white card, on a dowel glued up its back (a stick
+    puppet worked from below); its origin the card's middle, its face to -Y (use.anchor `stick`, the stick's end;
+    use.look `face`); a project keys its root to bring it up and knock it away;
   * the chain of paper dolls: `count` dolls each side of a middle left empty (where a live figure stands), each a card
     printed with the project's picture (`picture`: a figure front on with its arms out, RGBA, its feet on the bottom
     edge), cut round the figure with a rim of white card, mirrored in turn as a folded chain is (the dolls next to the
@@ -53,6 +56,11 @@ FOLD_GAP = 0.004                 # the folded dolls' card: each hinge this much 
 HOP = (0.035, 0.3, 0.05)         # how high the chain jumps (m), s off the floor, how much the landing squashes
 HAT_SHARE = 0.15                 # a doll's hat: this share of its height tall (0.2 read as a witch's hat)
 CARD = 0.002                     # a doll's card
+# --- the stick mask (its frame: the card's middle at the origin, its face to -Y, +Z up; the stick down from it)
+MASK = {"picture": None, "height": 0.3, "stick": 0.9, "seed": 1}
+MASK_ROLES = {"card_edge": "surface", "wood": "gold:surface:0.35"}
+MASK_STICK = (0.006, 0.45)       # the dowel's radius, the share of the card's height it runs up its back
+MASK_PAD = 0.06                  # the margin round the cropped picture, a share of its height
 
 POINTER_MATS = tuple(POINTER_ROLES)
 STAMP_MATS = tuple(STAMP_ROLES)
@@ -521,3 +529,66 @@ def chain_card(name, o, roles, hands, z_hand, ends, objects):
                       "zigzag": o["zigzag"], "widths": [round(float(v), 4) for v in w],
                       "out": [None if v is None else (None if v == -math.inf else round(v, 4)) for v in times],
                       "hop": list(o["hop"]), "hats": o["hats"], "objects": objects}}
+
+
+# ===================================================================================================================
+# the stick mask
+# ===================================================================================================================
+def mask_options(slots):
+    """The stick mask's own slots (MASK) checked and filled; colour slots are left to the builder."""
+    o = dict(MASK)
+    p = slots.get("picture")
+    if not isinstance(p, str) or not p:
+        raise OfficeError(f"paper_stick_mask: picture = {p!r}: a picture file's path (a face, RGBA)")
+    o["picture"] = p
+    for k, lo, hi in (("height", 0.05, 2.0), ("stick", 0.0, 3.0)):
+        if k in slots:
+            o[k] = _num(slots[k], f"paper_stick_mask: {k}", lo, hi)
+    if "seed" in slots:
+        o["seed"] = int(slots["seed"])
+    return o
+
+
+def mask_picture(rgba):
+    """The picture cropped to its figure (alpha over 0.5) with a margin of MASK_PAD of its height all round, so the
+    card's rim of white card runs round the whole face (rows from the top); and the margin in pixels."""
+    P = np.asarray(rgba, float)
+    A = P[..., 3] > 0.5
+    rows, cols = np.flatnonzero(A.any(1)), np.flatnonzero(A.any(0))
+    if not len(rows):
+        raise OfficeError("paper_stick_mask: the picture has no figure (its alpha is empty)")
+    P = P[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    pad = max(2, int(round(MASK_PAD * P.shape[0])))
+    return np.pad(P, ((pad, pad), (pad, pad), (0, 0))), pad
+
+
+def mask_frame(shape, pad, height):
+    """(metres a pixel, the axis column, the lift taking the card's bottom edge (z 0 of card_outline) to its frame):
+    the figure (the picture less its margin `pad`) `height` m tall, the origin at the middle of the picture."""
+    h, w = shape[:2]
+    mpp = height / max(1, h - 2 * pad)
+    return mpp, 0.5 * (w - 1), -0.5 * h * mpp
+
+
+def stick_meshes(o, mat):
+    """The dowel glued up the card's back (+y), from its bottom end (the hand's) up MASK_STICK[1] of the card's height
+    past the card's bottom, in the mask's frame (the card's middle at the origin)."""
+    r, share = MASK_STICK
+    z0 = -0.5 * o["height"] - o["stick"]
+    z1 = -0.5 * o["height"] + share * o["height"]
+    prof = [(0.0, z0), (r, z0 + 0.002)] + [(r, z) for z in np.linspace(z0 + 0.004, z1 - 0.004, 12)] + \
+        [(0.7 * r, z1), (0.0, z1)]
+    return [_lathe(prof, 12, mat).apply(np.eye(3), (0.0, CARD + r, 0.0))]
+
+
+def mask_card(name, o, roles, width):
+    """The mask's card: use.look `face` (the card's middle), use.anchor `stick` (the stick's bottom end, where a hand
+    holds it), and `mask` (its numbers)."""
+    z0 = round(-0.5 * o["height"] - o["stick"], 4)
+    return {"size": [round(width, 4), round(2 * (CARD + MASK_STICK[0]), 4), round(o["height"] + o["stick"], 4)],
+            "origin": "keep", "front": "-Y", "blocks": False, "colliders": [], "slots": dict(roles),
+            "use": {"anchor": [{"name": "stick", "point": [0.0, round(CARD + MASK_STICK[0], 4), z0],
+                                "dir": [0.0, 0.0, -1.0], "normal": [0.0, -1.0, 0.0]}],
+                    "look": [{"name": "face", "point": [0.0, 0.0, 0.0]}]},
+            "mask": {"height": o["height"], "stick": o["stick"], "width": round(width, 4), "picture": o["picture"],
+                     "objects": [f"{name}_card", f"{name}_stick"]}}
