@@ -67,6 +67,12 @@ A group (defaults in GROUP):
     hug         metres: a falling lock is drawn in to this far off her face and head (its middle line) while it
                 passes them, down to her chin (HUG_FADE), as a side lock follows the cheek line; without it a lock
                 is only kept off them
+    face        0 .. 1: how far a falling lock turns its broad side to her front over its first FACE_TURN metres
+                after it leaves the head (0: it faces out from her, as the head and body under it do), so a lock
+                that falls from the side of her head onto her chest shows its width, not its edge, from the front
+    own_form    the group's own `[hair] own_form` (none: the hairdo's): how much less like the head a lock is shaded
+                where it hangs free; 0 shades a short fringe as the head it lies on, so seen from above its free
+                points stay the colour of the crown
     mass        {enabled, thin, over}: the group hangs as one heavy mass (down to the shoulder joints never coming
                 closer to the neck's axis than where it left the head: hair hangs straight from the head's widest
                 part onto the shoulders): its locks have their own thickness and cup
@@ -77,6 +83,8 @@ A group (defaults in GROUP):
                 one wave every `length` metres, starting `start` below where the lock leaves the head, `grow` times
                 wider at the tip; neighbours are `drift` radians apart, so a group waves together; `depth` is the share
                 that goes in and out instead of sideways (1: a corkscrew)
+    wavy        the share of `wave`'s `amp` a lock waves with (1); a guide's own lets the sides of one sheet wave more
+                than its back
     flip        {len, out, up}: the last `len` metres turn outward by `out` metres (negative: curl under) and their end
                 rises by `up` metres, so it points out and up (more than len / 3: up) as a flipped end does. A flip
                 bends the lock about its width, as a curl does: over it the lock keeps the way its width lay where
@@ -147,7 +155,8 @@ RIDE = 0.004                    # metres a lock of half the width rides over its
 THICK = (0.0025, 0.010)         # a free lock is never thinner than this, nor thicker than `thick_max` (this by default)
 FLAT = 0.04                     # a lock's thickness where it lies with its neighbours, over its free thickness
 HAIR = 0.0002                   # metres between neighbours of a group where they lie in one surface (who is on top)
-OWN = 0.6                       # where a lock hangs free it is shaded this much less like the head (its own form shows)
+OWN = 0.6                       # `[hair] own_form`: where a lock hangs free it is shaded this much less like the head
+#                                 (its own form shows)
 CAP_PX = (512, 256)             # the scalp cap's cell in the atlas
 PITCH = 0.28                    # a plait's crossings are this share of its width apart (`plait.pitch` says otherwise)
 PLAIT = {"strand_wid": 0.60, "strand_k": 7}     # hair_braids' weave keys a lock's plait has of its own: full, round
@@ -165,13 +174,14 @@ TIE_EASE = 0.025                # metres over which a lock gathers into a bow's 
 HANG = 0.04                     # metres after it leaves the head over which a lock of a `mass` takes its own thickness
 ROOM_ALONG = 24                 # points along a whole lock of a `mass` where the room to its neighbours is measured
 HUG_FADE = 0.03                 # metres above her chin over which a falling lock's `hug` lets go of her face
+FACE_TURN = 0.06                # metres of its fall over which a lock with `face` turns its broad side to her front
 GROUP = {
     "enabled": True, "family": "back", "count": 5, "layer": 0, "guides": [],
     "width": None, "overlap": 1.9, "rhythm": [1.0], "stagger": [], "free": 0.08, "finger": 0.7, "thick": 0.12,
     "cup": 6.0, "solid": 0.0,
     "thick_max": THICK[1], "root_w": 0.3, "root_len": 0.03, "tip": "point", "tip_len": 0.07, "tip_power": 1.3,
-    "cut": None, "lift": [-0.012, 0.0], "stiff": 0.22, "tuck": 0.15, "flare": 0.0, "lean": 0.0, "swell": 1.0,
-    "hug": None, "mass": {"enabled": False, "thin": 1.0, "over": None}, "stack": HAIR,
+    "cut": None, "lift": [-0.012, 0.0], "stiff": 0.22, "tuck": 0.15, "flare": 0.0, "lean": 0.0, "swell": 1.0, "wavy": 1.0,
+    "hug": None, "face": 0.0, "own_form": None, "mass": {"enabled": False, "thin": 1.0, "over": None}, "stack": HAIR,
     "wave": {"amp": 0.0, "length": 0.12, "phase": 0.0, "drift": 0.6, "grow": 0.5, "depth": 0.3, "start": 0.03},
     "flip": {"len": 0.0, "out": 0.0, "up": 0.0},
     "jitter": {"root": 2.0, "to": 2.0, "length": 0.08, "width": 0.12, "lift": 0.001, "phase": 0.3, "cut": 0.0,
@@ -182,13 +192,14 @@ GROUP = {
     "bow": LOCK_BOW,
 }
 NUMBERS = ("width", "free", "finger", "thick", "cup", "root_w", "root_len", "tip_len", "tip_power", "stiff", "tuck",
-           "flare", "lean", "swell")
+           "flare", "lean", "swell", "wavy")
 FAMILIES = {"bangs": ("前髪", "bangs"), "side": ("横髪", "hair"), "back": ("後髪", "hair"), "top": ("髪", "hair"),
             "strand": ("髪", "hair"), "braid": ("三つ編", "braid")}
 SIDED = ("side", "braid")       # the families whose chains are named by the side they hang on (左 / 右)
 DEFAULTS = {**{k: HH.DEFAULTS[k] for k in ("volume", "ring", "cap", "k_outer", "bulge", "toon", "normal_mix", "edge_mix",
                                            "shade", "dynamic", "ahoge", "self_shadow", "cast_shadow", "inner_lit")},
-            "paint": PT.PAINT, "atlas": 2048, "partings": {}, "ties": {}, "locks": {}, "cloth": 0.0}
+            "paint": PT.PAINT, "atlas": 2048, "partings": {}, "ties": {}, "locks": {}, "cloth": 0.0, "own_form": OWN,
+            "inner_lit_free": True}     # with `inner_lit`: false keeps the inner side of what hangs free its own normals
 
 
 class HairdoError(ValueError):
@@ -415,6 +426,17 @@ class LockHair(HH.HeadHair):
             m = np.concatenate([np.repeat(n[:1], pad, 0), n, np.repeat(n[-1:], pad, 0)], 0)
             n = unit(np.stack([np.convolve(m[:, a], k / k.sum(), mode="valid") for a in range(3)], -1))
         return n
+
+    def facing(self, P, mass=False, s_leave=0.0, face=0.0):
+        """`hint`, turned `face` of the way to show the lock's broad side to her front (-y) over FACE_TURN after it
+        leaves the head at `s_leave` metres along P."""
+        n = self.hint(P, mass)
+        if face <= 0.0:
+            return n
+        T = unit(np.gradient(P, axis=0))
+        f = unit(np.array([0.0, -1.0, 0.0]) + T[:, 1:2] * T)       # her front, square to the lock
+        w = float(face) * smoothstep((arclen(P) - s_leave) / FACE_TURN)
+        return unit(n * (1.0 - w)[:, None] + f * w[:, None])
 
     def on_hull(self, D):
         """The hull's points in the directions `D` (n, 3)."""
@@ -651,7 +673,8 @@ class LockHair(HH.HeadHair):
                             "up": flip["up"] * (1.0 + jit["flip"] * rng.uniform(-1.0, 1.0))}
                 curl = float(flip["len"]) if (len(P) - len(head) >= 3 and flip["len"] > 0.0 and
                                               (flip["out"] != 0.0 or flip["up"] != 0.0)) else 0.0
-                P = self.style(P, len(head), g["wave"], flip, phase, mass, rest)
+                wave = {**g["wave"], "amp": g["wave"]["amp"] * num["wavy"]}
+                P = self.style(P, len(head), wave, flip, phase, mass, rest)
                 s_leave = float(arclen(P[:len(head)])[-1])
                 P = smooth_polyline(resample(P, max(int(arclen(P)[-1] / STEP) + 1, 6)), 1)
                 along = resample(P, ROOM_ALONG) if mass else resample(head, ROOM)      # where the room is measured
@@ -682,7 +705,8 @@ class LockHair(HH.HeadHair):
                 tip_start = float(np.clip(1.0 - num["tip_len"] / max(L, 1e-6), 0.15, 0.97 if g["tip"] == "point" else
                                           0.999))
                 if self.surround is not None and gathered is None and L - s_leave > 0.02 and not mass:
-                    P = self.surround.keep_off(P, self.hint, w, thick, num["cup"], tip_start, HH.BODY_GAP,
+                    P = self.surround.keep_off(P, lambda Q: self.facing(Q, False, s_leave, float(g["face"])), w, thick,
+                                               num["cup"], tip_start, HH.BODY_GAP,
                                                first=max(int(s_leave / STEP) - 1, 1), tip=g["tip"])
                 out.append(HH.Lock(f"{name}{'_u' if under else ''}{i}", P, w, thick, tip=g["tip"], tip_start=tip_start,
                                    tip_power=num["tip_power"], root_w=num["root_w"], curv=num["cup"],
@@ -690,7 +714,9 @@ class LockHair(HH.HeadHair):
                                    extra={"s_leave": s_leave, "free": free, "finger": num["finger"], "lie": lie,
                                           "root_len": num["root_len"], "wide": wide, "group": name, "under": under,
                                           "gathered": gathered is not None, "bow": None if under else bow,
-                                          "mass": dict(g["mass"]) if mass else None, "solid": solid, "curl": curl}))
+                                          "mass": dict(g["mass"]) if mass else None, "solid": solid, "curl": curl,
+                                          "face": float(g["face"]),
+                                          "own_form": None if g["own_form"] is None else float(g["own_form"])}))
         return out
 
     def clump(self, lk):
@@ -704,7 +730,7 @@ class LockHair(HH.HeadHair):
         s = arclen(P)
         L = float(s[-1])
         e = lk.extra
-        hint = self.hint(P, e.get("mass") is not None)
+        hint = self.facing(P, e.get("mass") is not None, e["s_leave"], e.get("face", 0.0))
         if e.get("curl", 0.0) > 0.0:
             hint = curled(P, hint, L - e["curl"])
         solid = float(e.get("solid", 0.0))
@@ -848,7 +874,7 @@ class LockHair(HH.HeadHair):
 
     def emit(self, acc, lk, chain=None):
         """The lock meshed into `acc`: a thin shell whose two sides share no vertex (hair_geo.split_shell), each shaded
-        `normal_mix` of the way like the head-shaped proxy where it lies with its neighbours and OWN less where it
+        `normal_mix` of the way like the head-shaped proxy where it lies with its neighbours and `own_form` less where it
         hangs free (its own form shows), its UVs its cell of the atlas; a `solid` lock is one closed round shell,
         shaded so round its edges (hair_geo.solid_normals). Its two edges are kept for the painter (`extra["edges"]`:
         the metres from the root, the left edge's points, the right edge's), and its rings for the creases
@@ -867,10 +893,14 @@ class LockHair(HH.HeadHair):
         own = freedom(arc, st.length, lk.extra["free"])
         if lk.extra.get("mass") is not None:                # a mass shows its strands' own form where it hangs
             own = np.maximum(own, smoothstep((arc - lk.extra["s_leave"]) / HANG))
-        mix = self.cfg["normal_mix"] * (1.0 - OWN * own)
+        form = self.cfg["own_form"] if lk.extra.get("own_form") is None else lk.extra["own_form"]
+        mix = self.cfg["normal_mix"] * (1.0 - float(form) * own)
         hint = self.proxy_normals(V)
+        outward = bool(self.cfg["inner_lit"])
+        if outward and not self.cfg["inner_lit_free"]:     # only where it lies on the head: what hangs free and turns
+            outward = 1.0 - own                             # its underside to the eye shades as that side faces
         acc.add(V, faces, uv, 0, weights=w, normals=solid_normals(st, hint, mix) if solid else
-                shell_normals(V, faces, side, hint, mix, outward=bool(self.cfg["inner_lit"])))
+                shell_normals(V, faces, side, hint, mix, outward=outward))
         return st
 
     def occlusion(self, locks, reach):

@@ -108,7 +108,7 @@ the number of locks laid between them (`count`). A guide is one lock's course:
 | `to` | where it leaves the head; from the root to here it lies on the head, combed the short way, through `via = [[theta, phi], ...]` if given. `"tail"`, a tie's name: the lock is gathered to the tie and ends in it |
 | `length` | metres it falls after that (0: it ends there) |
 | `out` | a tail's guide only: `[theta, phi]`, the way it leaves its tie (phi 180 is straight down) |
-| a number of the group | `width tuck lean flare stiff thick cup tip_len tip_power free finger swell`: the locks near that guide take it |
+| a number of the group | `width tuck lean flare stiff thick cup tip_len tip_power free finger swell wavy`: the locks near that guide take it |
 
 How a group lies (the group's keys and their defaults: `hair_locks.GROUP`):
 
@@ -261,14 +261,21 @@ from the head's widest part onto the shoulders, it does not hug the neck); below
 | `[hair.ring] fall`, `turn` | 0, `[0, 180]` | the sheen comes down `fall` m between `turn` degrees round |
 | `[hair.paint] tooth = 0` | 0.012 | a plain soft sheen band (no teeth, no wander) |
 | `[hair.ahoge] enabled` | false | the clump hairdo's springy crown lock (`at toward height reach curl width thick bones radius`), on its chain アホ毛1..N, worn by a lock hairdo too |
+| `[hair.ahoge] taper` | 0.35 | the share of the ahoge's length where its point starts: 0.35 a spike, 0.8 a thick lock round its curl that points only at its end |
+| `[hair.ahoge] arch` | 1.0 | how far the ahoge bows up and over before its end comes down: 2.5 with a low `height` and a long `reach` is a hooked curl whose end hangs well under its top |
 | `[hair] self_shadow` | true | false: the hair receives no shadow (its layers show as painted) |
 | `[hair] inner_lit` | false | the lock hairdo: each lock's inner side takes the outer side's normals, so an underside seen through a gap shades as the top does (no dark slits) |
+| `[hair] inner_lit_free` | true | with `inner_lit`: false gives the inner side the outer side's normals only where the lock lies on the head (the crown has no dark slits); where it hangs free it keeps its own, so hair that swings up and shows its underside in motion shades as that side faces instead of going dark |
+| `[hair] own_form` | 0.6 | the lock hairdo: where a lock hangs free (a `mass` once it leaves the head) its normals are this much less like the head-shaped proxy's than `normal_mix`: with a high `normal_mix` the crown stays calm and 0.85 lets hanging hair shade by its own form (its waves show as bands of shade) |
 | `[hair] cast_shadow` | true | false: the material's "self shadow map" flag off, the hair casts no shadow onto her in MMD and in Blender (mmd_tools gives it shadow method NONE); mkr decides what casts shadows by object and does not read the flag, so in mk's own renders the hair still casts |
 | `[hair.paint] line_from`, `line_head` | `[0.25, 0.75]`, 0.25 | where down a lock its strand lines start; their strength where it lies on the head |
 | `[hair.paint] line_width` | 0.04 | a strand line's width, a share of the lock's |
 | `[hair_bow] loops`, `ring`, `tails.flat` | `"wing"`, -, false | open ring loops of flat ribbon; tails of flat ribbon |
 | `[hair_bow] tails.leave settle part aim` | none, 75, 30, 0 | streaming tails (degrees) |
 | `[hair.locks.<g>] stack` | 0.0002 | metres a group's neighbours lying in one surface stand over one another; 0.2 mm lets a renderer's depth make their edges fight (torn, serrated edges): 0.001 keeps them clean |
+| `[hair.locks.<g>] face` | 0.0 | 0 .. 1: how far a falling lock turns its broad side to her front over its first 6 cm after it leaves the head; 1 lets a lock that falls from beside her ear onto her chest show its width, not its edge, from the front |
+| `[hair.locks.<g>] own_form` | none | the group's own `[hair] own_form` (none: the hairdo's); 0 shades a short fringe as the head it lies on, so seen from above its free points keep the crown's colour |
+| `[hair.locks.<g>] wavy` | 1.0 | the share of the group's `wave` amplitude a lock waves with; give it in a guide (`wavy = 0.5`) and the locks near it wave less: the sides of one sheet swing more than its back |
 | `[hair_bow] painted`, `shade`, `specular`, `shininess` | false, [0.70, 0.62, 0.78], [0.18, 0.16, 0.20], 18 | the ribbon's colour in a small texture (a flat dark colour washes out light under the studio's lamps); its toon shade; its sheen (a high `shininess` keeps it a thin highlight) |
 
 ## Chains (what `mk model` hands the sim stage)

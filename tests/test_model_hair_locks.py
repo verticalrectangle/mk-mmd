@@ -422,6 +422,36 @@ def test_a_lock_hairdo_wears_the_ahoge_on_its_own_chain(tmp_path):
     assert held.any() and head.verts[held, 2].max() > head.verts[~held, 2].max() + 0.02
 
 
+def test_the_ahoge_can_keep_its_thickness_round_its_curl(tmp_path):
+    """`[hair.ahoge] taper`: the share of its length where the ahoge's point starts (0.35 by default: a spike); 0.8
+    keeps it full round its curl, a thick hooked lock."""
+    def curl_area(more, sub):
+        cfg = spec()
+        cfg["hair"]["ahoge"] = {"enabled": True, **more}
+        head = next(m for m in hair.build(HF.make_ctx(tmp_path / sub, cfg)).meshes if m.name == "hair_head")
+        V, held = np.asarray(head.verts), head.weights["アホ毛2"] > 0.5
+        area = 0.0
+        for f in head.faces:
+            if all(held[i] for i in f):
+                for k in range(1, len(f) - 1):
+                    area += 0.5 * np.linalg.norm(np.cross(V[f[k]] - V[f[0]], V[f[k + 1]] - V[f[0]]))
+        return area
+    assert curl_area({"taper": 0.8}, "b") > 1.5 * curl_area({}, "a")
+
+
+def test_the_ahoge_can_arch_over_into_a_hook(tmp_path):
+    """`[hair.ahoge] arch`: how far the ahoge bows up and over before its end comes down (1 by default: it rises
+    almost to its end); 2.5 makes a hooked curl whose end hangs well under its top."""
+    def drop(more, sub):
+        cfg = spec()
+        cfg["hair"]["ahoge"] = {"enabled": True, "height": 0.035, "reach": 0.07, "curl": 0.0, **more}
+        ctx = HF.make_ctx(tmp_path / sub, cfg)
+        hh = HL.LockHair(ctx, HeadFit(ctx.parts["head"].info), ctx.cfg, Rig(), hair_tex.palette(ctx.get("colors.hair")))
+        P = hh.ahoge_lock().path
+        return float(P[:, 2].max() - P[-1, 2])
+    assert drop({}, "a") < 0.006 and drop({"arch": 2.5}, "b") > 0.012
+
+
 def test_strand_lines_can_run_from_the_root_where_the_lock_lies_on_the_head():
     """`[hair.paint] line_from` (where down the lock each line starts) and `line_head` (how strong a line is where the
     lock lies on the head): hair combed from the crown shows its strand lines from the root along the flow."""
@@ -510,3 +540,85 @@ def test_a_locks_underside_can_shade_as_its_top(tmp_path):
         return float(np.mean(np.einsum("ij,ij->i", np.asarray(m.normals), unit(np.asarray(m.verts) - c)) > 0.0))
     base, lit = outward({}, "a"), outward({"inner_lit": True}, "b")
     assert base < 0.55 and lit > 0.8
+
+
+def test_hanging_locks_can_be_shaded_more_by_their_own_form(tmp_path):
+    """`[hair] own_form`: where a lock hangs free it is shaded that much less like the head-shaped proxy (0.6 by
+    default), so its waves show; 0 shades it as the head, like the hair lying on it."""
+    def facing(more, sub):                              # how square the hanging hair faces out from the head's axis
+        cfg = spec()
+        cfg["hair"].update({"inner_lit": True, **more})
+        ctx = HF.make_ctx(tmp_path / sub, cfg)
+        m = next(x for x in hair.build(ctx).meshes if x.name == "hair_head")
+        c = np.asarray(ctx.parts["head"].info["head_center"], float)
+        V, N = np.asarray(m.verts), np.asarray(m.normals)
+        low = V[:, 2] < c[2] - 0.04
+        out = unit((V[low] - c) * [1.0, 1.0, 0.0])
+        return float(np.mean(np.einsum("ij,ij->i", N[low], out)))
+    head, base, own = facing({"own_form": 0.0}, "a"), facing({}, "b"), facing({"own_form": 1.0}, "c")
+    assert head > base + 0.01 and base > own + 0.01
+
+
+def test_a_lock_falling_from_the_side_of_her_head_can_turn_its_broad_side_to_her_front(tmp_path):
+    """`[hair.locks.<g>] face`: a lock falling from beside her ear shows its edge to her front (its width runs front to
+    back); with `face = 1` it turns over its fall until its width runs across her, its broad side to the front."""
+    def across(face, sub):                              # its width across her over its width front to back, low down
+        g = {"family": "side", "count": 1, "width": 0.04, "layer": 2, "free": 0.05, "tuck": 0.0, "face": face,
+             "guides": [{"root": ["part", 0.0], "to": [90, 96], "length": 0.16}]}
+        ctx = HF.make_ctx(tmp_path / sub, spec({"side": g}))
+        hh = HL.LockHair(ctx, HeadFit(ctx.parts["head"].info), ctx.cfg, Rig(), hair_tex.palette(ctx.get("colors.hair")))
+        lk = {name: ls for name, _, ls in hh.plan()}["side"][0]
+        st = hh.clump(lk)
+        ring = st.verts[:st.rings * st.R].reshape(st.rings, st.R, 3)
+        low = ring[st.arc[:st.rings * st.R:st.R] > lk.extra["s_leave"] + 0.09]
+        return float(np.mean(np.ptp(low[..., 0], axis=1) / np.ptp(low[..., 1], axis=1)))
+    assert across(0.0, "a") < 0.7 and across(1.0, "b") > 1.5
+
+
+def test_a_group_can_be_shaded_as_the_head_where_the_rest_hangs_by_its_own_form(tmp_path):
+    """`[hair.locks.<g>] own_form`: a group's own share (a short fringe shaded as the head it lies on, so its free
+    points do not go dark seen from above) over the hairdo's `[hair] own_form`."""
+    def normals(hair_form, group_form, sub):
+        locks = {k: {**v, **({} if group_form is None else {"own_form": group_form})} for k, v in LOCKS.items()}
+        cfg = spec(locks)
+        cfg["hair"]["own_form"] = hair_form
+        return np.asarray(next(m for m in hair.build(HF.make_ctx(tmp_path / sub, cfg)).meshes
+                               if m.name == "hair_head").normals)
+    head, own, kept = normals(0.0, None, "a"), normals(1.0, None, "b"), normals(1.0, 0.0, "c")
+    assert np.abs(own - head).max() > 0.05 and np.abs(kept - head).max() < 1e-6
+
+
+def test_a_guide_can_say_how_much_its_locks_wave(tmp_path):
+    """`wavy` in a guide: the locks near it wave with that share of the group's `wave` amplitude, so the sides of one
+    sheet of hair swing in and out more than its back."""
+    g = {"family": "side", "count": 2, "width": 0.03, "layer": 2, "tuck": 0.0,
+         "wave": {"amp": 0.02, "length": 0.10, "depth": 0.0, "drift": 0.0, "start": 0.01},
+         "guides": [{"root": ["part", 0.0], "to": [60, 82], "length": 0.20, "wavy": 0.0},
+                    {"root": ["part", 1.0], "to": [130, 100], "length": 0.20}]}
+    ctx = HF.make_ctx(tmp_path, spec({"side": g}))
+    hh = HL.LockHair(ctx, HeadFit(ctx.parts["head"].info), ctx.cfg, Rig(), hair_tex.palette(ctx.get("colors.hair")))
+
+    def sway(lk):                                       # how far its fall strays from the chord of its fall
+        P = lk.path[int(lk.extra["s_leave"] / HL.STEP) + 2:]
+        d = unit(P[-1] - P[0])
+        off = (P - P[0]) - np.outer((P - P[0]) @ d, d)
+        return float(np.linalg.norm(off, axis=1).max())
+    still, waving = {name: ls for name, _, ls in hh.plan()}["side"]
+    assert sway(still) < 0.5 * sway(waving)
+
+
+def test_a_locks_underside_can_shade_as_its_top_only_where_it_lies_on_the_head(tmp_path):
+    """`[hair] inner_lit_free = false` with `inner_lit`: the inner side of a lock takes the outer side's normals only
+    where it lies on the head (no dark slits at the crown); where it hangs free it keeps its own, so hair that swings up
+    and shows its underside shades as that side faces (not as a top turned away from the light)."""
+    def outward(more, sub):                             # share of the hanging hair's normals that look out from the head
+        cfg = spec()
+        cfg["hair"].update(more)
+        ctx = HF.make_ctx(tmp_path / sub, cfg)
+        m = next(x for x in hair.build(ctx).meshes if x.name == "hair_head")
+        c = np.asarray(ctx.parts["head"].info["head_center"], float)
+        V, N = np.asarray(m.verts), np.asarray(m.normals)
+        low = V[:, 2] < c[2] - 0.04
+        return float(np.mean(np.einsum("ij,ij->i", N[low], unit(V[low] - c)) > 0.0))
+    lit, free = outward({"inner_lit": True}, "a"), outward({"inner_lit": True, "inner_lit_free": False}, "b")
+    assert lit > 0.8 and free < lit - 0.2

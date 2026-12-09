@@ -55,7 +55,9 @@ DEFAULTS = {
     "back": {"count": 8, "width": 0.076, "thick": 0.018, "delta": 0.0, "end_above_chin": 0.0, "sway": 0.008, "turns": 1.5,
              "spread": 74.0, "lean": 0.0, "behind": 0.0, "tuck": 0.25},
     "ahoge": {"enabled": False, "at": [16.0, 10.0], "toward": 60.0, "height": 0.050, "reach": 0.035, "curl": 0.5,
-              "width": 0.011, "thick": 0.004, "bones": 2, "radius": 0.004},
+              "width": 0.011, "thick": 0.004, "bones": 2, "radius": 0.004,
+              "taper": 0.35,                           # the share of its length where its point starts
+              "arch": 1.0},                            # how far it bows up and over before its end comes down
     "k_outer": 7,                                       # vertices across a clump (rounder cross-section)
     "bulge": 0.5,                                       # lens exponent: 0.5 = elliptical (thick in the middle, clean edges)
     "toon": {"edge": 0.52, "soft": 0.20},
@@ -703,10 +705,11 @@ class HeadHair:
         g = np.radians(c["toward"])
         tw = np.array([np.sin(g), -np.cos(g), 0.0])
         tw = unit(tw - np.dot(tw, n) * n)
-        H, R = c["height"], c["reach"]
-        P = hermite(root, n * H * 1.6, root + n * H + tw * R, unit(tw * c["curl"] - n) * H * 1.2, 16)
-        lk = Lock("ahoge", P, c["width"], c["thick"], tip="point", tip_start=0.35, tip_power=1.3, root_w=0.45, curv=10.0,
-                  layer=7, theta=th)
+        H, R, k = c["height"], c["reach"], float(c["arch"])     # `arch` > 1 bows it higher over and hooks its end down
+        P = hermite(root, n * H * 1.6 * k, root + n * H + tw * R, unit(tw * c["curl"] - n) * H * 1.2 * k,
+                    int(round(16 * max(k, 1.0))))
+        lk = Lock("ahoge", P, c["width"], c["thick"], tip="point", tip_start=float(c["taper"]), tip_power=1.3, root_w=0.45,
+                  curv=10.0, layer=7, theta=th)
         self.chains["ahoge"] = self.make_chain("アホ毛", lk, "hair", int(c["bones"]), 0.006, c["radius"])
         lk.chain = "ahoge"
         self.stats["ahoge_top_z"] = float(P[:, 2].max())
