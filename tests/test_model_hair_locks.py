@@ -408,3 +408,105 @@ def test_the_locks_break_the_sheen_up():
     assert broken[30, 10] - broken[30, 0] > 0.5 * (whole[30, 10] - whole[0, 10])   # its piece fades to its edges
     rows = [int(np.argmax(lock(seed, sheen_shift=0.006)[:, 10])) for seed in (1, 2, 3, 4)]
     assert np.ptp(rows) >= 3                                                # each lock's piece a little up or down
+
+
+def test_a_lock_hairdo_wears_the_ahoge_on_its_own_chain(tmp_path):
+    cfg = spec()
+    cfg["hair"]["ahoge"] = {"enabled": True}
+    part = hair.build(HF.make_ctx(tmp_path, cfg))
+    PT.check(part)
+    chain = [b.name for b in part.bones if b.name.startswith("アホ毛")]
+    assert chain == ["アホ毛1", "アホ毛2"]
+    head = next(m for m in part.meshes if m.name == "hair_head")
+    held = head.weights[chain[-1]] > 0.5                  # the curl it carries stands over the rest of the hair
+    assert held.any() and head.verts[held, 2].max() > head.verts[~held, 2].max() + 0.02
+
+
+def test_strand_lines_can_run_from_the_root_where_the_lock_lies_on_the_head():
+    """`[hair.paint] line_from` (where down the lock each line starts) and `line_head` (how strong a line is where the
+    lock lies on the head): hair combed from the crown shows its strand lines from the root along the flow."""
+    pal = hair_tex.palette({"base": "#e0c860", "shadow": "#a08030"})
+    plain = {**HP.PAINT, "strands": 0.0, "lines": 4, "line": 0.5, "root": 0.0, "tip": 0.0, "edge": 0.0, "rim": 0.0,
+             "ramp": [[0.0, "base"], [1.0, "base"]]}
+    z = np.broadcast_to(np.linspace(1.50, 1.40, 100)[:, None], (100, 40))
+    around, arc = np.zeros((100, 40)), np.linspace(0.0, 0.10, 100)
+
+    def darkest(look):                                  # the darkest point of the top fifth of a lock lying on the head
+        rgb = HP.paint_lock(HP.Cell(0, 0, 40, 100, 256), z, around, arc, np.zeros(100), pal, look,
+                            np.random.default_rng(3), 1.52, 1.38, None)
+        return float(rgb[:20].sum(-1).min()), float(rgb[:20].sum(-1).max())
+    lo, hi = darkest(plain)
+    assert hi - lo < 0.01                                                 # by default the lines start further down
+    lo, hi = darkest({**plain, "line_from": [0.0, 0.05], "line_head": 1.0})
+    assert hi - lo > 0.3
+
+
+def test_hair_can_keep_every_shadow_off_itself(tmp_path):
+    """`[hair] self_shadow = false`: the material 髪 receives no shadow (its layers, lying millimetres over one another,
+    would shadow each other under a soft lamp); by default it does."""
+    def mat(more, sub):
+        cfg = spec()
+        cfg["hair"].update(more)
+        part = hair.build(HF.make_ctx(tmp_path / sub, cfg))
+        return next(m for m in part.materials if m.name == "髪")
+    assert mat({}, "a").self_shadow
+    assert not mat({"self_shadow": False}, "b").self_shadow
+
+
+def test_strand_lines_can_be_drawn_wide_enough_to_see_from_afar():
+    """`[hair.paint] line_width` (a share of the lock's width): a line four times as wide darkens about four times as
+    many of a lock's columns."""
+    pal = hair_tex.palette({"base": "#e0c860", "shadow": "#a08030"})
+    look = {**HP.PAINT, "strands": 0.0, "lines": 1, "line": 0.5, "root": 0.0, "tip": 0.0, "edge": 0.0, "rim": 0.0,
+            "ramp": [[0.0, "base"], [1.0, "base"]], "line_from": [0.0, 0.0], "line_head": 1.0}
+    z = np.broadcast_to(np.linspace(1.50, 1.40, 60)[:, None], (60, 200))
+
+    def dark(width):
+        rgb = HP.paint_lock(HP.Cell(0, 0, 200, 60, 512), z, np.zeros((60, 200)), np.linspace(0.0, 0.1, 60),
+                            np.zeros(60), pal, {**look, "line_width": width}, np.random.default_rng(5), 1.52, 1.38, None)
+        row = rgb[40].sum(-1)
+        return int((row < row.max() - 0.05).sum())
+    assert 3.0 < dark(0.16) / dark(0.04) < 5.0
+
+
+def test_neighbours_lying_together_stand_stack_apart(tmp_path):
+    """`[hair.locks.<g>] stack`: the locks of a group lying in one surface stand that far over one another (who is on
+    top); 0.2 mm (the default) is close enough for a renderer's depth to let them fight along their edges."""
+    def offsets(stack):
+        g = {**LOCKS["sweep"], **({"stack": stack} if stack else {})}
+        ctx = HF.make_ctx(tmp_path / str(stack), spec({"sweep": g}))
+        hh = HL.LockHair(ctx, HeadFit(ctx.parts["head"].info), ctx.cfg, Rig(), hair_tex.palette(ctx.get("colors.hair")))
+        locks = {name: ls for name, _, ls in hh.plan()}["sweep"]
+        c = hh.skull.center
+
+        def off(lk):                                    # metres off the skin halfway along where it lies on the head
+            P = lk.path[: max(int(0.5 * len(lk.path) * lk.extra["s_leave"] / arclen(lk.path)[-1]), 2)]
+            D = unit(P - c)
+            return float(np.median(np.linalg.norm(P - c, axis=1) - hh.skull.radius(D)))
+        return off(locks[1]) - off(locks[0])
+    assert abs(offsets(0.0012) - offsets(None) - 0.0010) < 0.0002     # the second lock stands 1 mm further over the first
+
+
+def test_hair_can_cast_no_shadow_onto_her(tmp_path):
+    """`[hair] cast_shadow = false`: the material 髪's "self shadow map" flag is off (no shadow of her hair on her
+    skin); by default it casts."""
+    def mat(more, sub):
+        cfg = spec()
+        cfg["hair"].update(more)
+        return next(m for m in hair.build(HF.make_ctx(tmp_path / sub, cfg)).materials if m.name == "髪")
+    assert mat({}, "a").self_shadow_map
+    assert not mat({"cast_shadow": False}, "b").self_shadow_map
+
+
+def test_a_locks_underside_can_shade_as_its_top(tmp_path):
+    """`[hair] inner_lit`: the inner side of every lock takes the outer side's normals, so its underside seen through a
+    gap at the crown shades as the hair's top does; by default half the shell (its inner side) looks in."""
+    def outward(more, sub):
+        cfg = spec()
+        cfg["hair"].update(more)
+        ctx = HF.make_ctx(tmp_path / sub, cfg)
+        m = next(x for x in hair.build(ctx).meshes if x.name == "hair_head")
+        c = np.asarray(ctx.parts["head"].info["head_center"], float)
+        return float(np.mean(np.einsum("ij,ij->i", np.asarray(m.normals), unit(np.asarray(m.verts) - c)) > 0.0))
+    base, lit = outward({}, "a"), outward({"inner_lit": True}, "b")
+    assert base < 0.55 and lit > 0.8

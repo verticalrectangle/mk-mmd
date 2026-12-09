@@ -64,6 +64,13 @@ DEFAULTS = {
     "shade": {"z_hi": 0.0, "z_lo": -0.035},             # the proxy: a vertical axis from head centre + z_lo to + z_hi
     "lines": {"count": 0, "strength": 0.5},             # strand lines per clump tile in the atlas, drawn like ink
     "dynamic": True,
+    "self_shadow": True,                                # the hair receives shadows (false: none, the PMX flag; its
+    #                                                     layers then show as painted, never shadowed by each other)
+    "inner_lit": False,                                 # the lock hairdo: each lock's underside shades as its top
+    #                                                     (seen through a gap at the crown it stays yellow, not dark)
+    "cast_shadow": True,                                # the hair casts shadows (false: the PMX "self shadow map" flag off:
+    #                                                     MMD and Blender draw no shadow of it on her skin; mkr casts
+    #                                                     by object and does not read it)
 }
 
 
@@ -682,13 +689,13 @@ class HeadHair:
         self.stats["back"] = len(locks)
         self.stats["back_bottom_z"] = z0
 
-    def ahoge(self, acc):
-        """The ahoge: one springy lock standing up out of the crown, arching over towards `toward` (degrees from the
-        front towards her left) and curling down at its point, on a short chain of its own (アホ毛1_k). Off unless
-        `[hair.ahoge] enabled`."""
+    def ahoge_lock(self):
+        """The ahoge's Lock on its chain (アホ毛1_k), or None unless `[hair.ahoge] enabled`: one springy lock standing up
+        out of the crown, arching over towards `toward` (degrees from the front towards her left) and curling down at
+        its point. Both hairdos wear it (`ahoge` here, the lock hairdo's `plan`)."""
         c = self.cfg["ahoge"]
         if not c["enabled"]:
-            return
+            return None
         th, ph = np.radians(c["at"][0]), np.radians(c["at"][1])
         d = dirs(th, ph)
         root = self.skull.point(d, float(self.vol(th, ph)) - 0.006)            # its root in the crown's hair
@@ -700,17 +707,26 @@ class HeadHair:
         P = hermite(root, n * H * 1.6, root + n * H + tw * R, unit(tw * c["curl"] - n) * H * 1.2, 16)
         lk = Lock("ahoge", P, c["width"], c["thick"], tip="point", tip_start=0.35, tip_power=1.3, root_w=0.45, curv=10.0,
                   layer=7, theta=th)
-        ch = self.make_chain("アホ毛", lk, "hair", int(c["bones"]), 0.006, c["radius"])
-        self.chains["ahoge"] = ch
+        self.chains["ahoge"] = self.make_chain("アホ毛", lk, "hair", int(c["bones"]), 0.006, c["radius"])
         lk.chain = "ahoge"
-        self.emit(acc, lk, ch)
         self.stats["ahoge_top_z"] = float(P[:, 2].max())
+        return lk
+
+    def ahoge(self, acc):
+        """The ahoge (`ahoge_lock`) meshed into `acc`."""
+        lk = self.ahoge_lock()
+        if lk is not None:
+            self.emit(acc, lk, self.chains[lk.chain])
 
 
 def hair_material(ctx, hh, cfg, pal, atlas=None):
     """The head hair's material 髪 for the hairdo `hh`: its atlas (`atlas`, a picture the hairdo painted itself; else the
     clumps' tiles with the crown sheen at the hairdo's own height), its toon ramp, and an outline in the hair's own
-    deep colour (`[colors.hair] edge` sets another)."""
+    deep colour (`[colors.hair] edge` sets another). `[hair] self_shadow = false` keeps every shadow off it (MMD's
+    "self shadow" flag): layers of hair lying a few millimetres over one another shadow each other under a soft lamp
+    (a dark smudge where the key light meets the hair square on), and the inner layers go dark. `[hair] cast_shadow =
+    false` turns its "self shadow map" flag off: it casts no shadow onto her in MMD and in Blender (no shadow method);
+    mkr decides what casts by object and does not read the flag."""
     if atlas is None:
         ln = hh.cfg["lines"]
         atlas = TEX.make_atlas(pal, ctx.rng_for("hair.atlas"), ring_f=hh.ring_f, ring_w=hh.ring_w,
@@ -724,7 +740,8 @@ def hair_material(ctx, hh, cfg, pal, atlas=None):
     edge = TEX.srgb(edge) if isinstance(edge, str) else np.clip(pal["deep"] * 0.85, 0.0, 1.0)
     return Material(hh.mat, name_en="hair", diffuse=(0.9, 0.9, 0.9, 1.0), specular=(0.0, 0.0, 0.0), shininess=0.0,
                     ambient=(0.5, 0.5, 0.5), texture=tex, toon=toon, edge=True,
-                    edge_color=(*(float(x) for x in edge), 1.0), edge_size=0.8)
+                    edge_color=(*(float(x) for x in edge), 1.0), edge_size=0.8, self_shadow=bool(hh.cfg["self_shadow"]),
+                    self_shadow_map=bool(hh.cfg["cast_shadow"]))
 
 
 def hair_info(hh):

@@ -321,13 +321,18 @@ def split_shell(st):
             np.concatenate([st.arc, st.arc[shared]]), side)
 
 
-def shell_normals(verts, faces, side, hint, mix):
+def shell_normals(verts, faces, side, hint, mix, outward=False):
     """Unit normals of a split shell (`split_shell`): each side's own geometric normals blended `mix` of the way (a
-    number, or one per vertex) toward `hint` (n, 3) on the outer side and away from it on the inner."""
+    number, or one per vertex) toward `hint` (n, 3) on the outer side and away from it on the inner. `outward`: the
+    inner side takes the outer side's normals (its own turned round, blended toward `hint`), so the underside of a
+    lock seen through a gap shades as its top does, never dark."""
     geo = vertex_normals(verts, faces)
     m = np.asarray(mix, float)
     m = m[:, None] if m.ndim else m
-    return unit(m * np.asarray(side, float)[:, None] * unit(hint) + (1.0 - m) * geo)
+    s = np.asarray(side, float)[:, None]
+    if outward:
+        return unit(m * unit(hint) + (1.0 - m) * s * geo)
+    return unit(m * s * unit(hint) + (1.0 - m) * geo)
 
 
 def solid_normals(st, hint, mix):

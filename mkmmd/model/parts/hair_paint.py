@@ -39,7 +39,8 @@ PAINT = {"strands": 0.10, "lines": 5, "line": 0.22, "edge": 0.30, "edge_width": 
          "root": 0.12, "tip": 0.14, "sheen": 0.85, "sheen_width": 1.0, "glow": 0.30, "tooth": 0.012, "hard": 0.0,
          "under": 0.84, "cap": 0.80, "bands": [], "tips": {"colour": None, "length": 0.06, "strength": 0.85},
          "ramp": [[0.0, "shadow:base:0.5"], [0.22, "base"], [0.62, "base:tip:0.4"], [1.0, "tip"]],
-         "sheen_break": 0.0, "sheen_shift": 0.0, "crease": {"strength": 0.0, "reach": 0.015}}
+         "sheen_break": 0.0, "sheen_shift": 0.0, "crease": {"strength": 0.0, "reach": 0.015},
+         "line_from": [0.25, 0.75], "line_head": 0.25, "line_width": 0.04}
 BAND = {"drop": 0.10, "width": 0.015, "colour": "shadow", "strength": 0.6, "tooth": 0.012, "fall": 0.0,
         "turn": [0.0, 180.0]}
 ROOT_SHADE = 0.02               # metres from the root over which `root` fades
@@ -250,9 +251,9 @@ def paint_lock(cell, z, around, arc, free, pal, look, rng, z_top, z_bot, sheen=N
     shade = shade - look["rim"] * free * rim[None, :]
     rows = (np.arange(h) + 0.5) / h
     for _ in range(int(look["lines"])):
-        x0, r0 = rng.uniform(-0.75, 0.75), rng.uniform(0.25, 0.75)
-        across = np.clip(1.0 - np.abs(x - x0) * 0.5 * w / max(1.3, 0.02 * w), 0.0, 1.0)
-        along = _sm((rows - r0) / 0.15)[:, None] * np.maximum(free, 0.25)
+        x0, r0 = rng.uniform(-0.75, 0.75), rng.uniform(*(float(v) for v in look["line_from"]))
+        across = np.clip(1.0 - np.abs(x - x0) * 0.5 * w / max(1.3, 0.5 * float(look["line_width"]) * w), 0.0, 1.0)
+        along = _sm((rows - r0) / 0.15)[:, None] * np.maximum(free, float(look["line_head"]))
         shade = shade - look["line"] * along * across[None, :]
     rgb = _tone(col, shade, pal)
     for band, tint, k in bands:

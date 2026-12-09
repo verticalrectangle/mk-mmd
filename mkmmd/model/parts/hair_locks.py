@@ -171,7 +171,7 @@ GROUP = {
     "cup": 6.0, "solid": 0.0,
     "thick_max": THICK[1], "root_w": 0.3, "root_len": 0.03, "tip": "point", "tip_len": 0.07, "tip_power": 1.3,
     "cut": None, "lift": [-0.012, 0.0], "stiff": 0.22, "tuck": 0.15, "flare": 0.0, "lean": 0.0, "swell": 1.0,
-    "hug": None, "mass": {"enabled": False, "thin": 1.0, "over": None},
+    "hug": None, "mass": {"enabled": False, "thin": 1.0, "over": None}, "stack": HAIR,
     "wave": {"amp": 0.0, "length": 0.12, "phase": 0.0, "drift": 0.6, "grow": 0.5, "depth": 0.3, "start": 0.03},
     "flip": {"len": 0.0, "out": 0.0, "up": 0.0},
     "jitter": {"root": 2.0, "to": 2.0, "length": 0.08, "width": 0.12, "lift": 0.001, "phase": 0.3, "cut": 0.0,
@@ -187,7 +187,7 @@ FAMILIES = {"bangs": ("前髪", "bangs"), "side": ("横髪", "hair"), "back": ("
             "strand": ("髪", "hair"), "braid": ("三つ編", "braid")}
 SIDED = ("side", "braid")       # the families whose chains are named by the side they hang on (左 / 右)
 DEFAULTS = {**{k: HH.DEFAULTS[k] for k in ("volume", "ring", "cap", "k_outer", "bulge", "toon", "normal_mix", "edge_mix",
-                                           "shade", "dynamic")},
+                                           "shade", "dynamic", "ahoge", "self_shadow", "cast_shadow", "inner_lit")},
             "paint": PT.PAINT, "atlas": 2048, "partings": {}, "ties": {}, "locks": {}, "cloth": 0.0}
 
 
@@ -626,7 +626,7 @@ class LockHair(HH.HeadHair):
                     length *= g["under"]["length"]
                 if tail is None:
                     lie = {"lift": lift, "swell": num["swell"], "layer": int(g["layer"]), "line": line,
-                           "lower": -g["under"]["lift"] if under else 0.0, "over": HAIR * (i % 3)}
+                           "lower": -g["under"]["lift"] if under else 0.0, "over": float(g["stack"]) * (i % 3)}
                     head = self.on_head(C, lie)
                 rest = REST - (g["under"]["lift"] if g["under"]["enabled"] and not under else 0.0)  # over its row
                 if g["plait"]["enabled"]:               # a plait is thick: its middle line rests further off her
@@ -831,6 +831,13 @@ class LockHair(HH.HeadHair):
             for lk in locks:
                 if not lk.chain and made and hangs(lk):
                     lk.chain = min(made, key=lambda m: float(np.linalg.norm(m.path[-1] - lk.path[-1]))).chain
+        lk = self.ahoge_lock()                              # [hair.ahoge]: the clump hairdo's springy crown lock
+        if lk is not None:
+            L = float(arclen(lk.path)[-1])
+            lk.extra = {"s_leave": 0.0, "free": L, "finger": 1.0, "lie": None, "root_len": 0.03, "wide": None,
+                        "group": "ahoge", "under": False, "gathered": False, "bow": None, "mass": None, "solid": 0.0,
+                        "curl": 0.0}
+            planned.append(("ahoge", SP.merge(GROUP, {"family": "top"}), [lk]))
         return planned
 
     def cap_uv(self, theta, z):
@@ -863,7 +870,7 @@ class LockHair(HH.HeadHair):
         mix = self.cfg["normal_mix"] * (1.0 - OWN * own)
         hint = self.proxy_normals(V)
         acc.add(V, faces, uv, 0, weights=w, normals=solid_normals(st, hint, mix) if solid else
-                shell_normals(V, faces, side, hint, mix))
+                shell_normals(V, faces, side, hint, mix, outward=bool(self.cfg["inner_lit"])))
         return st
 
     def occlusion(self, locks, reach):

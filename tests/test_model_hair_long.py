@@ -130,3 +130,23 @@ def test_a_bow_tails_edges_leave_every_vertex_a_normal(long_hair):
     tails = (count > 0) & (V[:, 2] < knot - 0.02)
     assert tails.sum() > 100
     assert (np.linalg.norm(total[tails], axis=1) / count[tails]).min() > 0.25
+
+
+def test_a_bow_tails_turn_broad_to_her_front(long_hair):
+    """`[hair_bow] tails.turn` turns each tail's face about the vertical toward her front: seen from the front a tail
+    on the side of her head shows its width instead of its edge."""
+    from mkmmd.model.parts import hair_bow as HB
+    from mkmmd.model.parts.hair_geo import MeshAccum
+    from mkmmd.model.parts.hair_rig import Rig
+    _, parts = long_hair
+    centre = np.asarray(parts["head"].info["head_center"], float)
+
+    def across(turn):                                   # widest the middle of tail A reads from the front (metres)
+        acc = MeshAccum("bow", ["r"])
+        HB.bow(parts, centre, {"at": [-90.0, 54.0], "tails": {"turn": turn, "sway": 0.0}}, acc, Rig())
+        V = acc.to_mesh().verts
+        z = V[:, 2]
+        mid = V[(z < z.min() + 0.15) & (z > z.min() + 0.10)]
+        return float(np.ptp(mid[:, 0]))
+
+    assert across(80.0) > 1.6 * across(0.0)

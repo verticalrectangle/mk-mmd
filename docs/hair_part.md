@@ -62,7 +62,21 @@ length, so the outline is slightly irregular.
   atlas is unchanged).
 - **Side bow** (part `hair_bow`, listed after the hair): a knot and two loops on the hair's outer surface at `[hair_bow] at` (azimuth and polar
   angle from the head's centre) and two long V-cut tails on chains (`リボン横A1..`, `リボン横B1..`, kind ribbon) that hang outside the hair's
-  outline and off the body and garments; `[colors.hair_bow] ribbon`.
+  outline and off the body and garments; `[colors.hair_bow] ribbon`. Its size: `span` (the loops' reach), `loop_h`, `puff`, `knot`, `roll`
+  (degrees the bow turns about its face: -60 stands one loop up, one down), `curl` (negative: the loops rise off the hair); the tails'
+  `tails.length width notch`, and `tails.turn` (0; degrees each tail's face turns about the vertical toward her front, so a tail on the
+  side of her head shows its width from the front instead of its edge).
+  `loops = "ring"` makes the loops open rings of ribbon you see through (`ring = {width, thick, face, up, down, tilt, pinch, ratio}`):
+  one stands up and out of the knot (`up` degrees from straight up toward out of her head), one hangs out and down (`down` from
+  straight down), `span` long and `loop_h` either side of their middles (the lower `ratio` of that), in a plane turned `face`
+  degrees from facing her front toward facing out of her side, the ribbon `width` wide with its width `tilt` degrees (80: nearly
+  flat, as a washer, its flat side to the front) from the ring's axis toward its middle; they lie over the hair, never in it. A
+  ring is a flat band (`band_block`): its front, back and edges share no vertex, so it is shaded flat as a ribbon is, not round as
+  a strap or a bent wire; `tails.flat = true` makes the tails such bands too (their V cut kept). With `tails.leave` (degrees below
+  level; none: they fall straight down, `splay` apart) the tails stream: they leave the knot that steeply, `tails.part` degrees
+  apart round the vertical, heading `tails.aim` degrees from straight out of her head toward her front, and bend down to
+  `tails.settle` degrees below level at their ends, a soft curve away from her head and hair (with `sway` an S); that is their
+  rest on their chains.
 - **Shading**: the normals of every clump (and of the scalp cap) are blended 88 % (78 % at a clump's edges, so a clump has no rim of its own) towards a
   smooth head-shaped proxy (`hair_head.shade_proxy`: the normal of a vertical axis through the head, `[hair] shade z_hi z_lo`), which gives one terminator
   across the head under mmd_tools' view-normal toon and under any light. The toon step is a soft slope (`[hair.toon] edge 0.52, soft 0.20`) into
@@ -175,7 +189,13 @@ sheen sheen_width tooth glow`) of which every lock paints its piece. So locks ly
 top (a toothed band of shade under the sheen, a second sheen: how a cel shades hair). A lock's own marks (shaded edges, a lighter
 middle, strand lines, `root` and `tip` shades; `[hair.paint] edge rim form lines line strands`) are drawn only where it hangs
 free, and `tips = {colour, length, strength}` turns every lock's last `length` metres to another colour (hair that ends violet,
-each lock on its own, whatever its height). `hard` makes the paint crisp like a cel.
+each lock on its own, whatever its height). `hard` makes the paint crisp like a cel. Strand lines start at random between
+`line_from` (`[0.25, 0.75]`: shares of the way down the lock) and show at `line_head` (0.25) of their strength where the lock lies on
+the head: `line_from = [0.0, 0.3]` and `line_head = 0.7` draw hair combed from a crown with its lines from the roots along the flow.
+`line_width` (0.04: a share of the lock's width, never under 2.6 pixels) draws them wider, to be seen from afar.
+`[hair] self_shadow = false` keeps every shadow off the hair (the PMX material's "self shadow" flag; it still casts them): layers
+lying millimetres over one another otherwise shadow each other under a soft lamp, a dark smudge where the key light meets the hair
+square on, and the inner layers of a full head of hair go dark.
 
 A side parting with a long fringe (on the girl base the hairline is at phi 29 in front and 42 at theta 30):
 
@@ -240,6 +260,16 @@ from the head's widest part onto the shoulders, it does not hug the neck); below
 | `[hair.volume] band` | `{z = none, fall = 0, off = 0.016, ease = 0.020}` | thin hull above a cap's band line |
 | `[hair.ring] fall`, `turn` | 0, `[0, 180]` | the sheen comes down `fall` m between `turn` degrees round |
 | `[hair.paint] tooth = 0` | 0.012 | a plain soft sheen band (no teeth, no wander) |
+| `[hair.ahoge] enabled` | false | the clump hairdo's springy crown lock (`at toward height reach curl width thick bones radius`), on its chain アホ毛1..N, worn by a lock hairdo too |
+| `[hair] self_shadow` | true | false: the hair receives no shadow (its layers show as painted) |
+| `[hair] inner_lit` | false | the lock hairdo: each lock's inner side takes the outer side's normals, so an underside seen through a gap shades as the top does (no dark slits) |
+| `[hair] cast_shadow` | true | false: the material's "self shadow map" flag off, the hair casts no shadow onto her in MMD and in Blender (mmd_tools gives it shadow method NONE); mkr decides what casts shadows by object and does not read the flag, so in mk's own renders the hair still casts |
+| `[hair.paint] line_from`, `line_head` | `[0.25, 0.75]`, 0.25 | where down a lock its strand lines start; their strength where it lies on the head |
+| `[hair.paint] line_width` | 0.04 | a strand line's width, a share of the lock's |
+| `[hair_bow] loops`, `ring`, `tails.flat` | `"wing"`, -, false | open ring loops of flat ribbon; tails of flat ribbon |
+| `[hair_bow] tails.leave settle part aim` | none, 75, 30, 0 | streaming tails (degrees) |
+| `[hair.locks.<g>] stack` | 0.0002 | metres a group's neighbours lying in one surface stand over one another; 0.2 mm lets a renderer's depth make their edges fight (torn, serrated edges): 0.001 keeps them clean |
+| `[hair_bow] painted`, `shade`, `specular`, `shininess` | false, [0.70, 0.62, 0.78], [0.18, 0.16, 0.20], 18 | the ribbon's colour in a small texture (a flat dark colour washes out light under the studio's lamps); its toon shade; its sheen (a high `shininess` keeps it a thin highlight) |
 
 ## Chains (what `mk model` hands the sim stage)
 
