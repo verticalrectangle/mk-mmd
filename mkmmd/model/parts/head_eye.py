@@ -21,18 +21,13 @@ from .. import spec as SP
 # down an almost vertical outer side into the outer corner, the lower lid a round bowl under the iris that rises into it.
 # The outer corner sits at mid-height: seen from the side the lower lid runs straight back and the eye's outer end tucks
 # into the head instead of pointing out of it. Each lid moves steadily outward (u never decreases along it), so the lid
-# sheets and the closed-eye drawings can be functions of u. (u, v) relative to the iris centre.
+# sheets and the closed-eye drawings can be functions of u. (u, v) relative to the iris centre. These are the defaults of
+# [head.eye.opening] (corner_in, corner_out, upper, lower, centre: an `Opening`).
 CORNER_IN = (-0.0188, -0.0035)
 CORNER_OUT = (0.0320, 0.0030)
 UPPER = ((-0.0181, 0.0259), (0.0320, 0.0269))                    # inner / outer handle of the upper lid
 LOWER = ((-0.0183, -0.0301), (0.0226, -0.0302))                  # inner / outer handle of the lower lid
 OPEN_CENTRE = (0.0045, -0.0010)                  # a point inside the opening (polar centre for the dip field)
-
-
-def lid_s(u):
-    """The lid parameter of points at u: 0 at the inner corner, 1 at the outer corner. The lash strips, the lid sheets and
-    the closed-eye drawings all place things by it."""
-    return (np.asarray(u, float) - CORNER_IN[0]) / (CORNER_OUT[0] - CORNER_IN[0])
 
 
 def bezier(p0, p1, p2, p3, n):
@@ -41,24 +36,52 @@ def bezier(p0, p1, p2, p3, n):
     return (1 - t) ** 3 * p0 + 3 * (1 - t) ** 2 * t * p1 + 3 * (1 - t) * t ** 2 * p2 + t ** 3 * p3
 
 
-def lid_curves(n=400):
-    """(upper, lower) lid polylines (n, 2), both running from the inner to the outer corner."""
-    return (bezier(CORNER_IN, UPPER[0], UPPER[1], CORNER_OUT, n), bezier(CORNER_IN, LOWER[0], LOWER[1], CORNER_OUT, n))
+class Opening:
+    """The lid opening of an eye: the corners, the handles of the upper and lower lid's Beziers, and a point inside it
+    (the polar centre of the dip field and the Almond). `cfg` overrides the defaults key by key ([head.eye.opening])."""
+
+    def __init__(self, cfg=None):
+        c = SP.merge(dict(corner_in=CORNER_IN, corner_out=CORNER_OUT, upper=UPPER, lower=LOWER, centre=OPEN_CENTRE), cfg)
+        self.corner_in, self.corner_out = np.asarray(c["corner_in"], float), np.asarray(c["corner_out"], float)
+        self.upper, self.lower = np.asarray(c["upper"], float), np.asarray(c["lower"], float)
+        self.centre = np.asarray(c["centre"], float)
+
+    def lid_s(self, u):
+        """The lid parameter of points at u: 0 at the inner corner, 1 at the outer corner. The lash strips, the lid sheets
+        and the closed-eye drawings all place things by it."""
+        return (np.asarray(u, float) - self.corner_in[0]) / (self.corner_out[0] - self.corner_in[0])
+
+    def chord(self, s):
+        """The height v of the chord between the corners at the lid parameters s."""
+        return self.corner_in[1] + np.asarray(s, float) * (self.corner_out[1] - self.corner_in[1])
+
+    def lid_curves(self, n=400):
+        """(upper, lower) lid polylines (n, 2), both running from the inner to the outer corner."""
+        return (bezier(self.corner_in, self.upper[0], self.upper[1], self.corner_out, n),
+                bezier(self.corner_in, self.lower[0], self.lower[1], self.corner_out, n))
+
+    def polygon(self, n=400):
+        """Closed polygon (2n-2, 2): inner corner, the upper lid, the outer corner, back along the lower lid (clockwise)."""
+        up, lo = self.lid_curves(n)
+        return np.vstack([up, lo[-2:0:-1]])
 
 
-def opening_polygon(n=400):
-    """Closed polygon (2n-2, 2): inner corner, the upper lid, the outer corner, back along the lower lid (clockwise)."""
-    up, lo = lid_curves(n)
-    return np.vstack([up, lo[-2:0:-1]])
+OPENING = Opening()
+
+
+def lid_s(u, op=None):
+    """The lid parameter (Opening.lid_s) of points at u for the opening `op` (default: the default opening)."""
+    return (op or OPENING).lid_s(u)
 
 
 class Almond:
-    """Polar lookup of the opening outline about OPEN_CENTRE: radius(angle); `poly` and the corner indices."""
+    """Polar lookup of the opening outline about its centre: radius(angle); `poly` and the corner indices."""
 
-    def __init__(self, scale=1.0, n=400):
-        self.poly = opening_polygon(n) * scale
+    def __init__(self, scale=1.0, n=400, op=None):
+        op = op or OPENING
+        self.poly = op.polygon(n) * scale
         self.i_inner, self.i_outer = 0, n - 1
-        self.c = np.array(OPEN_CENTRE) * scale
+        self.c = op.centre * scale
         q = self.poly - self.c
         a = np.arctan2(q[:, 1], q[:, 0])
         r = np.hypot(q[:, 0], q[:, 1])
@@ -106,6 +129,10 @@ DEFAULTS = dict(
     # behind the skin on the way; every point stays `clear` inside the head. `t`: the rings between the rim (0) and the
     # bottom point (1, not a ring)
     pocket=dict(back=0.016, undercut=0.006, t=(0.12, 0.3, 0.5, 0.65, 0.8, 0.92), clear=0.0012),
+    opening={},                          # the lid opening (Opening: corner_in, corner_out, upper, lower, centre)
+    iris_size=None,                      # the iris's semi-axes (x, z) (None: IRIS)
+    pupil_size=None,                     # the pupil's semi-axes (x, z) (None: PUPIL)
+    highlights=None,                     # the highlights, [dx, dz, radius] each from the iris centre (None: HIGHLIGHTS)
 )
 
 
@@ -195,10 +222,11 @@ class LidShell:
     lid tucks in behind the cheek: the tuck starts tuck[0] below the chord between the corners and is complete tuck[1]
     further down (the middle of the eye stays shallow, so the closed lids there cover a shallow iris)."""
 
-    def __init__(self, shape, E, sign, upper, lower, tuck, span=0.075):
+    def __init__(self, shape, E, sign, upper, lower, tuck, span=0.075, op=None):
         from .head_skin import lift
         self.E, self.sign = np.asarray(E, float), sign
         self.upper, self.lower, self.tuck = float(upper), float(lower), (float(tuck[0]), float(tuck[1]))
+        self.op = op or OPENING
         # the face over the eye on a 1 mm grid
         self.gx = self.E[0] + np.linspace(-span, span, 151)
         self.gz = self.E[2] + np.linspace(-0.035, 0.035, 71)
@@ -217,7 +245,7 @@ class LidShell:
     def depth(self, x, z):
         """How far behind the face the shell lies at (x, z)."""
         u, v = self.sign * (x - self.E[0]), z - self.E[2]
-        chord = CORNER_IN[1] + lid_s(u) * (CORNER_OUT[1] - CORNER_IN[1])
+        chord = self.op.chord(self.op.lid_s(u))
         t = np.clip((chord - v - self.tuck[0]) / self.tuck[1], 0.0, 1.0)
         return self.upper + (self.lower - self.upper) * t * t * (3.0 - 2.0 * t)
 
@@ -238,7 +266,8 @@ def add_eye(sb, side, cfg=None):
     c = SP.merge(DEFAULTS, cfg)
     sg = 1.0 if side == "L" else -1.0
     cx, cz = sg * c["iris"][0], c["iris"][1]
-    alm = Almond()
+    op = Opening(c["opening"])
+    alm = Almond(op=op)
     xs = cx + sg * alm.poly[:, 0]
     zs = cz + alm.poly[:, 1]
     g = sb.g
@@ -265,7 +294,7 @@ def add_eye(sb, side, cfg=None):
     else:
         R_e = c["radius"]
         E = np.array([cx, y_iris + c["centre_depth"] + R_e, cz])
-    shell = LidShell(sb.shape, E, sg, c["centre_depth"], c["lower_depth"], c["tuck"])
+    shell = LidShell(sb.shape, E, sg, c["centre_depth"], c["lower_depth"], c["tuck"], op=op)
     ym = lift(sb.shape, tx, tz)[:, 1]
     ysh = shell.point(tx, tz, c["margin_gap"])[:, 1]
     dip = Dip((cx, cz), sg, alm, ang, ysh - ym, c["dip_length"], c["inner_recess"])
@@ -291,14 +320,15 @@ def add_eye(sb, side, cfg=None):
     for k in range(3):
         sb.strip(rings[k], rings[k + 1], sb.SKIN)
     sb.strip(rings[3], rings[4], sb.RIM)
-    ic, oc = np.array(CORNER_IN), np.array(CORNER_OUT)
+    ic, oc = op.corner_in, op.corner_out
     inner = int(np.argmin(np.hypot(*(tuv - ic).T)))
     outer = int(np.argmin(np.hypot(*(tuv - oc).T)))
     upper = ~lower_half
     upper[[inner, outer]] = False
     plane = iris_plane(shell, E, cx, cz, sg, c, lambda x, z: shell.face_y(x, z) + dip(x, z), alm)
     return dict(side=side, E=E, radius=R_e, lid_shell=shell, rings=rings, upper=upper, inner=inner, outer=outer,
-                block=block, centre=np.array([cx, cz]), sign=sg, n=n, dip=dip, alm=alm, tuv=tuv, layers=plane, rim=P4, cfg=c)
+                block=block, centre=np.array([cx, cz]), sign=sg, n=n, dip=dip, alm=alm, tuv=tuv, layers=plane, rim=P4, cfg=c,
+                opening=op)
 
 
 def apply_dips(sb, eyes):
@@ -322,6 +352,27 @@ IRIS = (0.0204, 0.0228)                  # iris semi-axes (x: width, z: height) 
 PUPIL = (0.0078, 0.0116)
 HIGHLIGHTS = (((-0.0080, 0.0070), 0.0050), ((0.0080, -0.0112), 0.0021))      # ((dx, dz) from the iris centre, radius)
 LAYER_GAP = 0.0003                       # the pupil over the iris
+
+
+def iris_of(c):
+    """The iris's semi-axes for the [head.eye] table `c`: its `iris_size`, else IRIS."""
+    return IRIS if c.get("iris_size") is None else tuple(float(v) for v in c["iris_size"])
+
+
+def pupil_of(c):
+    """The pupil's semi-axes for the [head.eye] table `c`: its `pupil_size`, else PUPIL."""
+    return PUPIL if c.get("pupil_size") is None else tuple(float(v) for v in c["pupil_size"])
+
+
+def highlights_of(c):
+    """The highlights ((dx, dz), radius) for the [head.eye] table `c`: its `highlights` ([dx, dz, radius] each, one or
+    more), else HIGHLIGHTS."""
+    if c.get("highlights") is None:
+        return HIGHLIGHTS
+    out = tuple(((float(h[0]), float(h[1])), float(h[2])) for h in c["highlights"])
+    if not out or min(r for _, r in out) <= 0.0:
+        raise ValueError(f"[head.eye] highlights {c['highlights']!r}: one or more [dx, dz, radius], each radius > 0")
+    return out
 
 
 class IrisPlane:
@@ -364,8 +415,8 @@ def iris_plane(shell, E, cx, cz, sg, c, skin_y, alm):
     C0 = shell.point(np.array([cx]), np.array([cz]), c["margin_gap"])[0]
     plane = IrisPlane(C0, n).moved(c["iris_depth"])
     t = np.linspace(0.0, 2 * np.pi, 48, endpoint=False)
-    layers = [((0.0, 0.0), IRIS, 0.0, 1.0), ((0.0, 0.0), PUPIL, LAYER_GAP, 1.0)]
-    layers += [(o, (r, r), c["highlight_gap"], c["highlight_follow"]) for o, r in HIGHLIGHTS]
+    layers = [((0.0, 0.0), iris_of(c), 0.0, 1.0), ((0.0, 0.0), pupil_of(c), LAYER_GAP, 1.0)]
+    layers += [(o, (r, r), c["highlight_gap"], c["highlight_follow"]) for o, r in highlights_of(c)]
     clear = c["iris_clear"]
     gazes = [((0.0, 0.0), True)] + [(g, True) for g in c["blink_gaze"]] + [(g, False) for g in c["gaze"]]
     for _ in range(8):
@@ -492,17 +543,18 @@ def pocket(eye, shape):
     return V, out, uv
 
 
-def sclera_frame(scale=1.3):
+def sclera_frame(scale=1.3, op=None):
     """The white's uv frame in eye coordinates: bounds (umin, umax, vmin, vmax) of its uv square (the opening grown by
     `scale` about its centre), the lid curves fu(u), fl(u) of the opening and its corners; the texture is painted from
     this, so its shading follows the lids."""
-    alm = Almond()
+    op = op or OPENING
+    alm = Almond(op=op)
     q = alm.c + scale * (alm.poly - alm.c)
-    up, lo = lid_curves(800)
+    up, lo = op.lid_curves(800)
     fu = lambda u: np.interp(u, up[:, 0], up[:, 1])
     fl = lambda u: np.interp(u, lo[:, 0], lo[:, 1])
     return dict(umin=float(q[:, 0].min()), umax=float(q[:, 0].max()), vmin=float(q[:, 1].min()), vmax=float(q[:, 1].max()),
-                fu=fu, fl=fl, u_in=float(CORNER_IN[0]), u_out=float(CORNER_OUT[0]))
+                fu=fu, fl=fl, u_in=float(op.corner_in[0]), u_out=float(op.corner_out[0]))
 
 
 def eye_gaps(eye):
@@ -516,13 +568,13 @@ def eyeball_parts(eye, shape, n_spokes=48):
     plane = eye["layers"]
     cx, cz = eye["centre"]
     gaps = eye_gaps(eye)
-    fr = sclera_frame()
+    fr = sclera_frame(op=eye["opening"])
     P, F, euv = pocket(eye, shape)
     uv = np.stack([(euv[:, 0] - fr["umin"]) / (fr["umax"] - fr["umin"]), (euv[:, 1] - fr["vmin"]) / (fr["vmax"] - fr["vmin"])], -1)
     out = {"sclera": (P, F, np.clip(uv, 0.0, 1.0))}
-    out["iris"] = layer_disc(plane, cx, cz, (0.0, 0.0), IRIS, 5, n_spokes, gaps["iris"])
-    out["pupil"] = layer_disc(plane, cx, cz, (0.0, 0.0), PUPIL, 2, 32, gaps["pupil"])
-    for i, (c, r) in enumerate(HIGHLIGHTS):
+    out["iris"] = layer_disc(plane, cx, cz, (0.0, 0.0), iris_of(eye["cfg"]), 5, n_spokes, gaps["iris"])
+    out["pupil"] = layer_disc(plane, cx, cz, (0.0, 0.0), pupil_of(eye["cfg"]), 2, 32, gaps["pupil"])
+    for i, (c, r) in enumerate(highlights_of(eye["cfg"])):
         out[f"highlight{i + 1}"] = layer_disc(plane, cx, cz, c, (r, r), 1, 24, gaps["highlight"])
     return {k: (p, f, u, np.broadcast_to(plane.n, (len(p), 3)).copy()) for k, (p, f, u) in out.items()}
 
@@ -545,7 +597,7 @@ UPPER_LASH = dict(width=0.0080, profile=((0.0, 0.45), (0.25, 0.76), (0.55, 0.95)
                   tail=(-0.0062, 0.0002), peel_v=0.0060, notch=0.0026, ramp=0.0040, turn=0.86, elbow=(0.0072, 0.0098),
                   elbow_in=-25.0, elbow_out=-108.0, out_v=-0.0045, out_tip=18.0, step=0.0012)
 LASH_FORK = dict(base=0.16, length=0.0068, angle=170.0, point=20.0, n=12)
-LASH_WING = dict(root=0.40, base=0.85, length=0.0112, angle=52.0, sag=(0.0010, 0.0005), n=10)
+LASH_WING = dict(root=0.40, base=0.85, length=0.0112, angle=52.0, sag=(0.0010, 0.0005), n=10, extra=())
 CREASE = dict(s0=0.12, s1=0.58, ext=0.0060, gap=((0.0, 0.0042), (0.5, 0.0036), (1.0, 0.0032)), width=0.0021,
               slope=(0.20, 0.17), n=30)
 OUTER_RUN = 0.30
@@ -596,9 +648,9 @@ def _bez2(p0, p1, p2, n):
     return (1 - t) ** 2 * p0 + 2 * (1 - t) * t * p1 + t ** 2 * p2
 
 
-def _at_s(M, s, A=None):
+def _at_s(M, s, A=None, op=None):
     """Values of A (rows along the margin polyline M, inner -> outer corner; default M itself) at the lid parameters s."""
-    sm = np.maximum.accumulate(lid_s(M[:, 0]))
+    sm = np.maximum.accumulate(lid_s(M[:, 0], op))
     A = M if A is None else A
     return np.stack([np.interp(s, sm, A[:, k]) for k in range(A.shape[1])], -1)
 
@@ -646,10 +698,12 @@ def upper_lines(eye, cfg=None):
       lash      the band; `hold` = (lid parameter where it meets the lid, `turn`): a lowered lid moves what lies beyond
                 them rigidly with the band there (head_lid); `rim` = the margin columns (ring 3) it lies on
       lashfork  the second point of the band's inner end
-      lashwing  the wing on the band's top-outer corner
+      lashwing  the wing on the band's top-outer corner; lashwing2, lashwing3 ... the `extra` lashes beside it
       crease    the double-eyelid stroke; `gap` = its height over the band's top edge per cross-section
     cfg: the [head] table; its tables lash, lashfork, lashwing, crease override UPPER_LASH, LASH_FORK, LASH_WING, CREASE."""
     cfg = cfg or {}
+    op = eye["opening"]
+    lid_s = op.lid_s
     c = SP.merge(UPPER_LASH, cfg.get("lash"))
     iu, M = _sorted_arc(eye, "upper")
     il, ML = _sorted_arc(eye, "lower")
@@ -698,8 +752,8 @@ def upper_lines(eye, cfg=None):
     # meets the lid `out_tip` degrees outside it
     n4 = count(_arc_len(side)[-1], 1.4)
     lo.append(_resample(side, n4 + 1))
-    hi.append(_resample(_hermite(elbow, _dir(c["elbow_out"]), t_out, _turned(_unit(t_out - side[-2]), -c["out_tip"]), 200),
-                        n4 + 1))
+    out_edge = _hermite(elbow, _dir(c["elbow_out"]), t_out, _turned(_unit(t_out - side[-2]), -c["out_tip"]), 200)
+    hi.append(_resample(out_edge, n4 + 1))
     s.append(1.0 + OUTER_RUN * np.linspace(0.0, 1.0, n4 + 1))
     lo, hi, s = np.vstack(lo), np.vstack(hi), np.concatenate(s)
     out = {"lash": dict(lo=lo, hi=hi, s=s, ends_pointed=True, normal=_unit(hi - lo),
@@ -716,16 +770,26 @@ def upper_lines(eye, cfg=None):
     f_lo = np.linspace(apex, t_up, fk["n"])
     out["lashfork"] = dict(lo=f_lo, hi=f_hi, s=np.maximum(lid_s(0.5 * (f_lo[:, 0] + f_hi[:, 0])), s[0]), tip=True)
 
-    # ---- the wing: two edges from the band's top edge to the point, each sagging below its chord
+    # ---- the wing: two edges from the band's top edge to the point, each sagging below its chord; `extra` lashes as more
+    # blades like it, the pieces lashwing2, lashwing3 ..., each [root, base, length, angle] (root and base along the band's
+    # outer edge: 0 the turn, 1 the elbow, 2 the band's outer point)
     wg = SP.merge(LASH_WING, cfg.get("lashwing"))
-    w_root, w_base = (_along(up_edge, wg[key] * _arc_len(up_edge)[-1]) for key in ("root", "base"))
-    w_tip = 0.5 * (w_root + w_base) + wg["length"] * _dir(wg["angle"])
+    out_len = _arc_len(out_edge)[-1]
+
+    def on_edge(f):
+        f = float(f)
+        return _along(up_edge, f * _arc_len(up_edge)[-1]) if f <= 1.0 else _along(out_edge, min(f - 1.0, 1.0) * out_len)
 
     def sagging(a, z, sag):
         d = z - a
         return _bez2(a, 0.5 * (a + z) + 2.0 * sag * _unit(np.array([d[1], -d[0]])), z, wg["n"])
-    out["lashwing"] = dict(lo=sagging(w_base, w_tip, wg["sag"][1]), hi=sagging(w_root, w_tip, wg["sag"][0]),
-                           s=np.linspace(float(lid_s(w_root[0])), 1.0 + OUTER_RUN, wg["n"]), tip=True)
+    blades = [(wg["root"], wg["base"], wg["length"], wg["angle"])] + [tuple(b) for b in wg["extra"]]
+    for k, (root, base, length, angle) in enumerate(blades):
+        w_root, w_base = on_edge(root), on_edge(base)
+        w_tip = 0.5 * (w_root + w_base) + length * _dir(angle)
+        out["lashwing" if k == 0 else f"lashwing{k + 1}"] = dict(
+            lo=sagging(w_base, w_tip, wg["sag"][1]), hi=sagging(w_root, w_tip, wg["sag"][0]),
+            s=np.linspace(float(lid_s(w_root[0])), 1.0 + OUTER_RUN, wg["n"]), tip=True)
 
     # ---- the crease: a stroke over the band's top edge
     ck = SP.merge(CREASE, cfg.get("crease"))
@@ -742,13 +806,13 @@ def upper_lines(eye, cfg=None):
     return out
 
 
-def _tapered(M, off, width, s0, s1, n, up_sign, taper=0.7, bias=0.0, skew=0.0):
+def _tapered(M, off, width, s0, s1, n, up_sign, taper=0.7, bias=0.0, skew=0.0, op=None):
     """A thin lens-shaped strip along a margin polyline M (k, 2; inner -> outer corner) between the lid parameters s0..s1,
     offset `off` from it (away from the opening; a number or a function of the lid parameter) with the width profile
     sin(pi t)^taper (heavier towards s1 by `skew`); pointed at both ends. Returns (lo, hi, lid parameters)."""
     q = np.linspace(s0, s1, n)
-    P = _at_s(M, q)
-    Nq = _at_s(M, q, _normals(M, up_sign, bias=bias))
+    P = _at_s(M, q, op=op)
+    Nq = _at_s(M, q, _normals(M, up_sign, bias=bias), op=op)
     Nq /= np.maximum(np.linalg.norm(Nq, axis=1, keepdims=True), 1e-12)
     t = np.linspace(0.0, 1.0, n)
     w = width * np.sin(np.pi * t) ** taper * (1.0 + skew * (t - 0.5))
@@ -761,5 +825,6 @@ def lower_lash(eye, cfg=None):
     """The lower lash: a thin line under the bottom of the lower lid, heaviest towards its outer end."""
     c = SP.merge(LOWER_LASH, cfg)
     _, M = _sorted_arc(eye, "lower")
-    lo, hi, s = _tapered(M, c["gap"], c["width"], c["s0"], c["s1"], c["n"], -1.0, skew=c.get("skew", 0.0))
+    lo, hi, s = _tapered(M, c["gap"], c["width"], c["s0"], c["s1"], c["n"], -1.0, skew=c.get("skew", 0.0),
+                         op=eye["opening"])
     return dict(lo=lo, hi=hi, tip=False, ends_pointed=True, s=s)

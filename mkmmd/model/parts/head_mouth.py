@@ -17,7 +17,9 @@ DEFAULTS = dict(
     fold=0.0040,                   # the slit lies this far back at the middle (1 - (x / half_width)^2)^2 of it sideways
     fold_share=(0.0, 0.05, 0.40, 1.0),  # the share of the fold rings 0..3 take: the lips curl into the mouth line
     line_width=0.0009,            # width of the lip line strips
-    smirk=0.0,                     # > 0 adds the lopsided grin にやり２: how much more her left corner moves (SMIRK)
+    smirk=0.0,                     # not 0 adds the lopsided grin にやり２: how much more her left corner moves (SMIRK; < 0: her right)
+    smirk_shape={},                # にやり２'s shape: SMIRK's keys (up, dn, p, wx, cl, teeth) overridden
+    tilt=0.0,                      # a closed smirk at rest: her left corner sits this much higher (negative: her right)
 )
 
 
@@ -29,7 +31,12 @@ def fold_depth(cfg, x):
 
 def slit_z(cfg, x):
     s = np.asarray(x, float) / cfg["half_width"]
-    return cfg["z"] + cfg["smile"] * np.minimum(s * s, 2.0)
+    z = cfg["z"] + cfg["smile"] * np.minimum(s * s, 2.0)
+    tilt = float(cfg.get("tilt", 0.0) or 0.0)
+    if tilt:                       # the higher corner's half of the line rises along the smile's curve, the other stays
+        a = np.clip(np.sign(tilt) * s, 0.0, None)
+        z = z + abs(tilt) * np.minimum(a * a, 2.0)
+    return z
 
 
 def add_mouth(sb, cfg=None):
@@ -63,7 +70,8 @@ def add_mouth(sb, cfg=None):
     s_up = s_low[::-1]
     s_ring = np.concatenate([s_low, [1.0], s_up, [0.0]])
     tx = -hw + s_ring * 2 * hw
-    tz = slit_z(c, tx)
+    flat = dict(c, tilt=0.0)                         # the slit is cut level in its block; a tilt then moves the region
+    tz = slit_z(flat, tx)
     rings = [ring0]
     for k in (1, 2, 3):
         t = c["ring_t"][k]
@@ -74,9 +82,58 @@ def add_mouth(sb, cfg=None):
         rings.append(sb.add_verts(P))
     for k in range(3):
         sb.strip(rings[k], rings[k + 1], sb.SKIN)
+    if float(c.get("tilt", 0.0) or 0.0):
+        tilt_rest(sb, c)
     return dict(rings=rings, n=n, w=w, block=(c0, c1, j0, j1), cfg=c,
                 lower=np.arange(0, w + 1), right=w + 1, upper=np.arange(w + 2, 2 * w + 3), left=2 * w + 3,
-                x=tx, z=tz)
+                x=tx, z=slit_z(c, tx))
+
+
+TILT_REACH = 0.015                                   # how far above, below and beyond the slit a rest tilt carries the skin
+TILT_HOLD = 0.006                                    # ... after carrying the lips round it this far rigidly
+
+
+def tilt_dz(cfg, x, z):
+    """How far a rest `tilt` lifts the skin at (x, z): on the slit exactly its share of slit_z (the raised corner's half of
+    the line along the smile's curve). Within TILT_HOLD of the slit everything rises with it (the lips, the block the slit
+    is cut in and the rings between them keep their heights over the slit, so every mouth shape moves them as it would a
+    level mouth's), then it fades smoothly over TILT_REACH above, below and beyond that corner."""
+    hw = cfg["half_width"]
+    zf = slit_z(dict(cfg, tilt=0.0), np.clip(x, -hw, hw))
+    off = np.maximum(np.abs(np.asarray(z, float) - zf) - TILT_HOLD, 0.0)
+    return tilt_lift(cfg, x) * _sm(1.0 - off / TILT_REACH)
+
+
+def tilt_lift(cfg, x):
+    """The rest tilt's lift at x of the lips and everything within TILT_HOLD of the slit (tilt_dz's rigid part)."""
+    tilt = float(cfg.get("tilt", 0.0) or 0.0)
+    hw = cfg["half_width"]
+    a = np.clip(np.sign(tilt) * np.asarray(x, float) / hw, 0.0, None)
+    a_end = 1.0 + TILT_REACH / hw
+    return abs(tilt) * a * a * _sm((a_end - a) / (a_end - 1.0))
+
+
+def tilt_rest(sb, cfg):
+    """Move the skin builder's vertices round the mouth by tilt_dz, each along the face (its height and the face's depth
+    there: a vertex off the face, as the folded lips are, keeps its offset). Only the face's front moves: where the skin
+    turns away towards the jaw's edge the lift fades out, or the edge's vertices would be pulled out of the outline."""
+    from .head_skin import lift
+    ids = np.array([i for i in range(len(sb.V)) if i not in sb.dead])
+    P = np.array([sb.V[i] for i in ids])
+    dz = tilt_dz(cfg, P[:, 0], P[:, 2])
+    near = dz > 0.0
+    if near.any():                                   # the lips and the skin round them (within TILT_HOLD) move whole
+        front = _sm((-sb.shape.normal(P[near])[:, 1] - 0.55) / 0.3)          # 1 facing forward, 0 from 60 deg aside
+        hw = cfg["half_width"]
+        off = np.abs(P[near, 2] - slit_z(dict(cfg, tilt=0.0), np.clip(P[near, 0], -hw, hw))) - TILT_HOLD
+        dz[near] *= 1.0 - (1.0 - front) * _sm(off / 0.004)
+    on = dz > 0.0
+    if not on.any():
+        return
+    x, z = P[on, 0], P[on, 2]
+    y = P[on, 1] + lift(sb.shape, x, z + dz[on])[:, 1] - lift(sb.shape, x, z)[:, 1]
+    for i, p in zip(ids[on], np.stack([x, y, z + dz[on]], -1)):
+        sb.V[i] = p
 
 
 # -------------------------------------------------------------------------------------------------- the interior
@@ -118,7 +175,10 @@ def cavity(m, V, cfg=None, shape=None, behind=0.0025):
     uv = [np.stack([th / (2 * np.pi), np.full(n, 0.0)], -1)]
     for k in (1, 2):
         a, b = c["a"][k], c["b"][k]
-        P = keep_behind(np.stack([a * np.cos(th), np.full(n, y0 + c["depth"][k]), z_m + b * np.sin(th)], -1))
+        P = np.stack([a * np.cos(th), np.full(n, y0 + c["depth"][k]), z_m + b * np.sin(th)], -1)
+        if float(m["cfg"].get("tilt", 0.0) or 0.0):          # a rest tilt carries the bag with the lips round it
+            P[:, 2] += tilt_dz(m["cfg"], P[:, 0], P[:, 2])
+        P = keep_behind(P)
         verts.append(P)
         follow.append(np.full(n, c["follow"][k]))
         cols.append(np.arange(n))
@@ -144,7 +204,11 @@ def cavity(m, V, cfg=None, shape=None, behind=0.0025):
 
 
 # ------------------------------------------------------------------------------------------------ teeth and tongue
-TEETH = dict(half=0.0108, n=25, height=0.0029, fang=0.0017, fang_x=0.0066, fang_w=0.0008, back=0.0036)
+# `half` the row's half width, or `reach` (> 0) that share of the closed mouth's half width (a row that spans a wider mouth);
+# `fang_sides` which of her sides have a fang ("L" +x, "R" -x); `white` lights them as the eye highlights are (full
+# ambient and an additive white sphere: white in the shadow of the lip, as a drawing's bared teeth are)
+TEETH = dict(half=0.0108, n=25, height=0.0029, fang=0.0017, fang_x=0.0066, fang_w=0.0008, back=0.0036, reach=0.0,
+             fang_sides=("L", "R"), white=False)
 TONGUE = dict(centre=(0.0, 0.0105, -0.0042), semi=(0.0075, 0.0072), tilt_deg=14.0, rings=3, spokes=12)
 
 
@@ -153,11 +217,12 @@ def teeth_geometry(A, m, cfg=None):
     up_idx = np.concatenate([[m["left"]], m["upper"][::-1], [m["right"]]])          # left corner -> right corner
     xs_u = A[up_idx, 0]
     o = np.argsort(xs_u)
-    xs = np.linspace(-c["half"], c["half"], c["n"])
+    half = c["reach"] * m["cfg"]["half_width"] if c["reach"] else c["half"]
+    xs = np.linspace(-half, half, c["n"])
     top = np.stack([np.interp(xs, xs_u[o], A[up_idx, k][o]) for k in range(3)], -1)
-    s = xs / c["half"]
+    s = xs / half
     h = c["height"] * (0.58 + 0.42 * np.sqrt(np.clip(1.0 - s * s, 0.0, 1.0)))
-    for sx in (-1.0, 1.0):
+    for sx in sorted(-1.0 if side == "R" else 1.0 for side in c["fang_sides"]):
         h = h + c["fang"] * np.exp(-(((xs - sx * c["fang_x"]) / c["fang_w"]) ** 2))
     bot = top + np.stack([np.zeros_like(xs), np.full_like(xs, c["back"]), -h], -1)
     V = np.empty((2 * len(xs), 3))
@@ -226,16 +291,21 @@ def _sm(t):
 
 
 def lip_field(P, side, cfg, up=0.0, dn=0.0, p=0.9, wx=0.0, cl=0.0, nar=0.0, pro=0.0, wave=0.0, drop=0.0, R=0.014,
-              lean=0.0):
+              lean=0.0, corner_r=0.013):
     """Skin offsets (n, 3) for a mouth shape. `P` rest positions, `side` (n,): +1 upper-lip margin vertices, -1 lower-lip
     margin vertices, 0 elsewhere. up / dn: how far the upper lip rises and the lower lip falls at the middle; p: the
     opening's profile exponent (smaller = rounder); wx: the corners move out by this much; cl: the corners rise; nar: the
     mouth narrows (fraction pulled in at the corners); pro: protrusion forward; wave: the closed line takes an omega
     shape (amplitude); drop: the whole lower face goes down; lean: lopsided, her left side moves 1 + lean times as much
-    and her right 1 - lean times (a smirk)."""
+    and her right 1 - lean times (a smirk); corner_r: the radius round each corner that wx and cl move (a corner that
+    moves far needs a wide one, or the skin beside it folds)."""
     c = SP.merge(DEFAULTS, cfg)
     hw, zm = c["half_width"], c["z"]
     x, z = P[:, 0], P[:, 2]
+    tilted = c if float(c.get("tilt", 0.0) or 0.0) else None
+    if tilted is not None:                           # a tilted mouth moves as the level one would, carried by the tilt
+        z = z - tilt_lift(tilted, x)
+        c = dict(c, tilt=0.0)
     d = z - slit_z(c, x)
     d = np.where(side > 0, np.maximum(d, 1e-9), np.where(side < 0, np.minimum(d, -1e-9), d))
     s = x / hw
@@ -249,7 +319,7 @@ def lip_field(P, side, cfg, up=0.0, dn=0.0, p=0.9, wx=0.0, cl=0.0, nar=0.0, pro=
         f = 1.0 * np.exp(-(s / 0.2) ** 2) - 1.7 * np.exp(-((a - 0.55) / 0.26) ** 2) + corner
         dz = dz + wave * f * _sm(1.0 - np.abs(d) / R)
     r = np.hypot(np.abs(x) - hw, z - zm)        # to the nearer corner (np.sign(0) would put a "corner" on the midline)
-    h = _sm(1.0 - r / 0.013)
+    h = _sm(1.0 - r / corner_r)
     dx = np.sign(x) * wx * h
     dz = dz + cl * h
     k = _sm(1.0 - np.hypot(x, z - zm) / 0.022)
@@ -258,7 +328,7 @@ def lip_field(P, side, cfg, up=0.0, dn=0.0, p=0.9, wx=0.0, cl=0.0, nar=0.0, pro=
     out = np.stack([dx, dy, dz], -1)
     if lean:
         out *= (1.0 + lean * np.clip(s, -1.0, 1.0))[:, None]
-    box = (np.abs(x) < 0.05) & (np.abs(z - zm) < 0.035)
+    box = (np.abs(x) < max(0.05, hw + corner_r)) & (np.abs(z - zm) < max(0.035, corner_r))   # all the corners carry
     out[~box] = 0.0
     return out
 
@@ -277,5 +347,7 @@ SHAPES = {
 }
 # にやり２ ([head.mouth] smirk = its lean): a wide open grin with sharp corners (the opening's profile exponent p > 1
 # narrows it to a point at each corner, out and up), the upper lip rising off the teeth so they show (their roots ride
-# the lip, their tips rise `teeth` of the way: the bared teeth stand a little taller, not long blocks)
+# the lip, their tips rise `teeth` of the way: the bared teeth stand a little taller, not long blocks). [head.mouth.smirk_shape]
+# overrides any of these keys: up / dn how far the lips open, p how sharp the corners, wx how far out and cl how high they
+# go (corner_r: over how wide a patch of skin), teeth how much of the teeth it bares
 SMIRK = dict(up=0.0050, dn=0.0110, p=1.6, wx=0.0110, cl=0.0090, teeth=0.45)

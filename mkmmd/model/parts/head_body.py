@@ -327,7 +327,7 @@ def build(ctx):
     skin = pieces[skin_name]
     sk_mat = tk.materials[skin_name]
     panel_of = {m.name: m.panel for m in tk.morphs if m.kind == "vertex"}
-    mixed = _mix_morphs(pieces, cfg.get("morphs") or (), panel_of)
+    mixed = mix_spec_morphs(pieces, cfg.get("morphs") or (), panel_of)
 
     # ---- boundary loops of the skin shell (head-local)
     V = skin.verts - pivot
@@ -528,7 +528,7 @@ def build(ctx):
     return Part("head", meshes=meshes, materials=[mats[n] for n in names] + extra_mats, bones=[], morphs=declared, info=info)
 
 
-def _mix_morphs(pieces, defs, panel_of):
+def mix_spec_morphs(pieces, defs, panel_of):
     """[[head.morphs]]: new vertex morphs mixed from the imported ones (head_edit.mix_morphs), each {name, en, panel,
     mix = {morph: weight or [left, right]}, midline, move = {material: [dx, dy, dz]}}; they join `panel_of` (so a bake
     compensates them like the others). Returns their part.Morph declarations."""

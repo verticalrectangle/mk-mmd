@@ -466,3 +466,177 @@ def test_the_cheeks_blush_is_as_strong_and_where_it_is_asked_and_may_be_hatched(
     lined = TX.face_skin(base, "#ffc0c0", cheek_k=0.3, nose_k=0.0, cheek_lines=3, line="#800000").astype(float)
     row = lined[y, x - 40:x + 40, 1] < 150.0                              # the strokes' dark red along the row
     assert int((np.diff(row.astype(int)) == 1).sum()) == 3
+
+
+def test_a_spec_opening_shapes_the_eye_and_the_lids_still_close(tmp_path):
+    """[head.eye.opening] sets the lid opening (a slanted cat eye: the inner corner low, the outer one high): the eye's
+    published outline runs through the asked corners, and the blink still closes the lid sheets onto one line."""
+    op = {"corner_in": [-0.0195, -0.0080], "corner_out": [0.0330, 0.0085],
+          "upper": [[-0.0110, 0.0110], [0.0210, 0.0215]], "lower": [[-0.0160, -0.0310], [0.0220, -0.0320]]}
+    part = build_head(tmp_path, {"eye": {"opening": op}})
+    e = part.info["eyes"]["L"]
+    xz, c = np.asarray(e["opening"]), np.asarray(e["pupil"])[[0, 2]]
+    inner, outer = xz[np.argmin(xz[:, 0])] - c, xz[np.argmax(xz[:, 0])] - c
+    assert outer[1] - inner[1] == pytest.approx(0.0165, abs=0.0015)      # the outer corner 16.5 mm over the inner one
+    assert np.ptp(xz[:, 0]) == pytest.approx(0.0525, abs=0.0015)
+    lids = mesh(part, "lids")
+    V = lids.verts + lids.morphs["まばたき"]
+    rows = edge_rows(None)
+    for side in ("L", "R"):
+        assert np.linalg.norm(V[rows[(side, "upper")]] - V[rows[(side, "lower")]], axis=1).max() < 2e-4
+
+
+def test_the_wing_carries_extra_lashes_as_separate_pointed_blades(tmp_path):
+    """[head.lashwing] extra adds long lashes beside the wing: each its own pointed blade (pieces lashwing2, lashwing3),
+    as long as asked from the middle of its root and heading as asked, none folded, the wing itself as it was; built,
+    the lines have no zero-area faces (Blender gives those no normal) and the blink folds the lashes into the line."""
+    from mkmmd.model.parts import head_eye as EY, head_shape as HS, head_skin as SK
+    shape = HS.HeadShape()
+    grid = SK.Grid(shape, dict(n_cols=80, face_deg=2.1, spacing_face=0.0042, spacing_neck=0.0048, spacing_top=0.0070))
+    eye = EY.add_eye(SK.SkinBuilder(shape, grid), "L")
+    extra = [[0.12, 0.42, 0.0085, 78.0], [0.80, 1.02, 0.0060, 40.0]]
+    plain = EY.upper_lines(eye)
+    lines = EY.upper_lines(eye, {"lashwing": {"extra": extra}})
+    assert "lashwing2" not in plain and "lashwing4" not in lines
+    assert np.array_equal(lines["lashwing"]["lo"], plain["lashwing"]["lo"])
+    cross = lambda a, b: a[0] * b[1] - a[1] * b[0]
+    for k, (_, _, length, angle) in enumerate(extra):
+        b = lines[f"lashwing{k + 2}"]
+        lo, hi = b["lo"], b["hi"]
+        assert b["tip"] and np.array_equal(lo[-1], hi[-1])
+        root = 0.5 * (lo[0] + hi[0])
+        assert np.linalg.norm(lo[-1] - root) == pytest.approx(length, rel=1e-6)
+        assert np.degrees(np.arctan2(*(lo[-1] - root)[::-1])) == pytest.approx(angle, abs=1e-6)
+        signs = {np.sign(cross(lo[i + 1] - lo[i], hi[i] - lo[i])) for i in range(len(lo) - 2)}
+        assert len(signs) == 1
+    part = build_head(tmp_path, {"lashwing": {"extra": extra[:1]}})
+    m = mesh(part, "lines")
+    V = np.asarray(m.verts)
+    area = [sum(np.linalg.norm(np.cross(V[f[i]] - V[f[0]], V[f[i + 1]] - V[f[0]])) for i in range(1, len(f) - 1))
+            for f in m.faces]
+    assert min(area) > 1e-12
+    base = build_head(tmp_path, {})
+    assert len(V) > len(mesh(base, "lines").verts)
+    assert moved(m, "まばたき").sum() > moved(mesh(base, "lines"), "まばたき").sum()
+
+
+def test_a_tilted_mouth_rests_in_a_closed_smirk(tmp_path):
+    """[head.mouth] tilt lifts one corner of the closed mouth (negative: her right, -x): that corner sits higher by the
+    tilt, the other where the smile puts it, and the mouth stays closed."""
+    part = build_head(tmp_path, {"mouth": {"tilt": -0.003}})
+    face, m = mesh(part, "face"), part.info["mouth"]
+    V = np.asarray(face.verts)
+    up = V[np.asarray(m["slit_upper"])]
+    left, right = up[np.argmax(up[:, 0])], up[np.argmin(up[:, 0])]
+    assert right[2] - left[2] == pytest.approx(0.003 * (abs(right[0]) / m["half_width"]) ** 2, abs=2e-4)
+    assert right[2] - left[2] > 0.002
+    lo = V[np.asarray(m["slit_lower"])]
+    o_up, o_lo = np.argsort(up[:, 0]), np.argsort(lo[:, 0])
+    assert np.abs(np.interp(lo[o_lo, 0], up[o_up, 0], up[o_up, 2]) - lo[o_lo, 2]).max() < 1e-6
+
+
+def test_the_generated_face_mixes_morphs_from_the_spec(tmp_path):
+    """[[head.morphs]] on the generated face: a new morph whose offsets in every mesh are the weighted sum of the named
+    morphs' (her smug face: the grin, the lids lowered, the brows down)."""
+    mix = {"にやり２": 1.0, "じと目": 0.35, "怒り": 0.6}
+    part = build_head(tmp_path, {"mouth": {"smirk": 0.4}, "morphs": [{"name": "ドヤ顔", "en": "smug", "mix": mix}]})
+    assert {m.name: m.panel for m in part.morphs}["ドヤ顔"] == "other"
+    moved_any = False
+    for m in part.meshes:
+        want = sum(w * m.morphs[k] for k, w in mix.items() if k in m.morphs)
+        if isinstance(want, int):
+            assert "ドヤ顔" not in m.morphs
+            continue
+        assert np.allclose(m.morphs["ドヤ顔"], want)
+        moved_any |= bool(np.abs(want).max() > 1e-4)
+    assert moved_any
+
+
+def test_the_smirk_takes_its_shape_from_the_spec(tmp_path):
+    """[head.mouth.smirk_shape] reshapes にやり２: its corners move out by its own `wx` (her left one 1 + smirk times as
+    much), and `corner_r` widens the patch of skin the corners carry, so skin 2 cm from a corner moves with it."""
+    def corner_moves(part):
+        face, m = mesh(part, "face"), part.info["mouth"]
+        V, d = np.asarray(face.verts), face.morphs["にやり２"]
+        ids = np.concatenate([m["slit_upper"], m["slit_lower"]])
+        corner = ids[np.argmax(V[ids, 0])]                            # her left corner
+        far = (np.abs(np.linalg.norm(V - V[corner], axis=1) - 0.020) < 0.002) & (V[:, 0] > V[corner, 0])
+        return d[corner, 0], np.abs(d[far]).max()
+    out0, far0 = corner_moves(build_head(tmp_path, {"mouth": {"smirk": 0.6}}))
+    out1, far1 = corner_moves(build_head(tmp_path, {"mouth": {"smirk": 0.6, "smirk_shape": {"wx": 0.004, "corner_r": 0.030}}}))
+    assert out1 == pytest.approx(1.6 * 0.004, rel=0.05)              # her left corner: 1 + smirk times wx
+    assert out0 > 2.4 * out1                                         # the default's wx is 0.011
+    assert far0 < 1e-9 < 1e-4 < far1
+
+
+def test_the_teeth_row_can_follow_the_mouth_with_one_fang_and_stay_white(tmp_path):
+    """[head.teeth] reach spans the row over that share of the closed mouth's half width (not `half` metres);
+    fang_sides = ["R"] gives her one fang, on her right (-x); white = true lights the teeth as the eye highlights are, so
+    they stay white in the lip's shadow."""
+    part = build_head(tmp_path, {"teeth": {"reach": 0.5, "fang_sides": ["R"], "fang": 0.004, "fang_x": 0.003,
+                                           "white": True}})
+    mo, hw = mesh(part, "mouth"), part.info["mouth"]["half_width"]
+    teeth = mo.mats.index(next(m.name for m in part.materials if m.name_en == "teeth"))
+    ids = sorted({i for f, k in zip(mo.faces, mo.face_mat) if k == teeth for i in f})
+    V = np.asarray(mo.verts)[ids]
+    roots, tips = V[0::2], V[1::2]
+    assert np.ptp(roots[:, 0]) == pytest.approx(hw, rel=0.02)
+    long = roots[:, 2] - tips[:, 2]
+    assert tips[np.argmax(long), 0] == pytest.approx(-0.003, abs=0.0008)
+    assert long[tips[:, 0] > 0].max() < long.max() - 0.003           # no fang on her left
+    mat = next(m for m in part.materials if m.name_en == "teeth")
+    assert mat.sphere_mode == "add" and tuple(mat.diffuse[:3]) == (0, 0, 0)
+
+
+def test_the_eye_takes_its_pupil_and_highlights_from_the_spec(tmp_path):
+    """[head.eye] iris_size and pupil_size set the iris's and the pupil's semi-axes, highlights the highlights (here one
+    per eye); the eye morphs still scale them (瞳小)."""
+    base = build_head(tmp_path, {})
+    part = build_head(tmp_path, {"eye": {"iris_size": [0.022, 0.025], "pupil_size": [0.006, 0.009],
+                                         "highlights": [[-0.008, 0.001, 0.004]]}})
+
+    def piece(p, mat_en, side):
+        m = mesh(p, "eyes")
+        k = m.mats.index(next(x.name for x in p.materials if x.name_en == mat_en))
+        ids = sorted({i for f, j in zip(m.faces, m.face_mat) if j == k for i in f})
+        V = np.asarray(m.verts)[ids]
+        return V[V[:, 0] > 0] if side == "L" else V[V[:, 0] < 0], m, ids
+    iris, _, _ = piece(part, "iris", "L")
+    assert np.ptp(iris[:, 0]) == pytest.approx(0.044, rel=0.02) and np.ptp(iris[:, 2]) == pytest.approx(0.050, rel=0.02)
+    pupil, _, _ = piece(part, "pupil", "L")
+    assert np.ptp(pupil[:, 0]) == pytest.approx(0.012, rel=0.02) and np.ptp(pupil[:, 2]) == pytest.approx(0.018, rel=0.02)
+    one, m, ids = piece(part, "highlight", "L")
+    two, _, _ = piece(base, "highlight", "L")
+    assert len(two) == 2 * len(one)
+    assert np.ptp(one[:, 0]) == pytest.approx(0.008, rel=0.02)
+    assert np.abs(m.morphs["瞳小"][ids]).max() > 1e-4
+
+
+def test_brow_moods_from_the_spec_set_and_add_brow_movements(tmp_path):
+    """[head.brow.moods] overrides a brow morph's parameters (怒り's inner ends pressed down further) and moves the brows in
+    any other face morph it names (笑い, which leaves the brows alone by default, relaxes them: the inner ends rise)."""
+    def inner_end(part, morph):
+        m = mesh(part, "lines")
+        V, d = np.asarray(m.verts), m.morphs.get(morph, np.zeros((len(m.verts), 3)))
+        tip = np.asarray(part.info["brows"]["L"])[0]                    # the left brow's inner end
+        near = np.linalg.norm(V - tip, axis=1) < 0.006
+        assert near.sum() >= 2
+        return d[near, 2].mean()
+    base = build_head(tmp_path, {})
+    part = build_head(tmp_path, {"brow": {"moods": {"angry": {"d_inner": -0.010}, "smile_eyes": {"d_inner": 0.005}}}})
+    assert inner_end(base, "笑い") == 0.0 < 0.004 < inner_end(part, "笑い")
+    assert inner_end(part, "怒り") < inner_end(base, "怒り") - 0.003 < 0.0
+    with pytest.raises(Exception, match="moods"):
+        build_head(tmp_path, {"brow": {"moods": {"grumpy": {"dz": 0.001}}}})
+
+
+def test_the_mouth_shapes_fade_out_before_their_bounds():
+    """A corner moved over a wide patch of skin (smirk_shape corner_r) fades out smoothly: the field is not cut off at a
+    fixed box round the mouth (a cut pinched the cheek into a dimple)."""
+    from mkmmd.model.parts import head_mouth as MO
+    cfg = dict(MO.DEFAULTS, half_width=0.026)
+    x = np.linspace(0.001, 0.09, 891)
+    P = np.stack([x, np.full_like(x, -0.1), np.full_like(x, cfg["z"] + 0.004)], -1)
+    d = MO.lip_field(P, np.zeros(len(x)), cfg, wx=0.0075, cl=0.006, corner_r=0.040)
+    assert np.abs(np.diff(d, axis=0)).max() < 2e-4
+    assert np.abs(d[x > 0.0665]).max() == 0.0

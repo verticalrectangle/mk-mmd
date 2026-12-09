@@ -56,7 +56,8 @@ class Lids:
         self.sg = eye["sign"]
         self.cx, self.cz = eye["centre"]
         self.bar, self.alm, self.dip = eye["lid_shell"], eye["alm"], eye["dip"]
-        up, lo = EY.lid_curves(600)
+        self.op = eye["opening"]
+        up, lo = self.op.lid_curves(600)
         self.u_in, self.u_out = float(up[0, 0]), float(up[-1, 0])
         self.up, self.lo = self._fn(up), self._fn(lo)
         self.nu = nu or SHEET["nu"]
@@ -66,9 +67,9 @@ class Lids:
         step = np.maximum(np.hypot(np.diff(ug), np.diff(self.up(ug))), np.hypot(np.diff(ug), np.diff(self.lo(ug))))
         arc = np.concatenate([[0.0], np.cumsum(step)])
         self.u = np.interp(np.linspace(0.0, arc[-1], self.nu), arc, ug)
-        self.s = EY.lid_s(self.u)                     # lid parameter of each column
+        self.s = self.op.lid_s(self.u)                # lid parameter of each column
         self.vU, self.vL = self.up(self.u), self.lo(self.u)
-        self.chord = EY.CORNER_IN[1] + self.s * (EY.CORNER_OUT[1] - EY.CORNER_IN[1])
+        self.chord = self.op.chord(self.s)
 
     @staticmethod
     def _fn(c):
@@ -249,7 +250,8 @@ def lid_morphs(M, H):
                 if np.abs(delta).max() > 0:
                     book.add(name, "lids", delta, rows)
             # strips
-            st = {p: H.strips[f"{p}.{sd}"] for p in ("lash", "lashfork", "lashwing", "crease", "lashlow")}
+            wings = [k[:-len(sd) - 1] for k in H.strips if k.startswith("lashwing") and k.endswith(f".{sd}")]
+            st = {p: H.strips[f"{p}.{sd}"] for p in ("lash", "lashfork", *wings, "crease", "lashlow")}
 
             def move(piece, lo_t, hi_t):
                 _move(book, name, H, f"{piece}.{sd}", L, st[piece], lo_t, hi_t, piece_rows)
@@ -267,7 +269,7 @@ def lid_morphs(M, H):
                 up = lambda P, d: P + np.stack([np.zeros_like(d), d], -1)
                 if bk == "hang":
                     drop = lambda q: np.interp(L.u_in + q * (L.u_out - L.u_in), L.u, bp - L.vU)
-                    held = lambda P: drop(np.clip(EY.lid_s(P[:, 0]), *lash["hold"]))
+                    held = lambda P: drop(np.clip(L.op.lid_s(P[:, 0]), *lash["hold"]))
                     lo_t = up(lash["lo"], np.where(s < ends[1], drop(ends[1]), 0.0))
                     on_lid = (s >= ends[1]) & (s <= 1.0)
                     u = L.u_in + s[on_lid] * (L.u_out - L.u_in)
@@ -277,13 +279,13 @@ def lid_morphs(M, H):
                     held = lambda P: np.full(len(P), bp)
                     lo_t, hi_t = up(lash["lo"], bp * outer), up(lash["hi"], bp * outer)
                 move("lash", lo_t, hi_t)
-                for p in ("lashfork", "lashwing", "crease"):
+                for p in ("lashfork", *wings, "crease"):
                     move(p, up(st[p]["lo"], held(st[p]["lo"])), up(st[p]["hi"], held(st[p]["hi"])))
             else:
                 path, n = L.closed_line(bk, s, bp, ends)
                 w = L.band_width(s, ends[0])
                 move("lash", path - 0.5 * w[:, None] * n, path + 0.5 * w[:, None] * n)
-                for p in ("lashfork", "lashwing"):            # the blades fold into the drawn line (its inner end, its flick)
+                for p in ("lashfork", *wings):                # the blades fold into the drawn line (its inner end, its flick)
                     F = L.band_path(bk, st[p]["s"], bp, ends)
                     move(p, F, F)
                 cr = st["crease"]

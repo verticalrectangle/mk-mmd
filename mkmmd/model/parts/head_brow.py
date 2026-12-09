@@ -41,6 +41,18 @@ def edges(P, w):
     return P - 0.5 * w[:, None] * n, P + 0.5 * w[:, None] * n
 
 
+def moods(cfg=None):
+    """The brow morphs for the [head.brow] table `cfg`: MORPHS with its `moods` merged in key by key ({morph key:
+    centreline parameters}); a key of another face morph (head_morph.NAMES: smile_eyes, calm, ...) moves the brows in
+    that morph too (a smile that relaxes brows drawn in a V at rest)."""
+    from .head_morph import NAMES
+    over = (cfg or {}).get("moods") or {}
+    bad = [k for k in over if k not in NAMES]
+    if bad:
+        raise ValueError(f"[head.brow.moods] {bad}: not face morphs (have {sorted(NAMES)})")
+    return SP.merge(MORPHS, over)
+
+
 # morph name -> centreline parameters (see `centreline`); metres
 MORPHS = {
     "brow_up": dict(dz=0.0050),

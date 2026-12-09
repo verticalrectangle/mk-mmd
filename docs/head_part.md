@@ -76,11 +76,24 @@ The eyes sit on the planes, their outer corners further back than the inner ones
   middle, (1 - (x / half_width)^2)^2 of it sideways, and the rings round it take their share, so seen from the side the upper lip
   ends in an edge over a notch and the lower lip comes out under it (a line painted on a smooth face disappears in profile; a
   fold catches the outline and the shadow). The mouth shapes move the lips in z and keep the fold's depth; the corner shapes
-  (口角上げ / 口角下げ, the corners' share of い, え, にやり) are bumps round each corner, the middle of the lips left still. The
+  (口角上げ / 口角下げ, the corners' share of い, え, にやり) are bumps round each corner, the middle of the lips left still.
+  `[head.mouth] tilt` (metres, default 0) rests the closed mouth in a small smirk: her left corner that much higher (negative: her
+  right), the line rising to it along the smile's curve; every mouth shape starts from it. The slit is cut level in its block
+  of grid rows and the tilt then lifts the region (`head_mouth.tilt_dz`): within `TILT_HOLD` (6 mm) of the slit the lips, the
+  rows they are cut between and the interior rise as one piece, fading over `TILT_REACH` (15 mm) above, below and beyond the
+  raised corner (and towards the jaw's edge, where the face turns away); the mouth shapes are computed in the level mouth's
+  frame (`tilt_lift`), so a tilted mouth opens as cleanly as a level one (a slit tilted past its rows folded its raised
+  corner). The shapes' fields reach as far as their corners carry (`hw + corner_r`), not a fixed box (a cut there pinched
+  the cheek). `smirk` < 0 leans にやり２ to her right,
+  and `[head.mouth.smirk_shape]` overrides its shape (`head_mouth.SMIRK`): `up` / `dn` how far the lips open, `p` how sharp the
+  corners, `wx` / `cl` how far out and up they go, `corner_r` the radius of skin round each corner that carries them (default
+  13 mm: a corner moved further than about half of it folds the skin beside it), `teeth` how far the teeth's tips follow the
+  lip (less bares more of them). The
   interior bag's inner rings stay behind the skin in front of them at rest (`cavity(..., shape)`) and in every mouth morph
   (`build_mouth_morphs`): they follow the lips further than the skin under the lower lip does. The upper teeth hang from the
-  upper lip's edge (`[head.teeth]`: `height`, `half` width, `back`, and the two fangs' `fang` length, `fang_x`, `fang_w`;
-  `head_mouth.TEETH`); in にやり２ (a wide grin whose opening narrows to a sharp point at each corner: `head_mouth.SMIRK`'s
+  upper lip's edge (`[head.teeth]`: `height`, `half` width, or `reach`, that share of the closed mouth's half width (a row that
+  follows a wider mouth), `back`, and the fangs' `fang` length, `fang_x`, `fang_w`, `fang_sides` (`["L", "R"]`: which of
+  her sides has one), `white` (lit as the eye highlights are: white in the lip's shadow); `head_mouth.TEETH`); in にやり２ (a wide grin whose opening narrows to a sharp point at each corner: `head_mouth.SMIRK`'s
   profile exponent `p` > 1) the lip rises off them: their roots ride the lip, their tips rise `SMIRK["teeth"]` (0.45) as
   much, so the bared teeth stand a little taller (not long blocks) and no gap opens above them. The 照れ blush patches wait
   1.2 mm under the cheeks and follow the skin through every mouth shape (each vertex the mix of its four nearest skin vertices'
@@ -89,9 +102,12 @@ The eyes sit on the planes, their outer corners further back than the inner ones
   `cheek_strength` (0.40), `cheek_at` (`[radians round the head from its front, metres up]`, `head_tex.CHEEK_AT`),
   `cheek_size`, and `cheek_lines`, that many short slanted strokes of `cheek_line` across each cheek, as a drawing marks a
   blush.
-- **Eyes** (`head_eye`, `[head.eye]`): an anime eye, not an eyeball. The opening (`CORNER_IN/OUT`, `UPPER`, `LOWER`): the upper lid
+- **Eyes** (`head_eye`, `[head.eye]`): an anime eye, not an eyeball. The opening (`head_eye.Opening`, `[head.eye.opening]`:
+  `corner_in`, `corner_out` and the handles `upper`, `lower` of the two lids' Beziers, `[u, v]` metres from the iris centre, and
+  `centre`, a point inside it; the defaults `CORNER_IN/OUT`, `UPPER`, `LOWER`, `OPEN_CENTRE`): by default the upper lid
   a flat-topped arch that comes down an almost vertical outer side into the outer corner at mid-height, the lower lid a round bowl
-  rising into it; seen from the side the lower lid runs straight back and the eye's outer end tucks into the head. Each lid moves
+  rising into it (a cat eye: the inner corner low, the upper lid one line rising to a high outer corner and cutting the iris's top;
+  lower the band's `peel_v` with it, so the band meets the lid where it rises); seen from the side the lower lid runs straight back and the eye's outer end tucks into the head. Each lid moves
   steadily outward (u never decreases along it), so the lid sheets and the closed-eye drawings are functions of u; everything along
   the lids is placed by the lid parameter `lid_s` (0 at the inner corner, 1 at the outer). The lid margins and the lid sheets ride on
   the lid shell (`LidShell`), which follows the face: `centre_depth` behind it over the upper part of the eye, so the upper lid's
@@ -108,7 +124,8 @@ The eyes sit on the planes, their outer corners further back than the inner ones
   needs: by the skin where they turn outside the opening (every `gaze`) and by the closed lid sheets (`SHEET_GAP` over the shell)
   inside it (every `blink_gaze`), each by `iris_clear`. Nothing covers them in the open eye, so they sit about as far behind the
   face as drawn eyes do (about 5 mm): from the front a drawn circle, from the side mostly iris with a crescent of white, not a deep
-  white bowl. The highlights float `highlight_gap` in front of the iris on their own bones `左ハイライト` / `右ハイライト`, granted
+  white bowl. `iris_size` and `pupil_size` set the iris's and the pupil's semi-axes (`IRIS`, `PUPIL`), `highlights` the highlights (`[dx, dz, radius]` each from the iris
+  centre, one or more; `HIGHLIGHTS`). The highlights float `highlight_gap` in front of the iris on their own bones `左ハイライト` / `右ハイライト`, granted
   `highlight_follow` of the eyes' (`両目`) rotation: a reflection lags behind the gaze and shifts against the iris as the head
   turns. All eye layers carry the iris plane's normal (flat, evenly lit).
 - **Lines** (`upper_lines`): the upper lash band starts in a point beside the inner corner (`UPPER_LASH` `tail`), meets the upper lid
@@ -117,10 +134,15 @@ The eyes sit on the planes, their outer corners further back than the inner ones
   its lid parameters run below 0 along the tail and on to 1 + `OUTER_RUN` down the outer side. Two blades lie over it: the fork, a
   second point at the inner end (`LASH_FORK`: `length` and `angle` from the notch between it and the tail), and the wing on the
   top-outer corner (`LASH_WING`: `root` and `base` on the band's top edge between the turn and the elbow, `length` and `angle` from
-  their middle); the inner lid rim under the band is lash-coloured. The crease (`CREASE`) is the double-eyelid line: a stroke over the
+  their middle; `extra` more long lashes beside it, blades like the wing (pieces `lashwing2`, `lashwing3` ...: they fold into the closed
+  line and move with the band as the wing does), each `[root, base, length, angle]`, root and base along the band's outer
+  edge from the turn (0) over the elbow (1) to its outer point (2); they are decals, so their points must stay on the face's
+  front); the inner lid rim under the band is lash-coloured. The crease (`CREASE`) is the double-eyelid line: a stroke over the
   inner half, pointed at both ends. Curves between these points leave and arrive along the given directions (`_hermite`), so every
   shape is set by points, lengths and angles. The lower lash lies under the bottom of the lower lid, heaviest towards its outer end;
-  brows are crescents pointed at both ends. The closed-eye drawings (`head_lid`) start in a point `CLOSED_TAIL` from the inner
+  brows are crescents pointed at both ends (`[head.brow]`: `x`, `z`, `arch`, `slope`, `thick`; `head_brow.BROW`), their morphs
+  changes of the centre line (`head_brow.MORPHS`); `[head.brow.moods]` `{morph key: parameters}` overrides those key by key and
+  moves the brows in any other face morph it names (`smile_eyes`, `calm`: smiles that relax brows drawn in a V at rest). The closed-eye drawings (`head_lid`) start in a point `CLOSED_TAIL` from the inner
   corner and end in a flick down and out (`CLOSED_FLICK`, the band's run down the outer side, scaled with the spec's `out_v`
   by `closed_flick`: a band that drops less closes into a shorter flick), rounded over about 1 mm where they
   turn; the fork and the wing fold into the drawn line, the crease follows it (fades in hau). An eye that stays open (the moods'
@@ -188,7 +210,9 @@ with `color` set the generated ears take the skin colour of the band's inner rin
 | `move` | {} | `{material: [dx, dy, dz]}` metres: that whole material moved rigidly in the morph (eye highlights dropping with a lowered lid) |
 | `midline` | 0.012 | metres across her middle over which a per-side `mix` blends from one side's weight to the other's |
 
-A semantic name for rig.json comes from `core.bonemap.MORPHS` (`sleepy`: ねむい, 眠い; `smug`: ドヤ顔, ドヤ).
+A semantic name for rig.json comes from `core.bonemap.MORPHS` (`sleepy`: ねむい, 眠い; `smug`: ドヤ顔, ドヤ). The generated face
+(`source = "param"`, `head.mixed_morphs`) takes `[[head.morphs]]` too: `mix` of its own morphs (any of its 28, にやり２ when asked),
+`move` naming its meshes (`face`, `eyes`, `lines`, `lids`, `mouth`, `blush`).
 
 ### Edits (`[head.edit]`, `head_edit.py`)
 

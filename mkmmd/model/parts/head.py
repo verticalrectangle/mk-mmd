@@ -310,6 +310,24 @@ def colors_of(ctx):
     return out
 
 
+def mixed_morphs(book, verts, defs):
+    """[[head.morphs]] on the generated face: new morphs mixed from its own (head_body.mix_spec_morphs, the imported face's
+    rule: `mix` {morph: weight or [left, right]}, `midline`, `panel`, `en`; `move` names the face's meshes). `book`: the
+    MorphBook, `verts` {mesh: vertices}. The new offsets go into the book; returns their part.Morph declarations."""
+    if not defs:
+        return []
+    from . import head_body
+    pieces = {mesh: SimpleNamespace(verts=np.asarray(v, float), morphs={k: d[mesh] for k, d in book.data.items() if mesh in d})
+              for mesh, v in verts.items()}
+    panel_of = {v[0]: v[1] for v in HM.NAMES.values() if v[0] in book.data}
+    out = head_body.mix_spec_morphs(pieces, defs, panel_of)
+    for mesh, p in pieces.items():
+        for m in out:
+            if m.name in p.morphs:
+                book.data.setdefault(m.name, {})[mesh] = p.morphs[m.name]
+    return out
+
+
 @builder("head", needs=("body",))
 def build(ctx):
     cfg = ctx.cfg or {}
@@ -409,7 +427,7 @@ def build(ctx):
         up = upper[side]
         for name, sh, mat, h in (("lash", up["lash"], M_LASH, EY.LASH_HEIGHT),
                                  ("lashfork", up["lashfork"], M_LASH, EY.LASH_HEIGHT * 1.05),     # the blades lie over the band
-                                 ("lashwing", up["lashwing"], M_LASH, EY.LASH_HEIGHT * 1.1),
+                                 *((k, up[k], M_LASH, EY.LASH_HEIGHT * 1.1) for k in up if k.startswith("lashwing")),
                                  ("lashlow", EY.lower_lash(e, cfg.get("lashlow")), M_LASH_LOW, EY.LASH_HEIGHT * 0.9),
                                  ("crease", up["crease"], M_CREASE, EY.LASH_HEIGHT * 0.8)):
             lo = np.stack([cx + sg * sh["lo"][:, 0], cz + sh["lo"][:, 1]], -1)
@@ -461,9 +479,9 @@ def build(ctx):
         lines.add(f"lip{key}", P, orient(P, faces), M_LIP, {HEAD: 1.0})
         decals[f"lip{key}"] = dec
     hwm = mouth["cfg"]["half_width"]                                  # a tiny darker accent that turns up at each corner
-    zc = float(MO.slit_z(mouth["cfg"], np.array([hwm]))[0])
     tt = np.linspace(0.0, 1.0, 5)
     for sgx, nm in ((1.0, "L"), (-1.0, "R")):
+        zc = float(MO.slit_z(mouth["cfg"], np.array([sgx * hwm]))[0])     # each corner's own height (a tilted mouth)
         x = sgx * (hwm - 0.0006 + 0.0018 * tt)
         z = zc + 0.0012 * tt
         dec, faces = bind_strip(surf, np.stack([x, z], -1), np.stack([x, z + np.sin(np.pi * tt) ** 0.7 * 0.00075], -1), 0.0004,
@@ -530,6 +548,8 @@ def build(ctx):
     book = M.book
     for side in ("L", "R"):
         book.add(HM.NAMES["blush"][0], "blush", blush_up[side], np.arange(*blush.pieces[f"blush.{side}"]))
+    mixed = mixed_morphs(book, {"face": V, "eyes": eye_mesh.V, "lines": lines.V, "lids": lids_mesh.V, "mouth": mouth_mesh.V,
+                                "blush": blush.V}, cfg.get("morphs") or ())
 
     # ---- materials and textures
     skin_col = TX.hex_rgb(col["skin"].get("base", "#f1e7d6"))
@@ -564,7 +584,8 @@ def build(ctx):
     sclera_cols = SP.merge(col["eyes"], None)
     sclera_cols["sclera"] = mix_hex(sclera_cols.get("sclera", "#f6f1f2"), "#ffffff", 0.45)
     sclera_cols["sclera_shadow"] = mix_hex(sclera_cols.get("sclera_shadow", "#cfc8d6"), "#ffffff", 0.25)
-    sclera_tex = ctx.save_png("sclera", TX.sclera(sclera_cols, EY.sclera_frame(), skin=skin_base, shade=float(cfg.get("lash_shadow", 0.22))))
+    sclera_tex = ctx.save_png("sclera", TX.sclera(sclera_cols, EY.sclera_frame(op=eyes["L"]["opening"]), skin=skin_base,
+                                                  shade=float(cfg.get("lash_shadow", 0.22))))
     white = ctx.save_png("white_sphere", TX.white_sphere())
     edge = TX.hex_rgb(col["skin"].get("outline", "#8a6a62"))
 
@@ -576,6 +597,7 @@ def build(ctx):
                         ambient=(float(a[0]), float(a[1]), float(a[2])), toon="", edge=False,
                         drop_shadow=False, self_shadow=False, self_shadow_map=False, **kw)
     ec = col["eyes"]
+    teeth_white = bool(SP.merge(MO.TEETH, cfg.get("teeth"))["white"])
     blush_tex = ctx.save_png("blush", TX.blush(col["skin"].get("blush_morph", "#ee7a86")))
     mats = [
         Material(M_SKIN, name_en="face", diffuse=shared["diffuse"], specular=shared["specular"],
@@ -597,7 +619,10 @@ def build(ctx):
         flat_mat(M_LIPC, "mouth corners", mix_hex(col["mouth"].get("lip_line", "#c7a19a"), "#7a2c38", 0.7), k=0.85),
         flat_mat(M_MOUTH, "mouth interior", col["mouth"].get("interior", "#7a1824"), k=0.85),
         flat_mat(M_TONGUE, "tongue", col["mouth"].get("tongue", "#e8727f"), k=0.9),
-        flat_mat(M_TEETH, "teeth", col["mouth"].get("teeth", "#fffaf2"), k=0.95),
+        flat_mat(M_TEETH, "teeth", col["mouth"].get("teeth", "#fffaf2"), k=0.95) if not teeth_white else
+        Material(M_TEETH, name_en="teeth", diffuse=(0, 0, 0, 1), ambient=tuple(float(v) for v in
+                 TX.hex_rgb(col["mouth"].get("teeth", "#fffaf2"))), sphere=white, sphere_mode="add", toon="", edge=False,
+                 drop_shadow=False, self_shadow=False, self_shadow_map=False),
         Material(M_BLUSH, name_en="blush", diffuse=(0.62, 0.62, 0.62, 0.62), ambient=(0.38, 0.38, 0.38), texture=blush_tex,
                  toon="", edge=False, alpha_blend=True, drop_shadow=False, self_shadow=False, self_shadow_map=False),
     ]
@@ -608,7 +633,7 @@ def build(ctx):
               lines.mesh(frame, morphs_of("lines")), lids_mesh.mesh(frame, morphs_of("lids")),
               mouth_mesh.mesh(frame, morphs_of("mouth")), ears.mesh(frame), blush.mesh(frame, morphs_of("blush"))]
     declared = {v[0]: Morph(v[0], v[1], v[2]) for v in HM.NAMES.values()}
-    morph_list = [declared[k] for k in book.names() if k in declared]
+    morph_list = [declared[k] for k in book.names() if k in declared] + mixed
 
     # ---- published information (model space)
     info = published(shape, frame, eyes, brows, ear_info, nc, guides, nt, grid_cfg)

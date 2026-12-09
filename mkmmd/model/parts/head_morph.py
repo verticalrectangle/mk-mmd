@@ -5,6 +5,7 @@ are bound to the skin and follow it (head_decal), eyeball layers and the mouth i
 The result is one (n, 3) offset array per mesh and morph, in head-local metres (the caller scales them to model space)."""
 import numpy as np
 
+from .. import spec as SP
 from . import head_brow as HB
 from . import head_eye as EY
 from . import head_mouth as MO
@@ -85,8 +86,9 @@ class Morpher:
             e = H.eyes_info[sd]
             lay, gaps = e["layers"], EY.eye_gaps(e)
             cx, cz = e["centre"]
+            lights = [p[:-len(sd) - 1] for p in H.eyes.pieces if p.startswith("highlight") and p.endswith(f".{sd}")]
             for piece, k, gap in (("iris", k_iris, gaps["iris"]), ("pupil", k_pupil, gaps["pupil"]),
-                                  ("highlight1", k_hl, gaps["highlight"]), ("highlight2", k_hl, gaps["highlight"])):
+                                  *((p, k_hl, gaps["highlight"]) for p in lights)):
                 rows = piece_rows(H.eyes, f"{piece}.{sd}")
                 P = np.asarray(H.eyes.V)[rows]
                 if piece.startswith("highlight"):
@@ -138,7 +140,7 @@ def build_eye_and_brow_morphs(M):
     M.eye_layers(n("pupils_small"), k_iris=0.86, k_pupil=0.52, k_hl=0.95)
     M.eye_layers(n("surprised"), k_iris=0.93, k_pupil=0.68, k_hl=1.05)
     M.eye_layers(n("hau"), k_iris=0.92, k_pupil=0.9, k_hl=1.12, dv=0.0010)
-    for key, params in HB.MORPHS.items():
+    for key, params in HB.moods(M.H.brow_cfg).items():
         M.brows(n(key), **params)
 
 
@@ -165,7 +167,7 @@ def build_mouth_morphs(M, behind=0.0035):
     shapes = dict(MO.SHAPES)
     lean = float(m["cfg"].get("smirk", 0.0) or 0.0)
     if lean:
-        shapes["smirk"] = dict(MO.SMIRK, lean=lean)
+        shapes["smirk"] = dict(SP.merge(MO.SMIRK, m["cfg"].get("smirk_shape")), lean=lean)
     for key, params in shapes.items():
         params = dict(params)
         bare = float(params.pop("teeth", 1.0))           # how far the teeth's tips rise with the upper lip (< 1 bares them)
