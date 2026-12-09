@@ -346,6 +346,49 @@ def test_upper_arm_broadens_the_upper_arms_and_leaves_the_forearms(donor, tmp_pa
     assert n >= 12 and abs(r1 / r0 - 1.0) < 0.005, r1 / r0
 
 
+def test_hips_and_thigh_slim_the_hips_and_thighs_and_leave_the_waist(donor, tmp_path):
+    """[body] thigh = [0.85, 1.0] slims each thigh by its girth factor (0.85 at the hip joint, 1 at the knee, linear
+    between: half way down, where the skin is wholly the leg's, a ring by 0.925) and [body] hips = 0.8 brings the
+    torso's flesh outside the hip joints in (the hips at the joints' height narrower by more than 1.5 cm); the joints,
+    the waist and the shins stay as they were."""
+    slim = make(tmp_path, "body.hips=0.8", "body.thigh=[0.85, 1.0]")
+    head = lambda part, n: np.asarray(next(b for b in part.bones if b.name == n).head, float)
+    assert all(np.allclose(head(slim, n), head(donor, n)) for n in ("左足", "左ひざ", "左足首", "上半身"))
+    W = donor.meshes[0].weights
+    on_thigh = np.asarray(W["左足"], float) > 0.95
+    on_shin = np.asarray(W["左ひざ"], float) > 0.95
+    hip, knee, ank = head(donor, "左足"), head(donor, "左ひざ"), head(donor, "左足首")
+    (r0, r1), n = _ring_radii((donor, slim), hip, knee, 0.5, on_thigh)
+    assert n >= 12 and abs(r1 / r0 - 0.925) < 0.02, r1 / r0
+    (r0, r1), n = _ring_radii((donor, slim), knee, ank, 0.5, on_shin)
+    assert n >= 12 and abs(r1 / r0 - 1.0) < 0.005, r1 / r0
+
+    def width(part, z):
+        V = np.asarray(part.meshes[0].verts, float)
+        return float(np.ptp(V[np.abs(V[:, 2] - z) < 0.005, 0]))
+    assert width(donor, hip[2]) - width(slim, hip[2]) > 0.015
+    waist = float(head(donor, "上半身")[2]) + 0.03
+    assert width(slim, waist) == pytest.approx(width(donor, waist), abs=0.002)
+
+
+def test_a_girth_list_shapes_the_leg_along_its_length(donor, tmp_path):
+    """[body] shin as a list is the shins' girth at equal steps from the knee to the ankle, linear between: with [1.1,
+    0.9, 1.0] a ring half way down is 0.9 of the donor's and one a quarter of the way down 1.0, where the skin is wholly
+    the shin's (a soft knee, a trimmed calf); the joints and the thighs stay as they were."""
+    prof = make(tmp_path, "body.shin=[1.1, 0.9, 1.0]")
+    head = lambda part, n: np.asarray(next(b for b in part.bones if b.name == n).head, float)
+    assert all(np.allclose(head(prof, n), head(donor, n)) for n in ("左足", "左ひざ", "左足首"))
+    W = donor.meshes[0].weights
+    on_shin = np.asarray(W["左ひざ"], float) > 0.95
+    on_thigh = np.asarray(W["左足"], float) > 0.95
+    hip, knee, ank = head(donor, "左足"), head(donor, "左ひざ"), head(donor, "左足首")
+    for f, want in ((0.5, 0.9), (0.25, 1.0)):
+        (r0, r1), n = _ring_radii((donor, prof), knee, ank, f, on_shin)
+        assert n >= 12 and abs(r1 / r0 - want) < 0.01, (f, r1 / r0)
+    (r0, r1), n = _ring_radii((donor, prof), hip, knee, 0.5, on_thigh)
+    assert n >= 12 and abs(r1 / r0 - 1.0) < 0.005, r1 / r0
+
+
 def test_the_skins_toon_step_sits_where_toon_edge_and_toon_soft_put_it(tmp_path):
     """[body.skin] toon_edge and toon_soft place the skin's toon ramp's step into the shade and set its width (the
     ramp's rows run from the lit white at the top to the shade at the bottom, as MMD reads it): with 0.40 and 0.25 the

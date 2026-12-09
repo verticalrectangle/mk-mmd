@@ -7,8 +7,11 @@ Spec `[socks]` (sizes in metres x S, S = head_tip.z / 1.7 with leg_extra left ou
   top     0.105   the cuff's edge above the ankle joints
   snug    0.0020  off the skin up to `rise` 0.052 above the ankle joints (inside a shoe), then `loose` 0.0050 (over pants)
   roll    0.0045  the cuff's edge closed back towards the skin; `relax` 6, `gap` 0.0015
+  slouch  {amp 0, folds 2.5}: above `rise` the knit stands up to `amp` further off in `folds` soft rings up to the cuff,
+          a loose sock slouched down the leg
   ink     drawn rib lines (outfit_ink) from the ankle joints up to the cuff every `ribs` 0.016 round the leg, `width`
           0.0022 wide (`enabled` true, `seed`)
+  shade   [0.80, 0.78, 0.86] the knit's toon shade multiplier (lighter keeps a pale sock pale in the studio's shade)
 `[colors.socks]` knit (cream), ink (the lines). Materials 靴下 (ribbed, double sided, outlined dark) and 靴下線 (ink)."""
 import numpy as np
 
@@ -22,7 +25,8 @@ from . import outfit_shell as SH
 from . import outfit_wear as WR
 
 DEFAULTS = {"top": 0.105, "snug": 0.0020, "rise": 0.052, "loose": 0.0050, "roll": 0.0045, "relax": 6, "gap": 0.0015,
-            "ink": {"enabled": True, "width": 0.0022, "ribs": 0.016, "seed": 5}}
+            "slouch": {"amp": 0.0, "folds": 2.5}, "ink": {"enabled": True, "width": 0.0022, "ribs": 0.016, "seed": 5},
+            "shade": [0.80, 0.78, 0.86]}
 COLORS = {"knit": "#e1dfd7", "ink": "#4a4540"}
 MAT = "靴下"
 MAT_INK = "靴下線"
@@ -42,6 +46,12 @@ def socks(fit, body_part, cfg, soup):
     t = G.smoothstep(np.clip((sh.fields["z"] - z_ank - c["rise"] * S) / (0.02 * S), 0.0, 1.0))
     dist = (c["snug"] + (c["loose"] - c["snug"]) * t) * S
     P = sh.offset(dist, relax=c["relax"], fit=fit, gap=c["gap"] * S)
+    sl = c["slouch"]
+    if sl["amp"]:                         # after the offset's smoothing, which would flatten the rings
+        z0 = z_ank + c["rise"] * S
+        s = np.clip((sh.fields["z"] - z0) / max(z_top - z0, 1e-6), 0.0, 1.0)
+        extra = sl["amp"] * S * t * (0.5 - 0.5 * np.cos(2.0 * np.pi * sl["folds"] * s))
+        P = P + G.unit(P - fit.skin.closest(P)[1]) * extra[:, None]
     u = SH.limb_angle(sh.verts, L, SH.LEG_CHAIN, ref=(0.0, -1.0, 0.0))
     tops = [lp for lp in sh.loops() if float(np.mean(sh.fields["z"][lp])) > z_top - 0.01 * S]
     soup.add(sh.patch(P, u, -sh.verts[:, 2], u_rep=round(0.30 / WR.TILE), v_scale=1.0 / WR.TILE, tag="socks", rims=tops,
@@ -64,7 +74,8 @@ def build(ctx):
     col = WR.colours(ctx, "socks", COLORS)
     soup = G.Soup("socks", [MAT, MAT_INK])
     info = socks(fit, ctx.need("body"), cfg, soup)
-    mats = [WR.material(ctx, MAT, "knit", col["knit"], WR.rib(col["knit"], ribs=10, depth=0.10), shadow=(0.80, 0.78, 0.86)),
+    mats = [WR.material(ctx, MAT, "knit", col["knit"], WR.rib(col["knit"], ribs=10, depth=0.10),
+                        shadow=tuple(float(x) for x in cfg["shade"])),
             WR.ink_material(ctx, MAT_INK, "ink", col["ink"])]
     mesh = soup.mesh()
     ctx.log(f"cuffs at {info['z_top']:.3f} m ({info['cuffs']}), above the ankles at least {info['min_gap'] * 1000:.1f} mm "

@@ -12,6 +12,8 @@ from mkmmd.model import lab as LAB
 from mkmmd.model import skin as SK
 from mkmmd.model import spec as SP
 from mkmmd.model.parts import outfit as OU
+from mkmmd.model.parts import outfit_geo as G
+from mkmmd.model.parts import outfit_legs as LG
 from mkmmd.model.parts import outfit_fit as OF
 from mkmmd.model.parts import outfit_ink as INK
 from mkmmd.model.parts import outfit_rig as ORIG
@@ -876,6 +878,121 @@ def test_the_sneakers_face_sits_on_the_foot(dressed):
     rows = np.flatnonzero(lace)
     assert len(rows) >= int(c["laces"]["count"])
     assert all(ink[r - 2:r].any() and ink[r + 1:r + 3].any() for r in rows)
+
+
+def _left_canvas(fit, cfg, under, grids=None):
+    """The left shoe's canvas (upper and collar) built by sneakers() with `cfg` and the garments `under` it."""
+    soup = G.Soup("t", ["a", "b"])
+    info = SN.sneakers(fit, cfg, soup, under, grids)
+    m = soup.mesh()
+    V = np.asarray(m.verts)
+    used = np.unique([i for f, k in zip(m.faces, m.face_mat) if k == 0 for i in f])
+    return V[used[V[used, 0] > 0]], info
+
+
+def test_the_sneakers_stand_over_the_socks_under_them(dressed):
+    """The canvas stands over the sock under it, measured as the skin measures (its height over the skin less the
+    sock's at the sock's nearest point): the sock's own offset and smoothing stand it further off the toes than the
+    skin, and a canvas that cleared only the skin let the sock through its toe box."""
+    ctx, parts, fit = dressed
+    under = SN.garments_under(ctx)
+    F = LG.Foot(fit, "L")
+    srf = SN._under(under, F, 0.5)
+    bare, _ = _left_canvas(fit, None, None)
+    assert SN._over(F, srf, bare)[0].min() < 0.0                    # the case: the sock comes through a bare canvas
+    worn, _ = _left_canvas(fit, None, under)
+    assert SN._over(F, srf, worn)[0].min() > 0.0                    # over the sock everywhere
+
+
+def test_slouched_socks_stand_off_the_leg_in_soft_rings(dressed):
+    """[socks] slouch stands the knit above `rise` further off the leg in `folds` rings, up to `amp` and back to the
+    plain sock between them; the foot and the ankle, inside a shoe, stay as they were."""
+    from mkmmd.model.parts import socks as SO
+    _, parts, fit = dressed
+    S, amp = fit.S, 0.004
+
+    def sock(cfg):
+        soup = G.Soup("t", ["a", "b"])
+        SO.socks(fit, parts["body"], dict(cfg, ink={"enabled": False}), soup)
+        return np.asarray(soup.mesh().verts)
+    plain, slouched = sock({}), sock({"slouch": {"amp": amp, "folds": 2.0}})
+    assert plain.shape == slouched.shape
+    z_ank = float(fit.L["ankle.L"][2])
+    d = fit.skin.closest(slouched)[0] - fit.skin.closest(plain)[0]
+    low = plain[:, 2] < z_ank + SO.DEFAULTS["rise"] * S
+    assert np.abs(d[low]).max() < 0.0005
+    up = plain[:, 2] > z_ank + SO.DEFAULTS["rise"] * S + 0.02 * S
+    assert d[up].max() > 0.7 * amp * S and d[up].min() < 0.3 * amp * S
+
+def test_a_sneaker_on_a_last_has_a_round_toe_box_and_a_straight_padded_heel(dressed):
+    """With `[sneakers] last` the toe box stands about `h` over the foot's floor just behind the toe tip, where the
+    canvas offset from the skin follows the toes down; behind, the shaft runs straight from the welt up to the collar
+    over the hollow above the heel, as a padded counter does (hugging the leg it read as a rain boot); the canvas keeps
+    its distance from the skin."""
+    _, _, fit = dressed
+    F = LG.Foot(fit, "L")
+    S = fit.S
+    h = SN.DEFAULTS["last"]["h"]
+
+    def toe_top(V):
+        return float(V[(V[:, 1] > F.y_tip + 0.03 * S) & (V[:, 1] < F.y_tip + 0.045 * S), 2].max())
+    plain, _ = _left_canvas(fit, None, None)
+    grids = {}
+    last, info = _left_canvas(fit, {"last": {"enabled": True}}, None, grids)
+    assert toe_top(plain) < F.floor + 0.8 * h * S
+    assert toe_top(last) > F.floor + 0.9 * h * S
+    sh = SP.merge(SP.merge(LG.DEFAULTS["shoe"], SN.SHOE), None)
+    assert info["min_dist"] > 0.8 * sh["min_gap"] * S
+    heel = grids["L"][1][0]                                          # the column at the heel (u = 0), welt to collar
+    r = np.linalg.norm(heel[:, :2] - F.c_a, axis=1)
+    chord = r[0] + (r[-1] - r[0]) * (heel[:, 2] - heel[0, 2]) / (heel[-1, 2] - heel[0, 2])
+    assert (chord - r).max() < 0.0015
+
+
+def test_a_face_painted_from_the_shape_draws_the_cap_on_one_curve_and_a_stripe_each_side(dressed):
+    """[sneakers] paint: every texel takes its colour from its point on the shoe, so the toe cap's back edge lies on one
+    ellipse in the shoe's side view (drawn in the grid's coordinates it waved with the rows), and the stripe runs along
+    both sides alike."""
+    _, _, fit = dressed
+    grids = {}
+    _left_canvas(fit, {"last": {"enabled": True}}, None, grids)
+    F, P, N, uu, z_w, z_cap = grids["L"]
+    rgb = {"upper": (0, 1, 0), "cap": (1, 0, 0), "lace": (0, 0, 1), "stripe_front": (1, 1, 0), "stripe_back": (1, 1, 0),
+           "panel": (0, 1, 1), "dot": (0, 1, 1), "ink": (0, 0, 0)}
+    col = {k: np.asarray(v, float) for k, v in rgb.items()}
+    pc = SP.merge(SN.DEFAULTS["paint"], None)
+    size = (1024, 256)
+    img = SN.paint_face(col, pc, F, P, N, uu, z_w, z_cap, size)[..., :3].astype(float) / 255.0
+    X = SN.texel_points(P, uu, size)
+    xs, zr, length, height, lat, _ = SN._side_view(F, P, X, z_w)
+    e = (xs / (pc["cap"][0] * length)) ** 2 + (zr / (pc["cap"][1] * height)) ** 2 - 1.0
+    is_cap = np.all(np.abs(img - col["cap"]) < 0.01, -1)
+    assert is_cap[e < -0.08].all() and not is_cap[e > 0.08].any()
+    stripe = np.all(np.abs(img - col["stripe_front"]) < 0.01, -1)
+    side = (X[..., :2] - F.c_a) @ lat
+    outer, inner = int((stripe & (side > 0)).sum()), int((stripe & (side < 0)).sum())
+    assert outer > 0 and 0.7 < inner / outer < 1.4
+    assert np.ptp(zr[stripe & (side > 0)]) == pytest.approx(np.ptp(zr[stripe & (side < 0)]), rel=0.1)
+
+
+def test_shade_keys_keep_pale_cloth_pale_in_its_shade(tmp_path):
+    """`[sweater] shade`, `[socks] shade` and `[sneakers] shade` set the toon shade of the knit, the sock and the shoe's
+    upper: at 1 their shaded side is their own colour (the studio's light left a light knit in shade a full step darker
+    and more purple), while what is left at its default (the sweater's ribs) keeps its shade."""
+    from PIL import Image
+    spec = SP.load("base:girl", ['model.parts=["body", "sweater", "socks", "sneakers"]', "body.bust=0.02",
+                                 "sweater.shade.knit=[1.0, 1.0, 1.0]", "socks.shade=[1.0, 1.0, 1.0]",
+                                 "sneakers.shade.upper=[1.0, 1.0, 1.0]"])
+    ctx = BD.BuildCtx(spec, tmp_path, seed=1)
+    parts = {p.name: p for p in BD.run(spec, ctx=ctx)}
+
+    def darkest(part, mat):
+        m = next(m for m in parts[part].materials if m.name == mat)
+        return int(np.asarray(Image.open(next(tmp_path.rglob(m.toon))).convert("RGB")).min())
+    assert darkest("sweater", SW.MAT_KNIT) >= 250
+    assert darkest("socks", "靴下") >= 250
+    assert darkest("sneakers", SN.MAT_UPPER) >= 250
+    assert darkest("sweater", "セーターリブ") < 230
 
 
 def test_the_choker_rings_the_neck_with_its_flower_in_front(dressed):

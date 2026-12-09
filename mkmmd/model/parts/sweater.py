@@ -108,7 +108,9 @@ body away from her arms the band and the knit leave out the shoulder girdle's sh
 an arm moves. Spec: `[sweater]` (DEFAULTS below, tables merge key by key) and `[colors.sweater]`: `knit` (the body and
 sleeves; one colour, or a gradient `[[share, "#rrggbb"], ...]` down the body from the band's top line to the hem, a
 sleeve running through it from `sleeve.ramp_from` at the shoulder to its cuff), `rib` (the band, waistband and cuffs;
-`band`, `cuff` and `hem` give one a colour of its own, `line` a thin dark line along the band's lower edge) and `lace`.
+`band`, `cuff` and `hem` give one a colour of its own, `line` a thin dark line along the band's lower edge) and `lace`;
+`[sweater] shade` the toon shade multipliers of the `knit` [0.82, 0.74, 0.88] (its lining too) and the `rib` [0.78, 0.72,
+0.86]: lighter keeps a light knit its own colour where the studio's light leaves it in shade.
 Materials セーター (knit), セーターリブ (ribs) and セーターレース (the lace), double sided, outlined dark."""
 import numpy as np
 
@@ -154,6 +156,7 @@ DEFAULTS = {
     "cloth": {"enabled": True, "every": 2, "inset": 0.002, "sleeve_hold": 0.9, "mass": 0.3, "tension": 10.0,
               "shear": 5.0, "bending": 0.5, "air": 1.0, "quality": 10, "distance": 0.003, "hold": 0.3},
     "lining": {"enabled": True, "top": 0.005, "cuff": 0.012, "off": 0.001},
+    "shade": {"knit": [0.82, 0.74, 0.88], "rib": [0.78, 0.72, 0.86]},
     "seed": 7,
 }
 COLORS = {"knit": "#e7a7eb", "rib": "#9f75b0", "band": None, "cuff": None, "hem": None, "line": None,
@@ -1300,8 +1303,9 @@ def build(ctx):
     ribs = [col["rib"] if col[k] is None else col[k] for k in RIBS]
     line = [] if col["line"] is None else [(*info["line_v"], col["line"])]
     knit = WR.knit_ramp(ramp, info["knit_tiles"]) if ramp else WR.knit(col["knit"])
-    mats = [WR.material(ctx, MAT_KNIT, "knit", col["knit"], knit, shadow=(0.82, 0.74, 0.88)),
-            WR.material(ctx, MAT_RIB, "rib", col["rib"], WR.rib_bands(ribs, line), shadow=(0.78, 0.72, 0.86))]
+    shade = {k: tuple(float(x) for x in v) for k, v in cfg["shade"].items()}
+    mats = [WR.material(ctx, MAT_KNIT, "knit", col["knit"], knit, shadow=shade["knit"]),
+            WR.material(ctx, MAT_RIB, "rib", col["rib"], WR.rib_bands(ribs, line), shadow=shade["rib"])]
     if laced:
         mats.append(WR.material(ctx, MAT_LACE, "lace", col["lace"], WR.lace(col["lace"]), shadow=(0.86, 0.84, 0.92),
                                 edge_size=0.5))
@@ -1313,7 +1317,7 @@ def build(ctx):
         for patch in under:
             lined.add(patch)
         meshes.append(lined.mesh())
-        mats.append(WR.material(ctx, MAT_LINING, "lining", col["knit"], knit, shadow=(0.82, 0.74, 0.88),
+        mats.append(WR.material(ctx, MAT_LINING, "lining", col["knit"], knit, shadow=shade["knit"],
                                 edge_size=0.0))
     info["chains"] = sum(1 for b in rig.bones if "袖下" in b.name and b.name.endswith("_1"))
     english = {f"{jp_}{jp}": f"{en} {side}" for jp_, en in FOLD_NAMES.values() for side, jp in SIDES}

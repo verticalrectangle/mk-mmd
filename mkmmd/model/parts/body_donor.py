@@ -6,9 +6,12 @@ Spec (`[body]` in body.toml): `source = "mesh"` and `mesh = "base:girl/body.npz"
 spec's folder; a missing asset with a maker beside it is made on first use), `bust` (metres, default 0: the breasts
 grown forward, `grow_bust`), `bust_tip` (metres, default 0: each breast's tip moved forward that much more, negative
 back, which flattens the breasts' curve), `upper_arm` (default 1: the upper arms' girth at the shoulder, times the
-donor's, easing to the donor's at the elbow; or [at the shoulder, at the elbow]), plus the procedural body's keys that
-still apply: skin, nails, neck_shadow, hand (the hands are the hand part's, welded on at the wrists), land, dims,
-skeleton.
+donor's, easing to the donor's at the elbow; or a list of girths at equal steps from the shoulder to the elbow, linear
+between), `thigh` and `shin` (the same for the thighs, from the hip joint to the knee, and for the shins, from the knee
+to the ankle: a list such as [1.05, 0.95, 1.0] softens the knee and trims the calf), `hips` (default 1: the torso's
+flesh outside the hip joints, times the donor's from the joints' height down, easing to the donor's at the waist), plus
+the procedural body's keys that still apply: skin, nails, neck_shadow, hand (the hands are the hand part's, welded on
+at the wrists), land, dims, skeleton.
 
 The fit (`fit`) takes the asset's own space to the character's; k is her neck seam's height over the donor's neck cut,
 [proportions] leg_extra left out (longer legs make no wider body):
@@ -129,11 +132,17 @@ def load(path):
     return _load(str(p), p.stat().st_mtime)
 
 
+def _girths(x):
+    """A girth key's value (`[body] upper_arm`, `thigh`, `shin`) as girths at equal steps along its segment: one number
+    is the girth at the segment's start, easing to the donor's at its end."""
+    return (float(x), 1.0) if isinstance(x, (int, float)) else tuple(float(g) for g in x)
+
+
 # ---------------------------------------------------------------- the fit
 def _segment_map(a_d, b_d, a_h, b_h, across, girth=(1.0, 1.0)):
     """p -> a_h + R S (p - a_d): S stretches along the donor's segment a_d-b_d to her length and scales by `across`
-    across it, times `girth` (at a_d, at b_d; linear between, held beyond the ends), R turns it (the least turn) onto
-    her segment a_h-b_h."""
+    across it, times `girth` (girths at equal steps from a_d to b_d; linear between, held beyond the ends), R turns it
+    (the least turn) onto her segment a_h-b_h."""
     d = unit(b_d - a_d)
     n = float(np.linalg.norm(b_d - a_d))
     s = float(np.linalg.norm(b_h - a_h)) / n
@@ -142,7 +151,7 @@ def _segment_map(a_d, b_d, a_h, b_h, across, girth=(1.0, 1.0)):
     def f(P):
         Q = np.asarray(P, float) - a_d
         t = Q @ d
-        g = across * (girth[0] + (girth[1] - girth[0]) * np.clip(t / n, 0.0, 1.0))
+        g = across * np.interp(t / n, np.linspace(0.0, 1.0, len(girth)), girth)
         return a_h + (g[:, None] * (Q - t[:, None] * d) + s * t[:, None] * d) @ R.T
     return f
 
@@ -202,10 +211,12 @@ def foot_map(V, on_foot, d, ankle, toe_end, foot):
     return lambda P: ankle + (P - d["ankle"]) @ A.T
 
 
-def fit(A, shape, nt, extra=0.0, upper_arm=(1.0, 1.0)):
+def fit(A, shape, nt, extra=0.0, upper_arm=(1.0, 1.0), thigh=(1.0, 1.0), shin=(1.0, 1.0), hips=1.0):
     """(n, 3) the asset's vertices in the character's space (module docstring): `shape` her body_shape.Shape, `nt` her
-    neck seam (body_mesh.neck_top), `extra` her [proportions] leg_extra, `upper_arm` the upper arms' girth (at the
-    shoulder, at the elbow) over the donor's."""
+    neck seam (body_mesh.neck_top), `extra` her [proportions] leg_extra, `upper_arm` the upper arms' girths (from the
+    shoulder to the elbow) over the donor's, `thigh` the thighs' (from the hip joint to the knee), `shin` the shins' (from
+    the knee to the ankle), `hips` the torso's flesh outside the hip joints (times the donor's from the joints' height
+    down, easing to it at the waist)."""
     J, L, V, M = A["joints"], shape.land, A["verts"], A["member"]
     ring = V[A["neck"]]
     rx_d, ry_d = 0.5 * float(np.ptp(ring[:, 0])), 0.5 * float(np.ptp(ring[:, 1]))
@@ -220,7 +231,12 @@ def fit(A, shape, nt, extra=0.0, upper_arm=(1.0, 1.0)):
     yd = lambda z: hip[1] + (z - hip[2]) * (yc_d - hip[1]) / (nz - hip[2])
     yh = lambda z: leg[1] + (z - leg[2]) * (nt["center"][1] - leg[1]) / (nt["z"] - leg[2])
     z2 = zmap(V[:, 2])
-    out = M[:, :1] * np.stack([sx(V[:, 2]) * V[:, 0], yh(z2) + sy(V[:, 2]) * (V[:, 1] - yd(V[:, 2])), z2], 1)
+    x = V[:, 0]
+    if hips != 1.0:
+        hj, ax = abs(float(hip[0])), np.abs(V[:, 0])
+        f = hips + (1.0 - hips) * smoothstep(np.clip((V[:, 2] - hip[2]) / (A["waist_z"] - hip[2]), 0.0, 1.0))
+        x = np.where(ax > hj, np.sign(x) * (hj + f * (ax - hj)), x)
+    out = M[:, :1] * np.stack([sx(V[:, 2]) * x, yh(z2) + sy(V[:, 2]) * (V[:, 1] - yd(V[:, 2])), z2], 1)
     floor = shape.dims["foot"]
     for side, sg in (("L", 1.0), ("R", -1.0)):
         d = {n: J[n] * np.array([sg, 1.0, 1.0]) for n in JOINTS}
@@ -232,14 +248,14 @@ def fit(A, shape, nt, extra=0.0, upper_arm=(1.0, 1.0)):
         out += M[:, 1 if sg > 0 else 2][:, None] * ((1 - w) * up(V) + w * fore(V))
         # leg: thigh, shin, the foot as it stands
         col = 3 if sg > 0 else 4
-        thigh = _segment_map(d["hip"], d["knee"], h("leg"), h("knee"), k)
-        shin = _segment_map(d["knee"], d["ankle"], h("knee"), h("ankle"), k)
+        thigh_f = _segment_map(d["hip"], d["knee"], h("leg"), h("knee"), k, thigh)
+        shin_f = _segment_map(d["knee"], d["ankle"], h("knee"), h("ankle"), k, shin)
         on_foot = (M[:, col] > 0.5) & (V[:, 2] < d["ankle"][2] - 0.01)
         ft = foot_map(V, on_foot, d, h("ankle"), h("toe_end"), floor)
         fwd = d["ankle"] + unit((d["toe_end"] - d["heel"]) * np.array([1.0, 1.0, 0.0]))
         w1 = _hand_over(V, d["hip"], d["knee"], d["ankle"], HALF["knee"])[:, None]
         w2 = _hand_over(V, d["knee"], d["ankle"], fwd, HALF["ankle"])[:, None]
-        out += M[:, col][:, None] * ((1 - w1) * thigh(V) + w1 * ((1 - w2) * shin(V) + w2 * ft(V)))
+        out += M[:, col][:, None] * ((1 - w1) * thigh_f(V) + w1 * ((1 - w2) * shin_f(V) + w2 * ft(V)))
     return out
 
 
@@ -586,9 +602,9 @@ def build_donor(ctx):
     nails = cfg.get("nails", True)
 
     # ---- the fitted skin, cut at the wrists
-    ua = cfg.get("upper_arm", 1.0)
-    ua = (float(ua), 1.0) if isinstance(ua, (int, float)) else (float(ua[0]), float(ua[1]))
-    V = fit(A, shape, nt, float(ctx.get("proportions.leg_extra") or 0.0), upper_arm=ua)
+    ua, th, sn = (_girths(cfg.get(key, 1.0)) for key in ("upper_arm", "thigh", "shin"))
+    V = fit(A, shape, nt, float(ctx.get("proportions.leg_extra") or 0.0), upper_arm=ua, thigh=th, shin=sn,
+            hips=float(cfg.get("hips", 1.0)))
     grown = grow_bust(V, A, float(cfg.get("bust", 0.0)), float(cfg.get("bust_tip", 0.0)))
     onto_seam(V, A["neck"], nt)
     faces, twin = A["faces"], A["mirror"]

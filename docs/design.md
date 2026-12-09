@@ -9981,8 +9981,14 @@ her hips: `[skirt] top length ease flare`, painted whole as denim with its seams
 lace under its hem, and a ring of tied chains, family `skirt`, that shares its lower part with the skin under it
 (`[skirt.chains] follow`: at 0.5 a lifting thigh carries a fitted skirt half the way while the chains swing it; at 0 a
 full skirt only swings); `[colors.skirt] denim thread lace`; `mkmmd/model/parts/skirt.py`), `pants` (skinny), `socks`
-(ribbed crew),
-`sneakers` (high-tops: the Mary-Jane's foot fitting with a sneaker's settings and a painted face), `choker` (band and
+(ribbed crew; `[socks] slouch` stands the cuff off the leg in soft rings, a loose sock slouched down; `shade` its toon
+shade), `sneakers` (high-tops: the Mary-Jane's foot fitting with a sneaker's settings and a painted face; `[sneakers] last`
+draws the canvas over a designed last instead: a tall round toe box `h` over the foot's floor, a vamp climbing in one
+line from just behind it to the collar, a padded shaft drawn straight from the foot to the collar, the edge rounded all
+round; `paint` paints its face from the shoe's shape (each texel the colour of its point in the shoe's side view: a toe
+cap ending on one curve, a broad stripe from the heel to the sole behind the cap, a perforated panel behind it, level
+lace strokes); the canvas clears the sock under it as well as the skin, at its vertices and across its quads,
+`under_gap`; `shade` the toon shade of a pale shoe, `tread` the sole's lugs), `choker` (band and
 flower), `hair_bow` (a bow on the side of the head with two tails on chains), `horns` (a mirrored pair of curved,
 tapering horns on the head bone: `[horns] at length base taper rise sweep curl inward back twist rings`, the curl going
 up, `inward` and toward her `back`, and turning toward her back along the horn by `twist` degrees; a flat `base` with
@@ -10044,7 +10050,9 @@ knit's texture a stockinette, the bands' a rib). A cloth colour may be a gradien
 "#rrggbb"], ...]` instead of one colour: the sweater's `knit` runs it from the band's top line to the hem and along each
 sleeve to its cuff (`outfit_wear.knit_ramp`; the knit's v is then the share of the way down each piece), and its rib
 pieces may each take a colour of their own (`band`, `cuff`, `hem`, and `line`, a thin dark line along the band's lower
-edge: one rib picture in bands, `outfit_wear.rib_bands`). Pants and socks are **drawn** like the design: `outfit_ink` lays pen strokes on the
+edge: one rib picture in bands, `outfit_wear.rib_bands`); `[sweater] shade` sets the knit's and the ribs' toon shade
+(lighter keeps a light knit its own colour where the studio's light leaves it in shade). Pants and socks are **drawn**
+like the design: `outfit_ink` lays pen strokes on the
 cloth (thin dark ribbons a fraction of a millimetre above it, with its weights: the socks' ribs, the creases of the
 pants; `[<part>.ink]`, materials 靴下線, ズボン線), and the sneakers' painted face outlines its rubber, stripes and
 laces. The hair keeps its hanging locks off every garment built before it (`[model] parts` order), so long hair rests
@@ -10268,9 +10276,14 @@ its joint, like the far end of a lever, so with all of that share the top of the
 hung down; with none of it, the skin between what turns with the arm and what stays sank into a groove at the front of
 the shoulder that the light missed (a dark patch).
 `[body] upper_arm` (the mesh body) scales the upper arms' girth over the donor's, `[at the shoulder, at the elbow]`
-(linear between, one number for the shoulder with the elbow left at 1): the arm keeps its joints and length and the
-forearm stays; where the skin shares the torso's fit, near the shoulder, it grows less. `[body.skin] toon_edge` and
-`toon_soft` set where on the skin's toon ramp the step into `toon_shadow_multiplier` starts (0.5) and how wide it is
+(linear between, one number for the shoulder with the elbow left at 1; a longer list gives girths at equal steps): the
+arm keeps its joints and length and the forearm stays; where the skin shares the torso's fit, near the shoulder, it
+grows less. `[body] thigh` and `shin` do the same for the thighs (from the hip joint to the knee) and the shins (from
+the knee to the ankle): a list such as `shin = [1.06, 0.95, 0.97, 1.0]` softens the knee and trims the calf. `[body]
+hips` (one number) brings the torso's flesh outside the hip joints in, times the donor's from the joints' height down,
+easing back to it at the waist: slimmer hips and thighs with the joints, the waist and the shins where they were.
+`[body.skin] toon_edge` and `toon_soft` set where on the skin's toon ramp the step into `toon_shadow_multiplier` starts
+(0.5) and how wide it is
 (0.10): a wider step and a lighter multiplier keep the shade the same skin in softer light instead of a patch.
 
 | Convention | |
