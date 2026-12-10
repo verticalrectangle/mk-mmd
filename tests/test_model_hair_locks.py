@@ -622,3 +622,18 @@ def test_a_locks_underside_can_shade_as_its_top_only_where_it_lies_on_the_head(t
         return float(np.mean(np.einsum("ij,ij->i", N[low], unit(V[low] - c)) > 0.0))
     lit, free = outward({"inner_lit": True}, "a"), outward({"inner_lit": True, "inner_lit_free": False}, "b")
     assert lit > 0.8 and free < lit - 0.2
+
+
+def test_a_group_can_keep_its_underside_shaded_as_it_faces(tmp_path):
+    """`[hair.locks.<g>] inner_lit = false` under `[hair] inner_lit`: that group's inner side keeps its own normals (the
+    nape's, seen behind her neck from the front, faces the eye and the light), the hairdo's other groups keep theirs."""
+    def outward(group, sub):                            # share of the hair's normals that look out from the head
+        locks = {k: {**v, **({} if k != group else {"inner_lit": False})} for k, v in LOCKS.items()}
+        cfg = spec(locks)
+        cfg["hair"]["inner_lit"] = True
+        ctx = HF.make_ctx(tmp_path / sub, cfg)
+        m = next(x for x in hair.build(ctx).meshes if x.name == "hair_head")
+        c = np.asarray(ctx.parts["head"].info["head_center"], float)
+        return float(np.mean(np.einsum("ij,ij->i", np.asarray(m.normals), unit(np.asarray(m.verts) - c)) > 0.0))
+    lit, kept = outward(None, "a"), outward("fall", "b")
+    assert lit > 0.8 and kept < lit - 0.1

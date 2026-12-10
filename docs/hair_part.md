@@ -275,6 +275,7 @@ from the head's widest part onto the shoulders, it does not hug the neck); below
 | `[hair.locks.<g>] stack` | 0.0002 | metres a group's neighbours lying in one surface stand over one another; 0.2 mm lets a renderer's depth make their edges fight (torn, serrated edges): 0.001 keeps them clean |
 | `[hair.locks.<g>] face` | 0.0 | 0 .. 1: how far a falling lock turns its broad side to her front over its first 6 cm after it leaves the head; 1 lets a lock that falls from beside her ear onto her chest show its width, not its edge, from the front |
 | `[hair.locks.<g>] own_form` | none | the group's own `[hair] own_form` (none: the hairdo's); 0 shades a short fringe as the head it lies on, so seen from above its free points keep the crown's colour |
+| `[hair.locks.<g>] inner_lit` | none | the group's own `[hair] inner_lit` (none: the hairdo's); false keeps its locks' inner side shaded as that side faces: the hair of the nape, whose inner side is what one sees behind her neck from the front, stays lit while the crown keeps `inner_lit` (no dark slits) |
 | `[hair.locks.<g>] wavy` | 1.0 | the share of the group's `wave` amplitude a lock waves with; give it in a guide (`wavy = 0.5`) and the locks near it wave less: the sides of one sheet swing more than its back |
 | `[hair_bow] painted`, `shade`, `specular`, `shininess` | false, [0.70, 0.62, 0.78], [0.18, 0.16, 0.20], 18 | the ribbon's colour in a small texture (a flat dark colour washes out light under the studio's lamps); its toon shade; its sheen (a high `shininess` keeps it a thin highlight) |
 

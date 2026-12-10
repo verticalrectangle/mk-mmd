@@ -73,6 +73,8 @@ A group (defaults in GROUP):
     own_form    the group's own `[hair] own_form` (none: the hairdo's): how much less like the head a lock is shaded
                 where it hangs free; 0 shades a short fringe as the head it lies on, so seen from above its free
                 points stay the colour of the crown
+    inner_lit   the group's own `[hair] inner_lit` (none: the hairdo's); false keeps its locks' inner side shaded as
+                that side faces: the hair of the nape, whose inner side is what one sees past her neck from the front
     mass        {enabled, thin, over}: the group hangs as one heavy mass (down to the shoulder joints never coming
                 closer to the neck's axis than where it left the head: hair hangs straight from the head's widest
                 part onto the shoulders): its locks have their own thickness and cup
@@ -181,7 +183,8 @@ GROUP = {
     "cup": 6.0, "solid": 0.0,
     "thick_max": THICK[1], "root_w": 0.3, "root_len": 0.03, "tip": "point", "tip_len": 0.07, "tip_power": 1.3,
     "cut": None, "lift": [-0.012, 0.0], "stiff": 0.22, "tuck": 0.15, "flare": 0.0, "lean": 0.0, "swell": 1.0, "wavy": 1.0,
-    "hug": None, "face": 0.0, "own_form": None, "mass": {"enabled": False, "thin": 1.0, "over": None}, "stack": HAIR,
+    "hug": None, "face": 0.0, "own_form": None, "inner_lit": None, "mass": {"enabled": False, "thin": 1.0, "over": None},
+    "stack": HAIR,
     "wave": {"amp": 0.0, "length": 0.12, "phase": 0.0, "drift": 0.6, "grow": 0.5, "depth": 0.3, "start": 0.03},
     "flip": {"len": 0.0, "out": 0.0, "up": 0.0},
     "jitter": {"root": 2.0, "to": 2.0, "length": 0.08, "width": 0.12, "lift": 0.001, "phase": 0.3, "cut": 0.0,
@@ -716,7 +719,8 @@ class LockHair(HH.HeadHair):
                                           "gathered": gathered is not None, "bow": None if under else bow,
                                           "mass": dict(g["mass"]) if mass else None, "solid": solid, "curl": curl,
                                           "face": float(g["face"]),
-                                          "own_form": None if g["own_form"] is None else float(g["own_form"])}))
+                                          "own_form": None if g["own_form"] is None else float(g["own_form"]),
+                                          "inner_lit": None if g["inner_lit"] is None else bool(g["inner_lit"])}))
         return out
 
     def clump(self, lk):
@@ -896,7 +900,7 @@ class LockHair(HH.HeadHair):
         form = self.cfg["own_form"] if lk.extra.get("own_form") is None else lk.extra["own_form"]
         mix = self.cfg["normal_mix"] * (1.0 - float(form) * own)
         hint = self.proxy_normals(V)
-        outward = bool(self.cfg["inner_lit"])
+        outward = bool(self.cfg["inner_lit"] if lk.extra.get("inner_lit") is None else lk.extra["inner_lit"])
         if outward and not self.cfg["inner_lit_free"]:     # only where it lies on the head: what hangs free and turns
             outward = 1.0 - own                             # its underside to the eye shades as that side faces
         acc.add(V, faces, uv, 0, weights=w, normals=solid_normals(st, hint, mix) if solid else
