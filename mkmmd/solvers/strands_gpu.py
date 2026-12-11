@@ -29,7 +29,7 @@ import numpy as np
 
 from . import geom
 from . import strands as ST
-from .card import binary, read_bundle, save, write_bundle
+from .card import binary, read_bundle, save, setups, write_bundle
 
 VERSION = 1                     # bump when mkr-solve's results change: the build's cache key hashes this file, not the kernel
 NO_SHAPE = -1e38                # mkr-solve's depth where no shape is near (the numba engine's -1e300)
@@ -264,16 +264,15 @@ def _on_cpu(inp, outp):
 def solve(pairs, log=None):
     """Solve [(IN.npz, OUT.npz)] in one run of mkr-solve (their setups and finishes on threads); returns the exit code
     (strands.main's, the worst of the solves'). A solve past LIMITS is refused alone, or with the engine "auto" solved
-    by strands on the CPU beside the run. Each OUT is written whole, and only for a solve that succeeded."""
+    by strands on the CPU beside the run; an input that cannot be read is named and refused alone. Each OUT is written
+    whole, and only for a solve that succeeded."""
     t0 = time.perf_counter()
     jobs, cpu, codes = [], [], []
     with ThreadPoolExecutor(max(1, min(len(pairs), os.cpu_count() or 1, 8))) as pool:
-        try:
-            solves = list(pool.map(Solve, [p[0] for p in pairs]))
-        except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
-            print(f"strands: bad input: {type(e).__name__}: {e}", file=sys.stderr)
-            return 2
-        for s, (inp, outp) in zip(solves, pairs):
+        for s, (inp, outp) in zip(setups(pool, Solve, pairs, "strands"), pairs):
+            if s is None:
+                codes.append(2)
+                continue
             why = s.refused()
             if why is None:
                 jobs.append((s, str(outp)))

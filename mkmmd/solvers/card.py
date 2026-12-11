@@ -69,6 +69,19 @@ def save(path, arrays):
     os.replace(path + ".part", path)
 
 
+def setups(pool, Solve, pairs, word):
+    """Solve(IN) of every pair of `pairs` on `pool`'s threads, in their order; None for an input Solve cannot read,
+    which is named on stderr with why (the build blames the solves a run leaves without a result: every one of a batch
+    that stops on its first bad input)."""
+    def one(pair):
+        try:
+            return Solve(pair[0])
+        except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
+            print(f"{word}: {pair[0]}: bad input: {type(e).__name__}: {e}", file=sys.stderr)
+            return None
+    return list(pool.map(one, pairs))
+
+
 # ---------------------------------------------------------------- a batch on the card, the CPU where it cannot
 def run(pairs, Solve, cpu_main, word, log=None):
     """Solve [(IN.npz, OUT.npz)] in one run of mkr-solve; returns the exit code (the worst of the solves'). `Solve` is a
@@ -76,7 +89,8 @@ def run(pairs, Solve, cpu_main, word, log=None):
     it (or None), .plan(PLAN) writes its plan, .finish(RESULT) gives OUT's arrays (FloatingPointError for a non-finite
     one); the setups and finishes run on threads. A solve Solve refuses, and every solve when the card fails (mkr-solve's
     exit 4), is solved on the CPU by `cpu_main` (the numpy module's main: [IN, OUT] -> its exit code). `word` names the
-    solver in the messages. Each OUT is written whole, and only for a solve that succeeded."""
+    solver in the messages. An input Solve cannot read is named and is that solve's exit 2; the others are solved. Each
+    OUT is written whole, and only for a solve that succeeded."""
     say = log or (lambda m: None)
     jobs, cpu, codes = [], [], []
 
@@ -96,12 +110,10 @@ def run(pairs, Solve, cpu_main, word, log=None):
             return 3
 
     with ThreadPoolExecutor(max(1, min(len(pairs), os.cpu_count() or 1, 8))) as pool:
-        try:
-            solves = list(pool.map(Solve, [p[0] for p in pairs]))
-        except (KeyError, ValueError, OSError, json.JSONDecodeError) as e:
-            print(f"{word}: bad input: {type(e).__name__}: {e}", file=sys.stderr)
-            return 2
-        for s, (inp, outp) in zip(solves, pairs):
+        for s, (inp, outp) in zip(setups(pool, Solve, pairs, word), pairs):
+            if s is None:
+                codes.append(2)
+                continue
             why = s.refused()
             if why is None:
                 jobs.append((s, str(outp)))

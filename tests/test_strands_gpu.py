@@ -133,6 +133,21 @@ def test_past_the_kernels_limits_auto_solves_on_the_cpu_and_gpu_is_refused_alone
         assert json.loads(str(z["report"]))["engine"] == ("numba" if strands.HAVE_NUMBA else "numpy")
 
 
+def test_a_batch_names_its_bad_input_and_solves_the_others(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(strands_gpu.LIMITS, "bones", 10)                       # the good solve goes to the CPU: no card
+    good = (busy_job(tmp_path / "good.in.npz", engine="auto"), tmp_path / "good.npz")
+    with np.load(good[0]) as z:
+        a = dict(z)
+    spec = json.loads(str(a["spec"]))
+    spec["sources"] = spec["sources"][2:]
+    a["spec"] = np.array(json.dumps(spec))
+    np.savez(tmp_path / "bad.in.npz", **a)
+    assert strands_gpu.solve([(tmp_path / "bad.in.npz", tmp_path / "bad.npz"), good]) == 2
+    err = capsys.readouterr().err
+    assert f"{tmp_path / 'bad.in.npz'}: bad input" in err and "spec.sources lacks" in err
+    assert good[1].exists() and not (tmp_path / "bad.npz").exists()
+
+
 # ---------------------------------------------------------------- on the GPU, against numba
 @needs_numba
 @needs_gpu_solver
