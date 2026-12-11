@@ -160,16 +160,27 @@ def build_one(ctx, P, coll, W, req):
     root.empty_display_size = 0.05
     thread = _curve(ctx, N["thread"], coll, root, yarn, P["radius"])
     r0 = 0.5 * P["ball"]["size"]
-    ball = sc.make("mesh", N["ball"], coll, root, mesh=YN.ball_mesh(P["radius"] / r0, P["seed"]),
-                   materials=lambda i: wind if i == 1 else yarn)
-    ball.rotation_mode = "QUATERNION"
-    objs = [thread, ball]
-    bow = None
+    shape = P["ball"]["shape"]
+    objs, ball, bow, bud, beads = [thread], None, None, None, []
+    if shape != "none":
+        mesh = YN.ball_mesh(P["radius"] / r0, P["seed"]) if shape == "yarn" else YN.bauble_mesh()
+        ball = sc.make("mesh", N["ball"], coll, root, mesh=mesh, materials=lambda i: wind if i == 1 else yarn)
+        ball.rotation_mode = "QUATERNION"
+        objs.append(ball)
     if P["bow"] is not None:
         bow = sc.make("mesh", N["bow"], coll, root, mesh=YN.bow_mesh(P["bow"], P["radius"]), materials=lambda i: yarn)
         bow.rotation_mode = "QUATERNION"
         objs.append(bow)
-    for o in (ball, bow):
+    if P["bud"] is not None:
+        bud = sc.make("mesh", N["bud"], coll, root, mesh=YN.bud_mesh(P["bud"]["size"]), materials=lambda i: yarn)
+        bud.rotation_mode = "QUATERNION"
+        objs.append(bud)
+    if P["beads"] is not None:
+        for k in range(P["beads"]["count"]):
+            beads.append(sc.make("mesh", N[f"bead{k}"], coll, root, mesh=YN.bead_mesh(P["beads"]["size"]),
+                                 materials=lambda i: wind))
+        objs.extend(beads)
+    for o in (ball, bow, bud, *beads):
         if o is not None:
             o["mk_form_exempt"] = "yarn: soft thread wound and tied, no hard form"   # (library.shell.exempt)
 
@@ -200,12 +211,22 @@ def build_one(ctx, P, coll, W, req):
     def vec(ob, path, v):
         w.extend((ob, path, c, keys, v[:, c], o) for c in range(v.shape[1]))
 
-    vec(ball, "location", res["ball"])
-    vec(ball, "rotation_quaternion", YN.quats(res["rot"]))
-    vec(ball, "scale", np.repeat(res["radius"][:, None], 3, 1))
+    if ball is not None:
+        vec(ball, "location", res["ball"])
+        vec(ball, "rotation_quaternion", YN.quats(res["rot"]))
+        vec(ball, "scale", np.repeat(res["radius"][:, None], 3, 1))
     if bow is not None:
         vec(bow, "location", np.asarray(tied, float))
         vec(bow, "rotation_quaternion", YN.quats(tie))
+    if bud is not None:
+        fr0 = _frame(ctx, P["from"], got)
+        vec(bud, "location", np.asarray(tied, float) + fr0 @ np.asarray(P["bud"]["at"], float))
+        vec(bud, "rotation_quaternion", YN.quats(fr0))
+    if beads:
+        at, scale = YN.beads(P, ts, pts)
+        for k, ob in enumerate(beads):
+            vec(ob, "location", at[:, k])
+            vec(ob, "scale", np.repeat(scale[:, k:k + 1], 3, 1))
     sc.key_many(w + _shown_keys(ctx, P, objs))                    # every key of the yarn in one write
     on = YN.shown(P, ts)
     sel = on if on.any() else np.ones(n, bool)

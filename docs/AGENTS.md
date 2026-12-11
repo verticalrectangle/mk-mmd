@@ -348,7 +348,9 @@ fingertip bone's `.tail` and the prop.
   grid after everything that moves them: it sags as `sag` says, snaps straight ON `taut` times (a whip, the ball jerked toward
   the tie: 0 when her paws are keyed with the jerk) and the ball pays out as the ends part (turning, a little smaller). Give
   its materials `<name>_yarn` and `<name>_wind` tones; step through each snap frame by frame in the shot's camera and look
-  at the bow (8 cm) at the closest framing.
+  at the bow (8 cm) at the closest framing. An earbud's cord: `bud` at a point by her ear, `bow = false`, `ball.shape =
+  "bauble"` held by its hook in her fist (it swings after her hand), `beads` blinking on `pulse` times (fairy lights), `step = 0`
+  for a medium on every frame; a second cord from the other ear with `ball.shape = "none"` into the same fist.
 
 ## 6. Shots, effects and type
 

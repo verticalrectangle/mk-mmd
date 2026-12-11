@@ -23,10 +23,13 @@ from . import perform as PF
 from . import shell as S
 
 KEYS = ("name", "from", "ball", "bow", "color", "wind", "radius", "width", "sag", "taut", "step", "step_from", "shows",
-        "seed")
-BALL_KEYS = ("at", "offset", "size", "holds", "keys")
+        "seed", "beads", "bud")
+BALL_KEYS = ("at", "offset", "size", "holds", "keys", "shape", "damp", "face")
 BALL_KEY_KEYS = ("t", "at", "offset")
 BOW_KEYS = ("size", "turn", "at", "wrap", "wrap_at")
+BEAD_KEYS = ("count", "size", "from", "to", "every", "pulse", "gain", "attack", "decay")
+BUD_KEYS = ("size", "at")
+SHAPES = ("yarn", "bauble", "none")   # a ball of yarn; a bauble hung by its hook from the fist; no ball (a cord's end)
 TAUT_KEYS = ("t", "until", "ease", "jerk", "twang")
 POINTS = 40                  # the thread's points, the tie first and the ball's last (a fuse reads them: mkmmd.core.fuse)
 RADIUS = 0.002               # m: the yarn's radius (4 mm thick: soft yarn, a line in a medium shot)
@@ -45,6 +48,10 @@ WRAP = (0.016, 0.016)        # m: the ring tied round what the tie is on (across
 WRAP_AT = (0.0, 0.0, 0.004)  # m: its middle from the tie point, in the tie's frame (round the post, out of the horn)
 STRANDS = 9                  # the strands wound round the ball
 SPIN = math.radians(70.0)    # the most the ball turns in one pose: faster, on twos it reads as turning back
+BAUBLE_TOP = 1.5             # the bauble's hook top above its middle, in its radii: where the fist holds it
+DAMP = 0.12                  # the bauble's swing: its damping ratio (a hung ball swings on a few times)
+BEADS = {"count": 12, "size": 0.012, "from": 0.12, "to": 0.94, "every": 3, "gain": 0.7, "attack": 0.04, "decay": 0.3}
+BUD = 0.016                  # m: an earbud across
 
 
 class YarnError(ValueError):
@@ -122,7 +129,13 @@ def normalize(spec, index=0):
     offset = _vec(b.get("offset", [0.0, 0.0, 0.0]), f"{where} ball.offset")
     P["ball"] = {"at": _ats(b["at"], f"{where} ball.at"), "offset": offset,
                  "size": _num(b.get("size", BALL), f"{where} ball.size", 0.01, 1.0),
-                 "holds": _num(b.get("holds", HOLDS), f"{where} ball.holds", 0.5, 1e4), "keys": []}
+                 "holds": _num(b.get("holds", HOLDS), f"{where} ball.holds", 0.5, 1e4), "keys": [],
+                 "shape": b.get("shape", "yarn"), "damp": _num(b.get("damp", DAMP), f"{where} ball.damp", 0.0, 2.0),
+                 "face": _vec(b.get("face", [0.0, -1.0, 0.0]), f"{where} ball.face")}
+    if P["ball"]["shape"] not in SHAPES:
+        raise YarnError(f"{where} ball.shape = {P['ball']['shape']!r}: one of {', '.join(SHAPES)}")
+    if math.hypot(*P["ball"]["face"]) < 1e-6:
+        raise YarnError(f"{where} ball.face: a direction (the way the bauble's ring faces), not zero")
     keys = b.get("keys", [])
     if not isinstance(keys, list):
         raise YarnError(f"{where} ball.keys: [{{t, at, offset}}, ...]: from each `t` on, the ball rides that `at`")
@@ -187,13 +200,45 @@ def normalize(spec, index=0):
             raise YarnError(f"{where} shows: each window's `to` after its `from`")
     P["shows"] = shows
     P["seed"] = int(_num(spec.get("seed", 1), f"{where} seed", 0, 1e9))
+    P["beads"] = _beads(spec["beads"], f"{where} beads") if spec.get("beads") is not None else None
+    if spec.get("bud") is not None:
+        bud = _table(spec["bud"], f"{where} bud", BUD_KEYS)
+        P["bud"] = {"size": _num(bud.get("size", BUD), f"{where} bud.size", 0.003, 0.2),
+                    "at": _vec(bud.get("at", [0.0, 0.0, 0.0]), f"{where} bud.at")}
+    else:
+        P["bud"] = None
     return P
 
 
+def _beads(v, where):
+    """The beads strung on the thread (`beads`): {count, size, from, to, every, pulse [t, ...], gain, attack, decay}."""
+    v = _table(v, where, BEAD_KEYS)
+    B = {"count": int(_num(v.get("count", BEADS["count"]), f"{where}.count", 1, 200)),
+         "size": _num(v.get("size", BEADS["size"]), f"{where}.size", 0.001, 0.2),
+         "from": _num(v.get("from", BEADS["from"]), f"{where}.from", 0.0, 1.0),
+         "to": _num(v.get("to", BEADS["to"]), f"{where}.to", 0.0, 1.0),
+         "every": int(_num(v.get("every", BEADS["every"]), f"{where}.every", 1, 200)),
+         "gain": _num(v.get("gain", BEADS["gain"]), f"{where}.gain", 0.0, 10.0),
+         "attack": _num(v.get("attack", BEADS["attack"]), f"{where}.attack", 0.0, 2.0),
+         "decay": _num(v.get("decay", BEADS["decay"]), f"{where}.decay", 0.01, 10.0)}
+    if B["to"] < B["from"]:
+        raise YarnError(f"{where}: to = {B['to']:g} before from = {B['from']:g} (shares of the thread from the tie)")
+    pulse = v.get("pulse", [])
+    if not isinstance(pulse, list):
+        raise YarnError(f"{where}.pulse: [t, ...] clip seconds (one bead in `every` swells ON each)")
+    B["pulse"] = sorted(_num(t, f"{where}.pulse") for t in pulse)
+    return B
+
+
 def names(P):
-    """{part: object name} of a yarn's objects."""
+    """{part: object name} of a yarn's objects (beads `<name>_bead<k>`, k from 0 at the tie's end)."""
     n = P["name"]
-    return {"root": n, "thread": f"{n}_thread", "ball": f"{n}_ball", "bow": f"{n}_bow"}
+    out = {"root": n, "thread": f"{n}_thread", "ball": f"{n}_ball", "bow": f"{n}_bow"}
+    if P.get("bud"):
+        out["bud"] = f"{n}_bud"
+    for k in range((P.get("beads") or {}).get("count", 0)):
+        out[f"bead{k}"] = f"{n}_bead{k}"
+    return out
 
 
 def materials(P):
@@ -349,6 +394,105 @@ def _unit3(x, y, z, fallback):
     return (x / n, y / n, z / n) if n > 1e-9 else fallback
 
 
+JUMP_SPEED = 7.0            # m/s: a fist that moves faster than this between two poses (and further than the rod) jumped
+
+
+def swing(ts, pivot, length, damp=DAMP, g=9.81):
+    """(n, 3) the middle of a ball hung `length` m under a moving `pivot` (n, 3) at the times `ts`: a damped pendulum
+    (damping ratio `damp`) driven by the pivot's motion, hanging straight down at rest on the first pose. Integrated
+    in substeps of at most 1/240 s, the pivot moved linearly between poses (position-based: the rod is a constraint).
+    A pivot that jumps between two poses (a cut that moves her, a change of hands: further than the rod and faster
+    than JUMP_SPEED) re-hangs the ball at rest under its new place: no swing is carried across the jump."""
+    ts = np.asarray(ts, float)
+    pv = np.asarray(pivot, float)
+    n = len(ts)
+    out = np.empty((n, 3))
+    if n == 0:
+        return out
+    L = max(float(length), 1e-4)
+    c = 2.0 * damp * math.sqrt(g / L)               # 1/s: the damping of its velocity
+    hang = np.array((0.0, 0.0, -L))
+    p = pv[0] + hang
+    v = np.zeros(3)
+    out[0] = p
+    for i in range(1, n):
+        dt = ts[i] - ts[i - 1]
+        step = pv[i] - pv[i - 1]
+        far = math.sqrt(float(step @ step))
+        if far > L and far > JUMP_SPEED * dt:
+            p, v = pv[i] + hang, np.zeros(3)
+            out[i] = p
+            continue
+        k = max(1, int(math.ceil(dt * 240.0 - 1e-9)))
+        hs = dt / k
+        for j in range(1, k + 1):
+            q = pv[i - 1] + (pv[i] - pv[i - 1]) * (j / k)
+            new = p + (v * (1.0 - c * hs)) * hs + np.array((0.0, 0.0, -g)) * hs * hs
+            d = new - q
+            new = q + d * (L / max(math.sqrt(float(d @ d)), 1e-9))
+            v = (new - p) / max(hs, 1e-9)
+            p = new
+        out[i] = p
+    return out
+
+
+def hung_rot(ball, pivot, face):
+    """(n, 3, 3) a hung bauble's turn: its +z (cap and hook) toward the pivot, its -y (the ring) as near `face` as
+    that leaves it."""
+    u = MR._units(np.asarray(pivot, float) - np.asarray(ball, float), (0.0, 0.0, 1.0))
+    f = np.asarray(face, float) / np.linalg.norm(face)
+    fr = f[None, :] - (u @ f)[:, None] * u
+    bad = np.linalg.norm(fr, axis=1) < 1e-6
+    fr[bad] = np.cross(u[bad], (1.0, 0.0, 0.0))
+    fr = MR._units(fr, (0.0, -1.0, 0.0))
+    x = np.cross(-fr, u)
+    return np.stack([x, -fr, u], axis=2)
+
+
+def _hung(P, ts, A, C, h, sn, step):
+    """plan() of a cord whose end is held in the fist at `C` (shape `bauble`: the bauble hangs from it by its hook and
+    swings, `none`: the cord's end alone): the cord runs to the fist, the bauble keeps its size and pays nothing out."""
+    n = len(ts)
+    r0 = 0.5 * P["ball"]["size"]
+    d = A - C
+    span = np.sqrt(np.einsum("ij,ij->i", d, d))
+    length = span + 8.0 * h * h / (3.0 * np.maximum(span, 1e-6))
+    if P["ball"]["shape"] == "bauble":
+        ball = swing(ts, C, r0 * BAUBLE_TOP, P["ball"]["damp"])
+        rot = hung_rot(ball, C, P["ball"]["face"])
+    else:
+        ball = C.copy()
+        rot = np.repeat(np.eye(3)[None], n, 0)
+    tw = twang(ts, sn, span, step)
+    pts, _ = hangs(A, C, h, tw)
+    return {"points": pts, "ball": ball, "radius": np.full(n, r0), "rot": rot, "sag": h, "span": span,
+            "length": length, "jerk": np.zeros(n), "twang": tw, "paid": length - length[0],
+            "snaps": [{"t": e["t"], "pose": float(ts[i]), "took_m": round(b, 3)} for i, e, b in sn]}
+
+
+def beads(P, ts, points):
+    """The beads strung on the thread at the poses' times `ts`: (n, count, 3) their middles, spread evenly from `from`
+    to `to` of the thread's points `points` (n, POINTS, 3) from the tie, and (n, count) their scale: 1, swelling to
+    1 + gain ON each `pulse` time for one bead in `every` (the next one on each pulse: bead k on pulse j when
+    (k - j) % every == 0), up over `attack` s before it and dying over `decay` s after."""
+    B = P["beads"]
+    ts = np.asarray(ts, float)
+    pts = np.asarray(points, float)
+    m = pts.shape[1]
+    u = np.linspace(B["from"], B["to"], B["count"]) * (m - 1)
+    i0 = np.minimum(np.floor(u).astype(int), m - 2)
+    w = (u - i0)[None, :, None]
+    at = pts[:, i0] * (1.0 - w) + pts[:, i0 + 1] * w
+    scale = np.ones((len(ts), B["count"]))
+    k = np.arange(B["count"])
+    for j, tp in enumerate(B["pulse"]):
+        dt = ts - tp
+        env = np.where(dt < 0.0, np.clip(1.0 + dt / max(B["attack"], 1e-6), 0.0, 1.0) ** 2, np.exp(-dt / B["decay"]))
+        sel = (k - j) % B["every"] == 0
+        scale[:, sel] += B["gain"] * env[:, None]
+    return at, scale
+
+
 def plan(P, ts, A, C, step=0.0):
     """The yarn at the poses' times `ts` (clip seconds, sorted) from the tie's world point `A` (n, 3) and the ball's
     resting middle `C` (n, 3) there: {points (n, POINTS, 3), ball (n, 3), radius (n,), rot (n, 3, 3), sag, span,
@@ -359,6 +503,8 @@ def plan(P, ts, A, C, step=0.0):
     n = len(ts)
     h = sag(P, ts)
     sn = snaps(P, ts, h)
+    if P["ball"]["shape"] != "yarn":
+        return _hung(P, ts, A, C, h, sn, step)
     r0 = 0.5 * P["ball"]["size"]
     jk = jerk(ts, sn, step)
     toward = MR._units(A - C, (0.0, 1.0, 0.0))
@@ -490,3 +636,36 @@ def bow_mesh(bow, radius):
     knot.V = knot.V * np.array([k * 1.3, k, k]) + at
     parts.append(knot)
     return S.merge(parts)
+
+
+def bauble_mesh():
+    """A bauble at radius 1 (the stage scales it), its middle at the origin: a plain ball (material 0) with a ring
+    standing proud on its front (-y) face (material 1, a wheel's ring), a cap on top (material 0) and the hook's loop
+    over it up to BAUBLE_TOP (material 0), the loop in the x-z plane."""
+    parts = [_sphere(mat=0)]
+    a = 0.45                                           # the ring's radius on the face
+    parts.append(S.tube(S.torus_path(a, n=40, plane="xz", center=(0.0, -math.sqrt(1.0 - a * a) - 0.02, 0.0)), 0.06,
+                        sides=8, caps=(False, False), closed=True, mat=1, up=(0.0, 1.0, 0.0)))
+    cap = S.lathe([(0.0, 0.9), (0.3, 0.9), (0.3, 1.12), (0.22, 1.18), (0.0, 1.18)], seg=20, mat=0)
+    parts.append(cap)
+    hook = 0.5 * (BAUBLE_TOP - 1.18) - 0.035          # the loop's radius: from the cap's top to the hook's top
+    parts.append(S.tube(S.torus_path(hook, n=24, plane="xz", center=(0.0, 0.0, 1.18 + hook + 0.035)), 0.035,
+                        sides=6, caps=(False, False), closed=True, mat=0, up=(0.0, 1.0, 0.0)))
+    return S.merge(parts)
+
+
+def bead_mesh(size):
+    """A bead (a little bulb) `size` m across, its middle at the origin."""
+    m = _sphere(seg=12, rings=6, mat=0)
+    m.V = m.V * (0.5 * size)
+    return m
+
+
+def bud_mesh(size):
+    """An earbud `size` m across at the tie (its frame: x across, -y out of what it is on, z up): a squat bud with a
+    stem going down out of it."""
+    b = _sphere(seg=14, rings=7, mat=0)
+    b.V = b.V * np.array([0.5, 0.42, 0.5]) * size
+    stem = S.tube(np.array([[0.0, 0.0, -0.3 * size], [0.0, 0.0, -1.1 * size]]), 0.16 * size, sides=8, mat=0,
+                  up=(1.0, 0.0, 0.0))
+    return S.merge([b, stem])

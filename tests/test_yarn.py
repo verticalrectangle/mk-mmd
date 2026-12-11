@@ -109,3 +109,45 @@ def test_the_ball_changes_hands_on_the_pose_held_on_its_key():
     assert rides[-1] == (seated, [0.0, 0.0, 0.0])
     with pytest.raises(YN.YarnError, match=re.escape("needs `t`")):
         YN.normalize(entry(ball={"at": seated, "keys": [{"at": standing}]}))
+
+
+def test_a_hung_bauble_swings_after_its_fist_and_settles_under_it_with_the_cord_ending_in_the_fist():
+    P = YN.normalize(entry(ball={**BALL, "shape": "bauble", "size": 0.06}, bow=False))
+    ts = np.arange(0.0, 4.0, 1.0 / 60.0)
+    C = np.zeros((len(ts), 3))
+    C[:, 0] = np.where(ts < 1.0, 0.0, np.minimum((ts - 1.0) / 0.2, 1.0) * 0.3)     # the fist swept 0.3 m aside
+    A = C + (0.0, 0.0, 0.6)
+    res = YN.plan(P, ts, A, C)
+    L = 0.03 * YN.BAUBLE_TOP
+    d = res["ball"] - C
+    assert np.allclose(np.linalg.norm(d, axis=1), L, atol=1e-6)             # hung by its hook from the fist
+    assert np.allclose(res["points"][:, -1], C, atol=1e-9)                 # the cord ends in the fist
+    lag = d[(ts > 1.05) & (ts < 1.3), 0]
+    assert lag.min() < -0.25 * L                                            # it trails the sweep ...
+    assert abs(d[-1, 0]) < 0.02 * L and d[-1, 2] < -0.99 * L                # ... and hangs straight again
+    up = res["rot"][:, :, 2]                                                # its cap toward the fist
+    assert np.allclose(np.einsum("ij,ij->i", up, -d / L), 1.0, atol=1e-6)
+    assert np.allclose(res["radius"], 0.03)                                 # never wound off
+
+
+def test_beads_swell_one_in_every_few_on_each_pulse_peaking_on_its_time():
+    P = YN.normalize(entry(beads={"count": 9, "every": 3, "pulse": [1.0, 2.0], "gain": 0.5}))
+    ts = np.arange(0.0, 3.0, 1.0 / 60.0)
+    pts = np.linspace((0.0, 0.0, 1.0), (0.0, 0.0, 0.0), YN.POINTS)[None].repeat(len(ts), 0)
+    at, scale = YN.beads(P, ts, pts)
+    assert at.shape == (len(ts), 9, 3) and np.all(np.diff(at[0, :, 2]) < 0)   # strung along it from the tie
+    on1, on2 = np.argmin(abs(ts - 1.0)), np.argmin(abs(ts - 2.0))
+    assert np.allclose(scale[on1, [0, 3, 6]], 1.5) and np.allclose(scale[on1, [1, 2, 4]], 1.0, atol=0.01)
+    assert np.allclose(scale[on2, [1, 4, 7]], 1.5, atol=0.01)                # the next bead of each three
+    assert np.all(scale[np.argmin(abs(ts - 0.8)), :] < 1.001)                 # nothing before the attack
+
+
+def test_a_bauble_whose_fist_jumps_hangs_still_under_its_new_place():
+    P = YN.normalize(entry(ball={**BALL, "shape": "bauble", "size": 0.06}, bow=False))
+    ts = np.arange(0.0, 2.0, 1.0 / 60.0)
+    C = np.zeros((len(ts), 3))
+    C[ts >= 1.0] = (2.0, -0.5, 1.3)                                         # a cut moves her 2.4 m in one frame
+    res = YN.plan(P, ts, C + (0.0, 0.0, 0.6), C)
+    after = ts >= 1.0
+    hang = res["ball"][after] - C[after]
+    assert np.allclose(hang, (0.0, 0.0, -0.03 * YN.BAUBLE_TOP), atol=1e-9)   # at rest under it: no phantom swing
