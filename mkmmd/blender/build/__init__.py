@@ -294,11 +294,16 @@ class Ctx:
                 with open(r["err"], encoding="utf-8", errors="replace") as fh:
                     tail = fh.read()[-3000:]
                 os.unlink(r["err"])
+                lost = [j["tag"] for j in r["jobs"]
+                        if not os.path.exists(j["part"]) or (code != 0 and module not in BATCHED)]
+                among = (f" in one run that left {len(lost)} solves without a result ({', '.join(lost)}: the solver's "
+                         f"lines below say which stopped it, every input is kept beside this one)"
+                         if len(lost) > 1 else "")
                 for j in r["jobs"]:
                     if not os.path.exists(j["part"]) or (code != 0 and module not in BATCHED):   # the input stays
                         kept = os.path.join(j["dir"], f"{j['tag']}.failed.in.npz")               # for a rerun by hand
                         os.replace(j["inp"], kept)
-                        failed.append(f"{module} {j['tag']} failed ({code}); its input is kept: `"
+                        failed.append(f"{module} {j['tag']} failed ({code}){among}; its input is kept: `"
                                       f"{os.path.basename(self.python)} -m {module} {kept} OUT.npz` reruns it:\n{tail}")
                         if running:
                             self.log(f"{module} {j['tag']} failed: {len(running)} running solves finish first")
