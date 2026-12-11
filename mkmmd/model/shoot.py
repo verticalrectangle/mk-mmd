@@ -69,12 +69,12 @@ def measure_pmx(path, unit=0.08):
     a rig.json: its vertices' extent, its eye bones (両目, else 頭 + a fifth of the head above it), 頭 and 下半身."""
     from . import pmx_io
     m = pmx_io.read(str(path))
-    zs = [v.position[1] * unit for v in m.vertices]
-    xs = [v.position[0] * unit for v in m.vertices]
+    zs = [v.pos[1] * unit for v in m.vertices]
+    xs = [v.pos[0] * unit for v in m.vertices]
     bone = {b.name: b for b in m.bones}
 
     def z(name):
-        return bone[name].position[1] * unit if name in bone else None
+        return bone[name].pos[1] * unit if name in bone else None
     top, head = max(zs), z("頭")
     if head is None:
         raise ShootError(f"{path}: no 頭 bone to frame the face by")

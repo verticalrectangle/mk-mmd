@@ -57,3 +57,17 @@ def test_the_project_is_a_turntable_lit_alike_for_every_view():
     assert [e["morph"] for e in said] == ["あ"] and said[0]["keys"][1][1] == 1.0
     assert "rig" not in tomllib.loads(SH.project("/m/her.pmx", None, plan[:1]))["cast"][0]
     assert tomllib.loads(SH.project("/m/her.pmx", None, plan[:1]))["look"]["view"] == "Standard"
+
+
+def test_a_pmx_without_a_rig_is_measured_from_its_own_vertices_and_bones(tmp_path):
+    """A .pmx that has no rig.json beside it (a downloaded model) is framed by `measure_pmx`: its vertices' extent and
+    its 頭 and 下半身 bones, in metres; without a 両目 bone inside the head the eyes are a fifth of the head up."""
+    from mkmmd.model import pmx_io as PX
+    vs = [PX.PmxVertex(p, (0.0, 0.0, -1.0), (0.0, 0.0)) for p in ((-8.0, 0.0, 0.0), (8.0, 0.0, 0.0), (0.0, 20.0, 0.0))]
+    PX.write(PX.PmxModel(name="tall", vertices=vs, faces=[0, 1, 2], materials=[PX.PmxMaterial("m", index_count=3)],
+                         bones=[PX.PmxBone("下半身", pos=(0.0, 10.0, 0.0)), PX.PmxBone("頭", pos=(0.0, 17.5, 0.0))]),
+             str(tmp_path / "tall.pmx"))
+    m = SH.measure_pmx(tmp_path / "tall.pmx", unit=0.08)
+    assert m["top"] == pytest.approx(1.6) and m["width"] == pytest.approx(1.28)
+    assert m["head_z"] == pytest.approx(1.4) and m["hip_height"] == pytest.approx(0.8)
+    assert m["eye_height"] == pytest.approx(1.4 + 0.2 * (1.6 - 1.4))
