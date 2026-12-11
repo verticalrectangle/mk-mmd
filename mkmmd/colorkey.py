@@ -407,6 +407,9 @@ class KeyFx:
                 np.maximum(a, m.astype(np.float32) * np.float32(fx["fade"] ** j / 255.0), out=a)
 
     def _key(self, fx, frame, img):
+        why = FX.native_only(fx)                 # drifting planes, another shot's plate: mkr-post alone
+        if why is not None:
+            raise FX.FxError(why)
         if FX.strength(fx, self._t(frame)) <= 0.0:
             return img
         if CK.grown(fx):

@@ -17,7 +17,11 @@ front, so the key opens out from there: from a `center` (a scene point too) or a
 `reach` of the way there. `color` itself may move: keys over clip seconds that step on their second or `travel` to it,
 and a colour `pick`ed from the picture under a point at a second. `block` reads the key in blocks as a keyer reads
 4:2:0 video, `noise` shakes its tolerance a few times a second and `ember` burns the pixels just short of keying in
-the palette's warm colours. A `mask` keeps it off the figure (`ground`) or on it alone (`figure`)."""
+the palette's warm colours. A `mask` keeps it off the figure (`ground`) or on it alone (`figure`). With a `drift` the
+key's three planes drift apart: each of red, green and blue is read and laid from its own place, `distance` frame
+heights away along its own way (three ways 120 degrees apart, turning by `turn`), the distance scaled by a per-frame
+curve of the project (`curve`) and stepped up on given seconds (`steps`). What shows through may also be another shot
+of the project on the same frame (`plate`, its plate as mk render draws it). Both are drawn by mkr-post alone."""
 import math
 
 import numpy as np
@@ -25,27 +29,33 @@ import numpy as np
 KINDS = ("key",)
 SPACES = ("rgb", "chroma", "luma")               # how far a pixel is from the key colour: all of it, its hue and
 #                                                  saturation alone (BT.709 Cb Cr), its brightness alone
-SOURCES = ("clip", "back", "delay", "sky", "mend")   # what shows through: a video, a flat colour, the cut's frame
-#                                                  before, a named sky's picture, the picture mended across the figure
+SOURCES = ("clip", "back", "delay", "sky", "mend", "plate")   # what shows through: a video, a flat colour, the cut's
+#                                                  frame before, a named sky's picture, the picture mended across the
+#                                                  figure, another shot of the project on the same frame (its plate)
 EDGES = ("top", "bottom", "left", "right")       # the frame's edges a front may run in from
 FOLLOW = {"stem": "vocals", "amount": 0.2, "smooth": 0.12, "range": 24.0, "timeline": "audio/timeline.json"}
 SPILL = {"amount": 0.5, "reach": 0.15}
 NOISE = {"amount": 0.05, "size": 24.0, "rate": 6.0, "seed": 1}
 EMBER = {"colors": ["gold", "rose", "love"], "width": 0.012, "reach": 0.12, "glow": 0.6}   # a thin burning edge
+DRIFT = {"distance": 0.02, "turn": 0.0, "angles": [90.0, 210.0, 330.0], "curve": None, "steps": [], "step": 0.25,
+         "trail": None}
+DRIFT_TRAIL = {"count": 6, "every": 2, "fade": 0.8}   # a drift's trail: copies, frames between them, each one's weight
+CURVE = {"smooth": 0.1}                          # the seconds a drift's curve is smoothed over (a Gaussian's sigma)
 PICK = {"size": 9.0}                             # px at 1080: the patch a colour is picked as the median of
 ATTACK = 0.02                                    # seconds a pump rises over on its hit (then exp(-age / decay))
 KEYS = {"key": {"color", "space", "tolerance", "soft", "split", "bands", "burn", "fade", "clip", "in", "rate", "loop",
                 "focus", "mirror", "back", "delay", "gain", "spill", "follow", "pump", "decay", "times", "lane",
                 "min_db", "every", "mask", "objects", "center", "spread", "edge", "target", "angle", "reach", "block",
-                "noise", "ember", "sky", "view", "grade", "mend"}}
+                "noise", "ember", "sky", "view", "grade", "mend", "plate", "drift", "outline"}}
 DEFAULTS = {"key": {"color": "base", "space": "rgb", "tolerance": 0.15, "soft": 0.1, "split": 0.0, "bands": 0,
                     "burn": 0, "fade": 0.7, "in": 0.0, "rate": 1.0, "loop": False, "focus": [0.5, 0.5],
                     "mirror": False, "back": None, "delay": 0, "gain": [1.0, 1.0, 1.0], "spill": None,
                     "follow": None, "pump": 0.0, "decay": 0.25, "min_db": None, "every": 1, "mask": None,
                     "center": None, "spread": 0.0, "edge": None, "target": None, "angle": 30.0, "reach": None,
                     "block": 0.0, "noise": None, "ember": None, "sky": None, "view": None, "grade": None,
-                    "mend": None}}
-GROWN = ("edge", "target", "reach", "noise", "ember", "sky", "view", "grade", "mend")   # what FrameFx._key does not draw
+                    "mend": None, "plate": None, "drift": None, "outline": None}}
+GROWN = ("edge", "target", "reach", "noise", "ember", "sky", "view", "grade", "mend", "outline")   # what FrameFx._key
+#                                                                                    does not draw
 UNPORTED = ("mend",)                              # what of a grown key mkr-post does not draw (mkmmd.gpufx.key)
 
 
@@ -78,7 +88,8 @@ def normalize(spec, out, palette, what):
     given = [k for k in SOURCES if spec.get(k) not in (None, 0)]
     if len(given) != 1:
         raise FX.FxError(f"{what}: give one of `clip` (a video), `back` (a colour), `delay` (frames before), `sky` (a "
-                         f"sky's name) or `mend` (true: the picture mended across the figure) for what shows through "
+                         f"sky's name), `mend` (true: the picture mended across the figure) or `plate` (a shot's name: "
+                         f"its picture on the same frame) for what shows through "
                          f"the key{'' if not given else ', not ' + ' and '.join(given)}")
     out["source"] = given[0]
     if out["source"] == "clip":
@@ -94,6 +105,8 @@ def normalize(spec, out, palette, what):
         out["delay"] = FX._num(out["delay"], f"{what} delay", 1, 600, integer=True)
     if out["source"] == "sky" and (not isinstance(out["sky"], str) or not out["sky"].strip()):
         raise FX.FxError(f"{what}: sky = {out['sky']!r}: the `name` of a `kind = \"sky\"` entry")
+    if out["source"] == "plate" and (not isinstance(out["plate"], str) or not out["plate"].strip()):
+        raise FX.FxError(f"{what}: plate = {out['plate']!r}: the name of a [[shot]] (its picture on the same frame)")
     g = out["gain"]
     if not (isinstance(g, (list, tuple)) and len(g) == 3):
         raise FX.FxError(f"{what}: gain = {g!r}: expected [red, green, blue] multipliers")
@@ -108,24 +121,47 @@ def normalize(spec, out, palette, what):
         raise FX.FxError(f"{what}: a pump widens the key on the hits: give `times` or a `lane`")
     if out["pump"] == 0.0 and hits:
         raise FX.FxError(f"{what}: hits (`times`, `lane`) pump the key: give the `pump` (tolerance added on a hit)")
-    FX._mask(spec, out, what)
+    FX._mask(spec, out, what, also=out["outline"] is True)   # an outline front of `objects` reads their layer too
     if out["source"] == "mend" and (out["mend"] is not True or out["mask"] != "figure"):
         raise FX.FxError(f"{what}: mend = true fills the figure in from round it (a wire taken out): give mask = "
                          f"\"figure\" and its `objects`")
     out["block"] = FX._num(out["block"], f"{what} block", 0.0, 256.0)
     out["noise"] = _noise(FX, out["noise"], what)
     out["ember"] = _ember(FX, out["ember"], palette, what)
+    out["drift"] = _drift(FX, out["drift"], what)
+    if out["outline"] is not None and out["ember"] is not None:
+        raise FX.FxError(f"{what}: an outline front opens round the figure, an ember burns round a hole: one or the other")
+    if out["drift"] is not None and out["ember"] is not None:
+        raise FX.FxError(f"{what}: a drift moves the planes apart and an ember burns round the hole: one or the other")
+    if out["source"] == "mend" and (out["drift"] is not None or out["outline"] is not None):
+        raise FX.FxError(f"{what}: a mend is drawn on the CPU, a drift and an outline front by mkr-post alone: one or "
+                         f"the other")
 
 
 def _front(FX, spec, out, what):
     """The key's front: with a `spread` the tolerance falls by it for every frame height a pixel lies past the front, a
-    ring `reach` (keys, frame heights) round the `center`, a line `reach` in from an `edge`, or a wedge `angle` degrees
-    wide from the centre toward a `target`, its tip `reach` (keys, a share of the way) along it."""
-    lone = [k for k in ("center", "edge", "target", "reach", "angle") if k in spec]
+    ring `reach` (keys, frame heights) round the `center`, a line `reach` in from an `edge`, a wedge `angle` degrees
+    wide from the centre toward a `target`, its tip `reach` (keys, a share of the way) along it, or with `outline` the
+    outline of a figure (`true`: the key's `objects`; or object patterns of its own, so a `mask` may keep the key off
+    another figure): a pixel `reach` (keys, frame heights; times a drift's level) or nearer to her keys, the front
+    running out round her as her contours do (mkr-post alone)."""
+    lone = [k for k in ("center", "edge", "target", "reach", "angle", "outline") if k in spec]
     if out["spread"] <= 0.0:
         if lone:
             raise FX.FxError(f"{what}: {lone[0]} is where a key with a `spread` opens from: give the spread (tolerance "
                              f"lost for every frame height past its front)")
+        return
+    if out["outline"] is not None:
+        o = out["outline"]
+        o = [o] if isinstance(o, str) else o
+        if not (o is True or (isinstance(o, (list, tuple)) and o and all(isinstance(p, str) and p.strip() for p in o))):
+            raise FX.FxError(f"{what}: outline = {out['outline']!r}: true (the figure of `objects`) or object patterns "
+                             f"of its own: the front runs out from that figure's outline")
+        out["outline"] = True if o is True else list(o)
+        both = [k for k in ("center", "edge", "target", "angle") if k in spec]
+        if both:
+            raise FX.FxError(f"{what}: an outline front runs out from the figure: leave out {both[0]}")
+        out["reach"] = None if out["reach"] is None else FX._keys(out["reach"], f"{what} reach")
         return
     if out["edge"] is not None:
         if out["edge"] not in EDGES:
@@ -233,6 +269,113 @@ def _ember(FX, v, palette, what):
             "width": FX._num(f["width"], f"{what} ember width", 1e-4, 1.0),
             "reach": FX._num(f["reach"], f"{what} ember reach", 1e-3, 2.0),
             "glow": FX._num(f["glow"], f"{what} ember glow", 0.0, 4.0)}
+
+
+def _drift(FX, v, what):
+    """`drift`: true or {distance, turn, angles, curve, steps, step}: each plane read and laid `distance` (frame heights;
+    a number or keys over clip seconds) away along its own way, `angles` (red, green, blue: degrees counter-clockwise
+    from the frame's right) turned `turn` degrees (keys too), the distance times the level of a per-frame `curve`
+    (`{file, path, smooth}`: the list of one number a clip frame at `path`, dotted, in the project's JSON `file`, read
+    into the entry as `values` when the project is loaded (inline); or `{values, smooth}`; smoothed over `smooth` s;
+    1 without) plus `step` for each of the clip seconds `steps` passed (a level stepped up there and held)."""
+    if v is None or v is False:
+        return None
+    v = {} if v is True else v
+    if not isinstance(v, dict) or set(v) - set(DRIFT):
+        raise FX.FxError(f"{what}: drift = {v!r}: expected true or {{{', '.join(DRIFT)}}}")
+    f = {**DRIFT, **v}
+    dist = FX._keys(f["distance"], f"{what} drift distance")
+    if any(not 0.0 <= x <= 1.0 for _, x in dist):
+        raise FX.FxError(f"{what}: drift distance: frame heights, 0..1")
+    a = f["angles"]
+    if not (isinstance(a, (list, tuple)) and len(a) == 3):
+        raise FX.FxError(f"{what}: drift angles = {a!r}: expected [red, green, blue] degrees")
+    st = f["steps"]
+    if not isinstance(st, (list, tuple)):
+        raise FX.FxError(f"{what}: drift steps = {st!r}: a list of clip seconds")
+    c = f["curve"]
+    if c is not None:
+        if not isinstance(c, dict) or set(c) - {"file", "path", "smooth", "values"}:
+            raise FX.FxError(f"{what}: drift curve = {c!r}: expected {{file, path, smooth}} (a project JSON file and "
+                             f"the dotted path of its list of one number a clip frame) or {{values, smooth}}")
+        vals = c.get("values")
+        if not (isinstance(vals, (list, tuple)) and vals and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) for x in vals)):
+            src = f"{c.get('path')!r} in {c.get('file')!r}" if "file" in c else "values"
+            raise FX.FxError(f"{what}: drift curve: {src} is not a list of numbers (one a clip frame)")
+        c = {"values": [float(x) for x in vals],
+             "smooth": FX._num(c.get("smooth", CURVE["smooth"]), f"{what} drift curve smooth", 0.0, 10.0)}
+    tr = f["trail"]
+    if tr is not None and tr is not False:
+        tr = {} if tr is True else tr
+        if not isinstance(tr, dict) or set(tr) - set(DRIFT_TRAIL):
+            raise FX.FxError(f"{what}: drift trail = {f['trail']!r}: expected true or {{count, every, fade}}")
+        tr = {**DRIFT_TRAIL, **tr}
+        tr = {"count": FX._num(tr["count"], f"{what} drift trail count", 1, 16, integer=True),
+              "every": FX._num(tr["every"], f"{what} drift trail every", 1, 30, integer=True),
+              "fade": FX._num(tr["fade"], f"{what} drift trail fade", 0.0, 1.0)}
+    else:
+        tr = None
+    return {"distance": dist, "turn": FX._keys(f["turn"], f"{what} drift turn"),
+            "angles": [FX._num(x, f"{what} drift angles") for x in a], "curve": c,
+            "steps": sorted(FX._num(x, f"{what} drift steps") for x in st),
+            "step": FX._num(f["step"], f"{what} drift step", -10.0, 10.0), "trail": tr}
+
+
+def inline(data, root):
+    """The `drift.curve` file of every key read into the entry (in place, its `values`), the path taken from the
+    project's root; a file or a path that is not there leaves it out, and the check names it."""
+    import json
+    from pathlib import Path
+    for fx in data.get("fx") or []:
+        c = fx.get("drift") if isinstance(fx, dict) and fx.get("kind") in KINDS else None
+        c = c.get("curve") if isinstance(c, dict) else None
+        if not isinstance(c, dict) or not isinstance(c.get("file"), str) or not isinstance(c.get("path"), str):
+            continue
+        p = Path(c["file"]).expanduser()
+        try:
+            v = json.loads((p if p.is_absolute() else Path(root) / p).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for k in c["path"].split("."):
+            v = v.get(k) if isinstance(v, dict) else None
+        c["values"] = v
+
+
+def curve_levels(curve, fps):
+    """A drift curve's values smoothed by a Gaussian of its `smooth` s at `fps` (the ends repeated), kept in it."""
+    memo = curve.get("levels")
+    if memo is not None and memo[0] == fps:
+        return memo[1]
+    x = np.asarray(curve["values"], np.float64)
+    sigma = curve["smooth"] * fps
+    if sigma > 0.25:
+        r = int(math.ceil(3.0 * sigma))
+        k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+        x = np.convolve(np.pad(x, r, mode="edge"), k / k.sum(), mode="valid")
+    curve["levels"] = (fps, x)
+    return x
+
+
+def drift_level(fx, t, k, fps):
+    """A drifting key's level at clip second `t`, clip frame `k`: its curve's value there (the nearest end outside it;
+    1 without a curve) plus `step` for each of its `steps` passed."""
+    d = fx["drift"]
+    level = 1.0
+    if d["curve"] is not None:
+        lv = curve_levels(d["curve"], fps)
+        level = float(lv[min(max(int(k), 0), len(lv) - 1)])
+    return level + d["step"] * sum(1 for s in d["steps"] if s <= t + 1e-9)
+
+
+def drift_at(fx, t, k, height, fps):
+    """[[dx, dy], ...] px (x right, y down) each plane of a drifting key is moved by at clip second `t`, clip frame `k`
+    (drift_level there), on a frame `height` px tall."""
+    FX = _fx()
+    d = fx["drift"]
+    r = FX.strength({"strength": d["distance"]}, t) * drift_level(fx, t, k, fps) * height
+    turn = FX.strength({"strength": d["turn"]}, t)
+    return [[r * math.cos(math.radians(a + turn)), -r * math.sin(math.radians(a + turn))] for a in d["angles"]]
 
 
 def _spill(FX, v, palette, what):
@@ -362,6 +505,15 @@ def points(fx):
         if k["pick"] is not None and k["pick"]["mode"] == "point":
             out.append((f"x{fx['index']}p{j}", k["pick"]["expr"]))
     return out
+
+
+def outline_figure(fx):
+    """The figure a key's outline front runs out from ({objects}, as a collage's figure is named for its layer), or
+    None without one: the key's own `objects` with `outline = true`, else the outline's own patterns."""
+    o = fx.get("outline")
+    if o is None:
+        return None
+    return {"objects": list(fx["objects"]) if o is True else list(o)}
 
 
 def bare(fx):

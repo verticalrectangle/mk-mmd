@@ -8,12 +8,15 @@
 //   lay          the picture with what shows through (`lay`): the back (a colour, packed pixels or the picture) times
 //                the gain laid in by each plane's matte, the spill's stain, kept to the mask's region, clipped, mixed
 //                in by the strength
+//   drift_planes with a drift, what lay made (`laid`) moved plane by plane: each pixel's red, green and blue read D.r,
+//                D.g, D.b px back (bilinearly between pixels, the frame's edge repeated), its fourth component its own
 // Each step in numpy's order and float32.
 //
 // A grown key (KeyFx._key_grown: mkmmd.colorkey key_mattes, key_ember) is read in blocks of G.b px (a grid of G.gw x
 // G.gh cells; 1 px: every pixel its own):
 //   grid         each cell's tolerance (key_mattes' T): the tolerance less `spread` for every frame height its middle
-//                lies past the front (front_past: a ring, a line in from an edge, a wedge), plus the noise (noise_field:
+//                lies past the front (front_past: a ring, a line in from an edge, a wedge; or how far past `reach` it lies
+//                from a figure's outline, `odist`: fx/contours.rs field), plus the noise (noise_field:
 //                the lattice resized as cv2.resize resizes it through IPP, `noise_at`); and the frame heights past the
 //                front and past its leading edge (the ember's), in `grid`
 //   means        each cell's mean colour as distance420 reads the picture (`src`, or `pic` with G.which 1): the means of
@@ -80,7 +83,7 @@ struct Grown {
     gh: u32,
     b: u32,             // a cell's px
     dist: u32,          // 0 each pixel's own distance, 1 read420 (rgb in blocks), 2 a block's colour (chroma)
-    front: u32,         // 0 none, 1 a ring, 2 a line in from an edge, 3 a wedge
+    front: u32,         // 0 none, 1 a ring, 2 a line in from an edge, 3 a wedge, 4 a figure's outline (`odist`)
     edge: u32,          // 0 top, 1 bottom, 2 left, 3 right
     noise: u32,         // 1: the lattice's noise
     nx: u32,            // the lattice
@@ -117,9 +120,9 @@ struct Grown {
     whole: f32,
     glow: f32,          // the ember's glow
     box_n: f32,         // (2 box_r + 1)^2
+    fw: u32,            // the frame (an outline front reads `odist` at a cell's middle)
+    fh: u32,
     pad: f32,
-    pad2: f32,
-    pad3: f32,
     colors: array<vec4<f32>, 4>,
 }
 
@@ -168,6 +171,23 @@ struct Round {
 @group(0) @binding(22) var<storage, read_write> rfin: array<u32>;  // round: the nearest body pixel within the guard
 @group(0) @binding(23) var<storage, read> rtab: array<vec2<i32>>;  // round: the shadow sweep's shifts
 @group(0) @binding(24) var<storage, read_write> rcell: array<u32>; // round: a block the drawn region touches
+
+// The planes drifting apart (fx/key.rs DParams): plane c moved by its offset (px, x right, y down) in r, g, b's xy;
+// `n` copies of a trail in `dtrail` (two each: the red and green offsets, then the blue's and the weight).
+struct Drift {
+    w: u32,
+    h: u32,
+    n: u32,
+    pad1: u32,
+    r: vec4<f32>,
+    g: vec4<f32>,
+    b: vec4<f32>,
+}
+
+@group(0) @binding(25) var<uniform> D: Drift;
+@group(0) @binding(26) var<storage, read> laid: array<vec4<f32>>;      // what lay made, before the planes drift
+@group(0) @binding(27) var<storage, read> odist: array<f32>;           // an outline front: px from the figure
+@group(0) @binding(28) var<storage, read> dtrail: array<vec4<f32>>;    // a drift's trail: offsets and weights
 
 fn unpacked(p: u32) -> vec3<f32> {
     return vec3<f32>(lut[p & 255u], lut[(p >> 8u) & 255u], lut[(p >> 16u) & 255u]);
@@ -285,6 +305,50 @@ fn lay(@builtin(global_invocation_id) id: vec3<u32>) {
         out = img.xyz * P.s1 + out * P.s;
     }
     dst[i] = vec4<f32>(out, img.w);
+}
+
+// What lay made at (x, y), the frame's edge repeated past it.
+fn laid_at(x: i32, y: i32) -> vec4<f32> {
+    let xx = u32(clamp(x, 0, i32(D.w) - 1));
+    let yy = u32(clamp(y, 0, i32(D.h) - 1));
+    return laid[yy * D.w + xx];
+}
+
+// What lay made at (qx, qy) px, bilinearly between its pixels (a whole place: that pixel exactly).
+fn laid_near(qx: f32, qy: f32) -> vec4<f32> {
+    let x0 = floor(qx);
+    let y0 = floor(qy);
+    let fx = qx - x0;
+    let fy = qy - y0;
+    let ix = i32(x0);
+    let iy = i32(y0);
+    let a = laid_at(ix, iy);
+    if (fx == 0.0 && fy == 0.0) {
+        return a;
+    }
+    let top = mix(a, laid_at(ix + 1, iy), fx);
+    let bottom = mix(laid_at(ix, iy + 1), laid_at(ix + 1, iy + 1), fx);
+    return mix(top, bottom, fy);
+}
+
+@compute @workgroup_size(16, 16)
+fn drift_planes(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= D.w || id.y >= D.h) {
+        return;
+    }
+    let p = vec2<f32>(f32(id.x), f32(id.y));
+    var r = laid_near(p.x - D.r.x, p.y - D.r.y).x;
+    var g = laid_near(p.x - D.g.x, p.y - D.g.y).y;
+    var b = laid_near(p.x - D.b.x, p.y - D.b.y).z;
+    for (var j = 0u; j < D.n; j = j + 1u) {        // the trail: the planes where they were, the brightest kept
+        let rg = dtrail[2u * j];
+        let bw = dtrail[2u * j + 1u];
+        r = max(r, bw.z * laid_near(p.x - rg.x, p.y - rg.y).x);
+        g = max(g, bw.z * laid_near(p.x - rg.z, p.y - rg.w).y);
+        b = max(b, bw.z * laid_near(p.x - bw.x, p.y - bw.y).z);
+    }
+    let i = id.y * D.w + id.x;
+    dst[i] = vec4<f32>(r, g, b, laid[i].w);
 }
 
 // ================================================================================================= grown keys
@@ -444,6 +508,11 @@ fn noise_at(i: u32, j: u32) -> f32 {
 // ---------------------------------------------------------------- the front (mkmmd.colorkey.front_past)
 // Frame heights the point (x, y) lies past the front (with `lead` a wedge's tip alone).
 fn past_at(x: f32, y: f32, lead: bool) -> f32 {
+    if (G.front == 4u) {
+        let xi = min(u32(max(round(x), 0.0)), G.fw - 1u);
+        let yi = min(u32(max(round(y), 0.0)), G.fh - 1u);
+        return odist[yi * G.fw + xi] * G.inv_h - G.reach;
+    }
     if (G.front == 2u) {
         var r: f32;
         if (G.edge == 0u) {

@@ -172,21 +172,32 @@ def cpu_alone(ffx, fx):
 
 def clash(ffx):
     """Why mk post cannot draw the frame effects of `ffx` on some frames, in one sentence, or None: an entry mkr-post
-    alone draws (core.framefx.native_only) and one after it in the table the CPU alone draws on the same frames
-    (cpu_alone), so that the first would fall to the CPU with the rest before the second (mkmmd.postframes.Output.plan
-    draws those here). Asked before a frame is made, so a run never stops half way on it."""
+    alone draws (core.framefx.native_only) on frames mkr-post never draws it on (cpu_alone: a mosh holding a picture an
+    effect before it acts on, off its span's first frame), or such an entry and one after it in the table the CPU alone
+    draws on the same frames (cpu_alone), so that the first would fall to the CPU with the rest before the second
+    (mkmmd.postframes.Output.plan draws those here). Asked before a frame is made, so a run never stops half way on it."""
     from .core import framefx as FX
     alone = [e for e in ffx.fxs if FX.native_only(e) is not None]
     for b in ffx.fxs if alone else ():
         for f0, f1 in cpu_alone(ffx, b):
             for a in alone:
                 lo, hi = max(f0, a["f0"]), min(f1, a["f1"])
-                if a["index"] < b["index"] and lo < hi:
-                    s0, s1 = ((f - ffx.frame0) / ffx.fps for f in (lo, hi - 1))
-                    return (f"{_entry(a)} is drawn by mkr-post alone and {_entry(b)} after it in the table by the CPU "
-                            f"alone on the same frames {lo}..{hi - 1} ({s0:.2f} - {s1:.2f} s), so the CPU would have to "
-                            f"draw the first: put the second before it, or make it one mkr-post draws")
+                if a["index"] > b["index"] or lo >= hi:
+                    continue
+                s0, s1 = ((f - ffx.frame0) / ffx.fps for f in (lo, hi - 1))
+                if a is b:
+                    return (f"{_entry(a)} is drawn by mkr-post alone and mkr-post cannot draw it on frames {lo}..{hi - 1} "
+                            f"({s0:.2f} - {s1:.2f} s): {cpu_why(ffx, a)}")
+                return (f"{_entry(a)} is drawn by mkr-post alone and {_entry(b)} after it in the table by the CPU "
+                        f"alone on the same frames {lo}..{hi - 1} ({s0:.2f} - {s1:.2f} s), so the CPU would have to "
+                        f"draw the first: put the second before it, or make it one mkr-post draws")
     return None
+
+
+def cpu_why(ffx, fx):
+    """Why entry `fx` is left to the CPU (its kind's module's `cpu_why`), or a plain word when it does not say."""
+    why = getattr(GFX.KINDS.get(fx["kind"]), "cpu_why", None)
+    return why(ffx, fx) if why is not None else "its kind leaves it to the CPU there"
 
 
 def _entry(e):

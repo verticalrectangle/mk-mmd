@@ -184,3 +184,38 @@ def _cut_motion(ffx, fx, frame):
         op["flow"] = {"moves": path, "fresh": False, "carries": int(fx["flow"]["steps"])}
         op["add"] = True
     return op
+
+
+def _held_late(ffx, fx):
+    """The frame a mosh holds when mkr-post can never take it (the CPU then draws the mosh on its whole span), or None:
+    a picture an effect before it in the table acts on (no file of the cut), held from a frame that is not where
+    mkr-post would take it as it reaches the op: along the cut's motion its held second's frame (or the frame before its
+    span) off its span's first frame (_cut_motion); along a made-up flow alone its held second's frame (_flowing)."""
+    if isinstance(fx["hold"], str):
+        return None
+    f0 = fx["f0"]
+    if fx["flow"] is not None and not fx["flow"]["add"]:
+        if not isinstance(fx["hold"], float):
+            return None
+        g = FX.hold_frame(fx)
+    else:
+        g = FX.hold_frame(fx) if fx["hold"] is not None else f0 - 1 if f0 - 1 >= ffx.frame0 else f0
+        if g == f0:
+            return None
+    return g if any(e["index"] < fx["index"] for e in ffx.entries(g)) else None
+
+
+def cpu_frames(ffx, fx):
+    """[(first, past)] frames mosh `fx` is always left to the CPU on (mkmmd.postgpu.cpu_alone): its whole span when
+    the picture it holds is one mkr-post can never take (_held_late)."""
+    return [] if _held_late(ffx, fx) is None else [(fx["f0"], fx["f1"])]
+
+
+def cpu_why(ffx, fx):
+    """Why mosh `fx` is left to the CPU, in a clause (mkmmd.postgpu.clash)."""
+    g = _held_late(ffx, fx)
+    if g is None:
+        return "its frames are left to the CPU"
+    t = (g - ffx.frame0) / ffx.fps
+    return (f"it holds frame {g} ({t:.4f} s) as the effects before it in the table drew it, which mkr-post takes only "
+            f"as it reaches the mosh on its span's first frame: start the span on the held second (`from` = `hold`)")

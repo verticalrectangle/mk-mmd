@@ -98,6 +98,7 @@ from . import picturefx as PF
 from . import pixels as PX
 from . import sleeve as SV
 from . import dust as DU
+from . import contours as CT
 from . import prints as PR
 from . import remap as RM
 from . import rewind as RW
@@ -119,6 +120,7 @@ KINDS = ("lens", "echo", "slitscan", "push", "scope", "zoom", "shock", "slab", "
 KINDS += PX.KINDS                                      # the canvas's pixel look: mkr-post only
 KINDS += SV.KINDS                                      # a record sleeve's hard copy: mkr-post only
 KINDS += DU.KINDS                                      # a floor under dust written in: mkr-post only
+KINDS += CT.KINDS                                      # bands travelling out from a figure's outline: mkr-post only
 CLIPS = ("footage",) + VS.KINDS + CK.KINDS + IN.KINDS + ("sheet",)   # the kinds that show a video `clip` (mkmmd.footage
 #                                                                       reads it; a sheet's when it is a table)
 PICTURE = "picture"                                     # a collage's fill: the figure as the frame shows it
@@ -245,6 +247,8 @@ KEYS.update({k: _COMMON | own for k, own in SV.KEYS.items()})
 DEFAULTS.update(SV.DEFAULTS)
 KEYS.update({k: _COMMON | own for k, own in DU.KEYS.items()})
 DEFAULTS.update(DU.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in CT.KEYS.items()})
+DEFAULTS.update(CT.DEFAULTS)
 SLAB_DIRS = ("right", "left", "up", "down")            # the way a slab travels: in from the other side, out this way
 AXES = ("x", "y", "xy")                                 # a mirror's fold: about a vertical line, a horizontal one, both
 FITS = ("cover", "contain")                             # how footage meets the frame: filled and cropped, or whole
@@ -516,6 +520,8 @@ def normalize(spec, palette, what="fx"):
         SV.normalize(spec, out, palette, what)
     elif kind in DU.KINDS:
         DU.normalize(spec, out, palette, what)
+    elif kind in CT.KINDS:
+        CT.normalize(spec, out, palette, what)
     out["aspect"] = _aspects(spec, palette, label, what)
     return out
 
@@ -645,18 +651,22 @@ def _clear(v, what):
     return [c for c in CLEARS if c in items]
 
 
-ALONE = ("pixels", "screens", "sleeve", "dust")   # kinds mkr-post alone draws: the CPU path refuses them
+ALONE = ("pixels", "screens", "sleeve", "dust", "contours")   # kinds mkr-post alone draws: the CPU path refuses them
 
 
 def native_only(fx):
     """Why the CPU does not draw entry `fx`, or None: a kind mkr-post alone draws (ALONE), a paint app's pixel style
-    (`grid`), and of a mosh a picture file it holds, a `clear`, a flow it `add`s to the cut's motion and a held second
-    carried along a flow (mkmmd.gpufx.mosh)."""
+    (`grid`), a key whose planes drift or that shows another shot's plate (mkmmd.gpufx.key), and of a mosh a picture
+    file it holds, a `clear`, a flow it `add`s to the cut's motion and a held second carried along a flow
+    (mkmmd.gpufx.mosh)."""
     k = fx["kind"]
     if k in ALONE:
         return f"fx {fx['index']} ({k}) is drawn by mkr-post alone (mk post without --no-gpu)"
     if k == "paintapp" and fx.get("grid") is not None:
         return f"fx {fx['index']} (paintapp): the pixel style (`grid`) is drawn by mkr-post alone (mk post without --no-gpu)"
+    if k == "key" and (fx.get("drift") is not None or fx.get("source") == "plate" or fx.get("outline") is not None):
+        return (f"fx {fx['index']} (key): a `drift`, a `plate` shown through and an `outline` front are drawn by "
+                f"mkr-post alone (mk post without --no-gpu)")
     if k != "mosh":
         return None
     if isinstance(fx["hold"], str) or fx["clear"] or (fx["flow"] is not None and (fx["flow"]["add"] or fx["hold"]
@@ -1010,7 +1020,9 @@ def uses_figure(fx):
     tracing her silhouette, a mitosis, a sheet's live sticker."""
     if fx["kind"] in SV.KINDS:                       # a sleeve's hard copy is of its figure
         return True
-    if fx["kind"] in DU.KINDS:                       # the dust is kept off its figure
+    if fx["kind"] in DU.KINDS or (fx["kind"] in CT.KINDS and fx.get("objects")):   # the dust is kept off its
+        return True                                  # figure, contours leave hers (an `ink` figure is the picture's)
+    if fx["kind"] in CK.KINDS and fx.get("outline") is True:   # a key's front running out from her (`objects`)
         return True
     return fx["kind"] in FIGURES or fx.get("mask") is not None or (fx["kind"] in MD.KINDS and MD.uses_figure(fx)) or \
         (fx["kind"] in AC.KINDS and AC.uses_figure(fx)) or fx["kind"] in MT.KINDS or ST.uses_figure(fx) or \

@@ -67,15 +67,27 @@ pub struct Spill {
 }
 
 /// A grown key's front on a frame (mkmmd.colorkey.front_past's float32 constants): a ring `reach` frame heights round
-/// `centre` (px), a line `reach` in from an `edge` (0 top, 1 bottom, 2 left, 3 right; `base` H - 0.5 or W - 0.5), or a
-/// wedge toward `u` (its way), `cs` its half angle's cosine and sine, its tip `tip` px out; `inv` 1 / the frame's
-/// height.
+/// `centre` (px), a line `reach` in from an `edge` (0 top, 1 bottom, 2 left, 3 right; `base` H - 0.5 or W - 0.5), a
+/// wedge toward `u` (its way), `cs` its half angle's cosine and sine, its tip `tip` px out, or the outline of the
+/// figure whose layer `figure` is, `reach` frame heights out round her (each pixel's distance from her by
+/// contours::field); `inv` 1 / the frame's height.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Front {
     Ring { centre: [f32; 2], inv: f32, reach: f32 },
     Edge { edge: u32, base: f32, inv: f32, reach: f32 },
     Wedge { centre: [f32; 2], inv: f32, tip: f32, u: [f32; 2], cs: [f32; 2] },
+    Outline { figure: String, inv: f32, reach: f32 },
+}
+
+impl Grid {
+    /// The figure layer of an outline front.
+    fn outline(&self) -> Option<Input> {
+        match &self.front {
+            Some(Front::Outline { figure, .. }) => Some(Input::Png(figure.clone(), Kind::Luma)),
+            _ => None,
+        }
+    }
 }
 
 /// A grown key's noise on a frame: its lattice (`size` [nx, ny] float32, a file kept for the frames it is redrawn on),
@@ -159,7 +171,7 @@ pub struct Grown {
 /// the scales' reciprocals; each plane keyed within `tol` (less `spread` x the pixel's distance from `centre`, in frame
 /// heights) + its `split` and falling to 0 by `soft` more (`inv` = 1 / soft; None: a hard step), crushed into `bands`
 /// steps of `bscale` (0 bands: smooth); what shows through times `gain`; `trail` the frames before; the strength `s`
-/// and 1 - it; a grown key's blocks, front, noise and ember (`grown`).
+/// and 1 - it; a grown key's blocks, front, noise and ember (`grown`); the planes drifting apart (`drift`).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Key {
     pub space: u32,
@@ -187,6 +199,40 @@ pub struct Key {
     pub s: [f32; 2],
     #[serde(default)]
     pub grown: Option<Grown>,
+    #[serde(default)]
+    pub drift: Option<Drift>,
+}
+
+/// The key's planes drifting apart: plane c of the keyed picture (what the lay made of the picture, its mattes, what
+/// shows through, the mask and the mix) moved `offsets[c]` px (x right, y down), each pixel's plane read from that far
+/// back, between pixels bilinearly, the frame's edge repeated past it; with a `trail`, the picture read again at each
+/// copy's offsets (the planes' places on frames before) times its `weight`, the brightest of them kept: the ghosts
+/// leave light along their ways.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Drift {
+    pub offsets: [[f32; 2]; 3],
+    #[serde(default)]
+    pub trail: Vec<DriftCopy>,
+}
+
+/// A copy of a drift's trail: the planes' offsets on a frame before and its weight.
+#[derive(Debug, Clone, Deserialize)]
+pub struct DriftCopy {
+    pub offsets: [[f32; 2]; 3],
+    pub weight: f32,
+}
+
+/// fx_key.wgsl's Drift.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+struct DParams {
+    w: u32,
+    h: u32,
+    n: u32,
+    pad: u32,
+    r: [f32; 4],
+    g: [f32; 4],
+    b: [f32; 4],
 }
 
 #[repr(C)]
@@ -271,7 +317,9 @@ struct GParams {
     whole: f32,
     glow: f32,
     box_n: f32,
-    pad: [f32; 3],
+    fw: u32,
+    fh: u32,
+    pad: f32,
     colors: [[f32; 4]; 4],
 }
 
@@ -362,7 +410,8 @@ fn lattice(g: &Grid) -> Option<Input> {
 
 impl Effect for Key {
     /// The trail's frames, then what shows through (a delay's frame, a clip's, a sky's or a clip layer's inputs), then
-    /// the mask's figure; then a grown key's noise lattices (the frame's, then each trail frame's).
+    /// the mask's figure; then a grown key's noise lattices (the frame's, then each trail frame's), then its outline
+    /// front's figure layers (the frame's, then each trail frame's).
     fn inputs(&self) -> Vec<Input> {
         let mut v: Vec<Input> = self.trail.iter().map(|t| Input::Png(t.path.clone(), Kind::Picture)).collect();
         v.extend(self.back_inputs());
@@ -370,6 +419,8 @@ impl Effect for Key {
         if let Some(g) = &self.grown {
             v.extend(lattice(&g.grid));
             v.extend(self.trail.iter().filter_map(|t| t.grid.as_ref().and_then(lattice)));
+            v.extend(g.grid.outline());
+            v.extend(self.trail.iter().filter_map(|t| t.grid.as_ref().and_then(Grid::outline)));
         }
         v
     }
@@ -382,6 +433,9 @@ impl Effect for Key {
             }
         } else if matches!(self.back, Back::Clip) {
             bail!("key: a clip back without its frame");
+        }
+        if self.drift.is_some() && self.grown.as_ref().is_some_and(|g| g.ember.is_some()) {
+            bail!("key: a drift and an ember");
         }
         let all = self.inputs();
         let (src, dst, lut) = (cx.src.clone(), cx.dst.clone(), cx.lut.clone());
@@ -474,10 +528,32 @@ impl Effect for Key {
             None => (&none_grid, GParams { b: 1, gw: w, gh: h, ..Default::default() }),
         };
         let gu = cx.uniform(&gq);
-        cx.pass(&k, &[(0, &u), (1, &src), (2, &dst), (3, &acc), (4, &pixels), (5, &fig), (6, &lut), (7, &gu),
+        let laid = match &self.drift {
+            Some(_) => cx.scratch("key.laid", plane_bytes(w, h)),
+            None => dst.clone(),
+        };
+        cx.pass(&k, &[(0, &u), (1, &src), (2, &laid), (3, &acc), (4, &pixels), (5, &fig), (6, &lut), (7, &gu),
                       (8, grid_buf), (16, &plane)], cx.tiles());
         if let (Some((g, e)), Some((grid, gp))) = (ember, grid) {
             self.ember(cx, g, e, &p, &gp, &grid, &acc, &fig)?;
+        }
+        if let Some(d) = &self.drift {
+            let o = d.offsets;
+            let q = DParams { w, h, n: d.trail.len() as u32, pad: 0, r: [o[0][0], o[0][1], 0.0, 0.0],
+                              g: [o[1][0], o[1][1], 0.0, 0.0], b: [o[2][0], o[2][1], 0.0, 0.0] };
+            let du = cx.uniform(&q);
+            let mut copies: Vec<[f32; 4]> = Vec::with_capacity(2 * d.trail.len() + 1);
+            for c in &d.trail {
+                let o = c.offsets;
+                copies.push([o[0][0], o[0][1], o[1][0], o[1][1]]);
+                copies.push([o[2][0], o[2][1], c.weight, 0.0]);
+            }
+            if copies.is_empty() {
+                copies.push([0.0; 4]);
+            }
+            let tc = cx.table("key.drifttrail", &copies);
+            let k = cx.kernel("fx_key", SRC, "drift_planes");
+            cx.pass(&k, &[(2, &dst), (25, &du), (26, &laid), (28, &tc)], cx.tiles());
         }
         Ok(Drawn::Dst)
     }
@@ -507,6 +583,9 @@ impl Key {
                 (q.front, q.cx, q.cy, q.inv_h, q.reach) = (3, centre[0], centre[1], *inv, *tip);
                 (q.ux, q.uy, q.ca, q.sa) = (u[0], u[1], cs[0], cs[1]);
             }
+            Some(Front::Outline { inv, reach, .. }) => {
+                (q.front, q.inv_h, q.reach, q.fw, q.fh) = (4, *inv, *reach, cx.w, cx.h);
+            }
         }
         if let Some(n) = &g.noise {
             (q.noise, q.nx, q.ny, q.amount) = (1, n.size[0], n.size[1], n.amount);
@@ -518,7 +597,7 @@ impl Key {
     /// reads them (means_of, `which` 1: the packed picture `pic`).
     #[allow(clippy::too_many_arguments)]
     fn grid_and_means(&self, cx: &mut Ctx, q: &GParams, g: &Grid, lat: Option<&wgpu::Buffer>, grid: &wgpu::Buffer,
-                      means: &wgpu::Buffer, pic: Option<&wgpu::Buffer>) {
+                      means: &wgpu::Buffer, pic: Option<&wgpu::Buffer>, field: Option<&wgpu::Buffer>) {
         let (gw, gh) = (q.gw, q.gh);
         let tabs = match &g.noise {
             Some(n) => {
@@ -531,7 +610,9 @@ impl Key {
         let dummy = cx.table("key.lattice", &[0f32]);
         let u = cx.uniform(q);
         let k = cx.kernel("fx_key", SRC, "grid_t");
-        cx.pass(&k, &[(7, &u), (8, grid), (9, lat.unwrap_or(&dummy)), (10, &tabs)], tiles(gw, gh));
+        let nofield = cx.table("key.nofield", &[0f32]);
+        cx.pass(&k, &[(7, &u), (8, grid), (9, lat.unwrap_or(&dummy)), (10, &tabs), (27, field.unwrap_or(&nofield))],
+                tiles(gw, gh));
         if q.dist != 0 {
             let src = cx.src.clone();
             let lut = cx.lut.clone();
@@ -561,6 +642,18 @@ impl Key {
                 cx.upload(&all[*at - 1], &inputs[*at - 1])
             })
         };
+        let outlines = gr.grid.outline().iter().count()
+            + self.trail.iter().filter(|t| t.grid.as_ref().is_some_and(|g| g.outline().is_some())).count();
+        let mut oat = all.len() - outlines;                 // the outline fronts' figure layers come last
+        let mut field_of = |cx: &mut Ctx, g: &Grid| -> Option<wgpu::Buffer> {
+            g.outline().map(|_| {
+                oat += 1;
+                let fig = cx.upload(&all[oat - 1], &inputs[oat - 1]);
+                let out = cx.scratch("key.field", plane_bytes(cx.w, cx.h) / 4);
+                super::contours::field(cx, &fig, &out);
+                out
+            })
+        };
         let mut q = self.gparams(cx, gr, &gr.grid);
         q.lead = match (&gr.ember, &gr.grid.front) {
             (Some(_), Some(Front::Wedge { .. })) => 2,
@@ -568,7 +661,8 @@ impl Key {
             _ => 0,
         };
         let l = lat(cx, &gr.grid);
-        self.grid_and_means(cx, &q, &gr.grid, l.as_ref(), &grid, &means, None);
+        let f = field_of(cx, &gr.grid);
+        self.grid_and_means(cx, &q, &gr.grid, l.as_ref(), &grid, &means, None, f.as_ref());
         let (src, lut) = (cx.src.clone(), cx.lut.clone());
         let u = cx.uniform(p);
         let gu = cx.uniform(&q);
@@ -593,7 +687,8 @@ impl Key {
                 let mut tq = self.gparams(cx, gr, tg);
                 tq.which = 1;
                 let l = lat(cx, tg);
-                self.grid_and_means(cx, &tq, tg, l.as_ref(), &tgrid, &means, Some(&pic));
+                let f = field_of(cx, tg);
+                self.grid_and_means(cx, &tq, tg, l.as_ref(), &tgrid, &means, Some(&pic), f.as_ref());
                 let pu = cx.uniform(&Params { factor: t.factor, ..*p });
                 let gu = cx.uniform(&tq);
                 cx.pass(&k, &[(0, &pu), (3, acc), (4, &pic), (6, &lut), (7, &gu), (8, &tgrid), (11, &means)],

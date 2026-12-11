@@ -4,6 +4,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .core import colorkey as CK
 from .core import dust as DU
 from .core import quad as QD
 
@@ -117,6 +118,7 @@ class Project:
         _clip_grades(data)
         QD.add_wide_shots(data)                  # a quad insert's widened view of its shot, a plate shot of its own
         DU.inline(data, path.parent)             # a dust entry's strokes file read into it
+        CK.inline(data, path.parent)             # a key's drift curve read into it
         root = path.parent
         p = data.get("project") or {}
         missing = [k for k in ("fps", "frame0", "duration") if k not in p]

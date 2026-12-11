@@ -6163,6 +6163,43 @@ rings = [{ count = 8, radius = 0.24, scale = 0.13, orient = "upright", source = 
          { count = 16, radius = 0.42, scale = 0.12, orient = "upright", source = { sprites = { tag = ["veggie", "veg_green"] }, eyes = { size = 1.3, wobble = 1.5 }, mouth = true } }]
 ```
 
+#### Contours: bands off a figure's outline
+
+`kind = "contours"` sends a band out from a figure's outline on each of its hits, a contour of her silhouette that
+travels outward as the rings of a 1967 poster do, laid behind her. `mkmmd/core/contours.py` checks and times it (each
+band's distance out and width on a frame, numpy-free but for a shiver's draw), `mkmmd/gpufx/contours.py` plans each frame
+and mkr-post draws it alone (fx/contours.rs; the CPU path refuses it): the figure layer's coverage (half covered or more:
+her) seeds a jump flood on the GPU, each pixel outside her lies as far from her outline as its nearest pixel of hers
+(less half a pixel), and a band `r` .. `r + w` out is painted there in its stripes from the outline out, their edges
+antialiased, the bands oldest first (a newer band lies over an older one it reaches), kept off her by her coverage: a
+band fills a gap narrower than it between her strands of hair, never her. A band leaves on its hit at the outline and
+travels at `speed`; keyed to 0 the bands stand where they are, and `shiver` shakes each in and out (a fresh draw `rate`
+times a second): a long chord's bands standing and trembling. It is gone once `reach` out, the newest 32 kept.
+
+| Key | Meaning |
+|---|---|
+| `objects`, `ink` | the figure, one of them (required): object patterns (mk render draws its layer beside the frames), or `ink`, a colour or `{color, tolerance}` (0.12): her pixels as the picture reaches the effect, within `tolerance` of the colour (fading out by twice it), for a figure another effect laid (a stack's or a collage's from a plate: put the contours after it) |
+| `times`, `lane`, `min_db`, `every` | the hits a band leaves on (required): clip seconds, or a lane of the `[audio] hits` file |
+| `colors` | a band's stripes from the outline out, 1 to 4 colours (`["#FFFFFF"]`); white then the next ground's colour reads as a poster's ring |
+| `width`, `accents`, `accent` | a band's width, frame heights (0.012), `accent` (2) times that for a band leaving on one of the clip seconds `accents` (none) |
+| `speed` | frame heights a second a band travels (0.25; keys over clip seconds: 0 and they stand) |
+| `reach` | frame heights out past which a band is gone (0.6) |
+| `shiver`, `rate`, `seed` | frame heights a band is shaken in and out by (0; keys), redrawn `rate` (12) times a second, seeded by `seed` (1) |
+| `close`, `ground` | `close` frame heights (0 .. 0.2, 0): the outline closed first, so a gap narrower than twice it (between strands of hair) is hers and gets no band; `ground` (false): a band paints only where the picture is the ground just beside the outline it left (within a colour distance of 0.1): a panel's band stays inside its panel, and it passes behind what is not that ground (a snow dot, a cord) |
+
+```toml
+[[fx]]                        # a ring off her on every note, white then the next ground's green, standing on the chord
+kind = "contours"
+from = 11.9
+to = 15.0
+objects = ["Singer_*"]
+times = [11.9166, 12.4, 12.6666, 13.3833]
+accents = [12.6666]
+colors = ["#FFFFFF", "#00A651"]
+speed = [[14.0, 0.25], [14.05, 0.0]]
+shiver = [[14.0, 0.0], [14.05, 0.003]]
+```
+
 #### Colour fields: liquid light, op-art, floods
 
 Three kinds paint the picture with a field of colour, kept behind her or on her by a `mask` (`objects`, the figure layer `mk
@@ -7528,6 +7565,38 @@ pixel found by an exact Euclidean nearest-seed transform (its column's nearest, 
 distance), where the CPU takes OpenCV's labelled chamfer distance: by her outline a pixel may take another body
 pixel's colour, or fall inside or outside the guard, than on the CPU.
 
+**Drifting planes.** A key with a `drift` does not open from a ring, a line or a wedge: its three planes come apart.
+Each of red, green and blue of the keyed picture (the whole lay: its mattes, the trail, what shows through, the spill,
+the mask and the mix) is read from its own place, `distance` frame heights back along its own way (`angles`, red,
+green and blue, degrees counter-clockwise from the frame's right: 90, 210, 330, three ways 120 degrees apart, turned
+together by `turn`), between pixels bilinearly and the frame's edge repeated past it, so the hole each plane cuts lies
+off the others' and what shows through arrives as three coloured ghosts that do not agree; a flat ground drifts into
+itself, and a figure's ink, once the ground round it keys, stands as three ghosts in the colours the other two planes
+leave (cyan, magenta, yellow), sliding apart along the ways and trailing with the `burn`. The distance is keyed over
+clip seconds and scaled by a level: a per-frame `curve` of the project (a JSON list of one number a clip frame, frame
+k at k / fps s, at a dotted `path` in a `file` the project reads when it is loaded, mkmmd.core.colorkey.inline;
+smoothed by a Gaussian of `smooth` s; 1 without one) plus `step` for each of the clip seconds `steps` passed, so the
+planes breathe with the record's force and step further apart on the accents. With everything keyed (a `tolerance`
+past every distance) and the distance keyed down to 0, the frame is what shows through exactly: the planes snap back
+into register. `plate = "<shot>"` shows another shot of the project through the key: that shot on the same frame,
+its plate as mk render draws it beside the frames (`plate/<shot>/`, [Transitions and inserts](#transitions-and-inserts)),
+or the cut's own frame where it is the shot in the cut (a key over a shot's first frames showing that shot itself is
+the plain picture with its planes apart; with a tolerance under 0 nothing keys and the key only drifts the picture as it
+reached it, the effects before it on it). Both are drawn by mkr-post alone (core.framefx.native_only: the CPU path
+refuses them; mkmmd.gpufx.key, fx_key.wgsl `drift_planes`); a drift takes no `ember` and no `mend`.
+
+**From the outline.** With `outline = true` (and a `spread`) the front runs out from the outline of the figure
+(`objects`, its layer mk render draws beside the frames, the key's trail frames' too): mkr-post measures each pixel's
+distance from her as the contours do ([Contours](#contours-bands-off-a-figures-outline): a jump flood on her coverage)
+and a pixel `reach` frame heights or nearer keys at the key's tolerance, one past it `spread` less for each frame height
+further. With a drift the reach is its keys times the drift's level (its curve and its steps), so the aperture widens
+as the planes drift: a thin fringe round each figure first, then the fronts round them meet and the ground is gone; a
+large spread (200) keeps the rim hard, and the drift moves each plane's front with its plane, so the rim is three
+coloured lines side by side. The figure herself keys by her colour alone (raise the tolerance and the ink goes, the
+lights last). `outline` may also name object patterns of its own (`outline = ["Tree_*"]`), its own layer, so that
+`objects` with `mask = "ground"` keeps another figure out of the key (a window with a face in it, left for a key of its
+own before this one). mkr-post alone; no `ember` with it.
+
 | Key | Meaning |
 |---|---|
 | `color`, `space` | the colour keyed out (`base`): a colour, a pick `{pick, at, size}`, or keys `[{t, color, travel}, {t, pick, at, size, travel}, ...]` (`travel` s, 0: a step on `t`; `pick` `[x, y]` frame fractions or `{point = "<expression>"}`, `at` the clip second it is read at, the key's `t` or the span's first second, inside the span; `size` px at 1080, 9); and how a pixel's distance from it is measured: `rgb` (default: the Euclidean distance over sqrt 3, 0..1), `chroma` (in the BT.709 Cb Cr plane alone, brightness left out, as a chroma keyer: a lit and a shaded green key alike) or `luma` (brightness alone: key the dark and only the lights are left) |
@@ -7535,17 +7604,18 @@ pixel's colour, or fall inside or outside the guard, than on the CPU.
 | `split`, `bands` | each plane its own tolerance: a number s (0) keys red s wider and blue s narrower, `[r, g, b]` an offset each (-1 .. 1); `bands` crushes each plane's matte into that many equal steps (0: smooth, up to 64) |
 | `clip`, `in`, `rate`, `loop`, `focus`, `mirror` | what shows through: a video (a file or an asset slug), as footage's keys, fitted to cover the frame |
 | `view`, `grade` | a clip's: its camera, a table's `view` (keys over clip seconds; no `focus` or `mirror` with it), and a true-colour `grade` `{floor, saturation, gamma, gain}` (the clip read in its own colours and graded, its darkest lifted to `floor`: [Tables](#tables-a-sheet-over-a-clip-seen-through-a-view)); without them the clip as it is decoded |
-| `back`, `delay`, `sky`, `mend` | or a flat colour, or the cut's frame `delay` frames before (1 .. 600; the clip's first frame stands in before it), or the picture of the `kind = "sky"` entry of that `name` (not drawn by itself then), or with `mend = true` (and `mask = "figure"`) the picture filled in across the figure from round it: one of `clip`, `back`, `delay`, `sky`, `mend` (required) |
+| `back`, `delay`, `sky`, `mend`, `plate` | or a flat colour, or the cut's frame `delay` frames before (1 .. 600; the clip's first frame stands in before it), or the picture of the `kind = "sky"` entry of that `name` (not drawn by itself then), or with `mend = true` (and `mask = "figure"`) the picture filled in across the figure from round it, or the `[[shot]]` named by `plate` on the same frame (above): one of `clip`, `back`, `delay`, `sky`, `mend`, `plate` (required) |
 | `gain` | `[r, g, b]` multipliers (0 .. 8, `[1, 1, 1]`) on what shows through before it is laid in: push a plane and the burn takes a cast |
 | `spill` | a colour, or `{color, amount, reach}`: what is left of the picture near the key colour stained toward it, by `amount` (0.5) where it all but keys, nothing `reach` (0.15) past `tolerance` + `soft` |
 | `burn`, `fade` | the key of the `burn` (0 .. 60, 0) cut frames before kept as a trail, frame j back at `fade` ** j (0.7) |
 | `follow` | `true` or `{stem, amount, smooth, range, timeline}`: the tolerance grows by `amount` (0.2) times a stem's loudness (`vocals`; `drums`, `bass`, `other`, `mix`, from the stems cached when `timeline`, `audio/timeline.json`, was analysed), 1 at the span's loud passages (their 95th percentile) and 0 `range` dB (24) under them, smoothed over `smooth` s (0.12) |
 | `pump`, `decay`, `times`, `lane`, `min_db`, `every` | the tolerance grows by `pump` (-2 .. 2) on each hit, rising over 0.02 s and dying as exp(-age / `decay`) (0.25 s), the strongest counting; a pump needs hits and hits need a pump |
 | `mask`, `objects` | `ground` keeps the key off the figure (its coverage: the figure is left exactly as it was, though it wears the key colour), `figure` keys inside it alone (a prop's threads named by `objects`, keyed away by a front from the `top`) |
-| `spread`, `center`, `edge`, `target`, `angle`, `reach` | the front (above): each pixel's tolerance `spread` (0 .. 200, 0: none) lower for every frame height it lies past it; a ring round `center` (`[x, y]` frame fractions or `{point = "<expression>"}`, projected on every frame as an effect's centre is, read on the span's first frame before it; the middle by default), a line in from an `edge` (`top`, `bottom`, `left`, `right`; not with a centre) or a wedge `angle` degrees wide (30; 0.5 .. 179) toward a `target` (as `center`); `reach` keys over clip seconds (0): the ring's radius and the line's depth in frame heights, the wedge's tip as a share of the way to its target. All but `spread` only with a spread |
+| `spread`, `center`, `edge`, `target`, `angle`, `reach`, `outline` | the front (above): each pixel's tolerance `spread` (0 .. 200, 0: none) lower for every frame height it lies past it; a ring round `center` (`[x, y]` frame fractions or `{point = "<expression>"}`, projected on every frame as an effect's centre is, read on the span's first frame before it; the middle by default), a line in from an `edge` (`top`, `bottom`, `left`, `right`; not with a centre), a wedge `angle` degrees wide (30; 0.5 .. 179) toward a `target` (as `center`), or with `outline = true` the outline of the figure `objects` (From the outline, above); `reach` keys over clip seconds (0): the ring's radius, the line's depth and the outline's reach in frame heights (the outline's times a drift's level), the wedge's tip as a share of the way to its target. All but `spread` only with a spread |
 | `block` | px at 1080 (0: none): the key read in blocks of that size, 4:2:0 pushed coarse, its front, noise and ember block by block |
 | `noise` | `true` or `{amount, size, rate, seed}`: smooth noise of `size` px cells (at 1080, 24) adds up to `amount` (0.05) to the tolerance, redrawn `rate` (6) times a second (0: still), seeded by `seed` (1) |
 | `ember` | `true` or `{colors, width, reach, glow}`: `colors` (1 to 4, `["gold", "rose", "love"]`) running out from the hole over `width` frame heights (0.012: a thin edge), on pixels within `reach` (0.12, a colour distance) of keying, round an opening and not a speck, with a front only about its leading edge (above), their light spilling close round them by `glow` (0 .. 4, 0.6) |
+| `drift` | `true` or `{distance, turn, angles, curve, steps, step, trail}`: the planes drifting apart (above): `distance` frame heights (0 .. 1, 0.02; keys over clip seconds), `turn` degrees (0; keys), `angles` `[red, green, blue]` degrees (`[90, 210, 330]`), `curve` `{file, path, smooth}` (`smooth` s, 0.1) or `{values, smooth}`, `steps` clip seconds and `step` (0.25) the level added on each; `trail` `true` or `{count, every, fade}`: the planes leave light along their ways, the keyed picture read again at each plane's place `every` x j frames before (j = 1 .. `count`; 6, 2), weighed `fade` ** j (0.8), the brightest of each plane kept (bright ghosts orbiting leave streaks; on a dark ground). No `ember` with it |
 
 ```toml
 [[fx]]                        # the sky behind the paper night, drawn only through the keys that name it

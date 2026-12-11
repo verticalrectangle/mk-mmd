@@ -647,6 +647,8 @@ def plan(data, fps, frame0, palette):
         raise TransitionError(str(e)) from None
     QD.fx_shots(out["fx"], cuts, by_name)                         # entries drawn on named shots and their plates
     for fx in out["fx"]:
+        if fx["kind"] in FX.CK.KINDS and fx.get("source") == "plate" and fx["plate"] not in by_name:
+            raise TransitionError(f"fx {fx['index']} (key): plate = {fx['plate']!r}: there is no [[shot]] of that name")
         sh = fx.get("shot")
         if sh is None:
             continue
@@ -783,6 +785,16 @@ def demands(pl, frames=None):
                     for key, expr, shot in FX.own_points(fx):   # and the points it reads through that shot (a track)
                         add(g, {"kind": "point", "key": key, "expr": expr, "shot": shot})
         mend = FX.CK.bare(fx) if fx["kind"] in FX.CK.KINDS else None   # a key's mend: the shot without its figure
+        if fx["kind"] in FX.CK.KINDS and fx["source"] == "plate":      # a key showing another shot: its plates
+            for f in range(fx["f0"], fx["f1"]):
+                plate(f, fx["plate"])
+        of = FX.CK.outline_figure(fx) if fx["kind"] in FX.CK.KINDS else None   # an outline front's own figure
+        if of is not None and fx["outline"] is not True:
+            for f in range(fx["f0"], fx["f1"]):
+                for g in [f] + FX.sources(fx, f, pl["frame0"]):
+                    item = figure_item(pl, of, g)
+                    if item is not None:
+                        add(g, item)
         if mend is not None:
             for f in range(fx["f0"], fx["f1"]):
                 for g in [f] + FX.sources(fx, f, pl["frame0"]):

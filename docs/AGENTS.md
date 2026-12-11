@@ -547,7 +547,17 @@ fingertip bone's `.tail` and the prop.
   ([Keys pushed too far](design.md#keys-pushed-too-far)) keys a colour out (the silhouette's flat ground, a sky, a leaf green) and pushes
   it past clean: a clip, a colour or the frame before burns through in fringes (`split`: each plane its own tolerance) and crushed
   steps (`bands`), leaving a trail (`burn`), widening while a stem sings (`follow`) or on the hits (`pump`), opening out from a point
-  such as her head (`spread`, `center`), `mask = "ground"` off her.
+  such as her head (`spread`, `center`), `mask = "ground"` off her. With `drift` its three planes come apart instead of opening
+  from a ring: each of red, green and blue is keyed and laid from its own place, `distance` frame heights off along ways 120
+  degrees apart (`turn` keys them round), scaled by a per-frame `curve` of the record (`{file, path, smooth}`) and stepped up on
+  the accents (`steps`): the ground goes first, then the figures as three coloured ghosts, and keying everything with the
+  distance keyed to 0 snaps the planes back into register. `outline = true` (with a `spread`, `objects` and `reach`) opens
+  the key from the figure's outline instead: a thin fringe round her widening with the drift's level until the ground is
+  gone, the rim three hard coloured lines. `plate = "<shot>"` shows another shot of the project on the same
+  frame through it (a `plate = true` shot mk render draws beside the frames). These are drawn by mkr-post alone. `contours`
+  ([Contours](design.md#contours-bands-off-a-figures-outline)) sends a band out from a figure's outline on each hit, a
+  contour of her silhouette in its stripes (`colors`, white then the next ground), wider on the `accents`, standing and
+  shivering where `speed` is 0, behind her (mkr-post alone).
   `shapes` ([Shapes](design.md#shapes)) redraws the picture as flat circles, squares, triangles and diamonds, a cell each in the colour
   under it (or `inks`, one per shape kind with `pick = "shape"`); on a flat `back` the ground stays empty, so a silhouette comes
   apart, and a `cell` keyed down on a `lane` assembles her out of shapes, finer on every hit.

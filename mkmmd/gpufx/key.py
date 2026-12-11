@@ -4,9 +4,10 @@ FrameFx.key_tolerance the CPU path uses: its keys, a `follow` stem's loudness, a
 the constants of the distance and the lay as mkmmd.colorkey works them in float32, and what shows through: a flat
 colour, the cut's frame `delay` before (a PNG mkr-post reads), the picture itself where the cut has no such frame, a
 clip's frame decoded and fitted here as the footage kind's is (mkmmd.gpufx.footage.hand), a clip seen through the key's
-view and graded in true colour (mkmmd.gpufx.sky.layer: a sky's clip layer), or the picture of the sky it names
-(mkmmd.gpufx.sky.picture). mkr-post draws the distance, the mattes (kept for the trail as bytes, as the CPU path keeps
-them), the lay, the mask and the mix.
+view and graded in true colour (mkmmd.gpufx.sky.layer: a sky's clip layer), the picture of the sky it names
+(mkmmd.gpufx.sky.picture), or the shot it names as `plate` on this frame (a PNG: its plate, or the cut's frame). mkr-post
+draws the distance, the mattes (kept for the trail as bytes, as the CPU path keeps them), the lay, the mask and the mix,
+and with a `drift` moves each plane of that by its own offset (mkmmd.core.colorkey.drift_at; mkr-post alone draws it).
 
 A grown key (mkmmd.core.colorkey.grown: KeyFx._key_grown draws it on the CPU) goes as KeyFx.key_mattes and key_ember
 work it out: the block it reads the key in, the numbers of its tolerance on the frame and on each trail frame (`_grid`:
@@ -56,10 +57,18 @@ def _tolerance(ffx, fx, g):
 def _front(ffx, fx, g, lead=False):
     """A grown key's front on frame `g` as KeyFx.key_past places it (its reach there; its centre and target read on the
     span's first frame before the span), the float32 constants front_past works with: a ring, a line in from an edge,
-    or a wedge (with `lead`, its tip alone)."""
+    or a wedge (with `lead`, its tip alone); or an outline front: the figure's layer on `g` and its reach (times a
+    drift's level there), which mkr-post measures each pixel's distance from the figure by."""
     w, h = ffx.size
-    reach = CK.reach_at(fx, ffx._t(g))
+    t = ffx._t(g)
+    reach = CK.reach_at(fx, t)
     inv = f32(1.0 / h)
+    if fx["outline"] is not None:
+        if fx["drift"] is not None:
+            reach *= CK.drift_level(fx, t, g - ffx.frame0, ffx.fps)
+        key = FX.figure_key(CK.outline_figure(fx))
+        return {"kind": "outline", "figure": str(ffx.paths.figure(key, g)), "inv": inv,
+                "reach": f32(reach)}
     if fx["edge"] is not None:
         base = {"top": 0.5, "bottom": h - 0.5, "left": 0.5, "right": w - 0.5}[fx["edge"]]
         return {"kind": "edge", "edge": EDGES[fx["edge"]], "base": f32(base), "inv": inv, "reach": f32(reach)}
@@ -172,6 +181,19 @@ def _round(ffx, fx, colour):
             "cut": f32(0.02), "half": f32(0.5)}
 
 
+def _drift(ffx, fx, frame):
+    """A drifting key's planes on `frame` (mkmmd.core.colorkey.drift_at, px) and its trail's copies: the planes' offsets
+    `every` x j frames before, each weighed `fade` ** j (the brightest kept)."""
+    h, k0 = ffx.size[1], frame - ffx.frame0
+    out = {"offsets": [f32s(o) for o in CK.drift_at(fx, ffx._t(frame), k0, h, ffx.fps)], "trail": []}
+    tr = fx["drift"]["trail"]
+    for j in range(1, tr["count"] + 1) if tr is not None else ():
+        g = frame - j * tr["every"]
+        out["trail"].append({"offsets": [f32s(o) for o in CK.drift_at(fx, ffx._t(g), g - ffx.frame0, h, ffx.fps)],
+                             "weight": f32(tr["fade"] ** j)})
+    return out
+
+
 def ops(ffx, fx, frame):
     paths = ffx.paths
     if paths is None or paths.scratch is None or CK.unported(fx):
@@ -185,6 +207,8 @@ def ops(ffx, fx, frame):
         return []
     s = float(np.clip(FX.strength(fx, t), 0.0, 1.0))
     tol, centre = _tolerance(ffx, fx, frame)
+    if fx["outline"] is not None and not paths.fits(paths.figure(FX.figure_key(CK.outline_figure(fx)), frame)):
+        return None
     mask = None
     if fx["mask"] is not None:
         fig = paths.figure(FX.figure_key(fx), frame)
@@ -211,6 +235,11 @@ def ops(ffx, fx, frame):
             if not paths.fits(p):
                 return None
             back = {"source": "png", "path": str(p)}
+    elif fx["source"] == "plate":                           # another shot on this frame (its plate, or the cut's frame)
+        p = paths.plate(fx["plate"], frame)
+        if not paths.fits(p):
+            return None
+        back = {"source": "png", "path": str(p)}
     elif fx["source"] == "sky":                             # the sky's picture, as the sky draws it (mkmmd.gpufx.sky)
         e = SY.named(ffx.fxs, fx["sky"])
         pic = None if e is None or e["kind"] not in SY.KINDS else GS.picture(ffx, e, frame)
@@ -241,7 +270,8 @@ def ops(ffx, fx, frame):
           "spill": None if spill is None else {"color": f32s(spill["color"]), "amount": f32(spill["amount"]),
                                                "edge": f32(fx["soft"] + spill["reach"]),
                                                "inv": f32(1.0 / spill["reach"])},
-          "mask": mask, "s": [f32(s), f32(1.0 - s)], "grown": None}
+          "mask": mask, "s": [f32(s), f32(1.0 - s)], "grown": None,
+          "drift": None if fx["drift"] is None else _drift(ffx, fx, frame)}
     if grown:
         ember = None
         if fx["ember"] is not None:

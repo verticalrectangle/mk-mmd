@@ -17,6 +17,7 @@ from . import (camcorder, doodle, echo, film, flood, footage, fuse, grid, halfto
 from . import pixels, screens
 from . import sleeve
 from . import dust
+from . import contours
 from . import clip, cutout
 
 KINDS = {"zoom": zoom, "footage": footage, "echo": echo, "slitscan": slitscan, "lens": lens, "shock": shock,
@@ -28,6 +29,7 @@ KINDS = {"zoom": zoom, "footage": footage, "echo": echo, "slitscan": slitscan, "
 KINDS.update({"pixels": pixels, "screens": screens})
 KINDS.update({"sleeve": sleeve})
 KINDS.update({"dust": dust})
+KINDS.update({"contours": contours})
 KINDS.update({"cutout": cutout, "clip": clip})
 
 

@@ -335,6 +335,8 @@ def test_mkr_post_leaves_an_unported_key_whole_to_the_cpu():
     ({"view": {"height": 1.0}}, "are a clip's"),
     ({"back": None, "sky": ""}, "the `name` of"),
     ({"back": None, "mend": True}, "give mask"),
+    ({"back": None, "mend": True, "mask": "figure", "objects": "thread*", "spread": 1.0, "outline": True,
+      "reach": 0.1}, "mkr-post alone"),
 ])
 def test_a_key_that_cannot_be_drawn_is_refused_with_a_reason(bad, says):
     with pytest.raises(TR.TransitionError, match=says):
