@@ -20,7 +20,8 @@ a step before `open` and nine tenths open ON it, past and back on its hinge; sec
 `picture` (bell, holly, heart, star, bauble, flake), `at` ([x, z] its window's middle), `size` ([w, h], 0.44 x 0.46).
 The garland's bulbs (21 with the default windows: every place along it not over a window) top first: `bulbs`
 [[t, colour], ...] (each lights ON its time and stays lit), `lights` (a clip second, or [bottom, middle, top]: the fairy lights along
-the tiers' edges come on, a tier at a time), `light_colors`, `flicker` ([from, to]: the lit bulbs' glows flicker), `star` (a clip second or {t, drop =
+the tiers' edges come on, a tier at a time), `light_colors`, `flicker` ([from, to]: the lit bulbs' glows flicker), `flash` ([{t, rows, hold = 0.3333}]: the bulbs of those garland
+rows, 0 top .. 3 under the bottom windows, flash lit for `hold` s from the step that holds `t`; default none), `star` (a clip second or {t, drop =
 0.5, fall = 1.5}: carried down `fall` m over `drop` s onto the socket ON `t`), `star_size` (0.6), `night` (true or
 {width, height, back, front, stars, flakes, moon, seed}). Motion is held on `step` poses a second from `step_from`.
 Roles: mkmmd.core.paper_advent_tree.ROLES (`door` on the top, middle right, bottom middle and right doors, `door2` on
@@ -115,10 +116,12 @@ def paper_advent_tree(name, coll, root, slots=None):
         sign = -1.0 if d["hinge"] == "L" else 1.0
         set_fcurve(door, "rotation_euler", 2, keys, sign * T.door_angle(d, times, k, O["step"]), interp=interp)
     for k, (t_on, c) in enumerate(O["bulbs"]):
-        if c is None:
+        flash = T.flashed(O, k, times)
+        if c is None and not flash.any():
             continue
+        c = c or O["light_colors"][k % len(O["light_colors"])]
         glass, halo = TP.bulb_lit(O, k, lit_i(c), glow_i(c), seed + 4000 + 2 * k)
-        on = T.lit(t_on, times, O["step"])
+        on = np.maximum(T.lit(t_on, times, O["step"]), flash)
         b = obj(f"bulb{k}", glass)
         g = obj(f"glow{k}", halo)
         set_fcurve(b, "hide_render", 0, keys, 1.0 - on, interp="CONSTANT")

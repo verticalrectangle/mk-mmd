@@ -63,6 +63,12 @@ def test_bulbs_light_on_their_times_and_the_star_lands_on_its_own():
     assert z[3] == 0.0 and z[4] == 0.0
     with pytest.raises(T.TreeError):
         T.options({"bulbs": [[1.0, 2.0]]})
+    F = T.options({"flash": [{"t": 2.3666, "rows": [3]}]})
+    rows = T.bulb_rows(F)
+    low, top = rows.index(3), rows.index(0)
+    steps = np.array([2.25, 2.3333, 2.5, 2.6666, 2.75])                        # the step held on 2.3666 is 2.3333
+    assert list(T.flashed(F, low, steps)) == [0.0, 1.0, 1.0, 1.0, 0.0]          # lit ON the note, out a third later
+    assert not T.flashed(F, top, steps).any() and not T.flashed(O, low, steps).any()
 
 
 def test_the_card_and_its_paper_are_closed_and_the_doors_turn_on_their_hinges():

@@ -38,7 +38,7 @@ TIER_OF = (2, 1, 1, 0, 0, 0)
 
 DEFAULTS = {"height": 3.8, "width": 2.4, "depth": 0.72, "feet": None, "doors": None, "bulbs": None, "lights": None,
             "light_colors": ["love", "gold", "foam", "rose", "iris", "pine"], "star": None, "star_size": 0.6,
-            "flicker": None, "night": None, "step": STEP_DEFAULT, "step_from": 0.0, "seed": 1}
+            "flicker": None, "flash": None, "night": None, "step": STEP_DEFAULT, "step_from": 0.0, "seed": 1}
 DOOR_DEFAULTS = {"eyes": 1.33, "hinge": None, "swing": 100.0, "open": None, "ease": 0.0, "strain": 0.0,
                  "picture": None, "at": None, "size": None}
 NIGHT_DEFAULTS = {"width": 18.0, "height": 13.0, "back": 3.6, "front": 9.0, "stars": 90, "flakes": 36, "moon": None,
@@ -147,6 +147,26 @@ def _star(v):
             "fall": _num(v.get("fall", 1.5), "star.fall", 0.0, 20.0)}
 
 
+def _flash(v):
+    """`flash`: None or [{t, rows, hold = 0.3333}]: the bulbs of those garland rows (0 top .. 3 bottom) flash, lit with
+    their glows from the step that holds `t` for `hold` s, then back to what they were (a bulb lit later still lights
+    on its own time)."""
+    if v is None:
+        return None
+    if not isinstance(v, (list, tuple)):
+        raise TreeError(f"paper_advent_tree: flash = {v!r}: a list of {{t, rows, hold}}")
+    out = []
+    for k, f in enumerate(v):
+        if not isinstance(f, dict) or "t" not in f or "rows" not in f or set(f) - {"t", "rows", "hold"}:
+            raise TreeError(f"paper_advent_tree: flash[{k}] = {f!r}: {{t, rows = [0..3, ...], hold = 0.3333}}")
+        rows = f["rows"]
+        if not isinstance(rows, (list, tuple)) or not rows or not all(isinstance(r, int) and 0 <= r <= 3 for r in rows):
+            raise TreeError(f"paper_advent_tree: flash[{k}].rows = {rows!r}: garland rows 0 (top) .. 3 (bottom)")
+        out.append({"t": _num(f["t"], f"flash[{k}].t"), "rows": tuple(rows),
+                    "hold": _num(f.get("hold", 0.3333), f"flash[{k}].hold", 0.0, 10.0)})
+    return tuple(out)
+
+
 def _lights(v):
     """`lights`: None (never lit), a clip second (every tier's together) or [bottom, middle, top] (null: never)."""
     if v is None:
@@ -212,7 +232,7 @@ def options(slots):
          "bulbs": s.get("bulbs"), "lights": _lights(s.get("lights")),
          "light_colors": list(lights), "star": _star(s.get("star")),
          "star_size": _num(s.get("star_size", DEFAULTS["star_size"]), "star_size", 0.1, 5.0),
-         "flicker": flick, "night": _night(s.get("night")),
+         "flicker": flick, "flash": _flash(s.get("flash")), "night": _night(s.get("night")),
          "step": _num(s.get("step", DEFAULTS["step"]), "step", 0.0, 240.0),
          "step_from": _num(s.get("step_from", DEFAULTS["step_from"]), "step_from"),
          "seed": int(_num(s.get("seed", DEFAULTS["seed"]), "seed"))}
@@ -362,8 +382,8 @@ def _swag(p0, p1, sag, n=24):
     return np.column_stack([x, z])
 
 
-def garland(O):
-    """(swags, bulbs): the garland's cord as swags [(tier, path (m, 2) x-z)] zigzagging down the tree: across the top
+def _garland(O):
+    """(swags, bulbs, rows): the garland's cord as swags [(tier, path (m, 2) x-z)] zigzagging down the tree: across the top
     tier over its window, draped along the middle and the bottom tiers' top edges, and across the bottom tier under its
     windows, each swag from the side the last one ended; and the bulbs (x, z) hanging from it every `BULB_STEP` m,
     top first, but none over a window or its frame (a bulb never hangs in front of a face)."""
@@ -381,8 +401,8 @@ def garland(O):
                                enumerate(zip(xs[:-1], xs[1:]))])
         swags.append((ti, path))
         side = -side
-    pts = []
-    for _ti, s_ in swags:
+    pts, rows = [], []
+    for row, (_ti, s_) in enumerate(swags):
         seg = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(s_, axis=0), axis=1))])
         n = max(1, int(seg[-1] / BULB_STEP))
         for u in (np.arange(n) + 0.5) / n:
@@ -393,7 +413,20 @@ def garland(O):
                                 and z - 0.14 < d["at"][1] + 0.5 * d["size"][1] + 0.05) for d in D)
             if clear:
                 pts.append((x, z))
-    return swags, np.array(pts).reshape(-1, 2)
+                rows.append(row)
+    return swags, np.array(pts).reshape(-1, 2), rows
+
+
+def garland(O):
+    """(swags, bulbs): see `_garland`."""
+    swags, pts, _rows = _garland(O)
+    return swags, pts
+
+
+def bulb_rows(O):
+    """Each garland bulb's row, top first: the swag it hangs from (0 over the top window, 1 along the middle tier's top
+    edge, 2 along the bottom tier's top edge, 3 under the bottom windows)."""
+    return _garland(O)[2]
 
 
 def front_y(O, x, z):
@@ -593,6 +626,20 @@ def lit(t_on, times, step=0.0):
         return np.zeros(t.shape)
     held = 1.0 / step if step > 0.0 else 0.0
     return (t + held > t_on + 1e-6).astype(float) if held else (t >= t_on - 1e-6).astype(float)
+
+
+def flashed(O, k, times):
+    """1 where bulb k shows lit by a `flash` (on a step grid: from the step held on its time, for `hold` s), else 0."""
+    t = np.asarray(times, float)
+    out = np.zeros(t.shape)
+    if O["flash"] is None:
+        return out
+    row = bulb_rows(O)[k]
+    held = 1.0 / O["step"] if O["step"] > 0.0 else 0.0
+    for f in O["flash"]:
+        if row in f["rows"]:
+            out = np.maximum(out, ((t + held > f["t"] + 1e-6) & (t < f["t"] + f["hold"])).astype(float))
+    return out
 
 
 def flicker(O, k, times):
