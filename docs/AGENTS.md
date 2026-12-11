@@ -300,6 +300,11 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   over a floor and before a back cloth in a key colour (`level` cranks the rows up as a tide or down out of a top view);
   `library:paper_great_wave` a woodcut-manner wave of layered flats that `rise`s and whose hinged lip `curl`s over a
   camera in front of it; `library:paper_pointer_fish` flying fish cut as mouse pointers, one leaping ON each of `leaps`.
+  `library:paper_advent_tree` is a tree-shaped advent calendar of card, six windows one over two over three with a
+  figure on a shelf behind each (`doors`: her `eyes` height, an `open` time each: a door bursts nine tenths open ON it,
+  or `ease`s), a garland whose `bulbs` light ON their times, fairy `lights`, a gold `star` a hand sets ON its time (anchor
+  the hand on `obj('<name>_star').loc`) and, with `night = true`, a plum paper night with snow and hanging snowflakes:
+  cast each figure at the card's `stand_<door>` and hang her on a marionette whose cross is just over her head.
   `library:paper_road` is a road of paper to a horizon of paper hills, a queue of card saloons standing on it (`cars`),
   scenery on a runner its `crawl` pulls back a step at a time, and a back cloth in a key colour behind the hills;
   `library:paper_car` an open toy car of card a puppet sits in (`sit = "<prop>:driver"`, both hands `grip` its `wheel`
