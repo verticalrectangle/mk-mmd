@@ -72,6 +72,7 @@ pub mod screens;
 pub mod sleeve;
 pub mod dust;
 pub mod contours;
+pub mod stitch;
 pub mod quad;
 pub mod vsticker;
 
@@ -81,7 +82,7 @@ pub const OPS: &[&str] = &["warp", "echo", "slitscan", "lens", "shock", "push", 
                            "pixelsort", "doodle", "mosh", "film", "tint", "halftone", "invert", "inks", "camcorder",
                            "paintapp",
                            "pixels", "screens", "sleeve",
-                           "dust", "contours",
+                           "dust", "contours", "stitch",
                            "shapes", "key", "rect", "star", "mist", "sheet", "fuse", "thread", "sky", "quad",
                            "vsticker"];
 
@@ -135,6 +136,7 @@ pub enum Op {
     Sleeve(sleeve::Sleeve),
     Dust(dust::Dust),
     Contours(contours::Contours),
+    Stitch(stitch::Stitch),
 }
 
 impl Op {
@@ -186,6 +188,7 @@ impl Op {
             Op::Sleeve(o) => o,
             Op::Dust(o) => o,
             Op::Contours(o) => o,
+            Op::Stitch(o) => o,
         }
     }
 }

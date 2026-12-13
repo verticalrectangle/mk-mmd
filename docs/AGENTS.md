@@ -568,6 +568,10 @@ fingertip bone's `.tail` and the prop.
   ([Contours](design.md#contours-bands-off-a-figures-outline)) sends a band out from a figure's outline on each hit, a
   contour of her silhouette in its stripes (`colors`, white then the next ground), wider on the `accents`, standing and
   shivering where `speed` is 0, behind her (mkr-post alone).
+  `stitch` ([Stitch](design.md#stitch-the-picture-as-counted-cross-stitch)) works the picture as counted cross-stitch on
+  cloth: what is built (`full`) in full cross in its own floss, the rest in half stitch, a thread kept as a couched line
+  (`keep`); `coverage` keyed up stitches it in as a needle works and keyed down unpicks it; `floats` (satin smears on
+  notes), `slip` (cells dragged as macroblocks) and `wash` (thinning from the light) are its digital side (mkr-post alone).
   `shapes` ([Shapes](design.md#shapes)) redraws the picture as flat circles, squares, triangles and diamonds, a cell each in the colour
   under it (or `inks`, one per shape kind with `pick = "shape"`); on a flat `back` the ground stays empty, so a silhouette comes
   apart, and a `cell` keyed down on a `lane` assembles her out of shapes, finer on every hit.

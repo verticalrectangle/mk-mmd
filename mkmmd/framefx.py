@@ -1093,6 +1093,9 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
     def _contours(self, fx, frame, img):
         raise FX.FxError(f"fx {fx['index']} (contours) is drawn by mkr-post alone (mk post without --no-gpu)")
 
+    def _stitch(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (stitch) is drawn by mkr-post alone (mk post without --no-gpu)")
+
     # ---------------------------------------------------------------- inputs
     def _get(self, f):
         if f in self._cache:

@@ -807,6 +807,11 @@ def demands(pl, frames=None):
                 item = figure_item(pl, mf, f)
                 if item is not None:
                     add(f, item)
+        for xf in (FX.SX.figures(fx) if fx["kind"] in FX.SX.KINDS else ()):   # a stitch's kept and bare objects
+            for f in range(fx["f0"], fx["f1"]):
+                item = figure_item(pl, xf, f)
+                if item is not None:
+                    add(f, item)
         sf = FX.SV.spot_figure(fx) if fx["kind"] in FX.SV.KINDS else None   # a sleeve's spot part: its own layer
         if sf is not None:
             for f in range(fx["f0"], fx["f1"]):

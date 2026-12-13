@@ -6203,6 +6203,63 @@ speed = [[14.0, 0.25], [14.05, 0.0]]
 shiver = [[14.0, 0.0], [14.05, 0.003]]
 ```
 
+#### Stitch: the picture as counted cross-stitch
+
+`kind = "stitch"` draws the finished picture as counted cross-stitch on cloth. `mkmmd/core/stitch.py` checks and times it,
+`mkmmd/gpufx/stitch.py` plans each frame and mkr-post draws it alone (fx/stitch.rs; the CPU path refuses it). The frame
+is cut into square cells `cell` px (at 1080 on the short side) on the grid of the cloth's holes. What the `full` objects'
+layer covers (a third of the cell or more) is worked in full cross in the floss `colors`, the rest in half stitch (one
+leg, the cloth between: a background recedes) in the floss `half`; each cell takes the floss most of its pixels are nearest
+to in OKLab (a built cell its built pixels alone), and in what is built a small saturated or dark tone (an eye's red, a
+lash line) wins its cell from a quarter of it, when a sixth of the cell truly is that tone (an edge's blend that falls
+nearest a saturated floss never wins); in the half stitch a cell none of whose neighbours shares its floss takes
+theirs. Each leg is a thread with its roundness, a twist of light along it and a darker end where it dives into a hole
+(the under leg darker than the top one), a shadow on the cloth; the cloth an even-weave of low contrast with a small hole
+at each corner. The cells' irregularities are drawn anew on each step (`rate` a second from the clip's first frame,
+`seed`): a held pose is still, a new pose newly stitched. `keep` objects are never stitched: their own pixels are laid
+over as one couched thread with a shadow (they and two pixels round them take no part in a cell's colour; a cell all
+thread is the bare cloth under it; a thin line keeps its own colour and width: the picture behind its soft edge is
+taken back out and it is laid a pixel wider than its mask). `coverage` (keys) is the needle's work, row by row: the rows set off in turn
+out from `start`'s row (alternately above and below), each running out from its column at its own pace, alternately its
+left and its right side ahead, so every row's front is at its own place (a ragged stair, never a wipe); 0 .. 0.9 the
+half-stitch pass over the whole picture, the return pass crossing what is built a tenth of the coverage right behind
+it (what is built is never left half stitched); keyed back down it unpicks (each cell's top stroke, then its bottom one), the
+picture as it was under every cell not stitched. Floats and slips take their motion from the library's optical
+flow (fx/farneback.rs) on the picture at a quarter size, from the frame before to this one (in order; none on a frame
+that comes out of order); the wash uses none. A frame drawn alone (`mk look --frames`) also loses what `slip` carries
+from frame to frame: its slipping blocks show fresh stitches, so the still differs from the video (inside `mk post` each
+output has one mkr-post that gets its frames in order).
+
+| Key | Meaning |
+|---|---|
+| `cell` | px at 1080 on the short side (12, 4 .. 64) |
+| `colors`, `half` | the floss of the full cross (2 to 16 colours) and of the half stitch (up to 8; default `colors`) |
+| `cloth`, `full`, `keep`, `bare`, `ground` | the cloth's colour (`base`); object patterns worked in full cross (none: all), never stitched (a couched thread), left bare cloth; a colour (or `{color, tolerance}`) left bare cloth (none) |
+| `rate`, `seed` | the steps a second the irregularities are drawn for (12), their seed (1) |
+| `coverage`, `start` | how much is stitched, keys 0 .. 1 (1); where the needle starts, `[x, y]` frame fractions (the middle) |
+| `spare`, `center` | frame heights round `center` (`[x, y]` or `{point}`: a face) where no float lies and no block slips and which the wash reaches last (0: none) |
+| `floats` | the smear: `{times, level, curve, length, life, sag, share, dir}`: on each of `times` (clip seconds or `[t, strength]`) patches of rows let go together (satin: the picture's colours combed sideways), each run of up to `length` cells a float of its anchor's floss (over the half stitch, when there is a `full` layer, fewer runs up to 1.8 times longer, only within six cells of what is built or where the picture moves), two strands an arm of the X thick, sagging up to a third of a cell, running the other way from the anchor's motion (`dir` -1 / 1 where it hardly moves), for `life` s; their share of the picture (`share`, 0.08) and length rise with `level` (keys) times `curve` (`{file, path, smooth}`: a project JSON list, one number a clip frame) |
+| `slip` | the mosh: `{level, block, hold}`: blocks of `block` cells (3), each slipping or not for `hold` steps (2), more of them as `level` (keys) rises: on the half stitch a block keeps the stitches it had and is dragged whole, a cell at a time, along the picture's motion; with a `full` layer, a block mostly built slips 1.6 times as often (the ground 0.4 times) and stands one or two whole cells off along the picture's motion (`dir` where it hardly moves), out of register with the stitches round it, its built cells taking only built stitches; no block reaching into the spared distance slips |
+| `wash`, `light` | `{level, angle, spread}`: the morning arriving from `angle` degrees (0 the right, 90 the top): where `level` (keys) reaches from that side (`spread` 0.6; what is built, grown a few cells with a ragged edge, later, and the spared point on it last: off the figure nothing is held back, no rim) the cloth turns from `cloth` through `light` (a colour or up to 4 stops: its ramp toward the sunlit page, by the dawn's own colours rather than a straight mix; needs a `wash`), the floss fades toward it, then full cross thins to half stitch, then to bare sunlit cloth |
+
+```toml
+[[fx]]                        # stitched in over a bar from her, floats on the synth's notes, slipping cells, the wash
+kind = "stitch"
+from = 25.5
+to = 40.5
+colors = ["#fbe9e0", "iris", "iris:surface:0.25", "love", "text", "pine"]
+half = ["text", "pine", "foam", "gold:text:0.5"]
+cloth = "base"
+full = ["Singer_*"]
+keep = ["thread_*"]
+coverage = [[25.5, 0.006], [28.4833, 1.0]]
+spare = 0.2
+center = { point = "bone('head', 'Singer_arm').head" }
+floats = { times = [[29.05, 0.6], [30.65, 0.55]], level = [[28.5, 0.5], [34.5, 1.0]], curve = { file = "audio/synth.json", path = "level" } }
+slip = { level = [[34.5, 0.0], [35.0, 0.15]] }
+wash = { level = [[37.5, 0.0], [40.4833, 0.7]], angle = 30 }
+```
+
 #### Colour fields: liquid light, op-art, floods
 
 Three kinds paint the picture with a field of colour, kept behind her or on her by a `mask` (`objects`, the figure layer `mk

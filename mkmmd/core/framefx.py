@@ -99,6 +99,7 @@ from . import pixels as PX
 from . import sleeve as SV
 from . import dust as DU
 from . import contours as CT
+from . import stitch as SX
 from . import prints as PR
 from . import remap as RM
 from . import rewind as RW
@@ -121,6 +122,7 @@ KINDS += PX.KINDS                                      # the canvas's pixel look
 KINDS += SV.KINDS                                      # a record sleeve's hard copy: mkr-post only
 KINDS += DU.KINDS                                      # a floor under dust written in: mkr-post only
 KINDS += CT.KINDS                                      # bands travelling out from a figure's outline: mkr-post only
+KINDS += SX.KINDS                                      # the picture as counted cross-stitch on cloth: mkr-post only
 CLIPS = ("footage",) + VS.KINDS + CK.KINDS + IN.KINDS + ("sheet",)   # the kinds that show a video `clip` (mkmmd.footage
 #                                                                       reads it; a sheet's when it is a table)
 PICTURE = "picture"                                     # a collage's fill: the figure as the frame shows it
@@ -249,6 +251,8 @@ KEYS.update({k: _COMMON | own for k, own in DU.KEYS.items()})
 DEFAULTS.update(DU.DEFAULTS)
 KEYS.update({k: _COMMON | own for k, own in CT.KEYS.items()})
 DEFAULTS.update(CT.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in SX.KEYS.items()})
+DEFAULTS.update(SX.DEFAULTS)
 SLAB_DIRS = ("right", "left", "up", "down")            # the way a slab travels: in from the other side, out this way
 AXES = ("x", "y", "xy")                                 # a mirror's fold: about a vertical line, a horizontal one, both
 FITS = ("cover", "contain")                             # how footage meets the frame: filled and cropped, or whole
@@ -522,6 +526,8 @@ def normalize(spec, palette, what="fx"):
         DU.normalize(spec, out, palette, what)
     elif kind in CT.KINDS:
         CT.normalize(spec, out, palette, what)
+    elif kind in SX.KINDS:
+        SX.normalize(spec, out, palette, what)
     out["aspect"] = _aspects(spec, palette, label, what)
     return out
 
@@ -651,7 +657,8 @@ def _clear(v, what):
     return [c for c in CLEARS if c in items]
 
 
-ALONE = ("pixels", "screens", "sleeve", "dust", "contours")   # kinds mkr-post alone draws: the CPU path refuses them
+ALONE = ("pixels", "screens", "sleeve", "dust", "contours", "stitch")   # kinds mkr-post alone draws: the CPU path
+#                                                                         refuses them
 
 
 def native_only(fx):
