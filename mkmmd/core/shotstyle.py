@@ -29,7 +29,7 @@ COLOR_ROLES = ("background", "subject", "accent")
 DEFAULT_COLORS = {"background": "base", "subject": "text", "accent": "surface"}
 SILHOUETTE_ONLY = ("accent", "tint", "knockout", "grow", "samples")     # shot keys no other style reads
 VECTOR_KEYS = ("colors", "tones", "materials", "lines", "shadow", "light", "opposite")
-VECTOR_ONLY = ("tones", "materials", "lines", "sketch", "cutout")       # shot keys only the vector style reads
+VECTOR_ONLY = ("tones", "materials", "lines", "sketch", "cutout", "light")   # shot keys only the vector style reads
 VECTOR_ROLES = ("background", "line", "inner")
 VECTOR_COLORS = {"background": "base", "line": "text"}                  # `inner` defaults to `line`
 VECTOR_TONES = {"fill": {"lit": "text", "shade": "subtle"}}             # a project without [vector] tones
@@ -439,13 +439,13 @@ def normalize_vector(spec, palette, project=None):
     shadow = float(project.get("shadow", 0.3))
     if not 0.0 <= shadow <= 1.0:
         raise StyleError(f"[vector] shadow = {shadow}: a share of the light in 0..1")
-    light = project.get("light", list(VECTOR_LIGHT))
-    try:
-        light = [float(v) for v in light]
-    except (TypeError, ValueError):
-        light = []
-    if len(light) != 3 or not any(light):
-        raise StyleError(f"[vector] light = {project.get('light')!r}: expected [x, y, z] toward the light")
+    given = spec.get("light", project.get("light", list(VECTOR_LIGHT)))       # a shot's own, else the project's
+    ok = isinstance(given, (list, tuple)) and len(given) == 3 and all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in given)
+    light = [float(v) for v in given] if ok else []
+    if not ok or not any(light):
+        where = "light" if "light" in spec else "[vector] light"
+        raise StyleError(f"{where} = {given!r}: expected [x, y, z] toward the light, three finite numbers")
     cols = {k: _rgb(resolve_colour(colors[k], palette)) for k in VECTOR_ROLES}
     sketch = _sketch_spec(spec.get("sketch"), palette)
     from . import cutout as CU                     # numpy, which this module only imports where it draws

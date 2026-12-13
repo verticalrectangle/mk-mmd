@@ -6,8 +6,8 @@ import json
 from . import fisheye as FE
 from .screentype import deep_merge
 
-LOOK = ("style", "colors", "tones", "materials", "lines", "sketch", "cutout", "hide", "keep", "accent", "tint", "knockout",
-        "grow", "samples", "reflection")
+LOOK = ("style", "colors", "tones", "materials", "lines", "sketch", "cutout", "light", "hide", "keep", "accent", "tint",
+        "knockout", "grow", "samples", "reflection")
 OWN = ("name", "from", "to", "plate", "aspect")                     # a shot's own: no per-output table changes them
 SHOT = OWN + ("mount", "at", "look", "lens", "roll", "lag", "shake", "keys", "frame", "shift", "dof", "follow",
               "fisheye") + LOOK

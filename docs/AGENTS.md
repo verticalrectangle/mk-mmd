@@ -305,6 +305,16 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   or `ease`s), a garland whose `bulbs` light ON their times, fairy `lights`, a gold `star` a hand sets ON its time (anchor
   the hand on `obj('<name>_star').loc`) and, with `night = true`, a plum paper night with snow and hanging snowflakes:
   cast each figure at the card's `stand_<door>` and hang her on a marionette whose cross is just over her head.
+  `library:paper_room` is a room box of card the lens looks into from -Y (walls named from inside facing the front:
+  `left` is +X), each wall a row of panels with cut-paper pictures, a hoop, a shelf or fairy lights on them, the back's
+  middle panel a window with a sill and a blind, the front a small `peep` window on its seam, the ceiling two flaps:
+  key each panel's `off` time on the word it goes on (it tips outward ON the step that holds it and is gone half a
+  second later; `tear` rips a front half toward the lens), the flaps swing up and away; `glow` glues a lamp's amber
+  pool round a point, `sky` puts backdrop cards in a key colour round the box with a night card before each that leaves
+  with its wall's first panel (key footage into `<name>_sky_<side>`), `house` a far house whose `house_window` anchor a
+  thread can end at and whose casement opens on `house.open`. Seat her at the `seat` anchor on the bed you put in it.
+  `library:cassette_multitrack` is a small tape multitrack for a bed or a desk: its spools turn and its needle trembles
+  inside `spin`, its record light is lit inside `rec` (both [[from, to], ...] or true).
   `library:paper_road` is a road of paper to a horizon of paper hills, a queue of card saloons standing on it (`cars`),
   scenery on a runner its `crawl` pulls back a step at a time, and a back cloth in a key colour behind the hills;
   `library:paper_car` an open toy car of card a puppet sits in (`sit = "<prop>:driver"`, both hands `grip` its `wheel`
