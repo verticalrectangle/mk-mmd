@@ -236,7 +236,9 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   round faster than cloth could follow wants `inertia = 0.5`, and one whose figure sits down in the take (her thighs rising level into
   it) wants `shear = 0.5`, or it turns round her waist and folds up there (`[sim.<cast>.params.skirt]`). An mk-built sweater's sleeves want
   `[sim.<cast>.params.sleeve] radius = 1`: their chains' capsules are as thick as the bag they carry, and the sweater wears colliders the
-  size of its knit, so at that radius a bag lies on the knit when an arm comes to her side instead of hanging in it. `mk build --skip sim`
+  size of its knit, so at that radius a bag lies on the knit when an arm comes to her side instead of hanging in it. An mk-built open
+  shirt (`shirt` part) swings its hem and the lower corners of its fronts on family `skirt` (a ring of chains round her hips); a loose
+  shirt's sides stand off her hips, so hands at her sides go about 0.27 m out from her middle. `mk build --skip sim`
   is the fast loop for poses and performance.
 - **Folds** ([Folds](design.md#folds)): a model whose rig.json has fold shapes (an mk-built garment's crook of the elbow, the knit bunching
   as she leans or twists) gets them keyed from her pose with no table; `[folds.<cast>] depth` scales them, `enabled = false` turns them off.

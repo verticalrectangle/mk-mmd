@@ -8,7 +8,7 @@ KNOWN = ("mannequin", "body", "head", "hair", "outfit", "sweater", "skirt", "pan
          "hair_bow", "horns", "bangles", "gown", "mob_cap")
 KNOWN += ("smock", "bubble_skirt", "zori")
 KNOWN += ("leaf", "glasses", "hangings")
-KNOWN += ("tail",)
+KNOWN += ("tail", "shirt")
 
 
 def module_for(name, overrides=None):

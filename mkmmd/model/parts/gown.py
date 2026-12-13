@@ -685,12 +685,12 @@ def lining(fit, sh, c, axis_y, v_of, z_low):
 
 
 # ---------------------------------------------------------------- the rig
-def skirt_chains(fit, c, rig, find_body, statics, rings, frill_rings, axis_y, patches):
-    """The ring of chains the gown's skirt swings on (module docstring: skirt), and their share of the patches'
-    weights. Returns info."""
+def skirt_chains(fit, c, rig, find_body, statics, rings, frill_rings, axis_y, patches, prefix="スカート"):
+    """The ring of chains the gown's skirt swings on (module docstring: skirt), their bones `<prefix>cc_r`, and their
+    share of the patches' weights. Returns info."""
     S, ch = fit.S, c["skirt"]
     C, R = max(int(ch["columns"]), 3), max(int(ch["rows"]), 1)
-    names = bone_names(C, R)
+    names = bone_names(C, R, prefix)
     z_hip = 0.5 * (float(fit.L["leg.L"][2]) + float(fit.L["leg.R"][2]))
     z_free = z_hip + ch["from"] * S
     end = frill_rings[-1]

@@ -10138,7 +10138,14 @@ landmark `on` toward the landmark `toward`, following the skin's section there a
 `mob_cap` (a soft puffed cap on a band, below), and a set made for a short dress (below): `smock` (a sleeveless smock
 with shoulder flaps and straps), `bubble_skirt` (a round printed skirt, a lantern or flared, with bloomers), `zori`
 (split-toe socks and straw sandals), `glasses`, `leaf` (a leaf lying on the head), `hangings` (things on cords at her
-hip) and `tail` (one big bushy tail). The
+hip) and `tail` (one big bushy tail); and `shirt` (`mkmmd/model/parts/shirt.py`): a loose woven shirt worn open over a
+close tee, composed from the gown's pieces (its yoke cut exactly open along two straight edges from the neckline to
+the hem, `[shirt.open] neck hem`; its body rings resampled from one edge round her back to the other; the sweater's
+sleeves ending `end` of the way down the arm in a rolled band, `[shirt.roll]`; a ring of hem chains, family `skirt`,
+named `[shirt.skirt] prefix` (スカート, as the skirt's, the round skirt's, the gown's and the outfit's: a model with one
+of them too sets another, such as シャツ裾, or the build says so)), its woven check drawn as four materials by where
+each face lies in it (`[shirt.check] size band line`: ground, band, where two bands cross, a thin line; materials シャツ地
+シャツ帯 シャツ交差 シャツ線, and the collar's own four シャツ襟地 シャツ襟帯 シャツ襟交差 シャツ襟線), so a look that colours by
 hair is combed in one of two hairdos (`[hair] style`: `clumps`, the bases'; `locks`,
 groups of locks laid from guides, partings and ties, any hairdo that can be written down the way it is combed, hair
 gathered to a tie and the tail or braid that hangs from it included: [hair_part.md](hair_part.md)). Pants and socks are
