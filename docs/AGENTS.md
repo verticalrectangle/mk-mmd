@@ -811,3 +811,4 @@ metric = "penetration"
 args = { colliders = "cafe", radius = { scale = 0.5, max = 0.02 } }
 max = 5.0
 ```
+- A seated player: `[pose.X] knees` (knees out, cross-legged), `wear = {bone = "lower_body", strap = false, cable = false}` (the guitar on her lap, its cord and plug hidden), `sing.steps = true` (the mouth open ON the step of each onset inside her `[[stepped]]` windows), `sing.ends` (a held word's true end), `sing.open` (a singer's mouth open through every vowel, and held open through long notes when `hold` is set); `[[yarn]] via` lays a thread over a pillow and a sill (docs/design.md).

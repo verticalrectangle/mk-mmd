@@ -1,3 +1,5 @@
+import math
+import re
 import shutil
 
 import numpy as np
@@ -6,6 +8,7 @@ import pytest
 from mkmmd.core import lipsync as LS
 from mkmmd.core import perform as PF
 from mkmmd.core import timeline as TL
+from mkmmd.core import stepped as STP
 
 
 def test_gaze_weights_rise_hold_return_and_never_exceed_one():
@@ -159,6 +162,91 @@ def test_a_held_vowel_opens_at_its_onset_and_stays_open_to_its_end():
     assert LS.hold_of(None) is None and LS.hold_of(False) is None and LS.hold_of(0.5) == 0.5
     with pytest.raises(ValueError, match="hold"):
         LS.hold_of(9)
+
+
+def _total(k, t):
+    return sum(float(np.interp(t, [p[0] for p in k[m]], [p[1] for p in k[m]])) for m in LS.VOWELS)
+
+
+def _on_pose(k, pose, before):
+    """The mouth opens ON the frame `pose` (a key there, open, none from the step `before` up to it at half that) and is
+    shut on `before` (after a long rest too: no ramp open across the rest)."""
+    times = sorted({t for m in LS.VOWELS for t, _ in k[m]})
+    top = _total(k, pose)
+    return (top > 0.2 and _total(k, before) == 0.0 and any(abs(t - pose) < 1e-9 for t in times)
+            and all(_total(k, t) < 0.5 * top for t in times if before - 1e-9 <= t < pose - 1e-9))
+
+
+def _words(onsets, long=0.4):
+    return {"fps": 60, "lines": [{"words": [{"text": "la", "start": t, "voiced_end": t + long} for t in onsets]}]}
+
+
+@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="espeak-ng not installed")
+def test_on_twelves_at_60_fps_the_mouth_opens_on_the_pose_holding_each_onset_the_last_fifth_frame_at_or_before_it():
+    """`steps` on a window of 12 poses a second over the whole take at 60 fps (clip second 0 on frame 361): each word
+    opens on the pose that holds the frame its onset falls in (the last multiple of 5 frames at or before it, as the grid
+    from clip second 0 always put it), not on the pose before: an onset on a step (360) and one in the last half frame
+    before a step (504.5: the pose of 500, not 505) included."""
+    onsets = (1.43, 3.697, 6.0, 8.4083)
+    wins = STP.normalize([{"from": 0.0, "to": 30.0}], ["a"], 60, 361)
+    k = LS.keyframes(_words(onsets), mouth=0.8, fps=60, offset=-0.03, steps=wins, frame0=361)
+    for t0 in onsets:
+        pose = math.floor(t0 * 60 + 1e-6) // 5 * 5
+        assert _on_pose(k, pose / 60, (pose - 5) / 60), t0
+
+
+@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="espeak-ng not installed")
+def test_on_twelves_at_30_fps_the_mouth_opens_on_the_frames_the_window_draws_its_poses_on():
+    """At 30 fps the window draws its poses 2 or 3 frames apart (35, 38, ..., 90, 92): an onset in frame 38 opens on 38
+    (not on a half frame) and one in frame 92 on 92 (not on 90, a pose early)."""
+    wins = STP.normalize([{"from": 0.0, "to": 10.0}], ["a"], 30, 1)
+    k = LS.keyframes({**_words((38.4 / 30, 92.4 / 30)), "fps": 30}, mouth=0.8, fps=30, steps=wins, frame0=1)
+    assert _on_pose(k, 38 / 30, 35 / 30) and _on_pose(k, 92 / 30, 90 / 30)
+
+
+@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="espeak-ng not installed")
+def test_a_word_outside_every_stepped_window_keeps_its_mouth_as_sung():
+    """A window from 2 s to 4 s moves the word sung inside it and leaves the words before and after it alone."""
+    tl = _words((1.0, 3.03, 5.0))
+    wins = STP.normalize([{"from": 2.0, "to": 4.0}], ["a"], 60, 361)
+    on, off = (LS.keyframes(tl, mouth=0.8, fps=60, offset=-0.03, steps=s, frame0=361) for s in (wins, None))
+    assert _on_pose(on, 180 / 60, 175 / 60) and on != off
+    for m in LS.VOWELS:
+        assert [p for p in on[m] if not 1.8 < p[0] < 4.5] == [p for p in off[m] if not 1.8 < p[0] < 4.5]
+
+
+@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="espeak-ng not installed")
+def test_ends_holds_a_word_to_a_later_end():
+    tl = {"fps": 60, "lines": [{"words": [{"text": "away", "start": 1.43, "voiced_end": 1.9},
+                                          {"text": "home", "start": 3.697, "voiced_end": 3.75}]}]}
+    held = LS.keyframes(tl, mouth=0.8, fps=60, ends=[[1, 2, 5.0]], hold=LS.hold_of(True))
+    assert _total(held, 4.8) > 0.2 and _total(LS.keyframes(tl, mouth=0.8, fps=60), 4.8) == 0.0
+
+
+@pytest.mark.parametrize("call, frag", [
+    (lambda: LS.keyframes(_words((1.0, 3.0)), ends=[[1, 3, 5.0]]), "no word 1.3"),
+    (lambda: LS.keyframes(_words((1.0, 3.0)), ends=[[1, 1, 3.5]]), "past the start of word 1.2"),
+    (lambda: LS.keyframes(_words((1.0, 3.0)), ends=[[1, 1, "late"]]), "t is clip seconds"),
+    (lambda: LS.open_of(3), "open = 3"),
+    (lambda: LS.open_of("wide"), "open = 'wide'"),
+    (lambda: LS.open_of(False), "open = False"),
+    (lambda: LS.steps_of({"fps": True}), "steps = "),
+    (lambda: LS.step_windows({}, [], 60, 361), "in no [[stepped]] window"),
+    (lambda: LS.step_windows({"fps": 8.0}, STP.normalize([{"from": 0.0, "to": 5.0}], ["a"], 60, 361), 60, 361),
+     "steps: fps = 8"),
+    (lambda: LS.step_windows({"from": 1.0}, STP.normalize([{"from": 0.0, "to": 5.0}], ["a"], 60, 361), 60, 361),
+     "steps: from = 1"),
+])
+def test_sing_keys_it_cannot_use_are_refused_naming_the_key(call, frag):
+    with pytest.raises(ValueError, match=re.escape(frag)):
+        call()
+
+
+def test_knees_that_are_not_a_table_are_refused_naming_the_key():
+    from mkmmd.blender.build import BuildError
+    from mkmmd.blender.build import pose as POSE
+    with pytest.raises(BuildError, match=re.escape("pose.m.knees = [0.2, 0, 0.5]")):
+        POSE._knee_poles(None, None, {}, "m", [0.2, 0, 0.5])
 
 
 def test_head_aims_inside_its_range_and_leaves_a_look_in_range_alone():
@@ -538,3 +626,20 @@ def test_a_leg_reaches_farthest_as_it_was_modelled_and_less_the_more_its_knee_be
     assert (np.diff(reach) <= 0).all() and reach[-1] < 0.6 * reach[0] and bends[-1] == pytest.approx(np.radians(150.0))
     straight = PF.leg_reach([0, 0, 0.8], [0, 0, 0.4], [0, 0, 0.0])[1]
     assert straight[0] == pytest.approx(0.8) and straight[60] == pytest.approx(0.8 * np.cos(np.radians(15.0)))
+
+
+@pytest.mark.skipif(shutil.which("espeak-ng") is None, reason="espeak-ng not installed")
+def test_a_singers_open_mouth_stays_open_through_a_held_word_however_the_voice_sinks():
+    """`open`: a held word is open from its onset to its end, its closing glide too, even where the vocal level falls,
+    every vowel carrying `a`."""
+    tl = {"fps": 60, "vocal_db": [-10.0] * 60 + [-40.0] * 120 + [-10.0] * 60,
+          "lines": [{"words": [{"text": "hello", "start": 0.5, "voiced_end": 3.0}]}]}
+
+    def at(k, t):
+        return sum(float(np.interp(t, [p[0] for p in k[m]], [p[1] for p in k[m]])) for m in LS.VOWELS)
+    soft = LS.keyframes(tl, mouth=1.0, fps=60, hold=LS.hold_of(True))
+    sung = LS.keyframes(tl, mouth=1.0, fps=60, hold=LS.hold_of(True), open_=0.8)
+    ts = [*np.arange(1.2, 2.95, 0.05), 2.97]
+    assert min(at(sung, t) for t in ts) > 0.6
+    assert min(at(soft, t) for t in ts) < min(at(sung, t) for t in ts)
+    assert at(sung, 3.3) == 0.0

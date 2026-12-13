@@ -23,7 +23,8 @@ from . import perform as PF
 from . import shell as S
 
 KEYS = ("name", "from", "ball", "bow", "color", "wind", "radius", "width", "sag", "taut", "step", "step_from", "shows",
-        "seed", "beads", "bud")
+        "seed", "beads", "bud", "via")
+VIA_KEYS = ("at", "sag")
 BALL_KEYS = ("at", "offset", "size", "holds", "keys", "shape", "damp", "face")
 BALL_KEY_KEYS = ("t", "at", "offset")
 BOW_KEYS = ("size", "turn", "at", "wrap", "wrap_at")
@@ -32,6 +33,7 @@ BUD_KEYS = ("size", "at")
 SHAPES = ("yarn", "bauble", "none")   # a ball of yarn; a bauble hung by its hook from the fist; no ball (a cord's end)
 TAUT_KEYS = ("t", "until", "ease", "jerk", "twang")
 POINTS = 40                  # the thread's points, the tie first and the ball's last (a fuse reads them: mkmmd.core.fuse)
+MAX_VIA = (POINTS - 1) // 3 - 1  # `via` points at most: each of the thread's runs keeps at least 3 intervals
 RADIUS = 0.002               # m: the yarn's radius (4 mm thick: soft yarn, a line in a medium shot)
 BALL = 0.09                  # m: the ball's diameter
 HOLDS = 30.0                 # m of yarn a full ball holds: paying out 6 m leaves it about 7 % smaller across
@@ -207,6 +209,20 @@ def normalize(spec, index=0):
                     "at": _vec(bud.get("at", [0.0, 0.0, 0.0]), f"{where} bud.at")}
     else:
         P["bud"] = None
+
+    via = spec.get("via", [])
+    if not isinstance(via, list):
+        raise YarnError(f"{where} via: [{{at, sag}}, ...]: points the thread lies over on its way from the tie")
+    if len(via) > MAX_VIA:
+        raise YarnError(f"{where} via: {len(via)} points; at most {MAX_VIA} (each run of the thread keeps 3 of its "
+                        f"{POINTS - 1} intervals)")
+    P["via"] = []
+    for i, v in enumerate(via):
+        v = _table(v, f"{where} via[{i}]", VIA_KEYS)
+        if "at" not in v:
+            raise YarnError(f"{where} via[{i}]: needs `at` (a target the thread lies over)")
+        P["via"].append({"at": _target(v["at"], f"{where} via[{i}].at"),
+                         "sag": _keys(v["sag"], f"{where} via[{i}].sag", 0.0, 50.0) if "sag" in v else P["sag"]})
     return P
 
 
@@ -252,11 +268,12 @@ def held_index(ts, t):
     return int(np.clip(np.searchsorted(np.asarray(ts, float), t + 1e-9, side="right") - 1, 0, len(ts) - 1))
 
 
-def sag(P, ts):
-    """(n,) the sag (m at the thread's middle) at the poses' times `ts`: the eased `sag` keys, 0 while a snap holds it
-    taut (from the pose held on its `t` to its `until`), eased back in over its `ease` after that."""
+def sag(P, ts, keys=None):
+    """(n,) the sag (m at the thread's middle) at the poses' times `ts`: the eased `sag` keys (or `keys`: a `via`
+    segment's), 0 while a snap holds it taut (from the pose held on its `t` to its `until`), eased back in over its
+    `ease` after that."""
     ts = np.asarray(ts, float)
-    h = PF.eased_keys(ts, P["sag"])
+    h = PF.eased_keys(ts, P["sag"] if keys is None else keys)
     for e in P["taut"]:
         t0 = ts[held_index(ts, e["t"])]
         on = (ts >= t0 - 1e-9) & (ts < e["until"])
@@ -335,6 +352,34 @@ def hangs(A, B, h, whip, n=POINTS):
     u = np.linspace(0.0, 1.0, n)[:, None]
     return P + 4.0 * u * (1.0 - u) * np.asarray(whip, float)[:, None, None] * g[:, None, :], g
 
+
+def shares(spans, n=POINTS):
+    """The thread's `n - 1` intervals shared out over its segments of chords `spans` (m): as the square root of each
+    chord, at least 3 each (a short run over a pillow keeps a curve, a long one out of the window its smoothness)."""
+    w = np.sqrt(np.maximum(np.asarray(spans, float), 1e-6))
+    k = len(w)
+    out = 3 + np.floor((n - 1 - 3 * k) * w / w.sum()).astype(int)
+    out[np.argmax(w)] += n - 1 - int(out.sum())
+    return [int(x) for x in out]
+
+
+def chain(P, ts, ends, h_last, tw_last, step):
+    """(F, POINTS, 3) the thread over its `via` points: `ends` [tie, via..., where it ends] (each [F, 3]); the segments
+    before the last hang by their own `via` sags (snapped taut with the rest of it), each with its own twang; the last
+    is the thread's own (`h_last`, `tw_last`). Returns (points, the segments' lengths summed [F])."""
+    spans = [np.sqrt(MR._dot(b - a, b - a)) for a, b in zip(ends, ends[1:])]
+    ns = shares([float(s[0]) for s in spans])
+    parts, total = [], np.zeros(len(ts))
+    for i, (a, b) in enumerate(zip(ends, ends[1:])):
+        if i < len(ends) - 2:
+            h = sag(P, ts, P["via"][i]["sag"])
+            tw = twang(ts, snaps(P, ts, h), spans[i], step)
+        else:
+            h, tw = h_last, tw_last
+        pts, _ = hangs(a, b, h, tw, ns[i] + 1)
+        parts.append(pts if i == 0 else pts[:, 1:])
+        total += spans[i] + 8.0 * h * h / (3.0 * np.maximum(spans[i], 1e-6))
+    return np.concatenate(parts, axis=1), total
 
 def ball_sides(C, toward):
     """[F, 3] the unit vectors from the balls' middles `C` [F, 3] to where the thread leaves them: square to the way the
@@ -449,12 +494,13 @@ def hung_rot(ball, pivot, face):
     return np.stack([x, -fr, u], axis=2)
 
 
-def _hung(P, ts, A, C, h, sn, step):
+def _hung(P, ts, A, C, h, sn, step, V=()):
     """plan() of a cord whose end is held in the fist at `C` (shape `bauble`: the bauble hangs from it by its hook and
-    swings, `none`: the cord's end alone): the cord runs to the fist, the bauble keeps its size and pays nothing out."""
+    swings, `none`: the cord's end alone): the cord runs to the fist, the bauble keeps its size and pays nothing out.
+    `V`: the `via` points' places, the cord running from A over them."""
     n = len(ts)
     r0 = 0.5 * P["ball"]["size"]
-    d = A - C
+    d = (V[-1] if len(V) else A) - C
     span = np.sqrt(np.einsum("ij,ij->i", d, d))
     length = span + 8.0 * h * h / (3.0 * np.maximum(span, 1e-6))
     if P["ball"]["shape"] == "bauble":
@@ -464,7 +510,10 @@ def _hung(P, ts, A, C, h, sn, step):
         ball = C.copy()
         rot = np.repeat(np.eye(3)[None], n, 0)
     tw = twang(ts, sn, span, step)
-    pts, _ = hangs(A, C, h, tw)
+    if len(V):
+        pts, length = chain(P, ts, [A, *V, C], h, tw, step)
+    else:
+        pts, _ = hangs(A, C, h, tw)
     return {"points": pts, "ball": ball, "radius": np.full(n, r0), "rot": rot, "sag": h, "span": span,
             "length": length, "jerk": np.zeros(n), "twang": tw, "paid": length - length[0],
             "snaps": [{"t": e["t"], "pose": float(ts[i]), "took_m": round(b, 3)} for i, e, b in sn]}
@@ -493,18 +542,22 @@ def beads(P, ts, points):
     return at, scale
 
 
-def plan(P, ts, A, C, step=0.0):
+def plan(P, ts, A, C, step=0.0, vias=()):
     """The yarn at the poses' times `ts` (clip seconds, sorted) from the tie's world point `A` (n, 3) and the ball's
     resting middle `C` (n, 3) there: {points (n, POINTS, 3), ball (n, 3), radius (n,), rot (n, 3, 3), sag, span,
     length, jerk, twang, paid (m paid out since the first pose: + unwound), snaps [{t, pose, took_m}]}. The ball's
-    turn and size run pose after pose (each pose's size moves where the thread leaves it); the rest is array forms."""
+    turn and size run pose after pose (each pose's size moves where the thread leaves it); the rest is array forms.
+    `vias`: the places (each (n, 3)) of the `via` points the thread lies over from the tie: the ball's numbers are then
+    the last run's (from the last via point), `length` the whole thread's."""
     ts = np.asarray(ts, float)
     A, C = np.asarray(A, float), np.asarray(C, float)
+    vias = [np.asarray(v, float) for v in vias]
     n = len(ts)
     h = sag(P, ts)
     sn = snaps(P, ts, h)
     if P["ball"]["shape"] != "yarn":
-        return _hung(P, ts, A, C, h, sn, step)
+        return _hung(P, ts, A, C, h, sn, step, vias)
+    A0, A = A, (vias[-1] if vias else A)
     r0 = 0.5 * P["ball"]["size"]
     jk = jerk(ts, sn, step)
     toward = MR._units(A - C, (0.0, 1.0, 0.0))
@@ -537,7 +590,11 @@ def plan(P, ts, A, C, step=0.0):
         last, r = L, r_new
         rad[i], rot[i], length[i] = r, R, L
     tw = twang(ts, sn, span, step)
-    pts, _ = hangs(A, ball + rad[:, None] * ball_sides(ball, A), h, tw)
+    end = ball + rad[:, None] * ball_sides(ball, A)
+    if vias:
+        pts, length = chain(P, ts, [A0, *vias, end], h, tw, step)
+    else:
+        pts, _ = hangs(A, end, h, tw)
     return {"points": pts, "ball": ball, "radius": rad, "rot": rot, "sag": h, "span": span, "length": length,
             "jerk": jk, "twang": tw, "paid": length - length[0],
             "snaps": [{"t": e["t"], "pose": float(ts[i]), "took_m": round(b, 3)} for i, e, b in sn]}

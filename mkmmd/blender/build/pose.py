@@ -555,6 +555,40 @@ def _prebend(arm, fore):
     return q, (B.inverted() @ q @ B).to_quaternion()
 
 
+def _knee_poles(ctx, m, smap, name, knees):
+    """`knees = {L = [x, y, z], R = ...}`: each leg's IK bends its knee toward that point of her own frame (x her left, y
+    behind her, z up, from her root), a pole empty `<name>_knee.<side>` riding her root: cross-legged, the knees go out to
+    the sides where the IK alone folds them up in front of her chest. The pole angle is solved per leg as an arm's is
+    (`_pole_angle`, the shin folded toward her back from rest). Returns {side: the point}."""
+    if not isinstance(knees, dict):
+        raise BuildError(f"pose.{name}.knees = {knees!r}: a table {{L = [x, y, z], R = [x, y, z]}} of points of her own "
+                         "frame (x her left, y behind, z up)")
+    arm = m.arm
+    out = {}
+    coll = ctx.sc.make("collection", "Rig")
+    for s, p in knees.items():
+        if s not in ("L", "R") or not (isinstance(p, (list, tuple)) and len(p) == 3) \
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in p):
+            raise BuildError(f"pose.{name}.knees.{s}: a point [x, y, z] of her own frame (x her left, y behind, z up)")
+        leg, knee = smap.get(f"leg.{s}"), smap.get(f"knee.{s}")
+        ik = [c for c in arm.pose.bones[knee].constraints if c.type == "IK"] if knee else []
+        if not leg or not ik:
+            raise BuildError(f"pose.{name}.knees: the model has no leg IK on its {s} knee")
+        b = arm.data.bones[knee]
+        along = (b.tail_local - b.head_local).normalized()
+        axis = along.cross(Vector((0.0, 1.0, 0.0)))
+        fold = Quaternion(axis.normalized(), math.radians(AT.PREBEND)).to_matrix()     # the shin folded back
+        pole = ctx.sc.make("empty", f"{name}_knee.{s}", coll)
+        pole.empty_display_size = 0.04
+        pole.parent = m.root
+        pole.location = Vector(tuple(float(v) for v in p))
+        ik[0].pole_target = pole
+        ik[0].pole_angle = _pole_angle(arm, leg, knee, fold)
+        out[s] = [round(float(v), 3) for v in p]
+    ctx.sc.update()
+    return out
+
+
 def palm_normal(arm, smap, side):
     """The hand's palm normal in world at rest (MMD rest pose: palms face down in the armature's own frame, so a body
     turned on its back or side keeps them so: mkmmd.core.armtwist.palm_down)."""
@@ -1905,6 +1939,8 @@ def run(ctx):
                 K.key_bone_arm(arm, smap[f"leg_ik.{s}"], [f0, f1], [Quaternion(), _q((0, 0, 1), float(deg))], interp="BEZIER")
                 m.base.setdefault("toes", {})[s] = float(deg)    # perform's air and step_turn key the foot on top of it
             info.setdefault("toes", {})[s] = float(deg)
+        if spec.get("knees"):                                    # where the knees point (cross-legged: out to the sides)
+            info["knees"] = _knee_poles(ctx, m, smap, name, spec["knees"])
         # cloth draped over the seat: chains whose bones point along chosen directions
         if spec.get("drape"):
             info["drape_bones"] = _drape(ctx, m, name, spec["drape"], f0, f1)

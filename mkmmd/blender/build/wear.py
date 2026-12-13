@@ -290,7 +290,8 @@ def build_strap(ctx, m, prop, sp, T, bone):
 
 def apply(ctx, name, m):
     """Wear every prop whose `wear` names the cast member `name`: bone-parent it at its card's placement and build its strap.
-    Returns {prop: report}."""
+    A project's `cable = false` (unplugged) hides the cord `<prop>_cable` (or the card's cable `object`) and the plug
+    `<prop>_plug` from the render. Returns {prop: report}."""
     from . import pose as POSE
     out = {}
     for spec in ctx.data.get("prop", []):
@@ -301,7 +302,7 @@ def apply(ctx, name, m):
         prop = ctx.props[spec["name"]]
         try:
             e = WR.entry(prop.card.get("use"), use)
-            bone = S.resolve_bone(m.arm, e["bone"])
+            bone = S.resolve_bone(m.arm, WR.bone(e, override))
             measure = (m.rig or {}).get("measure")
             if not measure:
                 raise WR.WearError(f"the model has no measurements: wear needs the rig.json of cast {name!r} (`measure`)")
@@ -316,6 +317,11 @@ def apply(ctx, name, m):
         worn = {"cast": name, "entry": e, "T": T, "override": override, "cable": cable}
         if strap:
             rep["strap"], worn["strap"] = build_strap(ctx, m, prop, strap, T, bone)
+        if (override or {}).get("cable") is False:
+            for on in ((e.get("cable") or {}).get("object", f"{spec['name']}_cable"), f"{spec['name']}_plug"):
+                ob = ctx.sc.objects.get(on)
+                if ob is not None:
+                    ob.hide_render = True
         prop.worn = worn
         out[spec["name"]] = rep
         ctx.log("wear", spec["name"], name, bone)

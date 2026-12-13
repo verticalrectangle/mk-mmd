@@ -26,6 +26,7 @@ def entry(**kw):
     (entry(taut=[{"until": 3.0}]), "needs `t`"),
     (entry(bow={"loops": 2}), "unknown keys ['loops']"),
     (entry(**{"from": 3}), "a target"),
+    (entry(via=[{"at": [0.0, 1.0, 0.5]}] * 13), "13 points; at most 12"),
 ])
 def test_bad_entries_say_what_is_wrong(spec, frag):
     with pytest.raises(YN.YarnError, match=re.escape(frag)):
@@ -151,3 +152,51 @@ def test_a_bauble_whose_fist_jumps_hangs_still_under_its_new_place():
     after = ts >= 1.0
     hang = res["ball"][after] - C[after]
     assert np.allclose(hang, (0.0, 0.0, -0.03 * YN.BAUBLE_TOP), atol=1e-9)   # at rest under it: no phantom swing
+
+
+def test_a_thread_over_via_points_lies_on_each_and_hangs_its_own_sag_between_and_snaps_taut_all_along():
+    """A cord from a finger over a pillow and a sill to a far window: it passes through each via point, every run sags
+    by its own keys (none above its chord), the long run keeps most of the points, and a snap straightens every run."""
+    P = YN.normalize({"name": "red", "from": TIE, "ball": {"at": [0.0, 60.0, 2.0], "shape": "none"}, "sag": 1.5,
+                      "via": [{"at": [0.0, 1.4, 0.6], "sag": 0.05}, {"at": [0.0, 1.8, 1.0], "sag": 0.03}],
+                      "taut": [{"t": 1.0, "until": 1.2}]})
+    ts = np.arange(0.0, 2.0, 1.0 / 12.0)
+    n = len(ts)
+    A, V1, V2, C = (np.tile(p, (n, 1)) for p in ([0.3, 0.0, 0.75], [0.0, 1.4, 0.6], [0.0, 1.8, 1.0], [0.0, 60.0, 2.0]))
+    res = YN.plan(P, ts, A, C, 12, [V1, V2])
+    pts = res["points"]
+    assert pts.shape == (n, YN.POINTS, 3)
+    ns = YN.shares([float(np.linalg.norm(V1[0] - A[0])), 0.566, float(np.linalg.norm(C[0] - V2[0]))])
+    k1, k2 = ns[0], ns[0] + ns[1]
+    assert np.allclose(pts[:, 0], A) and np.allclose(pts[:, k1], V1) and np.allclose(pts[:, k2], V2)
+    assert np.allclose(pts[:, -1], C) and ns[2] > 25 and min(ns) >= 3
+    slack, held = YN.held_index(ts, 0.5), YN.held_index(ts, 1.0)
+    mid = pts[slack, (k2 + YN.POINTS - 1) // 2]
+    assert 1.0 < float(np.interp(mid[1], [1.8, 60.0], [1.0, 2.0]) - mid[2]) < 1.6       # the long run sags ~1.5 m
+    room = pts[slack, k1 // 2]
+    assert float(np.interp(room[1], [0.0, 1.4], [0.75, 0.6]) - room[2]) < 0.06          # the pillow run, a few cm
+    line = pts[held, k2:]
+    chord = np.linspace(V2[0], C[0], len(line))
+    assert np.abs(line - chord).max() < 1e-6 and res["sag"][held] == 0.0               # taut: straight all along
+    plain = YN.plan(YN.normalize({"name": "red", "from": TIE, "ball": {"at": [0.0, 60.0, 2.0], "shape": "none"}}),
+                    ts, A, C)
+    assert plain["points"].shape == (n, YN.POINTS, 3)
+
+
+def test_a_ball_of_yarn_over_a_via_point_takes_its_numbers_from_the_last_run():
+    """With a ball of yarn and a via point, the ball is the last run's: the tie walking 1 m off leaves the run from the
+    via point to the ball (its span, the ball's size, the side the thread leaves it on: square to the way to the via
+    point) as it was, while the whole thread pays out."""
+    P = YN.normalize(entry(sag=0.05, ball={**BALL, "shape": "yarn"}, via=[{"at": [0.0, 1.4, 0.6], "sag": 0.05}]))
+    ts = np.arange(0.0, 2.0, 1.0 / 12.0)
+    n = len(ts)
+    A = np.tile([0.3, 0.0, 0.75], (n, 1))
+    A[:, 0] += np.linspace(0.0, 1.0, n)
+    V, C = np.tile([0.0, 1.4, 0.6], (n, 1)), np.tile([0.0, 3.0, 0.3], (n, 1))
+    res = YN.plan(P, ts, A, C, 12, [V])
+    assert np.allclose(res["span"], res["span"][0]) and np.allclose(res["radius"], res["radius"][0])
+    off = res["points"][:, -1] - res["ball"]
+    assert np.allclose(np.linalg.norm(off, axis=1), res["radius"])
+    assert np.abs(np.einsum("ij,ij->i", off, V - res["ball"])).max() < 1e-9
+    assert np.abs(np.einsum("ij,ij->i", off, A - res["ball"])).min() > 1e-3
+    assert res["paid"][-1] > 0.4

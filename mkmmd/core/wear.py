@@ -57,13 +57,13 @@ def entry(card_use, name=None):
 
 def params(e, override=None):
     """The entry's numbers with the project's overrides on top (`at`, `pivot`, `scale`, `neck_deg`, `yaw_deg`, `roll_deg`); the
-    `strap` and `cable` tables of an override are `table`'s."""
+    `strap` and `cable` tables of an override are `table`'s, its `bone` is `bone`'s."""
     out = {k: e[k] for k in NUMBERS if k in e}
     for k, v in (override or {}).items():
-        if k in TABLES:
+        if k in TABLES or k == "bone":
             continue
         if k not in NUMBERS:
-            raise WearError(f"wear: unknown key {k!r} (have {', '.join(NUMBERS + tuple(TABLES))}, and use / cast)")
+            raise WearError(f"wear: unknown key {k!r} (have {', '.join(NUMBERS + tuple(TABLES))}, bone, and use / cast)")
         out[k] = v
     out.setdefault("roll_deg", 0.0)
     out.setdefault("yaw_deg", 0.0)
@@ -71,13 +71,25 @@ def params(e, override=None):
     return out
 
 
+def bone(e, override=None):
+    """The semantic bone the prop rides on: the entry's, or the project's `bone` (a guitar on the lap of a seated player
+    rides her pelvis, `lower_body`, not her chest)."""
+    b = (override or {}).get("bone", e["bone"])
+    if not isinstance(b, str) or not b:
+        raise WearError(f"wear: bone = {b!r}: a semantic bone name")
+    return b
+
+
 def table(e, override, key):
     """The entry's `strap` or `cable` table with the project's `key = {...}` laid over it, key by key (None when neither the card
-    nor the project has one). The project's keys must be ones the table has (TABLES), and the card's entry must have the table:
-    a project changes where a strap or a cord goes, it does not invent one."""
+    nor the project has one, or the project's is `false`: a seated player without a strap, a guitar unplugged). The project's
+    keys must be ones the table has (TABLES), and the card's entry must have the table: a project changes where a strap or a
+    cord goes, it does not invent one."""
     base, over = e.get(key), (override or {}).get(key)
     if over is None:
         return base
+    if over is False:
+        return None
     if not isinstance(over, dict):
         raise WearError(f"wear: `{key}` is a table of {', '.join(TABLES[key])}")
     unknown = sorted(set(over) - set(TABLES[key]))

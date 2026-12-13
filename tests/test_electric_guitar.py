@@ -253,6 +253,19 @@ def test_wear_entry_is_the_contract(card):
     assert L.wear_entry("axe")["strap"]["material"] == "axe_strap" and L.WEAR["strap"]["material"] == "<name>_strap"
 
 
+def test_a_seated_player_wears_it_on_her_pelvis_without_strap_or_cord(card):
+    """`wear = {bone, strap = false, cable = false}`: a guitar on a seated player's lap rides her pelvis, no strap is built
+    and the cord is not re-hung; the card's own numbers stay as they are without the override."""
+    from mkmmd.core import wear as W
+    e = card["use"]["wear"][0]
+    over = {"bone": "lower_body", "strap": False, "cable": False, "neck_deg": 20.0}
+    assert W.bone(e, over) == "lower_body" and W.bone(e) == W.bone(e, {"neck_deg": 20.0}) == "upper_body2"
+    assert W.table(e, over, "strap") is None and W.table(e, over, "cable") is None
+    assert W.table(e, {}, "strap") == e["strap"] and W.params(e, over)["neck_deg"] == 20.0
+    with pytest.raises(W.WearError, match="bone"):
+        W.bone(e, {"bone": ""})
+
+
 # ======================================================================================================= the meshes
 def test_every_part_is_a_closed_solid(parts):
     assert set(parts) >= {"body", "pickguard", "neck", "fretboard", "frets", "nut", "tuners", "pickups", "bridge", "knobs", "switch",

@@ -144,6 +144,8 @@ def _walk(ctx, P, req):
     _ask_frame(ctx, P["from"], _ask(ctx, P["from"], req, f"{where} from"))
     for r in at.values():
         _ask(ctx, r, req, f"{where} ball.at")
+    for i, v in enumerate(P["via"]):
+        _ask(ctx, v["at"], req, f"{where} via[{i}].at")
     return {"keys": keys, "ts": ts, "interp": interp, "frames": shown_f, "held": held, "ride": ride, "at": at}
 
 
@@ -198,7 +200,7 @@ def build_one(ctx, P, coll, W, req):
     for (ats, off), g in W["held"].items():
         sel = np.flatnonzero(W["ride"] == g)
         C[sel] = np.mean([pts[k][sel] for k in ats], axis=0) + np.asarray(off, float)
-    res = YN.plan(P, ts, A, C, P["step"])
+    res = YN.plan(P, ts, A, C, P["step"], [targets.points(ctx, v["at"], got) for v in P["via"]])
 
     cu = thread.data
     o = {"interp": interp}

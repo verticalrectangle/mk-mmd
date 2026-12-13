@@ -106,6 +106,7 @@ from ...core import lanes as LN
 from ...core import lipsync as LS
 from ...core import legkeys as LK
 from ...core import perform as PF
+from ...core import stepped as STP
 from ...core import timeline as TL
 from ...scn import Request, _xf32, current, xf
 from ...scn.xf import Matrix, Quaternion, Vector
@@ -1455,9 +1456,14 @@ def run(ctx):
             sg = spec["sing"]
             tl = ctx.timeline(sg, f"perform.{name}.sing")
             try:
+                decl = LS.steps_of(sg.get("steps"))
+                wins = None if decl is None else LS.step_windows(
+                    decl, [w for w in STP.normalize(ctx.data.get("stepped", []), list(ctx.cast), ctx.fps, ctx.frame0,
+                                                    ctx.end) if name in w["cast"]], ctx.fps, ctx.frame0)
                 kf = LS.keyframes(tl, lines=sg.get("lines"), words=sg.get("words"), mouth=sg.get("mouth", 0.8),
                                   fps=ctx.fps, voice=sg.get("voice", "en-gb"), offset=sg.get("lead", -0.03),
-                                  hold=LS.hold_of(sg.get("hold")))
+                                  hold=LS.hold_of(sg.get("hold")), steps=wins, frame0=ctx.frame0,
+                                  ends=sg.get("ends"), open_=LS.open_of(sg.get("open")))
             except ValueError as e:
                 raise BuildError(f"perform.{name}.sing: {e}") from None
             done = []

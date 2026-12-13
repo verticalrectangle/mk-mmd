@@ -25,7 +25,7 @@ HAND["notes"] = fretting.NOTES_KEYS
 
 POSE = {
     "sit": ("hip", "facing", "floor_z", "pelvis_deg", "back_deg"), "sit_offset": None, "feet": SIDES, "lift": SIDES,
-    "hips": ("shift", "roll", "yaw", "pitch"), "toes": SIDES, "lean": None, "turn": None, "lean_share": None, "turn_share": None,
+    "hips": ("shift", "roll", "yaw", "pitch"), "toes": SIDES, "knees": SIDES, "lean": None, "turn": None, "lean_share": None, "turn_share": None,
     "head": ("pitch", "yaw", "roll", "neck"), "hands": {s: HAND for s in SIDES}, "fingers": SIDES,
     "drape": ("chain", "dirs", "scale"),
 }
@@ -40,7 +40,7 @@ PERFORM = {
     "rock": ("deg", "period", "phase", "axis", "hips", "from", "to", "ease"),
     "head_rock": ("deg", "period", "phase", "axis", "from", "to", "ease"), "blink": ("per_min", "seed", "dur", "extra"),
     "lids": None,
-    "sing": ("timeline", "lines", "words", "mouth", "lead", "voice", "hold"), "expressions": ("morph", "keys"), "mouth": None,
+    "sing": ("timeline", "lines", "words", "mouth", "lead", "voice", "hold", "steps", "ends", "open"), "expressions": ("morph", "keys"), "mouth": None,
     "twitch": ("bones", "family", "t", "deg", "axis", "dur", "hold"),
     "bounce": ("depth", "timeline", "beats", "downbeat_accent", "from", "to", "attack", "decay"), "rise": None, "crouch": None,
     "groove": PF.GROOVE_KEYS,
