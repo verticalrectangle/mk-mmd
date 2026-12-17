@@ -179,6 +179,21 @@ def card_style(entry, hand):
         prop = need("length", "radius")
         prop.update({k: entry[k] for k in ("tip", "nib_offset") if entry.get(k) is not None})
         params["posture"] = hand["posture"]
+        if hand.get("contacts") is not None:             # where the pads take the barrel (the solver's PEN_SLOTS)
+            c = hand["contacts"]
+            bad = sorted(set(c) - {"index", "thumb", "middle"}) if isinstance(c, dict) else ["?"]
+            if bad or not all(isinstance(v, (list, tuple)) and len(v) == 3 for v in c.values()):
+                raise ValueError(f"grip {name!r} (pen): contacts = {{index, thumb, middle}}, each [clock deg, from m, "
+                                 f"to m] along the barrel from the nib")
+            params["slots"] = {k: [float(x) for x in v] for k, v in c.items()}
+        if hand.get("curls") is not None:                # joint bends wanted (the solver's priors there)
+            c = hand["curls"]
+            n = {"index": 3, "middle": 3, "thumb": 2}
+            if not isinstance(c, dict) or set(c) - set(n) or not all(
+                    isinstance(v, (list, tuple)) and len(v) == n[k] for k, v in c.items()):
+                raise ValueError(f"grip {name!r} (pen): curls = {{index = [mcp, pip, dip], middle = [mcp, pip, dip], "
+                                 f"thumb = [mcp, ip]}}, degrees of bend")
+            params["curls"] = {k: [float(x) for x in v] for k, v in c.items()}
         return "pen", prop, params
     if kind == "pinch":
         prop = need("width")

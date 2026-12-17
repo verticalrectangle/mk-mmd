@@ -340,6 +340,9 @@ pub enum PointAt {
     Bone { object: usize, bone: usize, tail: Option<f64> },
     /// `o.matrix_world @ o.data.splines[s].points[i].co.xyz` of the evaluated curve: `index` into `Frame::curves`.
     CurvePoint { object: usize, index: usize },
+    /// `o.matrix_world @ Vector(o.bound_box[i])`: a point of the object's own frame (its bounding box's corner as the
+    /// scene file saved it) through its world matrix.
+    Local { object: usize, at: [f64; 3] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1345,6 +1348,25 @@ fn point_at(
     const HEAD: &str = "(lambda o: o.matrix_world @ Vector(o.data.splines[";
     const OBJ: &str = "(bpy.data.objects[";
     const TAIL: &str = "].evaluated_get(bpy.context.evaluated_depsgraph_get()))";
+    const BOX: &str = "(lambda o: o.matrix_world @ Vector(o.bound_box[";
+    if let Some(r) = e.strip_prefix(BOX) {
+        let (i, r) = r.split_once("]))").ok_or_else(|| anyhow!("not a bounding box corner"))?;
+        let r = r.strip_prefix(OBJ).and_then(|r| r.strip_suffix("])")).ok_or_else(|| anyhow!("not a bounding box corner"))?;
+        let (name, rest) = literal(r).ok_or_else(|| anyhow!("an object name that is not a plain string"))?;
+        if !rest.is_empty() {
+            bail!("not a bounding box corner");
+        }
+        let i: usize = i.trim().parse()?;
+        if i >= 8 {
+            bail!("a bounding box has 8 corners, not {}", i + 1);
+        }
+        let object = obj(name)?;
+        let b = scene.objects[object].f64s("bound_box")?;
+        if b.len() != 24 {
+            bail!("'{name}': a bound_box of {} numbers", b.len());
+        }
+        return Ok(PointAt::Local { object, at: [b[3 * i], b[3 * i + 1], b[3 * i + 2]] });
+    }
     if let Some(r) = e.strip_prefix(HEAD) {
         let (s, r) = r.split_once("].points[").ok_or_else(|| anyhow!("not a curve point"))?;
         let (i, r) = r.split_once("].co[:3]))").ok_or_else(|| anyhow!("not a curve point"))?;
@@ -1376,7 +1398,8 @@ fn point_at(
         }
         bail!("'{name}' has {} splines", cu.splines.len());
     }
-    bail!("this expression is not implemented natively (only constants, obj().loc, bone().head/.tail and curve points)")
+    bail!("this expression is not implemented natively (only constants, obj().loc, bone().head/.tail, curve points and \
+           bounding box corners)")
 }
 
 /// mk's `find_armature(name)`: by exact name, then by case-insensitive substring of the armature's or its parent's

@@ -18,9 +18,13 @@ SIDES = ("L", "R")
 
 HAND = {k: None for k in ("at", "dir", "palm", "pole", "rest", "along", "offset", "lift", "ride", "fingers", "grip", "clock",
                           "approach", "wrap", "edge", "face", "seeds", "skin_radius", "posture", "track", "channel", "fret",
-                          "chord", "press", "move", "thumb", "tip", "clear", "hold", "ik")}
+                          "chord", "press", "move", "thumb", "tip", "clear", "hold", "ik", "contacts",
+                          "curls")}
 HAND["keys"] = ("t", "at", "dir", "palm", "fret", "chord", "move", "fingers", "pole", "sight", "carry", "grip", "off")
 HAND["wobble"] = ("deg", "tau", "seed")
+HAND["strokes"] = {"on": None, "marks": ("t", "path", "lift"), "lift": None, "follow": None, "reach": None}
+HAND["steady"] = None
+HAND["presses"] = {"down": None, "depth": None, "deg": None, "steps": ("fps", "from")}
 HAND["notes"] = fretting.NOTES_KEYS
 
 POSE = {

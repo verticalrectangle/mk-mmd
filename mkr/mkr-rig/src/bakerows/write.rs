@@ -313,6 +313,7 @@ fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [Vec<f32>
                     let q = fr.curves[c.point_pos[i]][*index];
                     gl3((w[*object] * DVec4::new(q[0], q[1], q[2], 1.0)).truncate().to_array())
                 }
+                PointAt::Local { object, at: q } => gl3((w[*object] * DVec4::new(q[0], q[1], q[2], 1.0)).truncate().to_array()),
             };
             let add = gl3(pt.add);
             [at[0] + add[0], at[1] + add[1], at[2] + add[2]]

@@ -67,6 +67,12 @@
               tilt, extension, ulnar: [deg, tolerance]} the writing posture wanted
            wobble = deg | {deg, tau = 18 (frames), seed = 3}  slow random tilt of the pen about the world X and Y
               (the writing orientation is constant otherwise), the way a hand is never perfectly still
+        grip = "pen:barrel" + strokes = {on = "prop:surface", marks = [{t = [down, up], path = [[u, v], ...], lift}],
+           lift = 0.004, follow = 0.35, reach = 0.02}: a writing hand (mkmmd.core.writing): the tip draws the marks on
+           the surface (its own metres, riding the prop), lifted between them; the forearm carries the work, the
+           wrist turns the pen onto each point; a tip out of the arm's reach is refused
+     steady = "prop:surface" | {on = "prop:surface", at = [u, v]}   the hand flat on the surface's far corner on its own
+        side (or its palm at `at`), holding it, riding the prop
         grip = "rest" with rest = "prop:edge" (+ along, offset, lift = 0.0 m, face = "palm" | "back", dir): the relaxed
            hand lies ON the surface; the palm centre is at the rest point, `dir` is the hand's heading
         Every solve is cached (<project>/.mk/cache/grip); the stage output and the log carry each hand's digest
@@ -96,10 +102,12 @@ from ...core import exact as EX
 from ...core import fingers as FG
 from ...core import fretting as FR
 from ...core import gripframe as GF
+from ...core import keypress as KP
 from ...core import moves as MV
 from ...core import pentrack as PT
 from ...core import strum as SM
 from ...core import wear as WR
+from ...core import writing as WT
 from .. import keys as K
 from .. import scene as S
 from . import BuildError, targets
@@ -750,6 +758,14 @@ def _key_fingers(ctx, arm, smap, side, h, f0, f1, fade=None):
     for k in sorted(h.get("keys", []), key=lambda k: float(k["t"])):
         if k.get("fingers"):
             seq[max(ctx.frame(float(k["t"])), f1)] = _finger_quats(arm, smap, side, k["fingers"])
+    if h.get("presses"):                                  # fingers going down on keys, ON their steps (core.keypress)
+        rest = hand_rest(arm, smap, side)
+        lengths = None if rest is None else {f: tuple(float(np.linalg.norm(p[i + 1] - p[i])) for i in range(3))
+                                             for f, p in rest["points"].items() if len(p) >= 4}
+        for t, shape in KP.finger_keys(h.get("fingers") or "flat", h["presses"], lengths=lengths):
+            f = ctx.frame(t)
+            if f > f1:
+                seq[f] = _finger_quats(arm, smap, side, shape)
     seq = sorted(seq.items())
     frames = [f0] + [f for f, _ in seq]
     writes = []                                           # every finger bone's curves in one `sc.key_many`
@@ -1044,7 +1060,7 @@ def free_hands(ctx):
             spans = [(ik[i][0], ik[i + 3][0]) for i in range(0, len(ik), 4)]
             frames, shares = _key_ik(ctx, m.arm, name, s, rig, h["ik"], f0, f1,
                                      unbent=[(ctx.frame(a), ctx.frame(b)) for a, b in spans])
-            if h.get("fingers") or any(k.get("fingers") for k in h["keys"]):
+            if h.get("fingers") or h.get("presses") or any(k.get("fingers") for k in h["keys"]):
                 _key_fingers(ctx, m.arm, smap, s, h, f0, f1, fade=(frames, shares, driven))
             plays = _strips_of(m.arm, {rig["fore"], smap[f"arm.{s}"]})
             for a, b in spans:
@@ -1193,9 +1209,65 @@ def _let_go_fingers(ctx, arm, smap, side, h, f1, seq):
     return out
 
 
+def _surface(ctx, where, ref):
+    """(prop, use.surface entry) of a "prop:surface" reference."""
+    prop_name, _, use = str(ref).partition(":")
+    if prop_name not in ctx.props:
+        raise BuildError(f"{where}: {ref!r}: no prop {prop_name!r}")
+    p = ctx.props[prop_name]
+    return p, p.use("surface", use or None)
+
+
+def _strokes_track(ctx, where, h):
+    """(frames, positions) of a writing hand's `strokes` (mkmmd.core.writing): the tip on every frame of the build, on
+    the surface where its prop stands now; the hand's goal rides the prop's root (the hand loop), so the marks go where
+    the page goes when it is moved later (a notebook pulled in by a [[key]])."""
+    try:
+        spec = WT.parse(h["strokes"], f"{where}.strokes")
+    except WT.WriteError as e:
+        raise BuildError(str(e)) from None
+    p, u = _surface(ctx, f"{where}.strokes.on", spec["on"])
+    off = WT.off_surface(spec, u.get("size", (math.inf, math.inf)))
+    if off is not None:
+        raise BuildError(f"{where}.strokes: mark {off[0]} draws at {[round(v, 4) for v in off[1]]}, off the surface "
+                         f"{spec['on']!r} ({u.get('size')} m across): a drawn mark stays on it (give a move in the air a `lift`)")
+    frames = np.asarray(ctx.frames, float)
+    uvh = WT.tip_uvh(spec, (frames - ctx.frame0) / ctx.fps)
+    root = np.asarray(ctx.sc.world(p.root), float)
+    return frames, WT.to_world(uvh, u, np.broadcast_to(root, (len(frames), 4, 4)))
+
+
+def _steady(ctx, name, side, h):
+    """A hand table with `steady = "prop:surface"` as the hand lying flat on the surface's far corner on its own side,
+    holding it down and riding the prop (mkmmd.core.writing.steady_place): at, dir, palm, ride, fingers (default flat)."""
+    where = f"pose.{name}.hands.{side}.steady"
+    for k in ("at", "rest", "grip", "keys", "ride"):
+        if h.get(k) is not None:
+            raise BuildError(f"{where}: a steadying hand lies on its surface: not with `{k}`")
+    st = h["steady"] if isinstance(h["steady"], dict) else {"on": h["steady"]}
+    bad = sorted(set(st) - {"on", "at"})
+    if bad or not isinstance(st.get("on"), str):
+        raise BuildError(f"{where}: \"prop:surface\" or {{on = \"prop:surface\", at = [u, v]}}"
+                         + (f" (unknown key {bad[0]!r})" if bad else ""))
+    p, u = _surface(ctx, where, st["on"])
+    if "size" not in u:
+        raise BuildError(f"{where}: the surface {st['on']!r} has no `size`")
+    pt, d, palm = WT.steady_place(u, side, at=st.get("at"))
+    M = np.asarray(ctx.sc.world(p.root), float)        # where the goal's parent stands as it is keyed (the ride)
+    out = {k: v for k, v in h.items() if k != "steady"}
+    out.update(at=[float(v) for v in M[:3, :3] @ pt + M[:3, 3]], dir=[float(v) for v in M[:3, :3] @ d],
+               palm=[float(v) for v in M[:3, :3] @ palm], ride=p.root.name)
+    out.setdefault("fingers", "flat")
+    return out
+
+
 def _hand_track(ctx, where, h):
     """(frames, positions) of a hand's `track`: a bare name is the project's tracks/<name>.json, anything ending in
-    .json a file path; `channel` (default "target") names the positions."""
+    .json a file path; `channel` (default "target") names the positions. `strokes` write their own track."""
+    if h.get("strokes") is not None:
+        if h.get("track") is not None:
+            raise BuildError(f"{where}: `strokes` or a `track`, not both")
+        return _strokes_track(ctx, where, h)
     ref = str(h["track"])
     path = ref if ref.endswith(".json") else os.path.join("tracks", f"{ref}.json")
     try:
@@ -1498,8 +1570,8 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
     auto_wheel = False
     try:
         if ref == "rest":
-            if h.get("track"):
-                raise BuildError(f"{where}: a track needs a pen grip (grip = \"pen:barrel\"), not \"rest\"")
+            if h.get("track") or h.get("strokes"):
+                raise BuildError(f"{where}: a track or strokes need a pen grip (grip = \"pen:barrel\"), not \"rest\"")
             if not h.get("rest"):
                 raise BuildError(f"{where}: grip = \"rest\" needs rest = \"prop:edge\" (a prop's use.rest point)")
             prop_name, _, use = h["rest"].partition(":")
@@ -1519,7 +1591,7 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
             p = ctx.props[prop_name]
             u = p.use("grip", use or None)
             hh = h
-            if h.get("track"):
+            if h.get("track") or h.get("strokes"):
                 track = _hand_track(ctx, where, h)
                 hh = dict(h, posture=_pen_posture(ctx, m, smap, side, h, track[1], pole, where))
             auto_wheel = u.get("type") == "ring" and hh.get("approach", "auto") == "auto"
@@ -1527,7 +1599,7 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
                 hh = {k: v for k, v in hh.items() if k != "approach"}
             style, prop, params = GF.card_style(u, hh)
             if track is not None and style != "pen":
-                raise BuildError(f"{where}: a track needs a pen grip, {ref!r} is a {style} grip")
+                raise BuildError(f"{where}: a track or strokes need a pen grip, {ref!r} is a {style} grip")
             if u.get("type") == "neck":                          # the neck frame N: on the board under the position fret's wire
                 origin, Rn = FR.neck_frame(u, int(hh["fret"]))
                 N = np.eye(4)
@@ -1670,7 +1742,7 @@ def _grip(ctx, m, smap, name, side, h, back, out_dir, pole=None, reference=None)
         digest["track"] = {"frames": [int(track[0][0]), int(track[0][-1])],
                            "nib_mm": [round(float(v) * 1000, 1) for v in np.ptp(track[1], axis=0)]}
         out["pen"] = {"prop": p, "T": np.asarray(res["target_in_wrist"], float),
-                      "R": PT.quat_matrix(rep["frame_world_quat"]), "track": track}
+                      "R": PT.quat_matrix(rep["frame_world_quat"]), "track": track, "shoulder": hh["posture"].get("shoulder")}
     if style == "neck":
         out["ref"] = {"angles": r["angles_deg"], "target_in_wrist": np.asarray(res["target_in_wrist"], float).tolist(),
                       "targets": {t["finger"]: [t["string"], t["fret"]] for t in prop["targets"]}, "position": int(hh["fret"])}
@@ -1814,18 +1886,36 @@ def _pluck_grips(ctx, m, smap, name, side, h, back, out_dir, pole):
     return out
 
 
-def _pen_goals(ctx, m, wrist, h, grip):
+def _pen_goals(ctx, m, smap, name, side, h, grip):
     """The pen rides the wrist bone in the solved grip, and the wrist goes where the pen frame on the track says:
     [(frame, IK goal matrix)] for every frame of the build. The writing orientation is the solver's (docs/design.md:
-    Grips); `wobble = deg` or {deg, tau (frames), seed} tilts it slowly (the hand is never perfectly still)."""
+    Grips); `wobble = deg` or {deg, tau (frames), seed} tilts it slowly (the hand is never perfectly still). With
+    `strokes` the forearm carries the hand along the work and the wrist turns the pen onto each point
+    (mkmmd.core.writing.pen_frames), and a tip the arm cannot bring to the surface is refused."""
     pen, arm = grip["pen"], m.arm
+    wrist = smap[f"wrist.{side}"]
     frames = ctx.frames
     pos = PT.positions_at(pen["track"][0], pen["track"][1], frames)
     wob = h.get("wobble") or {}
     wob = {"deg": wob} if isinstance(wob, (int, float)) else wob
     tilt = PT.tilt_wobble(len(frames), float(wob.get("deg", 0.0)), float(wob.get("tau", 18.0)), int(wob.get("seed", 3)))
     R = PT.pen_rotations(pen["R"], tilt if wob.get("deg") else None, len(frames))
-    goals = PT.goals(PT.pen_frames(pos, R), pen["T"], arm.data.bones[wrist].length)
+    if h.get("strokes") is not None:
+        spec = WT.parse(h["strokes"])
+        G = WT.pen_frames(pos, WT.heel_path(pos, ctx.fps, spec["follow"], spec["reach"]), R, pen["T"])
+        heads = (G @ np.linalg.inv(pen["T"])[None])[:, :3, 3]
+        a, b, c = (_world_head(arm, smap[k]) for k in (f"arm.{side}", f"elbow.{side}", f"wrist.{side}"))
+        length = (b - a).length + (c - b).length
+        miss = WT.first_miss(heads, pen["shoulder"] if pen.get("shoulder") is not None else a, length)
+        if miss is not None:
+            t = ctx.time(float(frames[miss[0]]))
+            i = WT.mark_at(spec, t)
+            raise BuildError(f"pose.{name}.hands.{side}.strokes: the tip cannot reach mark {i} at {t:.2f} s: the wrist "
+                             f"would be {miss[1]:.2f} m from the shoulder and the arm reaches {0.97 * length:.2f} m "
+                             f"(bring the surface or the marks nearer to her)")
+    else:
+        G = PT.pen_frames(pos, R)
+    goals = PT.goals(G, pen["T"], arm.data.bones[wrist].length)
     attach_to_bone(pen["prop"].root, arm, wrist, K.mat(pen["T"]))
     return [(int(f), K.mat(g)) for f, g in zip(frames, goals)]
 
@@ -1949,7 +2039,8 @@ def run(ctx):
         if worn:
             info["wear"] = worn
         # arms
-        hands = spec.get("hands", {})
+        hands = {s: (_steady(ctx, name, s, h) if h and h.get("steady") is not None else h)
+                 for s, h in (spec.get("hands") or {}).items()}
         sides = [s for s in ("L", "R") if hands.get(s)]
         # both arms rigged first, so the reads below and the hands' own come after one change of the scene's
         # objects: an arm's rig makes its goal empties and constraints only, which no hand's reads of the other arm see
@@ -1995,6 +2086,9 @@ def run(ctx):
             ride = h.get("ride")
             if ride is None and gu is not None and gu.get("type") in ("neck", "strum"):
                 ride = gp.root.name                        # a hand on the neck or strings goes with the prop (it is worn: it moves)
+            if ride is None and isinstance(h.get("strokes"), dict) and isinstance(h["strokes"].get("on"), str):
+                sp = ctx.props.get(h["strokes"]["on"].partition(":")[0])
+                ride = sp.root.name if sp is not None else None    # the marks go where the page goes (a notebook pulled in)
             if ride:                                       # ... or with one of its parts (a steering wheel), or a bone
                 if str(ride).startswith("cast:"):          # of the character itself (its chest): see _ride_bone
                     ride_bone, head_inv = _ride_bone(m, smap, name, side, ride, f1)
@@ -2015,6 +2109,14 @@ def run(ctx):
             if h.get("notes") is not None and not (h.get("grip") and gu is not None and gu.get("type") == "neck"):
                 raise BuildError(f"pose.{name}.hands.{side}: `notes` is a fretting hand's bass line: it needs a neck grip "
                                  f"(grip = \"<prop>:neck\")")
+            if h.get("presses") is not None:
+                if h.get("grip"):
+                    raise BuildError(f"pose.{name}.hands.{side}: `presses` curl the hand's own `fingers`: not with a grip")
+                try:
+                    KP.check_keys(h.get("fingers") or "flat", h["presses"], h.get("keys") or [],
+                                  f"pose.{name}.hands.{side}.presses")
+                except KP.PressError as e:
+                    raise BuildError(str(e)) from None
             if h.get("grip"):
                 neck = gu is not None and gu.get("type") == "neck"
                 pluck = (gu is not None and gu.get("type") == "strum"
@@ -2034,7 +2136,7 @@ def run(ctx):
                     m.necks[side] = {"prop": gp.name, "entry": gu, "states": grip["states"],
                                      "press": float(h.get("press", FR.PRESS)), "placed": grip.get("placed")}
                 if grip.get("pen"):                        # the nib follows a track: a goal on every frame
-                    mats, interp = _pen_goals(ctx, m, wrist, h, grip), "LINEAR"
+                    mats, interp = _pen_goals(ctx, m, smap, name, side, h, grip), "LINEAR"
                     probe[name, side] = np.union1d(probe[name, side], ctx.frames[ctx.frames >= f1][::6])
                 else:
                     mats = FR.change_keys(grip["goal"], grip.get("changes", []), f1, 0)     # a fretting hand's next shapes
@@ -2082,7 +2184,7 @@ def run(ctx):
                     seq = _let_go_fingers(ctx, arm, smap, side, h, f1, seq)
                 ctx.sc.key_many([w for b in seq[0][1] for w in K.bone_quat_writes(
                     arm, b, [f0] + [f for f, _ in seq], [(1, 0, 0, 0)] + [bn[b] for _, bn in seq], interp="BEZIER")])
-            elif fp or any(k.get("fingers") for k in h.get("keys", [])):
+            elif fp or h.get("presses") or any(k.get("fingers") for k in h.get("keys", [])):
                 _key_fingers(ctx, arm, smap, side, h, f0, f1)
         for side, fp in (spec.get("fingers") or {}).items():
             ctx.sc.key_many([w for b, q in _finger_quats(arm, smap, side, fp).items()

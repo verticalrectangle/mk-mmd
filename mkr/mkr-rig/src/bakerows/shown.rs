@@ -140,7 +140,7 @@ impl ShownCuts {
         for p in &plan.points {
             match p.at {
                 PointAt::Const(_) => {}
-                PointAt::Origin(o) => add_object(&mut always, scene, o),
+                PointAt::Origin(o) | PointAt::Local { object: o, .. } => add_object(&mut always, scene, o),
                 PointAt::Bone { object, bone, .. } => {
                     add_object(&mut always, scene, object);
                     always.bones.push((scene.objects[object].name.clone(), bone_name(object, bone)));

@@ -482,6 +482,9 @@ PEN_SIGMA = np.array([12, 15, 10, 6, 12, 15, 12, 6, 0.15, 0.15, 15, 15, 25, 12, 
 PEN_LO = np.array([15, 10, -20, -12, 25, 30, 0, -12, 0.6, 0.6, 0, -35, -80, -10, -20, -80, -80, -80, -80, -80,
                    -4, -4, -4], float)
 PEN_HI = np.array([70, 70, 30, 15, 80, 90, 45, 12, 1.3, 1.3, 70, 35, 40, 45, 60, 80, 80, 80, 80, 80, 4, 4, 4], float)
+# `curls`: the finger parameters a finger's asked-for joint bends replace (x[:15] indices) and how tightly they hold
+PEN_CURL_AT = {"index": [0, 1, 2], "middle": [4, 5, 6], "thumb": [13, 14]}
+PEN_CURL_SIGMA = 5.0
 RING_CURL = (55.0, 80.0, 40.0)                       # ring / little at curl 1: mcp pip dip (deg)
 LITTLE_CURL = (60.0, 85.0, 42.0)
 # writing posture (value, tolerance): pen 45-60 deg above the paper, pointing at or a little outside the shoulder (the
@@ -509,10 +512,19 @@ class _Pen:
     hand's along / radial / ventral axes, so the problem does not depend on how the hand is placed or mirrored) and
     orientation (deg) relative to the design start, then the hand's world rotation vector (rad)."""
 
-    def __init__(self, hand, length, radius, tip=None, slots=None, posture=None):
+    def __init__(self, hand, length, radius, tip=None, slots=None, posture=None, curls=None):
         self.hand, self.length = hand, float(length)
         self.rad = _radius_fn(radius, tip)
-        self.slots = {k: tuple(v) for k, v in (slots or PEN_SLOTS).items()}
+        self.slots = {k: tuple(v) for k, v in {**PEN_SLOTS, **(slots or {})}.items()}
+        self.prior, self.sigma = PEN_PRIOR.copy(), PEN_SIGMA.copy()
+        self.lo, self.hi = PEN_LO.copy(), PEN_HI.copy()
+        for k, v in (curls or {}).items():                     # curls asked for: the priors there, held tighter, in bounds
+            i = PEN_CURL_AT[k]
+            v = np.asarray(v, float)
+            self.prior[i] = v
+            self.sigma[i] = PEN_CURL_SIGMA
+            self.lo[i] = np.minimum(self.lo[i], v - 2 * PEN_CURL_SIGMA)
+            self.hi[i] = np.maximum(self.hi[i], v + 2 * PEN_CURL_SIGMA)
         hd, F = hand, hand.F
         h = hd.h
         self.pads = {"index": hd.surface(F["index"][2], hd.ventral, 0.15, 0.92),
@@ -635,7 +647,7 @@ class _Pen:
         wt, ws, wup = A["web_x"]
         r += [(A["web"] - 0.0010) / 0.0006, max(0.0, 0.2 - ws) / 0.08, max(0.0, ws - 0.9) / 0.08,
               max(0.0, 0.6 - wup) / 0.15, max(0.0, 0.055 - wt) / 0.005, max(0.0, wt - 0.110) / 0.005]
-        r = np.concatenate([r, 0.5 * (x[:15] - PEN_PRIOR) / PEN_SIGMA])
+        r = np.concatenate([r, 0.5 * (x[:15] - self.prior) / self.sigma])
         if stage == "reach":
             return r
         r = np.concatenate([r, A["pen"] / 0.0002, A["clash"] / 0.0004])
@@ -649,14 +661,14 @@ class _Pen:
     def grip_seed(self, seed, nfev=(800, 800, 1500)):
         """Fingers onto the designed barrel (pen pinned: reach, then walls), then fingers + pen together."""
         rng = np.random.default_rng(seed)
-        x0 = np.clip(np.r_[PEN_PRIOR + (rng.normal(0, 0.35, 15) * PEN_SIGMA if seed else 0.0), np.zeros(8)],
-                     PEN_LO + 1e-6, PEN_HI - 1e-6)
+        x0 = np.clip(np.r_[self.prior + (rng.normal(0, 0.35, 15) * self.sigma if seed else 0.0), np.zeros(8)],
+                     self.lo + 1e-6, self.hi - 1e-6)
         z = x0[:15]
         for stage, n in zip(("reach", "grip"), nfev[:2]):
             z = least_squares(lambda z_: self.residuals(np.r_[z_, np.zeros(8)], stage), z,
-                              bounds=(PEN_LO[:15], PEN_HI[:15]), x_scale=self.X_SCALE[:15], max_nfev=n, xtol=1e-12).x
+                              bounds=(self.lo[:15], self.hi[:15]), x_scale=self.X_SCALE[:15], max_nfev=n, xtol=1e-12).x
         r = least_squares(lambda z_: self.residuals(np.r_[z_, np.zeros(3)], "grip"), np.r_[z, np.zeros(5)],
-                          bounds=(PEN_LO[:20], PEN_HI[:20]), x_scale=self.X_SCALE[:20], max_nfev=nfev[2], xtol=1e-12)
+                          bounds=(self.lo[:20], self.hi[:20]), x_scale=self.X_SCALE[:20], max_nfev=nfev[2], xtol=1e-12)
         return float(r.cost), r.x
 
     def solve_orientation(self, x, starts=32, max_nfev=2000):
@@ -825,7 +837,7 @@ def _pen_seed(job):
     return _Pen(HandModel(**hand_args), **kw).grip_seed(seed, nfev)
 
 
-def solve_pen(hand, prop, posture=None, slots=None, seeds=12, workers=None, orient_starts=32,
+def solve_pen(hand, prop, posture=None, slots=None, curls=None, seeds=12, workers=None, orient_starts=32,
               nfev=(800, 800, 1500, 1500)):
     """Lateral-tripod pen grip (see the section comment above); the pen is a cylinder with a conical tip.
 
@@ -838,19 +850,21 @@ def solve_pen(hand, prop, posture=None, slots=None, seeds=12, workers=None, orie
              table, target, ...): the hand's writing orientation is solved too, and the result gets "frame_world_quat",
              the prop frame's world rotation while writing, and report["writing"].
     slots    {"index" | "thumb" | "middle": (clock deg, from m, to m)} contact slots on the barrel (PEN_SLOTS)
+    curls    {"index" | "middle": (mcp, pip, dip), "thumb": (mcp, ip)} joint bends wanted (deg): the priors there,
+             held within PEN_CURL_SIGMA (PEN_CURL_AT)
     seeds    parallel starts of the grip solve (the best is kept); workers: processes (default: all cores, 1 = here)
     """
     if "length" not in prop or "radius" not in prop:
         raise ValueError("a pen prop needs 'length' and 'radius'")
     kw = dict(length=float(prop["length"]), radius=prop["radius"], tip=prop.get("tip"), slots=slots,
-              posture=posture)
+              posture=posture, curls=curls)
     pen = _Pen(hand, **kw)
     runs = _run_seeds(_pen_seed, [(_hand_args(hand), kw, s, tuple(nfev[:3])) for s in range(seeds)], workers)
     cost, z = min(runs, key=lambda c: c[0])
     x = np.r_[z, np.zeros(3)]
     if pen.posture is not None:
         x[20:] = pen.solve_orientation(x, orient_starts)
-        r = least_squares(pen.residuals, x, bounds=(PEN_LO, PEN_HI), x_scale=pen.X_SCALE, max_nfev=nfev[3],
+        r = least_squares(pen.residuals, x, bounds=(pen.lo, pen.hi), x_scale=pen.X_SCALE, max_nfev=nfev[3],
                           xtol=1e-12)
         x, cost = r.x, float(r.cost)
     A = pen.analyse(x)
