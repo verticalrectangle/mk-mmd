@@ -124,7 +124,10 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
    into, bunting, a framed picture, a flip chart whose sheet goes over the top ON each `flip` (the list under it, a red
    check ON each `tick`), a desk whose papers take a hanamaru ON each `stamp` and slide into the tray, a wall chart whose
    line climbs to each `line` key and off the top, and a `party` lowered in; its props are `library:paper_pointer` and
-   `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat`, `library:paper_star_sticker`
+   `library:paper_stamp` (held: their `tip` and `face` anchors), `library:paper_party_hat` (and the everyday props:
+   `library:paper_cowboy_hat` with holes for a wearer's ears, `backpack` worn or dropped ON a time, `school_desk`,
+   `spiral_notebook` with a page to key a picture into, `pencil`, `paper_ball` thrown ON a time, `closet_interior`
+   whose door opens ON a time: design.md Props), `library:paper_star_sticker`
    (a gold star stuck on from its `on` time), `library:paper_stick_mask` (the project's picture of a face printed on card
    on a stick, worked from below: key its root on the set's steps) and
    `library:paper_doll_chain` (dolls printed with the project's picture of the figure that unfold on `open`, stand folded
@@ -259,6 +262,16 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   held, a strum's one after another): look at a close-up of the neck and of the picking hand frame by frame before trusting a take.
   A pick hand that leaves the strings (lifted off after the last chord, a peace sign by her face) takes `keys` on its strum
   grip, `{t, grip = true}` where it leaves and comes back ([Letting go](design.md#playing-a-worn-guitar)): end the strum first.
+- **Fingers on keys** (a player at a keyboard): the hand's `at` puts the wrist so its fingertips rest just over their keys
+  (`mk q` the `<finger>_tip` bones against the keys' anchors and move `at` by the difference), and `presses = {down = [[finger,
+  t, until], ...]}` on the hand puts each press ON its step and the fingertip `depth` down ([Hands](design.md#hands)); the
+  prop's own keys go down from the same times. Step through a close-up frame by frame.
+- **A writing or drawing hand** (homework, a sketch, a map on a page): the pen in her hand `grip = "<pen>:<grip>"` with
+  `posture = { table = "<desk>:<rest>" }` and `strokes = { on = "<notebook>:<surface>", marks = [{t = [down, up], path =
+  [[u, v], ...]}, ...] }`: marks in the page's own metres, each down ON its step, lifted a few millimetres between them;
+  the other hand `steady = "<notebook>:<surface>"` lies on the page's far corner and rides it ([A writing
+  hand](design.md#a-writing-hand)). Never `attach` a pen to a wrist: it stands up like a stake. Measure the tip against
+  the page on the drawn steps (`mk q` `obj("<pen>").loc`).
 - **Marionettes** ([Marionette](design.md#marionette)): a `library:marionette` prop and `[perform.<cast>] marionette = {prop,
   from, ...}` hang her on threads from a wooden cross over her head: key the cross (`tilt`, `sway`, `rock` on the beats, `knees`
   in turn, `hops`) and she follows late and loose, then `cuts` let her go a thread at a time and she takes over with a
@@ -314,9 +327,26 @@ ideas were theirs. Put the plan in comments of `mk.toml` or a local file, never 
   second later; `tear` rips a front half toward the lens), the flaps swing up and away; `glow` glues a lamp's amber
   pool round a point, `sky` puts backdrop cards in a key colour round the box with a night card before each that leaves
   with its wall's first panel (key footage into `<name>_sky_<side>`), `house` a far house whose `house_window` anchor a
-  thread can end at and whose casement opens on `house.open`. Seat her at the `seat` anchor on the bed you put in it.
+  thread can end at and whose casement opens on `house.open`, `door` a door notched into a side panel whose leaf
+  swings in on `door.open` (a bang: two keys a step apart) and falls with its panel. Seat her at the `seat` anchor.
+  `library:paper_street` is the neighbourhood outside: card houses whose one window lights in a colour on `lit` keys,
+  telephone poles, wires through `"pole:<k>"` / `"house:<k>"` stops in sagging spans, and lights that run a wire on
+  `runs` keys (key each window and arrival on its beat); a yarn ends at a pole's crossbar (`pole<k>` anchor), and its
+  `backdrop` card takes footage through a key.
   `library:cassette_multitrack` is a small tape multitrack for a bed or a desk: its spools turn and its needle trembles
   inside `spin`, its record light is lit inside `rec` (both [[from, to], ...] or true).
+  `library:desktop_computer` is a beige desktop of about 1994 (a picture tube monitor whose glass `<name>_screen` is a
+  key colour footage or a game is keyed into, from `on`; a flat case with a drive, a power button, vents, a telephone
+  socket; a keyboard of blank caps on a coiled cable): a hand presses a key at its `key_<k>` anchor and the cap goes down
+  ON the step of `press = [[t, key]]` (or for a `hold`), `power` pushes the button in, `insert = [from, home]` takes a
+  disk into the drive and clicks it home, `drive` blinks its light. `library:floppy_disk` is a 3.5-inch disk (its
+  shutter slides open on `shutter`, a doodle on its label, a `pinch` grip at its trailing edge) and `library:disk_box` a
+  shoebox of them whose lid lifts on `lid` keys and whose named disk (`pick`) rises on `rise` and is gone on `gone` (the
+  hand's own `disk` takes over). One disk in colour in a pencil sketch: a `key` effect over the page's paper with
+  `mask = "figure"`, `objects` the disk's, and `plate` a `plate = true` shot of the same camera in the vector look whose
+  `materials` give the disk's own materials their tone and everything else (`"*"`) the page's paper, flat, no lines:
+  the figure layer is the disk's whole coverage, whatever stands in front, and the plate puts what is in front back as
+  paper under its pencil lines.
   `library:paper_road` is a road of paper to a horizon of paper hills, a queue of card saloons standing on it (`cars`),
   scenery on a runner its `crawl` pulls back a step at a time, and a back cloth in a key colour behind the hills;
   `library:paper_car` an open toy car of card a puppet sits in (`sit = "<prop>:driver"`, both hands `grip` its `wheel`
@@ -574,6 +604,25 @@ fingertip bone's `.tail` and the prop.
   cloth: what is built (`full`) in full cross in its own floss, the rest in half stitch, a thread kept as a couched line
   (`keep`); `coverage` keyed up stitches it in as a needle works and keyed down unpicks it; `floats` (satin smears on
   notes), `slip` (cells dragged as macroblocks) and `wash` (thinning from the light) are its digital side (mkr-post alone).
+  `turn` ([The turn](design.md#the-turn-one-looks-lines-turning-into-another)) turns a span from a [[medium]] window's
+  look (a pencil sketch) into the shots' own looks along the drawing's lines: lines wake from `wake` sources (a scene
+  point through each shot's camera, a sweep keyed in time, a key pressed), take the other look's colour, then swell
+  until the shapes close, in `pushes` on the step grid, the front a drawn graphite edge; it goes on across cuts. With
+  `strokes`, a wall, a floor or a sky (no lines inside) is coloured in as a kid colours in, back-and-forth strokes
+  each area leaning its own way, more on each push, thin slivers of page until the close; `show` makes an object's
+  face (a screen's glass) the other look whole from a time; a source's `during` limits it to a shot.
+  `ruled` ([The ruled page](design.md#the-ruled-page-a-drawings-paper-as-a-notebook-page)) lays a notebook page (rules,
+  margin) under a sketch, first among the effects. A film's pencil is written once as `[vector] sketch` in a look file;
+  shots and windows take it with `sketch = true`; its `dense` materials (a pupil, a mouth's inside) are always hatched
+  near-solid, its `bare` ones never. The `melt` transition is a game's column wipe, on twos, over the
+  finished frame (a split insert melts whole): inside the film it begins ON its cut, the last frame before it held
+  still over the new shot's live frames; at the clip's end (the loop's wrap) the live frames slide off frame 0 as
+  finished. A key's or a sky's clip scaled with `sample = "nearest"` keeps a game's pixels hard; with `on = "<object>"`
+  it lies on that flat object (a card, a screen's glass, a page) in true perspective through every frame's camera;
+  a key's `grow` reaches its matte past a paler rim of its colour (a paper look's edge round the keyed glass).
+  `tube` ([The tube](design.md#the-tube-a-screen-in-the-scene-at-close-range-and-its-light)) shows a clip keyed into a
+  screen object as a picture tube at close range (a line per picture row, a glow round the glass) and lights her face
+  and hands from it by a per-frame `curve` (a game's brightness).
   `shapes` ([Shapes](design.md#shapes)) redraws the picture as flat circles, squares, triangles and diamonds, a cell each in the colour
   under it (or `inks`, one per shape kind with `pick = "shape"`); on a flat `back` the ground stays empty, so a silhouette comes
   apart, and a `cell` keyed down on a `lane` assembles her out of shapes, finer on every hit.
@@ -692,6 +741,18 @@ for what the renderer sees it through ([Lights and the look](design.md#lights-an
 grade; both switch on the frame a cut written with the same seconds does, and a project with post spans is graded on the CPU. A video watched on phones
 wants `[audio.master]` when its beat lives in the bass (808s, kicks: a phone's speakers play little below 250 Hz): it gives the
 booms of a hits lane overtones a phone can play, and the report's `boom_phone_db` says how far they stand out there, before and after.
+
+### The step check, before a person sees it
+
+A person watching their own video steps through it a frame at a time, and what they find first is contact: a thing passing through another, a thing not held, a thing
+floating, a pop. A look sheet and a draft played at speed show none of these. Before a draft or a final goes to a person, whoever made a shot renders it through the film's
+own camera and looks at every pose (every frame of a full-rate shot, every held step of a stepped one) at a size where a finger and a strap are seen: crops at full size
+round a figure that is small in the frame, and round each hand on every step it holds, presses, takes or drops. On every step: nothing passes through anything (arm, hand,
+hair, ear, hat, bag, strap, desk, keys, chair, floor); a held thing is in the fingers and the fingers are seen closed on it; a thing that changes hands or place is seen
+moving there on the steps between; a hand that presses stops at the surface it presses; a worn thing stays where it is worn; hair and cloth keep their shape; no shape
+floats joined to nothing; a face is not crossed on a sung word. A simulated thing (hair, cloth, a strap) that misbehaves on a fast move is calmed for that take (wind, low
+inertia, pinned keys) or keyed instead. Then someone who made none of it steps through the encoded file the same way and lists every fault by frame with a crop, graded by
+whether it shows at speed, when stepping, or only enlarged; the video goes out when the first two grades are empty.
 
 ## 10. Credits
 
