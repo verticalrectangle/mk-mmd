@@ -32,4 +32,6 @@ pub mod render;
 pub mod scene;
 pub mod screen_geo;
 pub mod shadows;
+pub mod sketch;
+pub mod sketch_gpu;
 pub mod world;

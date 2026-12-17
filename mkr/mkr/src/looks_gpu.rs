@@ -34,11 +34,12 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec2;
 
 use crate::camera::{Cam, render_size};
-use crate::cutout::{Finish, Palette, Passes};
+use crate::cutout::{Palette, Passes};
 use crate::cutout_gpu::{CutoutKit, Laid, Planned};
+use crate::sketch_gpu::SketchKit;
 use crate::digest::Digest;
 use crate::film::{self, Sample, TAP_COUNT};
-use crate::looks::{Class, Kind, LookJob, LookSet, OutputLooks, PassData, Role, casts_shadow, wait_for_room,
+use crate::looks::{Class, Finish, Kind, LookJob, LookSet, OutputLooks, PassData, Role, casts_shadow, wait_for_room,
                    workbench_material, write_passes};
 use crate::lut::ViewLut;
 use crate::output::{Pixels, Shared, Writer};
@@ -538,12 +539,13 @@ pub struct LookCounts {
 }
 
 /// What the looks keep from one chunk of jobs to the next (main.rs draws them a chunk at a time): the passes' kit (made
-/// for every look of the output), the cut-out's (made at the first job that asks for it), and the picture each job
-/// finished so far was, by its input's digest.
+/// for every look of the output), the cut-out's and the pencil's (each made at the first job that asks for it), and the
+/// picture each job finished so far was, by its input's digest.
 #[derive(Default)]
 pub struct LookState {
     kit: Option<LookKit>,
     cut: Option<CutoutKit>,
+    sketch: Option<SketchKit>,
     drawn: std::collections::HashMap<[u64; 2], Shared>,
     order: Option<OrderLog>,
 }
@@ -695,7 +697,7 @@ impl Renderer<'_> {
             let sets: Vec<&LookSet> = looks.sets.iter().collect();
             state.kit = Some(self.look_kit(&sets)?);
         }
-        let LookState { kit, cut, drawn, order: log } = state;
+        let LookState { kit, cut, sketch, drawn, order: log } = state;
         if let (Some(path), None) = (&looks.order, log.as_ref()) {
             *log = Some(OrderLog::create(path)?);
         }
@@ -726,7 +728,7 @@ impl Renderer<'_> {
             if let (Some(g), Some(key)) = (log.as_mut(), key) {
                 g.pending.push((id, key));
             }
-            let path = fin.map(|f| f.files.first().cloned().with_context(|| format!("look job {id}: no file to finish"))).transpose()?;
+            let path = fin.map(|f| f.files().first().cloned().with_context(|| format!("look job {id}: no file to finish"))).transpose()?;
             counts.time("stage", t);
             // an earlier job's whole input: its picture's bytes, once it is on disk
             let mut linked = false;
@@ -743,27 +745,41 @@ impl Renderer<'_> {
             if linked {
                 counts.linked += 1;
             } else {
-                if fin.is_some() && cut.is_none() {
-                    *cut = Some(CutoutKit::new(&self.gpu)?);
+                match fin {
+                    Some(Finish::Cutout(_)) if cut.is_none() => *cut = Some(CutoutKit::new(&self.gpu)?),
+                    Some(Finish::Sketch(_)) if sketch.is_none() => *sketch = Some(SketchKit::new(&self.gpu)?),
+                    _ => {}
                 }
-                // a job the cut-out finishes here has its passes handed over on the GPU, none read back; any other is
-                // drawn once the jobs in flight are done
+                // a job finished here has its passes handed over on the GPU, none read back; any other is drawn once
+                // the jobs in flight are done
                 let handed = fin.is_some() && set.kind == Kind::Vector && job.role != Role::Matte;
-                if !handed {
+                if !handed || matches!(fin, Some(Finish::Sketch(_))) {
                     land_all(&self.gpu, cut, &mut planned, &mut laid, writer, drawn, log, &mut counts)?;
                 }
-                let hand = match (fin, cut.as_mut()) {
-                    (Some(f), Some(ck)) if handed => Some((ck, f)),
+                let hand = match (fin, cut.as_mut(), sketch.as_mut()) {
+                    (Some(Finish::Cutout(f)), Some(ck), _) if handed => Some(Hand::Cut(ck, f)),
+                    (Some(Finish::Sketch(_)), _, Some(sk)) if handed => Some(Hand::Sketch(sk)),
                     _ => None,
                 };
                 let (passes, pal) = self.look_job(kit, output, job, set, &staged, &cam, &wb, total, w, h, hand, &mut counts)?;
                 match (fin, key, path) {
-                    (Some(fin), Some(key), Some(path)) => {
+                    (Some(Finish::Sketch(fin)), Some(key), Some(path)) => {
+                        let t = std::time::Instant::now();
+                        let flight = Flight { id, frame: job.frame, key, path, extra: Vec::new() };
+                        let sk = sketch.as_mut().context("no pencil kit")?;
+                        if pal.is_none() {
+                            bail!("{}: its passes were not handed over", flight.what());
+                        }
+                        let done = sk.finish(&self.gpu, fin, &mut counts).with_context(|| flight.what())?;
+                        land(flight, done, writer, drawn, &mut counts)?;
+                        counts.finish_seconds += t.elapsed().as_secs_f64();
+                    }
+                    (Some(Finish::Cutout(fin)), Some(key), Some(path)) => {
                         let t = std::time::Instant::now();
                         let ck = cut.as_mut().context("no cut-out kit")?;
                         let flight = Flight { id, frame: job.frame, key, path, extra: Vec::new() };
                         match pal {
-                            Some((pal, ids_at)) => {
+                            Some(Handed::Cut(pal, ids_at)) => {
                                 let slot = ck.slot();
                                 // the job before laid, the one before it landed: this one's passes drawn meanwhile
                                 if let Some((f, l)) = laid.take() {
@@ -778,7 +794,7 @@ impl Renderer<'_> {
                                 let p = ck.plan_hand(&self.gpu, fin, pal, slot, Some(ids_at), &mut counts).with_context(|| flight.what())?;
                                 planned = Some((flight, p));
                             }
-                            None => {
+                            _ => {
                                 let done = ck.finish(&self.gpu, &Passes::of(&passes)?, fin, &mut counts).with_context(|| flight.what())?;
                                 land(flight, done, writer, drawn, &mut counts)?;
                             }
@@ -826,8 +842,8 @@ impl Renderer<'_> {
     /// cut-out's kit and the job's finish record) handed to the cut-out where they are, its palette returned instead.
     #[allow(clippy::too_many_arguments)]
     fn look_job(&mut self, kit: &mut LookKit, output: &str, job: &LookJob, set: &LookSet, staged: &Staged, cam: &Cam,
-                wb: &[WbSample], total: f32, w: u32, h: u32, hand: Option<(&mut CutoutKit, &Finish)>, counts: &mut LookCounts)
-                -> Result<(Vec<PassData>, Option<(Palette, wgpu::SubmissionIndex)>)> {
+                wb: &[WbSample], total: f32, w: u32, h: u32, hand: Option<Hand<'_>>, counts: &mut LookCounts)
+                -> Result<(Vec<PassData>, Option<Handed>)> {
         let k = self.bake.k(job.frame).with_context(|| format!("frame {} is outside the clip", job.frame))?;
         let seed = frame_seed(job.frame);
         let draws = self.look_draws(set, &staged.shown);
@@ -871,14 +887,23 @@ impl Renderer<'_> {
                 let (vw, vh) = (w * SCALE, h * SCALE);
                 let subject = draws.of(&[Class::Subject]);
                 let typ = draws.of(&[Class::Type]);
-                if let Some((ck, fin)) = hand {
-                    let pal = ck.begin(&self.gpu, fin, vw as usize, vh as usize, set.tex, !typ.is_empty())?;
+                if let Some(mut hand) = hand {
+                    let pal = match &mut hand {
+                        Hand::Cut(ck, fin) => Some(ck.begin(&self.gpu, fin, vw as usize, vh as usize, set.tex, !typ.is_empty())?),
+                        Hand::Sketch(sk) => {
+                            sk.begin(&self.gpu, vw as usize, vh as usize, !typ.is_empty());
+                            None
+                        }
+                    };
                     let t = std::time::Instant::now();
                     self.write_look_draws(kit, set, Some(&staged.shown))?;
                     let (mut enc, ti) = self.id_encode(kit, &cam, vw, vh, seed, &subject)?;
                     let (idv, dv) = (kit.targets[ti].idv.clone(), kit.targets[ti].dv.clone());
                     mark(&mut kit.times, &mut enc, "id.stats");
-                    ck.hand_ids(&self.gpu.device, &mut enc, &idv, &dv);
+                    match &hand {
+                        Hand::Cut(ck, _) => ck.hand_ids(&self.gpu.device, &mut enc, &idv, &dv),
+                        Hand::Sketch(sk) => sk.hand_ids(&self.gpu.device, &mut enc, &idv, &dv),
+                    }
                     let ids_at = self.submit_pass(kit, enc)?;
                     counts.time("id", t);
                     let t = std::time::Instant::now();
@@ -886,25 +911,37 @@ impl Renderer<'_> {
                     // the shade pass may have made its targets anew (its volumes grew): the views of these
                     let (idv, dv) = (kit.targets[ti].idv.clone(), kit.targets[ti].dv.clone());
                     mark(&mut kit.times, &mut enc, "pack");
-                    ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, false, &idv, &dv);
+                    match &mut hand {
+                        Hand::Cut(ck, _) => ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, false, &idv, &dv),
+                        Hand::Sketch(sk) => sk.hand_pixels(&mut enc, &kit.targets[ti].pixels, false),
+                    }
                     self.submit_pass(kit, enc)?;
                     counts.time("shade", t);
                     if set.tex {
                         let t = std::time::Instant::now();
                         let (mut enc, ti) = self.wb_encode(kit, &cam, vw, vh, wb, total, seed, Mode::Tex, &subject, "tex")?;
                         mark(&mut kit.times, &mut enc, "pack");
-                        ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, true, &idv, &dv);
+                        match &mut hand {
+                            Hand::Cut(ck, _) => ck.hand_pixels(&self.gpu.device, &mut enc, &kit.targets[ti].pixels, true, &idv, &dv),
+                            Hand::Sketch(sk) => sk.hand_pixels(&mut enc, &kit.targets[ti].pixels, true),
+                        }
                         self.submit_pass(kit, enc)?;
                         counts.time("tex", t);
                     }
                     if !typ.is_empty() {
                         let t = std::time::Instant::now();
                         let (mut enc, ti) = self.ee_encode(kit, &cam, w, h, set.samples, seed, &subject, &typ, Mode::Rgba, "type")?;
-                        ck.hand_type(&mut enc, &kit.targets[ti].pixels, (w * h) as u64);
+                        match &hand {
+                            Hand::Cut(ck, _) => ck.hand_type(&mut enc, &kit.targets[ti].pixels, (w * h) as u64),
+                            Hand::Sketch(sk) => sk.hand_type(&mut enc, &kit.targets[ti].pixels),
+                        }
                         self.submit_pass(kit, enc)?;
                         counts.time("type", t);
                     }
-                    return Ok((out, Some((pal, ids_at))));
+                    return Ok((out, Some(match pal {
+                        Some(pal) => Handed::Cut(pal, ids_at),
+                        None => Handed::Sketch,
+                    })));
                 }
                 let t = std::time::Instant::now();
                 self.write_look_draws(kit, set, Some(&staged.shown))?;
@@ -2254,14 +2291,24 @@ impl Renderer<'_> {
         }
         cam.digest(&mut d);
         d.pod(&[job.set as u64, job.role as u64, w as u64, h as u64]);
-        let mut rec = fin.clone();
-        rec.files.clear();
-        d.pod(&serde_json::to_vec(&rec)?);
+        d.pod(&serde_json::to_vec(&fin.without_files())?);
         if !(set.kind_type.is_empty() && set.soft.is_empty() && set.knock.is_empty()) {
             d.pod(&staged.params).u64(frame_seed(job.frame) as u64);
         }
         Ok(d.finish())
     }
+}
+
+/// A job's passes handed over where they are drawn (look_job): to the cut-out's kit with its record, or to the pencil's.
+enum Hand<'a> {
+    Cut(&'a mut CutoutKit, &'a crate::cutout::Finish),
+    Sketch(&'a mut SketchKit),
+}
+
+/// What a job handed over left: the cut-out's palette and the submission its ids are packed in, or the pencil's passes.
+enum Handed {
+    Cut(Palette, wgpu::SubmissionIndex),
+    Sketch,
 }
 
 /// A finished job in flight (draw_looks): its input's digest, its file and the files of later jobs whose whole input was
@@ -2276,7 +2323,7 @@ struct Flight {
 
 impl Flight {
     fn what(&self) -> String {
-        format!("look job {} (frame {}) in its cut-out paper", self.id, self.frame)
+        format!("look job {} (frame {}) finished on the GPU", self.id, self.frame)
     }
 }
 
@@ -2328,7 +2375,7 @@ impl OrderLog {
         for (id, key) in std::mem::take(&mut self.pending) {
             let Some(pieces) = self.by_key.get(&key) else { continue };
             let job = looks.job(id)?;
-            let file = looks.finish.get(&id).and_then(|f| f.files.first());
+            let file = looks.finish.get(&id).and_then(|f| f.files().first());
             serde_json::to_writer(&mut self.out, &serde_json::json!({
                 "job": id, "frame": job.frame, "shot": job.shot, "look": job.look, "file": file, "pieces": pieces}))?;
             self.out.write_all(b"\n")?;

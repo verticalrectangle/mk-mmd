@@ -399,7 +399,7 @@ fn layout_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn buffer(device: &wgpu::Device, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
+pub(crate) fn buffer(device: &wgpu::Device, label: &str, size: u64, extra: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: size.max(16).next_multiple_of(4),
@@ -409,7 +409,7 @@ fn buffer(device: &wgpu::Device, label: &str, size: u64, extra: wgpu::BufferUsag
 }
 
 /// A storage buffer holding `bytes` (padded to whole words, at least 16 bytes).
-fn upload(device: &wgpu::Device, label: &str, bytes: &[u8]) -> wgpu::Buffer {
+pub(crate) fn upload(device: &wgpu::Device, label: &str, bytes: &[u8]) -> wgpu::Buffer {
     let mut data = bytes.to_vec();
     data.resize(data.len().max(16).next_multiple_of(4), 0);
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some(label), contents: &data, usage: wgpu::BufferUsages::STORAGE })
@@ -735,7 +735,7 @@ impl CutoutKit {
         Ok(PassStats { top: s[0], bbox, medians, counts: groups })
     }
 
-    /// The finished frame of a job (`fin`) from a pass file's passes (`mkr cutout`): handed to the GPU as the render's
+    /// The finished frame of a job (`fin`) from a pass file's passes (`mkr finish`): handed to the GPU as the render's
     /// are, then `finish_hand`.
     pub fn finish(&mut self, gpu: &Gpu, p: &Passes, fin: &Finish, counts: &mut crate::looks_gpu::LookCounts)
                   -> Result<(u32, u32, Vec<u8>)> {
@@ -1163,7 +1163,7 @@ pub fn out_hand(gpu: &Gpu, l: Laid, counts: &mut crate::looks_gpu::LookCounts) -
 }
 
 /// Read `bytes` of `buf` back once submission `index` (None: all work submitted so far), which writes it, is done.
-fn map_read_from(gpu: &Gpu, buf: &wgpu::Buffer, bytes: u64, index: Option<wgpu::SubmissionIndex>) -> Result<Vec<u8>> {
+pub(crate) fn map_read_from(gpu: &Gpu, buf: &wgpu::Buffer, bytes: u64, index: Option<wgpu::SubmissionIndex>) -> Result<Vec<u8>> {
     let slice = buf.slice(..bytes);
     let (tx, rx) = std::sync::mpsc::channel();
     slice.map_async(wgpu::MapMode::Read, move |r| {

@@ -81,6 +81,37 @@ def at(windows, frame):
     return None
 
 
+def replaced(data, fps, frame0):
+    """One line a shot (or plate) whose own look keys a [[medium]] window replaces: the window draws every frame it holds
+    in its own look, so where it overlaps a shot that sets `sketch`, `materials`, `light`, `hide`... (or an aspect table
+    of them) those keys do not show there. From the project's tables (`data`: mk.toml's, `fps`, `frame0`); a shot
+    without `to` lasts to the next one's `from`; a shot with no look key of its own is not named."""
+    entries = data.get("medium") or []
+    entries = [entries] if isinstance(entries, dict) else entries
+    shots = [s for s in data.get("shot") or [] if isinstance(s, dict) and isinstance(s.get("from"), (int, float))]
+    starts = sorted(s["from"] for s in shots if not s.get("plate"))
+    frame = lambda t: int(round(frame0 + t * fps))            # noqa: E731 - as normalize takes a window's seconds
+    lines = []
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict) or not all(isinstance(e.get(k), (int, float)) for k in ("from", "to")):
+            continue
+        f0, f1 = frame(e["from"]), frame(e["to"])
+        for s in shots:
+            to = s.get("to")
+            if not isinstance(to, (int, float)):
+                to = next((t for t in starts if t > s["from"]), None)
+            a, b = frame(s["from"]), (f1 if to is None else frame(to))
+            lo, hi = max(a, f0), min(b, f1)
+            if lo >= hi:
+                continue
+            tables = [s] + [t for t in (s.get("aspect") or {}).values() if isinstance(t, dict)]
+            keys = sorted({k for t in tables for k in t if k in LOOK and k != "style"})
+            if keys:
+                lines.append(f"{'plate' if s.get('plate') else 'shot'} {s.get('name')}: medium {i} draws its frames "
+                             f"{lo}..{hi - 1} in the window's look; its own {', '.join(keys)} do not show there")
+    return lines
+
+
 def summary(windows):
     """Numbers for reports: [{index, frames: [first, last], looks: {output: kind or None}}]."""
     return [{"index": w["index"], "frames": [w["from"], w["to"] - 1],

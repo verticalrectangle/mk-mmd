@@ -356,9 +356,14 @@ fn step_table(at: f64) -> Vec<u32> {
 
 impl Palette {
     pub fn new(fin: &Finish, cache: &mut BTreeMap<u64, Vec<u32>>) -> Result<Palette> {
-        let mut ids = Vec::with_capacity(fin.ids.len());
-        for (i, &[g, t]) in fin.ids.iter().enumerate() {
-            if g < 0 || (i > 0 && (t < 0 || t as usize >= fin.tones.len())) {
+        Palette::of(&fin.ids, &fin.tones, cache)
+    }
+
+    /// The palette of a record's ids ([group, tone] per material id) and tones (a cut-out's or a flat look's).
+    pub fn of(fin_ids: &[[i64; 2]], fin_tones: &[Tone], cache: &mut BTreeMap<u64, Vec<u32>>) -> Result<Palette> {
+        let mut ids = Vec::with_capacity(fin_ids.len());
+        for (i, &[g, t]) in fin_ids.iter().enumerate() {
+            if g < 0 || (i > 0 && (t < 0 || t as usize >= fin_tones.len())) {
                 bail!("finish: material id {i} has group {g}, tone {t}");
             }
             ids.push([g as u32, if t < 0 { u32::MAX } else { t as u32 }]);
@@ -367,7 +372,7 @@ impl Palette {
             ids.push([0, u32::MAX]);
         }
         let (mut tones, mut colors, mut steps) = (Vec::new(), Vec::new(), Vec::new());
-        for t in &fin.tones {
+        for t in fin_tones {
             let kind = match t.kind.as_str() {
                 "flat" => KIND_FLAT,
                 "lit" => KIND_LIT,

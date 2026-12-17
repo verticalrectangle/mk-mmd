@@ -14,6 +14,7 @@ from .. import bridge
 from .. import gpulock as GL
 from ..core import cast as CN
 from ..core import keep as KP
+from ..core import medium as MD
 from ..core import progress as PR
 from ..core import screentype as SRT
 from ..core import transition as TR
@@ -408,6 +409,12 @@ def run(args):
                                      ids) if ids else None
             have = on_disk(d)
             todo[o.name] = ([f for f in own_frames[o.name] if f"{f:05d}" not in have], mine, looks)
+        for n, (_, _, looks) in todo.items():               # said before it starts: the look jobs the CPU composes, why
+            cpu = MKR.finishes(looks)[1] if looks else {}
+            if cpu:
+                why = "; ".join(f"{k} jobs: {w}" for w, k in sorted(cpu.items(), key=lambda kv: -kv[1]))
+                print(f"mk render: output {n}: {sum(cpu.values())} look jobs will be composed on the CPU ({why})",
+                      file=sys.stderr)
         if args.no_blender:                                # mkr or nothing: say what Blender would have drawn, and why
             share = {o.name: MKR.blender_share(drawn["outputs"][o.name], drawn["outputs"][o.name]["theirs"])
                      for o in outs}
@@ -480,7 +487,11 @@ def finish_run(args, proj, outs, frames, t0, own, keep, demands, drawn, own_fram
     with `mk post --follow` alongside when asked; its report emitted, its exit code. `stale`: {output: files of an
     earlier build found}; `reused`: {output: frames older than the scene kept because it left them as they were};
     `because`: {output: what changed for every frame, when none could be kept (mkmmd.render.reuse.changed)};
-    `shots`: {output: one line a shot of the frames kept and drawn, and why (`by_shot`)}."""
+    `shots`: {output: one line a shot of the frames kept and drawn, and why (`by_shot`)}. The shots whose own look keys
+    a [[medium]] window replaces are said before it draws and in the report's `warnings`."""
+    warns = MD.replaced(proj.data, proj.fps, proj.frame0)
+    for w in warns:
+        print(f"mk render: {w}", file=sys.stderr)
     for o in outs:                                         # what each frame gets, for mk post --follow
         PR.write(frames_dir(proj, args.preset, o.name), promised[o.name], frames)
     post = start_post(args, proj, outs) if args.post else None
@@ -554,6 +565,8 @@ def finish_run(args, proj, outs, frames, t0, own, keep, demands, drawn, own_fram
             report[o.name]["reused"] = reused[o.name]
         if (shots or {}).get(o.name):
             report[o.name]["by_shot"] = shots[o.name]
+    if warns:
+        out["warnings"] = warns
     out["render_seconds"] = round(time.time() - t0, 1)
     if post is not None:                                   # the videos, finished as the frames came
         out["post"], ok = posted(post)

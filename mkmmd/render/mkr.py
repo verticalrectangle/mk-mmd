@@ -209,13 +209,14 @@ def request(doc, demands, keep, frames, outputs=()):
 
 
 # ================================================================================================= the looks
-def look_at(doc, output, frame, shot=None):
+def look_at(doc, output, frame, shot=None, own=False):
     """(name, kind, spec) of the look `frame` of `output` is drawn in, as styles.Looks.spec_at: a [[medium]] window's
     ("medium <i>") when one holds the frame with a look for the output, else the shot's (`shot`, a plate's, else the one
-    in the cut); (shot name, None, None) without a look, (None, None, None) outside the cut."""
+    in the cut); (shot name, None, None) without a look, (None, None, None) outside the cut. With `own` the shot's own
+    look whatever window holds the frame (a turn's other look: mkmmd.core.turn)."""
     table = doc.get("shots") or []
     entry = SS.shot_at(table, frame) if shot is None else next((e for e in table if e["name"] == shot), None)
-    w = MD.at(doc.get("medium") or [], frame)
+    w = None if own else MD.at(doc.get("medium") or [], frame)
     if w is not None:
         look = (w.get("styles") or {}).get(output)
         if look:
@@ -291,7 +292,7 @@ def look_jobs(doc, output, frames, items):
     table = {e["name"]: e for e in doc.get("shots") or []}
     sets, keys, jobs = [], {}, []
 
-    def job(role, frame, shot, name, kind, spec, hidden=(), key=None):
+    def job(role, frame, shot, name, kind, spec, hidden=(), key=None, own=False):
         camera = ((table.get(shot) or {}).get("cameras") or {}).get(output)
         if camera is None:
             return None
@@ -300,7 +301,8 @@ def look_jobs(doc, output, frames, items):
             keys[sk] = len(sets)
             sets.append(look_set(doc, kind, spec, hidden))
         jobs.append({"id": len(jobs), "role": role, "frame": int(frame), "shot": shot, "set": keys[sk],
-                     "camera": camera, "look": name, **({"key": key} if key is not None else {})})
+                     "camera": camera, "look": name, **({"key": key} if key is not None else {}),
+                     **({"own": True} if own else {})})
         return len(jobs) - 1
     at, hides = {}, {}                             # hides: what each look hides, sorted once per look
     for f in frames:
@@ -313,7 +315,7 @@ def look_jobs(doc, output, frames, items):
         for it in its:
             if it["kind"] not in (*LOOK_ROLES, "figure"):
                 continue
-            name, kind, spec = look_at(doc, output, int(f), shot=it["shot"])
+            name, kind, spec = look_at(doc, output, int(f), shot=it["shot"], own=bool(it.get("own")))
             if kind not in LOOK_KINDS:
                 continue
             if it["kind"] == "figure":
@@ -323,7 +325,7 @@ def look_jobs(doc, output, frames, items):
                 it.setdefault("look_names", {})[output] = [n for n in it["names"] if n not in hid]
                 continue
             j = job(it["kind"], f, it["shot"], name, kind, spec, hidden=it.get("names") if it["kind"] == "bare" else (),
-                    key=it.get("key"))
+                    key=it.get("key"), own=bool(it.get("own")))
             if j is not None:
                 it.setdefault("looks", {})[output] = j
     return {"sets": sets, "jobs": jobs, "frames": at}
@@ -345,7 +347,8 @@ def compose_jobs(doc, blob, output, looks, size, percent, frames_dir, ids):
         j = looks["jobs"][jid]
         st = looks["sets"][j["set"]]
         f, k = j["frame"], j["frame"] - doc["frame0"]
-        name, kind, spec = look_at(doc, output, f, shot=None if j["role"] == "frame" else j["shot"])
+        name, kind, spec = look_at(doc, output, f, shot=None if j["role"] == "frame" else j["shot"],
+                                   own=bool(j.get("own")))
         if name != j["look"] or kind not in LOOK_KINDS:
             raise EngineError(f"look job {jid}: frame {f} of {output} is in look {name!r}, not {j['look']!r}")
         if j["role"] == "frame":

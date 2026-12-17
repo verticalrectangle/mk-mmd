@@ -15,10 +15,10 @@
 //!       "finish": {job id: record}}}}
 //!
 //! A frame of the cut in a look is drawn by its frame job; a layer item (layers.rs) seen through a look names its job
-//! (`looks` {output: job id}). A job `finish` lists is finished by mkr itself: a vector look's cut-out paper, on the GPU
-//! (cutout.rs says the record), its PNG written where the record says. Each other job's passes go to SPOOL/<job>.look
-//! (written as <job>.part, then renamed), once fewer than `limit` such files wait there (the composer deletes each when
-//! it is done):
+//! (`looks` {output: job id}). A job `finish` lists is finished by mkr itself: a vector look's cut-out paper or pencil, on
+//! the GPU (cutout.rs and sketch.rs say the records), its PNG written where the record says. Each other job's passes go
+//! to SPOOL/<job>.look (written as <job>.part, then renamed), once fewer than `limit` such files wait there (the
+//! composer deletes each when it is done):
 //!
 //!   "MKRLOOK1", u32 header length, header JSON {job, passes: {name: {offset, shape, type}}}, then the arrays at their
 //!   byte offsets from the file's start (u8 / u16 / f32, little-endian, top row first):
@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::bake::Bake;
@@ -150,14 +150,42 @@ pub struct LookJob {
     pub look: String,
 }
 
+/// A look job mkr finishes itself, by its record's keys: a vector look's cut-out paper (`cutout`: cutout.rs), or its
+/// pencil (`sketch`) or flat fills (`fill`) under its lines (sketch.rs).
+#[derive(Deserialize, Serialize, Debug, Clone)]
+#[serde(untagged)]
+pub enum Finish {
+    Cutout(crate::cutout::Finish),
+    Sketch(crate::sketch::Finish),
+}
+
+impl Finish {
+    pub fn files(&self) -> &[PathBuf] {
+        match self {
+            Finish::Sketch(f) => &f.files,
+            Finish::Cutout(f) => &f.files,
+        }
+    }
+
+    /// The record but for its files: what the picture is made from.
+    pub fn without_files(&self) -> Finish {
+        let mut rec = self.clone();
+        match &mut rec {
+            Finish::Sketch(f) => f.files.clear(),
+            Finish::Cutout(f) => f.files.clear(),
+        }
+        rec
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct OutputLooks {
     pub sets: Vec<LookSet>,
     pub jobs: Vec<LookJob>,
     /// The cut's frames in a look: frame -> job.
     pub frames: BTreeMap<i64, usize>,
-    /// The jobs mkr finishes itself (cutout.rs): job -> its record.
-    pub finish: BTreeMap<usize, crate::cutout::Finish>,
+    /// The jobs mkr finishes itself (cut-out paper: cutout.rs; pencil: sketch.rs): job -> its record.
+    pub finish: BTreeMap<usize, Finish>,
     /// Where to write the order the finished jobs' pieces are laid in (looks_gpu.rs `OrderLog`); none: not asked.
     pub order: Option<PathBuf>,
 }
@@ -178,7 +206,7 @@ struct RawOutput {
     #[serde(default)]
     frames: BTreeMap<String, usize>,
     #[serde(default)]
-    finish: BTreeMap<String, crate::cutout::Finish>,
+    finish: BTreeMap<String, Finish>,
     #[serde(default)]
     order: Option<PathBuf>,
 }

@@ -3,7 +3,7 @@
 //!   mkr render --bake DIR --output NAME [--frames SPEC] --out DIR [--layers FILE.json] [--samples 64] [--percent 100]
 //!              [--motion-blur] [--shutter 0.35] [--params FILE.json] [--threads N]
 //!   mkr info --bake DIR [--output NAME]... [--frames SPEC] [--layers FILE.json]
-//!   mkr cutout --look FILE.look --finish FILE.json
+//!   mkr finish --look FILE.look --finish FILE.json
 //!   mkr diff --a DIR --b DIR --list FILE --json OUT [--sheets DIR --max-sheets 4]
 //!   mkr params
 //!
@@ -114,9 +114,10 @@ enum Cmd {
         #[arg(long)]
         layers: Option<PathBuf>,
     },
-    /// Finish a vector look's pass file (looks.rs) in its cut-out paper on the GPU, as `mkr render` finishes the look
-    /// jobs its request's looks list under `finish` (cutout.rs): the job's PNG written where the record says.
-    Cutout {
+    /// Finish a vector look's pass file (looks.rs) in its cut-out paper or its pencil on the GPU, as `mkr render`
+    /// finishes the look jobs its request's looks list under `finish` (cutout.rs, sketch.rs): the job's PNG written where
+    /// the record says.
+    Finish {
         /// The pass file.
         #[arg(long)]
         look: PathBuf,
@@ -157,7 +158,7 @@ fn main() {
             render(bake, output, frames, out, samples, percent, motion_blur.then_some(shutter), params, threads, layers)
         }
         Cmd::Info { bake, output, frames, layers } => run_info(bake, output, frames, layers),
-        Cmd::Cutout { look, finish } => run_cutout(look, finish),
+        Cmd::Finish { look, finish } => run_finish(look, finish),
         Cmd::Diff { a, b, list, json, sheets, max_sheets } => run_diff(a, b, list, json, sheets, max_sheets),
         Cmd::Params => serde_json::to_value(Params::default()).map_err(Into::into),
     };
@@ -170,20 +171,28 @@ fn main() {
     }
 }
 
-/// `mkr cutout`: one pass file finished on the GPU (cutout_gpu.rs), its frame written where its record says.
-fn run_cutout(look: PathBuf, finish: PathBuf) -> Result<serde_json::Value> {
+/// `mkr finish`: one pass file finished on the GPU (cutout_gpu.rs, sketch_gpu.rs), its frame written where its record
+/// says.
+fn run_finish(look: PathBuf, finish: PathBuf) -> Result<serde_json::Value> {
     let t0 = Instant::now();
     let text = std::fs::read(&finish).with_context(|| format!("cannot read {}", finish.display()))?;
-    let fin: mkr::cutout::Finish = serde_json::from_slice(&text).with_context(|| format!("{}", finish.display()))?;
+    let fin: mkr::looks::Finish = serde_json::from_slice(&text).with_context(|| format!("{}", finish.display()))?;
     let passes = mkr::looks::read_passes(&look)?;
+    let passes = mkr::cutout::Passes::of(&passes)?;
     let gpu = Gpu::new()?;
-    let mut kit = mkr::cutout_gpu::CutoutKit::new(&gpu)?;
     let t1 = Instant::now();
-    let (w, h, rgba) = kit.finish(&gpu, &mkr::cutout::Passes::of(&passes)?, &fin, &mut LookCounts::default())?;
+    let (w, h, rgba) = match &fin {
+        mkr::looks::Finish::Cutout(f) => mkr::cutout_gpu::CutoutKit::new(&gpu)?.finish(&gpu, &passes, f, &mut LookCounts::default())?,
+        mkr::looks::Finish::Sketch(f) => {
+            let mut kit = mkr::sketch_gpu::SketchKit::new(&gpu)?;
+            kit.load(&gpu, &passes);
+            kit.finish(&gpu, f, &mut LookCounts::default())?
+        }
+    };
     let seconds = t1.elapsed().as_secs_f64();
-    let path = fin.files.first().context("the finish record names no file")?;
+    let path = fin.files().first().context("the finish record names no file")?;
     mkr::output::write_image(path, w, h, 3, &mkr::output::Pixels::Rgbx(rgba).rows(w, h)?)?;
-    Ok(json!({"files": fin.files, "finish_seconds": (seconds * 1000.0).round() / 1000.0,
+    Ok(json!({"files": fin.files(), "finish_seconds": (seconds * 1000.0).round() / 1000.0,
               "seconds": (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0}))
 }
 

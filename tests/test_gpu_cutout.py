@@ -1,4 +1,4 @@
-"""The cut-out paper look finished on the GPU (`mkr cutout`, mkr/mkr/src/cutout.rs) against the CPU look it ports
+"""The cut-out paper look finished on the GPU (`mkr finish`, mkr/mkr/src/cutout.rs) against the CPU look it ports
 (mkmmd.core.cutout through compose_look), on made-up passes: pieces of every kind of tone (flat, lit and in shadow,
 drawn from the textures, cel) overlapping at several depths, two materials in one piece, a piece cut off by the frame's
 edge and a sliver the scissors may cut away, under type; which look jobs mkr finishes and which stay on the CPU
@@ -101,7 +101,7 @@ def test_the_gpu_cuts_the_paper_the_cpu_cuts(tmp_path, cutout, case):
     rec, why = CO.gpu_finish(job)
     assert why is None
     (tmp_path / "finish.json").write_text(json.dumps(rec))
-    r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / "0.look"), "--finish", str(tmp_path / "finish.json")],
+    r = subprocess.run([str(exe), "finish", "--look", str(tmp_path / "0.look"), "--finish", str(tmp_path / "finish.json")],
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0 and any(w in r.stderr for w in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
                                                          "the adapter")):
@@ -161,7 +161,7 @@ def test_a_piece_given_nearer_keeps_its_place_when_the_depths_cross(tmp_path, en
         rec, why = CO.gpu_finish(job)
         assert why is None and ("nearer" in rec) == bool(nearer)
         (tmp_path / f"{name}.json").write_text(json.dumps(rec))
-        r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / f"{name}.look"), "--finish",
+        r = subprocess.run([str(exe), "finish", "--look", str(tmp_path / f"{name}.look"), "--finish",
                             str(tmp_path / f"{name}.json")], capture_output=True, text=True, timeout=600)
         if r.returncode != 0 and any(s in r.stderr for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
                                                              "the adapter")):
@@ -207,7 +207,7 @@ def test_a_tucked_piece_grows_and_shades_only_over_what_lies_behind_it(tmp_path,
         rec, why = CO.gpu_finish(job)
         assert why is None and rec["cutout"].get("tuck") == (0.01 if tuck else None)
         (tmp_path / f"{tuck}.json").write_text(json.dumps(rec))
-        r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / f"{tuck}.look"), "--finish",
+        r = subprocess.run([str(exe), "finish", "--look", str(tmp_path / f"{tuck}.look"), "--finish",
                             str(tmp_path / f"{tuck}.json")], capture_output=True, text=True, timeout=600)
         if r.returncode != 0 and any(s in r.stderr for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
                                                              "the adapter")):
@@ -261,7 +261,7 @@ def test_a_piece_the_frame_cuts_goes_on_past_the_frame_when_it_lifts(tmp_path, e
     rec, why = CO.gpu_finish(job)
     assert why is None
     (tmp_path / "finish.json").write_text(json.dumps(rec))
-    r = subprocess.run([str(exe), "cutout", "--look", str(tmp_path / "0.look"), "--finish", str(tmp_path / "finish.json")],
+    r = subprocess.run([str(exe), "finish", "--look", str(tmp_path / "0.look"), "--finish", str(tmp_path / "finish.json")],
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0 and any(s in r.stderr for s in ("Vulkan adapter", "needs a GPU", "cannot open the GPU",
                                                          "the adapter")):
@@ -283,9 +283,9 @@ def test_mkr_finishes_the_cut_out_paper_and_leaves_the_rest_to_the_cpu(monkeypat
             8: _job({"seed": 1 << 60}, tmp_path / "i.png")}                        # numpy takes it; 64 bits do not
     monkeypatch.setattr(CO.RG, "live", lambda rings, t: [r for r in rings if r["live"]])
     finish, because = MKR.finishes(jobs)
-    assert sorted(finish) == [0, 1, 6, 7]
+    assert sorted(finish) == [0, 1, 3, 6, 7]                                       # 3: flat fills (sketch.rs)
     assert finish[1]["files"] == [str(tmp_path / "b.png")] and finish[0]["step"] == 10        # 1.3 s at 8 cuts a second
-    assert because == {"a matte": 1, "a vector look without cutout": 1, "a silhouette look": 1,
+    assert because == {"a matte": 1, "a silhouette look": 1,
                        "rings live on the frame": 1, "a cutout seed past 64 bits": 1}
     monkeypatch.setenv("MK_MKR_LOOKS", "cpu")
     finish, because = MKR.finishes(jobs)

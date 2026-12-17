@@ -11,7 +11,7 @@ const MIX_MULT_L: u32 = 0xca01_f9dd;
 const MIX_MULT_R: u32 = 0x4973_f715;
 const POOL: usize = 4;
 /// PCG64's multiplier (PCG_DEFAULT_MULTIPLIER_128).
-const PCG_MULT: u128 = (2549297995355413924u128 << 64) | 4865540595714422341u128;
+pub const PCG_MULT: u128 = (2549297995355413924u128 << 64) | 4865540595714422341u128;
 
 fn hashmix(value: u32, hash: &mut u32) -> u32 {
     let mut v = value ^ *hash;
@@ -106,6 +106,17 @@ impl Rng {
         let v = self.next_u64();
         self.half = Some((v >> 32) as u32);
         v as u32
+    }
+
+    /// The state and the increment, between two 64-bit draws (no 32-bit half kept back).
+    pub fn pcg(&self) -> (u128, u128) {
+        assert!(self.half.is_none(), "a 32-bit half kept back");
+        (self.state, self.inc)
+    }
+
+    /// `random(dtype=float32)`: a float in [0, 1) from a 32-bit draw.
+    pub fn next_f32(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 * (1.0 / 16777216.0)
     }
 
     /// `random()`: a double in [0, 1).

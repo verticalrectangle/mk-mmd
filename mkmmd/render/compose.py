@@ -8,7 +8,7 @@ Blender's passes, and written as the frame's 8-bit PNG (whole or not at all). Ru
                engine = "mkr": a silhouette's or a vector look's frame, a plate or a bare frame in its look, or a matte
                (the frame without its figure, back/, then the figure's coverage, matte/)
   gpu_finish   what mkr needs to finish a look job on the GPU itself instead (a vector look cut out of paper:
-               mkr/mkr/src/cutout.rs), or why it is composed here"""
+               mkr/mkr/src/cutout.rs; one drawn in pencil: mkr/mkr/src/sketch.rs), or why it is composed here"""
 import json
 import os
 
@@ -111,48 +111,110 @@ def compose_look(p, job, subject=True):
     return img
 
 
+def _shade_level(spec):
+    """The least shade byte the look's light reaches (_lit's test on the shade pass as look_passes reads it); 256: none."""
+    lit = (np.arange(256).astype(np.float32) / 255.0) >= spec["shadow"] * SS.LIGHT_FULL
+    return int(np.argmax(lit)) if lit.any() else 256
+
+
 def gpu_finish(job, memo=None):
     """(record, None) when mkr can finish look job `job` (a compose_jobs record) on the GPU itself, as compose_look
-    would compose it (mkr/mkr/src/cutout.rs: the record), else (None, why): a vector look cut out of paper, in a frame, a
-    plate or a bare frame with no ring live on it (the type laid over it is mkr's too). The rest stays here. `memo` (a
-    dict the caller keeps over its jobs) holds what jobs of one look and table share, made once."""
+    would compose it (mkr/mkr/src/cutout.rs and sketch.rs: the records), else (None, why): a vector look cut out of
+    paper, drawn in pencil or in flat fills and lines, in a frame, a plate or a bare frame with no ring live on it (the
+    type laid over it is mkr's too). The rest stays here. `memo` (a dict the caller keeps over its jobs) holds what jobs of one look and table
+    share, made once."""
     if job["look"] != "vector":
         return None, "a silhouette look"
     spec = job["spec"]
+    sk = spec.get("sketch")
     cut = spec.get("cutout")
-    if not cut:
-        return None, "a vector look without cutout"
+    if sk and sk.get("pen", "pencil") == "crayon":
+        return None, "a crayon's sketch (pen = \"crayon\")"
     if job["role"] == "matte":
         return None, "a matte"
     if job["rings"] and RG.live(job["rings"], job["ring_t"]):
         return None, "rings live on the frame"
+    if sk:
+        return _pencil(job, spec, sk, memo)
+    if not cut:
+        return _flat(job, spec, memo)
     if cut["seed"] * 104729 + 3 >= 1 << 64:         # cutout.compose's largest seed: mkr seeds numpy's streams in 64 bits
         return None, "a cutout seed past 64 bits"
     from ..core import cutout as CU
-    tones_of, groups_of, nearer = job["table"]
+    tones_of, groups_of, nearer = job["table"][:3]
     key = (id(spec), tuple(tones_of), tuple(groups_of), tuple(nearer))
     shared = None if memo is None else memo.get(key)
     if shared is None:
-        names = list(spec["tones"])
-        ids = [[0, -1]] + [[int(g), names.index(t)] for t, g in zip(tones_of[1:], groups_of[1:])]
-        tones = []
-        for name in names:                       # _vector_slots' slots and _vector_palette's colours, tone by tone
-            t = spec["tones"][name]
-            if t["kind"] == "drawn":
-                tones.append({"kind": "drawn", "cel": False, "colors": t["colors"], "at": t["at"], "grey": t["grey"]})
-            elif t["kind"] == "flat" or (t["kind"] == "cel" and t["shade"] is None):
-                tones.append({"kind": "flat", "cel": t["kind"] == "cel", "colors": [t["lit"]]})
-            else:
-                tones.append({"kind": "lit", "cel": t["kind"] == "cel", "colors": [t["lit"], t["shade"]]})
-        # _lit's test on the shade pass as look_passes reads it, for each of its bytes
-        lit = (np.arange(256).astype(np.float32) / 255.0) >= spec["shadow"] * SS.LIGHT_FULL
+        ids, tones = _tones(spec, tones_of, groups_of)
         shared = {"background": spec["colors"]["background"],
                   "cutout": {k: cut[k] for k in ("rough", "grain", "lift", "seed", "rim", "shadow", "tuck") if k in cut},
-                  "shade_level": int(np.argmax(lit)) if lit.any() else 256, "ids": ids, "tones": tones,
+                  "shade_level": _shade_level(spec), "ids": ids, "tones": tones,
                   **({"nearer": [float(v) for v in nearer]} if any(nearer) else {})}
         if memo is not None:
             memo[key] = shared
     return {"files": job["files"], "step": CU.boil_step(cut, job["t"]), **shared}, None
+
+
+def _tones(spec, tones_of, groups_of):
+    """([[group, tone]] per material id (id 0: [0, -1]), the tones as mkr takes them): _vector_slots' slots and
+    _vector_palette's colours, tone by tone."""
+    names = list(spec["tones"])
+    ids = [[0, -1]] + [[int(g), names.index(t)] for t, g in zip(tones_of[1:], groups_of[1:])]
+    tones = []
+    for name in names:
+        t = spec["tones"][name]
+        if t["kind"] == "drawn":
+            tones.append({"kind": "drawn", "cel": False, "colors": t["colors"], "at": t["at"], "grey": t["grey"]})
+        elif t["kind"] == "flat" or (t["kind"] == "cel" and t["shade"] is None):
+            tones.append({"kind": "flat", "cel": t["kind"] == "cel", "colors": [t["lit"]]})
+        else:
+            tones.append({"kind": "lit", "cel": t["kind"] == "cel", "colors": [t["lit"], t["shade"]]})
+    return ids, tones
+
+
+def _flat(job, spec, memo):
+    """gpu_finish's record for a vector look of flat fills and lines (mkr/mkr/src/sketch.rs `fill`): the background's
+    and the lines' colours, the tones, the line widths, the shade the light reaches, [group, tone] per material id."""
+    tones_of, groups_of = job["table"][:2]
+    key = ("flat", id(spec), tuple(tones_of), tuple(groups_of))
+    shared = None if memo is None else memo.get(key)
+    if shared is None:
+        ids, tones = _tones(spec, tones_of, groups_of)
+        c = spec["colors"]
+        shared = {"fill": {"background": c["background"], "line": c["line"], "inner": c["inner"], "tones": tones},
+                  "lines": {k: float(spec["lines"][k]) for k in ("outline", "inner")},
+                  "shade_level": _shade_level(spec), "ids": ids}
+        if memo is not None:
+            memo[key] = shared
+    return {"files": job["files"], **shared}, None
+
+
+def _pencil(job, spec, sk, memo):
+    """gpu_finish's record for a look drawn in pencil (mkr/mkr/src/sketch.rs): the sketch's numbers, the drawing its
+    clip second shows (`_sketch`'s step, as its generators take it: modulo 2^32), the line widths, the shade the light
+    reaches, and per material id its line group and hatch (vector_table's; 0 without one)."""
+    if sk["seed"] >= 1 << 64:                   # mkr seeds numpy's streams with 64-bit words
+        return None, "a sketch seed past 64 bits"
+    table = job["table"]
+    groups_of = table[1]
+    hatch = table[3] if len(table) > 3 else [0] * len(groups_of)
+    key = (id(spec), tuple(groups_of), tuple(hatch))
+    shared = None if memo is None else memo.get(key)
+    if shared is None:
+        turns = []
+        for s in range(sk["dense_strokes"]):    # _sketch's dense angles, their float32 cosine and sine as numpy's
+            ang = np.float32(np.pi * (0.25 + 0.5 * (s % 2) + 0.125 * (s // 2)))
+            turns.append([float(np.cos(ang)), float(np.sin(ang))])
+        shared = {"sketch": {"paper": [float(v) for v in sk["paper"]], "ink": [float(v) for v in sk["ink"]],
+                             **{k: float(sk[k]) for k in ("boil", "grain", "hatch", "dense_hatch")},
+                             **{k: int(sk[k]) for k in ("strokes", "seed", "dense_strokes")}, "turns": turns},
+                  "lines": {k: float(spec["lines"][k]) for k in ("outline", "inner")},
+                  "shade_level": _shade_level(spec), "ids": [[int(g), int(h)] for g, h in zip(groups_of, hatch)]}
+        if memo is not None:
+            memo[key] = shared
+    t = job["t"]
+    step = 0 if t is None else int(np.floor(float(t) * sk["fps"] + 1e-6))
+    return {"files": job["files"], **shared, "sketch": dict(shared["sketch"], step=step % (1 << 32))}, None
 
 
 def finish_look(path, job):

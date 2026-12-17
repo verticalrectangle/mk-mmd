@@ -1,9 +1,11 @@
 """mk check: run named metrics with thresholds; exit 1 when any fails."""
 import argparse
 import json
+import sys
 import time
 
 from .. import checks as CH
+from ..core import medium as MD
 from ..native import checks as NC
 from .common import CHECK_FAILED, add_project_arg, emit, get_project, UsageError
 
@@ -19,6 +21,8 @@ whole clip), min and max. It passes when min <= value <= max; a metric with a de
 strum 10, wrist_bend 60, hand_mirror 5, mic_palm at least 0.3, hand_room at least 0, skin_collapse 0.15) uses it when the
 entry gives neither. A check that cannot be computed fails with an `error`. Exit 1 when any check fails, 0 when all pass. The
 project's checks keep their last results in .mk/checks.json (the site's Checks tab reads them; not with --frames).
+In a project, the report's `warnings` (also printed) name in one line each every shot whose own look keys (`sketch`,
+`materials`, `light`, `hide`...) a [[medium]] window replaces where it holds the frames.
 
 Metrics (mk check --list for their arguments):
   jitter         shake of hair / ears / tails relative to the head (ratio; calm < 0.5)
@@ -110,6 +114,12 @@ def run(args):
     ok = all(r["ok"] for r in results)
     if not pos and not args.frames:
         CH.keep_results(proj, results, str(blend) if blend else None)
-    emit({"ok": ok, "passed": sum(r["ok"] for r in results), "failed": sum(not r["ok"] for r in results),
-          "seconds": round(time.time() - t0, 2), "scene": str(blend) if blend else None, "results": results})
+    out = {"ok": ok, "passed": sum(r["ok"] for r in results), "failed": sum(not r["ok"] for r in results),
+           "seconds": round(time.time() - t0, 2), "scene": str(blend) if blend else None, "results": results}
+    warns = MD.replaced(proj.data, proj.fps, proj.frame0) if proj is not None else []
+    for w in warns:                                    # a [[medium]] window over a shot's own look keys: said aloud
+        print(f"mk check: {w}", file=sys.stderr)
+    if warns:
+        out["warnings"] = warns
+    emit(out)
     return 0 if ok else CHECK_FAILED

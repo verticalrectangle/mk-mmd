@@ -40,3 +40,20 @@ def test_bad_windows_say_what_is_wrong(entries, frag):
     with pytest.raises(MD.MediumError, match=frag.replace("[", r"\[").replace("]", r"\]").replace("(", r"\(")
                        .replace(")", r"\)")):
         norm(entries, last=300)
+
+
+def test_a_window_names_each_shot_whose_own_look_keys_it_replaces():
+    """A window over two shots and the start of a third: the one with its own `sketch` and `hide`, and the one whose
+    aspect sets `materials`, are named once each with the frames it holds; a shot with no look key of its own (a
+    `style` alone is the window's too) and one outside the window are not."""
+    data = {"medium": [{"from": 1.0, "to": 3.5, "style": "vector", "sketch": True}],
+            "shot": [{"name": "a", "from": 0.0, "to": 2.0, "style": "vector", "sketch": {"hatch": 4}, "hide": ["x"]},
+                     {"name": "b", "from": 2.0, "to": 3.0, "style": "vector"},
+                     {"name": "c", "from": 3.0, "aspect": {"9x16": {"materials": []}}},
+                     {"name": "d", "from": 4.0, "to": 5.0, "light": [0.0, 0.0, 1.0]}]}
+    lines = MD.replaced(data, 30, 1)
+    assert lines == ["shot a: medium 0 draws its frames 31..60 in the window's look; its own hide, sketch do not show "
+                     "there",
+                     "shot c: medium 0 draws its frames 91..105 in the window's look; its own materials do not show "
+                     "there"]
+    assert MD.replaced({"shot": data["shot"]}, 30, 1) == []
