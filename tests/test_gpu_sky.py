@@ -13,6 +13,7 @@ import pytest
 import gpu_fixtures as GF
 from mkmmd import footage as FT
 from mkmmd import gpufx as GFX
+from mkmmd import postgpu as PG
 from mkmmd.core import palette as PAL
 from mkmmd.core import transition as TR
 
@@ -227,3 +228,17 @@ def test_what_stays_on_the_cpu_and_what_draws_nothing(tmp_path):
     ffx = sky_fx(tmp_path, {"to": 1.0, "grade": {"floor": "text"}, "strength": [[0.0, 0.0], [1.0, 1.0]],
                             "clips": [{"t": 0.0, "clip": "c.mp4"}]})
     assert GFX.KINDS["sky"].ops(ffx, ffx.fxs[0], F0) == []                         # strength 0: nothing drawn
+
+
+def test_a_game_clip_scaled_nearest_keeps_its_pixels_hard(gpu, tmp_path):
+    """`sample = "nearest"` close up: both paths agree, and every pixel of the sky is the clip's pixel it lands on,
+    repeated whole (the blocks along a row are runs of one colour, no smoothed edge between them)."""
+    write(tmp_path / "c.mp4", 12)
+    sky = {"to": 1.0, "sample": "nearest", "grade": {"floor": [0.0, 0.0, 0.0]},
+           "clips": [{"t": 0.0, "clip": "c.mp4", "view": {"height": 0.12, "at": [0.4, 0.5]}}]}
+    ffx = check(gpu, tmp_path, sky, [F0 + 2, F0 + 7])
+    got = np.frombuffer(gpu.draw(under(1), PG.hand(ffx, PG.ops(ffx, ffx.fxs[0], F0 + 2))), np.uint8)
+    rows = got.reshape(H, W, 3).astype(int)[::37]
+    for row in rows:                                        # a clip pixel is some 18 frame pixels wide here
+        runs = [len(r) for r in np.split(row, np.flatnonzero(np.abs(np.diff(row, axis=0)).max(1) > 0) + 1)]
+        assert len(runs) > 3 and min(runs[1:-1]) >= 8

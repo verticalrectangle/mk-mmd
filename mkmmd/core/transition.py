@@ -66,8 +66,10 @@ from . import tear as TE
 from . import thread as TH
 from . import shotstyle as SS
 from . import tween as TW
+from . import wipe as WP
 
-KINDS = ("expand", "collapse", "slash", "whip", "slice", "spin", "page", "peel", "shatter", "tear")
+KINDS = ("expand", "collapse", "slash", "whip", "slice", "spin", "page", "peel", "shatter", "tear", "melt")
+WRAPS = ("page", "melt")                      # the kinds that may stand at the clip's end: the loop's wrap
 SHAPES = ("thought", "split", "iris", "quad")
 SLASH_DIRS = ("right", "left")
 WHIP_DIRS = ("left", "right", "up", "down")   # the way the pictures travel: a pan to the right sends them left
@@ -85,9 +87,9 @@ TRANSITION_KEYS = {"expand": _COMMON | {"scale", "turn", "center", "edge"},
                    "whip": _COMMON | {"dir", "blur"},
                    "slice": _COMMON | {"center", "angle", "edge"},
                    "spin": {"at", "kind", "dur", "after", "turns", "blur", "scale", "center", "back"},
-                   "page": PG.KEYS, "peel": PL.KEYS, "shatter": SH.KEYS, "tear": TE.KEYS}
+                   "page": PG.KEYS, "peel": PL.KEYS, "shatter": SH.KEYS, "tear": TE.KEYS, "melt": WP.KEYS}
 DEFAULT_DUR = {"slash": 0.18, "whip": 0.15, "slice": 0.3, "spin": 0.3, "page": PG.DUR,   # s; expand / collapse: 0.4
-               "peel": PL.DUR, "shatter": SH.DUR, "tear": TE.DUR}
+               "peel": PL.DUR, "shatter": SH.DUR, "tear": TE.DUR, "melt": WP.DUR}
 DEFAULT_EASE = {"slash": "inout", "whip": "inout", "page": PG.EASE}     # the others ease `in`; a spin has no ease
 INSERT_KEYS = {"from", "to", "shot", "shape", "anchor", "radius", "size", "offset", "ratio", "outline", "pop", "out", "expand",
                "aspect"}
@@ -227,6 +229,8 @@ def normalize_transition(spec, palette):
         return out
     if kind == "page":
         return PG.normalize(spec, out, palette, what)
+    if kind == "melt":
+        return WP.normalize(spec, out, palette, what)
     if kind in ("peel", "shatter", "tear"):
         return {"peel": PL, "shatter": SH, "tear": TE}[kind].normalize(spec, out, palette, what)
     if kind == "spin":
@@ -520,6 +524,7 @@ def plan(data, fps, frame0, palette):
     out = {"fps": float(fps), "frame0": int(frame0), "cuts": cuts, "plates": plates, "transitions": [], "inserts": [],
            "glitches": []}
     windows = []                                                  # (first, last, label) of every effect
+    melts, inserted = set(), set()                                # the melts' labels, the inserts' (they may overlap)
 
     for i, raw in enumerate(specs):
         tr = normalize_transition(raw, palette)
@@ -527,25 +532,30 @@ def plan(data, fps, frame0, palette):
         cut = frame_of(tr["at"], fps, frame0)
         incoming = [c for c in cuts if c["from"] == cut]
         still = None
-        if tr["kind"] == "page" and not incoming:                # the clip's end: the loop's wrap onto its first frame
+        if tr["kind"] in WRAPS and not incoming:                 # the clip's end: the loop's wrap onto its first frame
             onto = PG.wrap(data, cut, cuts, fps, frame0)
             if onto is not None:
                 incoming, still = [onto], int(frame0)
         if len(incoming) != 1:
             starts = ", ".join(f"{(c['from'] - frame0) / fps:.2f}" for c in cuts)
             wraps = (" or at the clip's end ([project] duration), the loop's wrap onto its first frame"
-                     if tr["kind"] == "page" else "")
+                     if tr["kind"] in WRAPS else "")
             raise TransitionError(f"{what}: {'no shot' if not incoming else 'several shots'} start at that frame "
                                   f"(cuts at {starts} s{wraps})")
         before = SS.shot_at(cuts, cut - 1)
         if before is None or (before["name"] == incoming[0]["name"] and still is None):
             raise TransitionError(f"{what}: no shot before the cut")
         n = max(MIN_WINDOW, int(round(tr["dur"] * fps)))
-        first = cut - n
-        if first < before["from"]:
+        first, last = cut - n, cut - 1
+        if tr["kind"] == "melt" and still is None:               # a melt inside the film begins ON its cut: the last
+            first, last = cut, cut + n - 1                        # picture before it held, over the new shot's frames
+            end = min([incoming[0]["to"]] + [c["from"] for c in cuts if c["from"] > cut])
+            if cut + n > end:
+                raise TransitionError(f"{what}: the {n}-frame melt after the cut runs past the end of shot "
+                                      f"{incoming[0]['name']!r} (it is {end - cut} frames long); shorten `dur`")
+        elif first < before["from"]:
             raise TransitionError(f"{what}: the {n}-frame window starts before shot {before['name']!r} does "
                                   f"(it is {cut - before['from']} frames long); shorten `dur`")
-        last = cut - 1
         if tr["kind"] == "spin":                                  # it spins on into the incoming shot, down to rest
             after = max(MIN_WINDOW, int(round(tr["after"] * fps)))
             end = min([incoming[0]["to"]] + [c["from"] for c in cuts if c["from"] > cut])
@@ -557,11 +567,14 @@ def plan(data, fps, frame0, palette):
                   **{"in": incoming[0]["name"]})
         if tr["kind"] == "page":
             tr["still"] = still                                   # the wrap's: the first frame, held under the page
+        if tr["kind"] == "melt":                                  # the finished frame mkr-post keeps for it: frame 0
+            tr["held"] = still if still is not None else cut - 1  # behind the live frames at the wrap; the last before
+            tr["over"] = still is None                            # the cut over the new shot's live frames inside
         if tr["kind"] == "expand":
             tr["matte"], tr["plate"] = tr["out"], tr["in"]
         elif tr["kind"] == "collapse":
             tr["matte"], tr["plate"] = tr["in"], tr["out"]
-        elif tr["kind"] == "spin":                                # the cut's own frames, turned: no other shot's
+        elif tr["kind"] in ("spin", "melt"):                      # the cut's own frames, turned or melted: no plate
             tr["matte"], tr["plate"] = None, None
         else:                                                     # a slice through the figure takes it from the outgoing shot
             tr["matte"] = tr["out"] if tr["kind"] == "slice" and tr["center"]["mode"] == "figure" else None
@@ -574,6 +587,8 @@ def plan(data, fps, frame0, palette):
                     raise TransitionError(f"{what}: shot {tr['matte']!r} must have a flat look (style = \"silhouette\" "
                                           f"or \"vector\") in output {o!r}: {role}")
         windows.append((first, last, what))
+        if tr["kind"] == "melt":                                  # it melts the finished frame: an insert's whole
+            melts.add(what)
         out["transitions"].append(tr)
 
     for j, raw in enumerate(inserts):
@@ -612,6 +627,7 @@ def plan(data, fps, frame0, palette):
             ins.update(n_in=n_in, n_exit=n_exit)
         ins.update(index=j, f0=f0, f1=f1, host=host["name"])
         windows.append((f0, f1 - 1, what))
+        inserted.add(what)
         out["inserts"].append(ins)
 
     for g_i, raw in enumerate(glitches):
@@ -629,6 +645,9 @@ def plan(data, fps, frame0, palette):
 
     for a in range(len(windows)):
         for b in range(a + 1, len(windows)):
+            pair = {windows[a][2], windows[b][2]}
+            if pair & melts and pair & inserted:                  # a melt over an insert's frames: it takes them whole
+                continue
             if _window_overlap(windows[a], windows[b]):
                 raise TransitionError(f"{windows[a][2]} and {windows[b][2]} overlap in frames "
                                       f"{max(windows[a][0], windows[b][0])}..{min(windows[a][1], windows[b][1])}")
@@ -737,8 +756,8 @@ def demands(pl, frames=None):
             add(f, {"kind": "plate", "shot": shot})
 
     for tr in pl["transitions"]:
-        if tr["kind"] == "spin" or tr.get("still") is not None:     # the cut's own frames turned, or the loop's wrap (the
-            continue                                                # finished frames over frame 0): nothing to draw
+        if tr["kind"] in ("spin", "melt") or tr.get("still") is not None:
+            continue            # the cut's own frames turned or melted, or the loop's wrap (the finished frames over frame 0)
         window = range(tr["first"], tr["last"] + 1)
         matte = tr["kind"] in ("expand", "collapse")
         for f in window:
@@ -807,11 +826,17 @@ def demands(pl, frames=None):
                 item = figure_item(pl, mf, f)
                 if item is not None:
                     add(f, item)
-        for xf in (FX.SX.figures(fx) if fx["kind"] in FX.SX.KINDS else ()):   # a stitch's kept and bare objects
+        for xf in (FX.SX.figures(fx) if fx["kind"] in FX.SX.KINDS else FX.TB.figures(fx) if fx["kind"] in FX.TB.KINDS
+                   else ()):                     # a stitch's kept and bare objects, a tube's screen and what it lights
             for f in range(fx["f0"], fx["f1"]):
                 item = figure_item(pl, xf, f)
                 if item is not None:
                     add(f, item)
+        if fx["kind"] in FX.TU.KINDS:            # a turn's other look: the shot in the cut in its own look, whole
+            for f in range(fx["f0"], fx["f1"]):
+                shot = cut_shot(pl["cuts"], f)
+                if shot is not None:
+                    add(f, {"kind": "bare", "shot": shot, "key": FX.TU.layer_key(fx), "hide": [], "own": True})
         sf = FX.SV.spot_figure(fx) if fx["kind"] in FX.SV.KINDS else None   # a sleeve's spot part: its own layer
         if sf is not None:
             for f in range(fx["f0"], fx["f1"]):

@@ -119,6 +119,53 @@ fn weights(a: f32) -> vec4<f32> {
     return vec4<f32>(w0, w1, ((1.0 - w0) - w1) - w3, w3);
 }
 
+// cv2.warpAffine(..., INTER_NEAREST, border) as OpenCV 5 works it out: the map's place (float32, its row and column
+// terms as `cubic` takes them) rounded half to even, that pixel or the border's
+@compute @workgroup_size(16, 16)
+fn nearest(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let sx = tab[2u * id.y] + tab2[2u * id.x];
+    let sy = tab[2u * id.y + 1u] + tab2[2u * id.x + 1u];
+    let vx = clamp(sx, -P.a, 2.0 * P.a);
+    let vy = clamp(sy, -P.b, 2.0 * P.b);
+    dst[id.y * P.w + id.x] = tap(i32(round(vx)), i32(round(vy)));
+}
+
+// A clip laid on a quad of the scene: tab[0..9] the homography (row-major) from the frame pixel's centre to the plane
+// P.sw x P.sh read, (u, v) in its pixels from its top-left corner, up to a scale positive in front of the camera. Off
+// the quad the edge's pixel is held; behind the camera, black. P.flags 1: the nearest pixel (a game's kept hard), else
+// bilinear between pixel centres.
+@compute @workgroup_size(16, 16)
+fn quad_map(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let p = vec3<f32>(f32(id.x) + 0.5, f32(id.y) + 0.5, 1.0);
+    let q = vec3<f32>(dot(vec3<f32>(tab[0], tab[1], tab[2]), p), dot(vec3<f32>(tab[3], tab[4], tab[5]), p),
+                      dot(vec3<f32>(tab[6], tab[7], tab[8]), p));
+    let o = id.y * P.w + id.x;
+    if (!(q.z > 0.0)) {
+        dst[o] = vec4<f32>(0.0);
+        return;
+    }
+    let n = vec2<f32>(f32(P.sw), f32(P.sh));
+    let uv = clamp(q.xy / q.z, vec2<f32>(0.0), n);
+    if ((P.flags & 1u) != 0u) {
+        let i = min(vec2<u32>(floor(uv)), vec2<u32>(P.sw - 1u, P.sh - 1u));
+        dst[o] = src[i.y * P.sw + i.x];
+        return;
+    }
+    let c = clamp(uv - 0.5, vec2<f32>(0.0), n - 1.0);
+    let i0 = vec2<u32>(floor(c));
+    let i1 = min(i0 + 1u, vec2<u32>(P.sw - 1u, P.sh - 1u));
+    let f = c - floor(c);
+    let top = mix(src[i0.y * P.sw + i0.x], src[i0.y * P.sw + i1.x], f.x);
+    let bot = mix(src[i1.y * P.sw + i0.x], src[i1.y * P.sw + i1.x], f.x);
+    dst[o] = mix(top, bot, f.y);
+}
+
 @compute @workgroup_size(16, 16)
 fn cubic(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= P.w || id.y >= P.h) {

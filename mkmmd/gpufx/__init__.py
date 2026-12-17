@@ -19,6 +19,7 @@ from . import sleeve
 from . import dust
 from . import contours
 from . import stitch
+from . import turn, ruled, tube
 from . import clip, cutout
 
 KINDS = {"zoom": zoom, "footage": footage, "echo": echo, "slitscan": slitscan, "lens": lens, "shock": shock,
@@ -32,6 +33,7 @@ KINDS.update({"sleeve": sleeve})
 KINDS.update({"dust": dust})
 KINDS.update({"contours": contours})
 KINDS.update({"stitch": stitch})
+KINDS.update({"turn": turn, "ruled": ruled, "tube": tube})
 KINDS.update({"cutout": cutout, "clip": clip})
 
 

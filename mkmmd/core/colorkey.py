@@ -43,17 +43,19 @@ DRIFT_TRAIL = {"count": 6, "every": 2, "fade": 0.8}   # a drift's trail: copies,
 CURVE = {"smooth": 0.1}                          # the seconds a drift's curve is smoothed over (a Gaussian's sigma)
 PICK = {"size": 9.0}                             # px at 1080: the patch a colour is picked as the median of
 ATTACK = 0.02                                    # seconds a pump rises over on its hit (then exp(-age / decay))
+SAMPLES = ("smooth", "nearest")                   # how a clip is scaled into the frame (`sample`)
 KEYS = {"key": {"color", "space", "tolerance", "soft", "split", "bands", "burn", "fade", "clip", "in", "rate", "loop",
                 "focus", "mirror", "back", "delay", "gain", "spill", "follow", "pump", "decay", "times", "lane",
                 "min_db", "every", "mask", "objects", "center", "spread", "edge", "target", "angle", "reach", "block",
-                "noise", "ember", "sky", "view", "grade", "mend", "plate", "drift", "outline"}}
+                "noise", "ember", "sky", "view", "grade", "mend", "plate", "drift", "outline", "sample", "on", "grow"}}
 DEFAULTS = {"key": {"color": "base", "space": "rgb", "tolerance": 0.15, "soft": 0.1, "split": 0.0, "bands": 0,
                     "burn": 0, "fade": 0.7, "in": 0.0, "rate": 1.0, "loop": False, "focus": [0.5, 0.5],
                     "mirror": False, "back": None, "delay": 0, "gain": [1.0, 1.0, 1.0], "spill": None,
                     "follow": None, "pump": 0.0, "decay": 0.25, "min_db": None, "every": 1, "mask": None,
                     "center": None, "spread": 0.0, "edge": None, "target": None, "angle": 30.0, "reach": None,
                     "block": 0.0, "noise": None, "ember": None, "sky": None, "view": None, "grade": None,
-                    "mend": None, "plate": None, "drift": None, "outline": None}}
+                    "mend": None, "plate": None, "drift": None, "outline": None, "sample": "smooth", "on": None,
+                    "grow": 0.0}}
 GROWN = ("edge", "target", "reach", "noise", "ember", "sky", "view", "grade", "mend", "outline")   # what FrameFx._key
 #                                                                                    does not draw
 UNPORTED = ("mend",)                              # what of a grown key mkr-post does not draw (mkmmd.gpufx.key)
@@ -73,6 +75,9 @@ def normalize(spec, out, palette, what):
     out["tolerance"] = FX._keys(out["tolerance"], f"{what} tolerance")
     out["soft"] = FX._num(out["soft"], f"{what} soft", 0.0, 2.0)
     out["spread"] = FX._num(out["spread"], f"{what} spread", 0.0, 200.0)
+    if out["sample"] not in SAMPLES:
+        raise FX.FxError(f"{what}: sample = {out['sample']!r}: one of {', '.join(map(repr, SAMPLES))} (how its clip is "
+                         f"scaled: smooth, or each pixel the clip's nearest, a game's pixels kept hard)")
     _front(FX, spec, out, what)
     s = out["split"]
     if isinstance(s, (int, float)) and not isinstance(s, bool):
@@ -96,7 +101,7 @@ def normalize(spec, out, palette, what):
         FX._clip_keys(out, what)
         _seen(FX, spec, out, palette, what)
     else:
-        loose = sorted(k for k in ("in", "rate", "loop", "focus", "mirror", "view", "grade") if k in spec)
+        loose = sorted(k for k in ("in", "rate", "loop", "focus", "mirror", "view", "grade", "on") if k in spec)
         if loose:
             raise FX.FxError(f"{what}: {', '.join(loose)} are a clip's: give the `clip` or none of them")
     if out["source"] == "back":
@@ -182,7 +187,14 @@ def _front(FX, spec, out, what):
 def _seen(FX, spec, out, palette, what):
     """A key's clip seen through a `view` (a table's camera, keys over clip seconds) and given a true-colour `grade`
     (mkmmd.core.table.true_grade: the clip's own colours, its darkest lifted to a floor)."""
+    from . import onquad as OQ
     from . import table as TB
+    out["on"] = OQ.normalize(out["on"], what)
+    out["grow"] = FX._num(out["grow"], f"{what} grow", 0.0, 32.0)    # px at 1080 the matte reaches past its colour
+    if out["on"] is not None:
+        both = [k for k in ("focus", "mirror", "view") if k in spec]
+        if both:
+            raise FX.FxError(f"{what}: {', '.join(both)}: `on` lays the clip on its object in the frame: leave them out")
     if out["view"] is not None:
         both = [k for k in ("focus", "mirror") if k in spec]
         if both:
@@ -490,14 +502,15 @@ def unported(fx):
     a pick read once off the picture as it reached the key)."""
     return (any(fx.get(k) is not None for k in UNPORTED)
             or (fx["colors"] is not None and len(fx["colors"]) > 1 and fx["burn"] > 0)
-            or (fx.get("view") is None) != (fx.get("grade") is None)
+            or (fx.get("on") is None and (fx.get("view") is None) != (fx.get("grade") is None))
             or (fx["block"] > 0.0 and fx["mask"] == "ground" and fx["space"] != "luma" and fx["burn"] > 0))
 
 
 def points(fx):
     """[(key, expression)]: a key's scene points besides its `center` (mkmmd.core.framefx.points' x<i>): its wedge's
     `target` (x<i>a) and the points its colours are picked under (x<i>p<j>)."""
-    out = []
+    from . import onquad as OQ
+    out = OQ.points(fx)
     t = fx.get("target")
     if isinstance(t, dict) and t["mode"] == "point":
         out.append((f"x{fx['index']}a", t["expr"]))

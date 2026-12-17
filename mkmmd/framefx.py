@@ -1096,6 +1096,15 @@ class FrameFx(PF.PictureFx, MDF.MandalaFx, RMF.RemapFx, FL.FieldFx, ACF.Activity
     def _stitch(self, fx, frame, img):
         raise FX.FxError(f"fx {fx['index']} (stitch) is drawn by mkr-post alone (mk post without --no-gpu)")
 
+    def _turn(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (turn) is drawn by mkr-post alone (mk post without --no-gpu)")
+
+    def _ruled(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (ruled) is drawn by mkr-post alone (mk post without --no-gpu)")
+
+    def _tube(self, fx, frame, img):
+        raise FX.FxError(f"fx {fx['index']} (tube) is drawn by mkr-post alone (mk post without --no-gpu)")
+
     # ---------------------------------------------------------------- inputs
     def _get(self, f):
         if f in self._cache:

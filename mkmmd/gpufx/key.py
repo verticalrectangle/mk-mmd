@@ -199,6 +199,9 @@ def ops(ffx, fx, frame):
     if paths is None or paths.scratch is None or CK.unported(fx):
         return None
     grown = CK.grown(fx)
+    if grown and fx["grow"] > 0:
+        raise ValueError(f"fx {fx['index']} (key): `grow` widens a plain key's matte; a grown key ({', '.join(CK.GROWN)}, "
+                         f"a block, moving colours) has its own front")
     b = ffx.key_cell(fx) if grown else 1
     if b > CELLS:
         return None
@@ -251,11 +254,16 @@ def ops(ffx, fx, frame):
             return None
         c = FF.clip_of(fx, ffx._footage_of)
         i = c.index((frame - fx["f0"]) / ffx.fps, fx["in"], fx["rate"], fx["loop"])
-        if fx["view"] is not None:                          # through its view, graded: a sky's clip layer
-            back = {"source": "layer", "layer": GS.layer(ffx, c, i, fx["view"], fx["grade"], 0.0, frame)}
+        if fx["on"] is not None:                            # laid on its object in perspective: a sky's clip layer
+            back = {"source": "layer", "layer": GS.layer(ffx, c, i, None, fx["grade"], 0.0, frame,
+                                                         nearest=fx["sample"] == "nearest",
+                                                         quad=GS.on_map(ffx, fx, frame, c.size))}
+        elif fx["view"] is not None:                        # through its view, graded: a sky's clip layer
+            back = {"source": "layer", "layer": GS.layer(ffx, c, i, fx["view"], fx["grade"], 0.0, frame,
+                                                         nearest=fx["sample"] == "nearest")}
         else:
             clip = {"name": fx["clip"], "index": int(i), "fit": "cover", "focus": [float(v) for v in fx["focus"]],
-                    "mirror": bool(fx["mirror"])}
+                    "mirror": bool(fx["mirror"]), "nearest": fx["sample"] == "nearest"}
             back = {"source": "clip"}
     col = np.asarray(ffx.key_color(fx, frame), np.float32)  # its colour, or its keys' there (a pick read once)
     yc = np.float32(col @ CKF.LUMA)
@@ -271,7 +279,8 @@ def ops(ffx, fx, frame):
                                                "edge": f32(fx["soft"] + spill["reach"]),
                                                "inv": f32(1.0 / spill["reach"])},
           "mask": mask, "s": [f32(s), f32(1.0 - s)], "grown": None,
-          "drift": None if fx["drift"] is None else _drift(ffx, fx, frame)}
+          "drift": None if fx["drift"] is None else _drift(ffx, fx, frame),
+          "grow": f32(fx["grow"] * min(ffx.size) / 1080.0)}
     if grown:
         ember = None
         if fx["ember"] is not None:

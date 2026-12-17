@@ -188,6 +188,8 @@ struct Drift {
 @group(0) @binding(26) var<storage, read> laid: array<vec4<f32>>;      // what lay made, before the planes drift
 @group(0) @binding(27) var<storage, read> odist: array<f32>;           // an outline front: px from the figure
 @group(0) @binding(28) var<storage, read> dtrail: array<vec4<f32>>;    // a drift's trail: offsets and weights
+@group(0) @binding(30) var<storage, read> was: array<vec4<f32>>;       // grow: the mattes before
+@group(0) @binding(31) var<uniform> GR: vec4<f32>;                     // grow: px the mattes reach (x)
 
 fn unpacked(p: u32) -> vec3<f32> {
     return vec3<f32>(lut[p & 255u], lut[(p >> 8u) & 255u], lut[(p >> 16u) & 255u]);
@@ -239,6 +241,30 @@ fn matte(d: f32, tol: f32) -> vec3<f32> {
         a = round(a * f32(P.bands)) * P.bscale;
     }
     return a;
+}
+
+// grow: each plane's matte the most of it within GR.x px (a disc), so a rim of a paler key colour round what is keyed
+// is keyed too; the distance as it was
+@compute @workgroup_size(16, 16)
+fn grow_matte(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= P.w || id.y >= P.h) {
+        return;
+    }
+    let r = GR.x;
+    let n = i32(ceil(r));
+    let i = id.y * P.w + id.x;
+    var m = was[i].xyz;
+    for (var j = -n; j <= n; j = j + 1) {
+        for (var k = -n; k <= n; k = k + 1) {
+            let x = i32(id.x) + k;
+            let y = i32(id.y) + j;
+            if (f32(j * j + k * k) > r * r || x < 0 || y < 0 || x >= i32(P.w) || y >= i32(P.h)) {
+                continue;
+            }
+            m = max(m, was[u32(y) * P.w + u32(x)].xyz);
+        }
+    }
+    acc[i] = vec4<f32>(m, was[i].w);
 }
 
 @compute @workgroup_size(16, 16)

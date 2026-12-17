@@ -93,6 +93,7 @@ from . import lanes as LN
 from . import lasers as LZ
 from . import mandala as MD
 from . import mitosis as MT
+from . import onquad as OQ
 from . import paintapp as PA
 from . import picturefx as PF
 from . import pixels as PX
@@ -100,6 +101,9 @@ from . import sleeve as SV
 from . import dust as DU
 from . import contours as CT
 from . import stitch as SX
+from . import turn as TU
+from . import ruled as RL
+from . import tube as TB
 from . import prints as PR
 from . import remap as RM
 from . import rewind as RW
@@ -123,6 +127,9 @@ KINDS += SV.KINDS                                      # a record sleeve's hard 
 KINDS += DU.KINDS                                      # a floor under dust written in: mkr-post only
 KINDS += CT.KINDS                                      # bands travelling out from a figure's outline: mkr-post only
 KINDS += SX.KINDS                                      # the picture as counted cross-stitch on cloth: mkr-post only
+KINDS += TU.KINDS                                      # one look's lines turning into another look: mkr-post only
+KINDS += RL.KINDS                                      # a drawing's paper as a ruled notebook page: mkr-post only
+KINDS += TB.KINDS                                      # a screen in the scene as a picture tube, its light: mkr-post only
 CLIPS = ("footage",) + VS.KINDS + CK.KINDS + IN.KINDS + ("sheet",)   # the kinds that show a video `clip` (mkmmd.footage
 #                                                                       reads it; a sheet's when it is a table)
 PICTURE = "picture"                                     # a collage's fill: the figure as the frame shows it
@@ -253,6 +260,12 @@ KEYS.update({k: _COMMON | own for k, own in CT.KEYS.items()})
 DEFAULTS.update(CT.DEFAULTS)
 KEYS.update({k: _COMMON | own for k, own in SX.KEYS.items()})
 DEFAULTS.update(SX.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in TU.KEYS.items()})
+DEFAULTS.update(TU.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in RL.KEYS.items()})
+DEFAULTS.update(RL.DEFAULTS)
+KEYS.update({k: _COMMON | own for k, own in TB.KEYS.items()})
+DEFAULTS.update(TB.DEFAULTS)
 SLAB_DIRS = ("right", "left", "up", "down")            # the way a slab travels: in from the other side, out this way
 AXES = ("x", "y", "xy")                                 # a mirror's fold: about a vertical line, a horizontal one, both
 FITS = ("cover", "contain")                             # how footage meets the frame: filled and cropped, or whole
@@ -528,6 +541,12 @@ def normalize(spec, palette, what="fx"):
         CT.normalize(spec, out, palette, what)
     elif kind in SX.KINDS:
         SX.normalize(spec, out, palette, what)
+    elif kind in TU.KINDS:
+        TU.normalize(spec, out, palette, what)
+    elif kind in RL.KINDS:
+        RL.normalize(spec, out, palette, what)
+    elif kind in TB.KINDS:
+        TB.normalize(spec, out, palette, what)
     out["aspect"] = _aspects(spec, palette, label, what)
     return out
 
@@ -657,7 +676,7 @@ def _clear(v, what):
     return [c for c in CLEARS if c in items]
 
 
-ALONE = ("pixels", "screens", "sleeve", "dust", "contours", "stitch")   # kinds mkr-post alone draws: the CPU path
+ALONE = ("pixels", "screens", "sleeve", "dust", "contours", "stitch", "turn", "ruled", "tube")   # kinds mkr-post alone draws: the CPU path
 #                                                                         refuses them
 
 
@@ -674,6 +693,11 @@ def native_only(fx):
     if k == "key" and (fx.get("drift") is not None or fx.get("source") == "plate" or fx.get("outline") is not None):
         return (f"fx {fx['index']} (key): a `drift`, a `plate` shown through and an `outline` front are drawn by "
                 f"mkr-post alone (mk post without --no-gpu)")
+    if k == "key" and fx.get("grow"):
+        return f"fx {fx['index']} (key): a `grow`n matte is drawn by mkr-post alone (mk post without --no-gpu)"
+    if k in ("key", "sky") and fx.get("on") is not None:
+        return (f"fx {fx['index']} ({k}): a clip laid `on` an object is drawn by mkr-post alone (mk post without "
+                f"--no-gpu)")
     if k != "mosh":
         return None
     if isinstance(fx["hold"], str) or fx["clear"] or (fx["flow"] is not None and (fx["flow"]["add"] or fx["hold"]
@@ -976,8 +1000,9 @@ def points(fx):
     """[(key, expression)]: the scene points an effect needs projected through the camera of the shot in the cut on
     the frames of its span (point/<key>/): its `center` (key x<i>), a doodle's marks at a {point} (x<i>m<j>), the
     points a label's leaders run to (x<i>l<j>), a paint app's bucket fills' {point} seeds (x<i>b<j>) and the {point}
-    origins of a lasers entry's fans (x<i>o<j>), a cutout's {point} `at` (x<i>), a table's `inside` point (x<i>i) and a
-    key's wedge `target` and the points its colours are picked under (x<i>a, x<i>p<j>)."""
+    origins of a lasers entry's fans (x<i>o<j>), a cutout's {point} `at` (x<i>), a table's `inside` point (x<i>i), a
+    key's wedge `target` and the points its colours are picked under (x<i>a, x<i>p<j>), and the box corners of the
+    object a key's or a sky's clip lies `on` (x<i>q<k>, mkmmd.core.onquad)."""
     out = []
     c = fx.get("center")
     if isinstance(c, dict) and c["mode"] == "point":
@@ -1003,6 +1028,12 @@ def points(fx):
         out += SV.point_keys(fx)
     if fx["kind"] in DU.KINDS:
         out += DU.point_keys(fx)
+    if fx["kind"] in TU.KINDS:
+        out += TU.points(fx)
+    if fx["kind"] in SY.KINDS:
+        out += OQ.points(fx)
+    if fx["kind"] in TB.KINDS:
+        out += TB.points(fx)
     return out
 
 

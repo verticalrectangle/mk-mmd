@@ -145,10 +145,14 @@ def source(root=None):
     return get
 
 
-def fit_box(src, size, fit="cover", focus=(0.5, 0.5), mirror=False):
+INTERS = {"area": cv2.INTER_AREA, "cubic": cv2.INTER_CUBIC, "nearest": cv2.INTER_NEAREST}
+
+
+def fit_box(src, size, fit="cover", focus=(0.5, 0.5), mirror=False, nearest=False):
     """How a frame of `src` (w, h) px meets a picture of `size` (w, h) (`fit()`): ((x, y, w, h) the part of the frame that
     shows, in the frame as shown (mirrored first with `mirror`), the size (w, h) it is resized to, where in the picture
-    its top left lands (x, y), how it is resized: "area" (shrunk) or "cubic"; one of its own size is left as it is)."""
+    its top left lands (x, y), how it is resized: "area" (shrunk) or "cubic", or with `nearest` "nearest" (each pixel the
+    frame's pixel it lands nearest: a game's pixels kept hard); one of its own size is left as it is)."""
     if fit not in FITS:
         raise ValueError(f"fit {fit!r}: one of {', '.join(FITS)}")
     W, H = int(size[0]), int(size[1])
@@ -161,28 +165,30 @@ def fit_box(src, size, fit="cover", focus=(0.5, 0.5), mirror=False):
         cw, ch = min(max(int(round(W / s)), 1), w), min(max(int(round(H / s)), 1), h)
         x0 = int(round(min(max(fx * w - cw / 2.0, 0.0), w - cw)))
         y0 = int(round(min(max(fy * h - ch / 2.0, 0.0), h - ch)))
-        return (x0, y0, cw, ch), (W, H), (0, 0), "area" if s < 1.0 else "cubic"
+        return (x0, y0, cw, ch), (W, H), (0, 0), "nearest" if nearest else "area" if s < 1.0 else "cubic"
     s = min(W / w, H / h)
     sw, sh = min(max(int(round(w * s)), 1), W), min(max(int(round(h * s)), 1), H)
-    return (0, 0, w, h), (sw, sh), ((W - sw) // 2, (H - sh) // 2), "area" if s < 1.0 else "cubic"
+    return (0, 0, w, h), (sw, sh), ((W - sw) // 2, (H - sh) // 2), "nearest" if nearest else "area" if s < 1.0 \
+        else "cubic"
 
 
-def fitted(rgb, size, fit="cover", focus=(0.5, 0.5), mirror=False):
+def fitted(rgb, size, fit="cover", focus=(0.5, 0.5), mirror=False, nearest=False):
     """A decoded frame (uint8 RGB (h, w, 3)) resized as `fit()` lays it in a picture of `size` (w, h): (the part that
     shows, uint8 RGB (sh, sw, 3), resized by OpenCV; where its top left lands in the picture (x, y))."""
-    (x0, y0, cw, ch), (sw, sh), at, how = fit_box((rgb.shape[1], rgb.shape[0]), size, fit, focus, mirror)
+    (x0, y0, cw, ch), (sw, sh), at, how = fit_box((rgb.shape[1], rgb.shape[0]), size, fit, focus, mirror, nearest)
     if mirror:
         rgb = rgb[:, ::-1]
     part = np.ascontiguousarray(rgb[y0:y0 + ch, x0:x0 + cw])
-    return cv2.resize(part, (sw, sh), interpolation=cv2.INTER_AREA if how == "area" else cv2.INTER_CUBIC), at
+    return cv2.resize(part, (sw, sh), interpolation=INTERS[how]), at
 
 
-def fit(rgb, size, fit="cover", focus=(0.5, 0.5), mirror=False, back=(0.0, 0.0, 0.0)):
+def fit(rgb, size, fit="cover", focus=(0.5, 0.5), mirror=False, back=(0.0, 0.0, 0.0), nearest=False):
     """A decoded frame (uint8 RGB (h, w, 3)) fitted to `size` (w, h) as float32 RGB 0..1: `cover` fills it, scaled to the
     larger of the two ratios and cropped with the video's point `focus` ([x, y], 0..1 of the video as the file has it) as
     near the middle as the crop allows; `contain` shows it whole, scaled to the smaller ratio, centred on `back`.
-    `mirror` flips it left to right (the focus point flips with it). `fit_box` works out where, `fitted` resizes."""
-    small, (px, py) = fitted(rgb, size, fit, focus, mirror)
+    `mirror` flips it left to right (the focus point flips with it); `nearest` keeps its pixels hard. `fit_box` works
+    out where, `fitted` resizes."""
+    small, (px, py) = fitted(rgb, size, fit, focus, mirror, nearest)
     if fit == "cover":
         return small.astype(np.float32) / np.float32(255.0)
     W, H = int(size[0]), int(size[1])
@@ -505,15 +511,15 @@ class Clip:
         return a[:w * h].reshape(h, w), a[w * h:w * h + cw * ch].reshape(ch, cw), a[w * h + cw * ch:].reshape(ch, cw)
 
     def picture(self, t, size, start=0.0, rate=1.0, loop=False, fit="cover", focus=(0.5, 0.5), mirror=False,
-                back=(0.0, 0.0, 0.0), crop=None, true=False):
+                back=(0.0, 0.0, 0.0), crop=None, true=False, nearest=False):
         """The clip's picture `t` seconds into a span (`index`) fitted to `size` (`fit()`): float32 RGB 0..1 (h, w, 3), the
         same array again while the same frame is asked at the same size (do not write into it). With `crop` (x0, y0, x1,
         y1: fractions of the frame as the file has it) that part alone is the picture fitted, and `focus` a point of it.
-        With `true` the frame is the true read's (`frame`)."""
+        With `true` the frame is the true read's (`frame`); with `nearest` its pixels are kept hard (`fit()`)."""
         i = self.index(t, start, rate, loop)
         crop = None if crop is None else tuple(float(v) for v in crop)
         key = (i, int(size[0]), int(size[1]), fit, float(focus[0]), float(focus[1]), bool(mirror),
-               tuple(float(c) for c in back), crop, bool(true))
+               tuple(float(c) for c in back), crop, bool(true), bool(nearest))
         got = self._pictures.get(key)
         if got is None:
             rgb = self.frame(i, true)
@@ -521,7 +527,7 @@ class Clip:
                 w, h = self.size
                 x0, y0 = int(round(crop[0] * w)), int(round(crop[1] * h))
                 rgb = rgb[y0:max(int(round(crop[3] * h)), y0 + 1), x0:max(int(round(crop[2] * w)), x0 + 1)]
-            got = self._pictures[key] = _fit(rgb, size, fit, focus, mirror, back)
+            got = self._pictures[key] = _fit(rgb, size, fit, focus, mirror, back, nearest)
             while len(self._pictures) > PICTURES:
                 self._pictures.popitem(last=False)
         else:

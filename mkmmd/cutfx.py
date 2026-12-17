@@ -54,6 +54,7 @@ from .core import iris as IR
 from .core import quad as QD
 from .core import transition as TR
 from .core import tween as TW
+from .core import wipe as WP
 
 COVER_MARGIN = 1.02                      # the scale that fills the frame, with a little to spare
 DOT_RADII = (0.12, 0.19, 0.28)           # the trailing circles' radii, as shares of the bubble's half-height
@@ -109,9 +110,14 @@ class CutFx:
         self.plan, self.dir, self.size, self.output = plan, Path(frames_dir), (int(size[0]), int(size[1])), output
         self.footage_of, self.sprite_of, self.hits_of, self.breath = footage_of, sprite_of, hits_of, breath
         self.px = min(self.size) / 1080.0                                  # widths are given at 1080 on the short side
-        self.at = {}
+        self.at, self.melts, self.holds = {}, {}, {}
         for tr in plan["transitions"]:
             if tr.get("still") is not None:                               # the loop's wrap turns the finished frames
+                continue
+            if tr["kind"] == "melt":                                      # mkr-post melts the finished frame (melt_op)
+                for f in range(tr["first"], tr["last"] + 1):              # over the one it keeps (hold_op)
+                    self.melts[f] = tr
+                self.holds[tr["held"]] = tr
                 continue
             for f in range(tr["first"], tr["last"] + 1):
                 self.at[f] = ("transition", tr)
@@ -170,6 +176,44 @@ class CutFx:
             if p is not None and not p.exists():
                 raise FileNotFoundError(f"{p}: layer missing (mk render makes it)")
         return QD.op(ins, frame, points, self.size, paths, edge=edge, plate_ops=plate_ops)
+
+    def hold_op(self, frame):
+        """mkr-post's op that keeps `frame` as finished (after its effects, before the screen type and the grade) for
+        the melt that shows it, or None: the last frame before a melt's cut, or frame 0 for the melt at the wrap."""
+        tr = self.holds.get(frame)
+        return None if tr is None else {"op": "hold", "key": f"melt.{tr['index']}", "frame": frame}
+
+    def melt_op(self, frame, files, ffx=None, drawn=()):
+        """mkr-post's op for a melt on `frame` (mkmmd.core.wipe), drawn after the frame effects over the finished frame,
+        or None when no melt is on it: the finished frame it holds (`held`: the last before its cut, slid down over this
+        live frame; or at the loop's wrap frame 0, behind this one sliding down), as mkr-post kept it (hold_op) when
+        `drawn` (the frames this pass hands mkr-post in order) has it before `frame`; else, as on a frame drawn alone,
+        that frame's file in `files` ({frame: path}) with its frame effects drawn on it first. A FileNotFoundError when
+        a layer it reads is missing."""
+        tr = self.melts.get(frame)
+        if tr is None:
+            return None
+        g = tr["held"]
+        px, _ = WP.columns(tr, self.size)
+        op = {"op": "columns", "over": tr["over"], "width": px,
+              "offsets": WP.offsets(tr, frame, self.size, self.plan["frame0"])}
+        if g < frame and g in drawn:
+            op.update(held=f"melt.{tr['index']}", held_frame=g)
+            return op
+        path = files.get(g)
+        if path is None or not Path(path).exists():
+            raise FileNotFoundError(f"frame {g}: not rendered (the melt on frame {frame} shows it)")
+        ops = []
+        if ffx is not None:
+            from . import postgpu as PG
+            for e in ffx.entries(g):
+                got = PG.ops(ffx, e, g)
+                if got is None:
+                    raise TR.TransitionError(f"transition {tr['index']} (melt): fx {e['index']} ({e['kind']}) on frame "
+                                             f"{g} is not drawn by mkr-post, so not in the picture it holds")
+                ops += got
+        op.update(incoming=str(path), incoming_ops=ops)
+        return op
 
     def under(self, frame, entries):
         """The frame effects marked `under` among `entries` (those on `frame`, in table order) by the picture they are

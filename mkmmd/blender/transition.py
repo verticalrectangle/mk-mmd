@@ -137,6 +137,9 @@ class Layers:
                   f"hidden by `hide`?)", flush=True)
 
     def _bare(self, item, paths):
+        if item.get("own"):
+            raise RuntimeError(f"frame {self.frame}: a turn's other look (bare/{item['key']}/, the shot in its own look "
+                               f"under a [[medium]] window) is drawn by mkr alone: mk render --engine mkr")
         rs = ST.Restore()
         try:
             names = SS.select(LB.object_records(self.sc), item["hide"])

@@ -201,6 +201,9 @@ pub struct Key {
     pub grown: Option<Grown>,
     #[serde(default)]
     pub drift: Option<Drift>,
+    /// px the matte reaches past what it keys (a looked object's rim of a paler key colour), the mask still cutting it.
+    #[serde(default)]
+    pub grow: f32,
 }
 
 /// The key's planes drifting apart: plane c of the keyed picture (what the lay made of the picture, its mattes, what
@@ -484,6 +487,13 @@ impl Effect for Key {
                     let q = Params { tol: t.tol, cx: t.centre[0], cy: t.centre[1], factor: t.factor, ..p };
                     let u = cx.uniform(&q);
                     cx.pass(&k, &[(0, &u), (3, &acc), (4, &pic), (6, &lut)], cx.tiles());
+                }
+                if self.grow > 0.0 {                        // the matte grown past the key colour's rim
+                    let was = cx.scratch("key.was", plane_bytes(w, h));
+                    cx.enc.copy_buffer_to_buffer(&acc, 0, &was, 0, plane_bytes(w, h));
+                    let gr = cx.uniform(&[self.grow.min(32.0), 0.0f32, 0.0, 0.0]);
+                    let k = cx.kernel("fx_key", SRC, "grow_matte");
+                    cx.pass(&k, &[(0, &u), (3, &acc), (30, &was), (31, &gr)], cx.tiles());
                 }
                 None
             }

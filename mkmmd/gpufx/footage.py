@@ -49,9 +49,10 @@ def ops(ffx, fx, frame):
              "strength": s}]
 
 
-def _key(name, index, size, fit, focus, mirror):
+def _key(name, index, size, fit, focus, mirror, nearest=False):
     """What a fitted clip frame is known by: the clip, its frame, the picture's size and the fit."""
-    return name, int(index), int(size[0]), int(size[1]), fit, float(focus[0]), float(focus[1]), bool(mirror)
+    return name, int(index), int(size[0]), int(size[1]), fit, float(focus[0]), float(focus[1]), bool(mirror), \
+        bool(nearest)
 
 
 def hand(ffx, op, folder, footage_of=None, kept=None):
@@ -60,13 +61,15 @@ def hand(ffx, op, folder, footage_of=None, kept=None):
     With `kept` (Kept) a frame an output before this one fitted for it is taken from there instead (a file mkr-post
     leaves where it is), and a frame decoded here is offered to it for the outputs after this one."""
     c = op["clip"]
-    got = None if kept is None else kept.get(_key(c["name"], c["index"], ffx.size, c["fit"], c["focus"], c["mirror"]))
+    near = bool(c.get("nearest"))
+    got = None if kept is None else kept.get(_key(c["name"], c["index"], ffx.size, c["fit"], c["focus"], c["mirror"],
+                                                  near))
     if got is not None:
         op["clip"] = {"path": got[0], "size": got[1], "keep": True}
         return
     clip = (footage_of or ffx._footage_of)(c["name"])
     rgb = clip.frame(c["index"])
-    small, _ = FT.fitted(rgb, ffx.size, c["fit"], c["focus"], c["mirror"])
+    small, _ = FT.fitted(rgb, ffx.size, c["fit"], c["focus"], c["mirror"], near)
     path = Path(folder) / f"{os.getpid()}-clip{next(_HANDED)}.rgb"
     np.ascontiguousarray(small, np.uint8).tofile(path)
     op["clip"] = {"path": str(path), "size": [int(small.shape[1]), int(small.shape[0])]}
@@ -154,8 +157,8 @@ class Kept:
                 for key in keys:
                     if self.full or self.error is not None:
                         break
-                    _, _, w, h, fit, fx, fy, mirror = key
-                    small, _ = FT.fitted(rgb, (w, h), fit, (fx, fy), mirror)
+                    _, _, w, h, fit, fx, fy, mirror, near = key
+                    small, _ = FT.fitted(rgb, (w, h), fit, (fx, fy), mirror, near)
                     path = self.folder / f"{next(self.names)}.rgb"
                     try:
                         np.ascontiguousarray(small, np.uint8).tofile(path)

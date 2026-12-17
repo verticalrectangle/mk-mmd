@@ -2,7 +2,7 @@
 //! with the CPU path's own code). A clip layer is its clip's frame as the true read decodes it (fx/clip.rs: the clip's
 //! own planes from one long-lived ffmpeg a clip) carried into the frame through its view as mkmmd.table.carried_rgb
 //! carries it (the part the frame shows, shrunk by area first where the view is far, softened, warped bilinear or
-//! bicubic as OpenCV 5's warpAffine, past the clip's edges reflected) and graded by mkmmd.table.trued, every step a
+//! bicubic as OpenCV 5's warpAffine, or nearest to keep a game's pixels hard, past the clip's edges reflected) and graded by mkmmd.table.trued, every step a
 //! kernel of shaders/fx_sky.wgsl or the sticker work's (fx/figure.rs: INTER_AREA, the Gaussian; fx/warp.rs: the
 //! bilinear warp). A sky's picture on a frame (`Picture`) is its segment's layer there, melted by the layer's melts,
 //! or through a smear's window the held picture carried along the new segment's motion (Farneback's flow on the GPU,
@@ -108,8 +108,18 @@ pub struct Layer {
     pub shrink: Option<[u32; 2]>,
     #[serde(default)]
     pub blur: f64,
+    #[serde(default)]
     pub m: [f32; 6],
+    /// Laid on a quad of the scene (mkmmd.core.onquad): the 3 x 3 (row-major) taking a frame pixel's centre (x + 0.5,
+    /// y + 0.5, 1) to the crop's (u, v, 1) up to a scale that is positive where the quad's plane is in front of the
+    /// camera; in place of `m`, the crop whole, no `shrink` or `blur`. Off the quad the crop's edge is held; behind the
+    /// camera, black.
+    #[serde(default)]
+    pub quad: Option<[f32; 9]>,
     pub cubic: bool,
+    /// Each pixel the clip's pixel its map lands nearest (a game's pixels kept hard), not bicubic or bilinear.
+    #[serde(default)]
+    pub nearest: bool,
     #[serde(default)]
     pub grade: Option<Grade>,
     #[serde(default)]
@@ -130,8 +140,22 @@ impl Layer {
 /// (float32) as OpenCV 5's genericWarp takes it: its row terms y * m01 + m02, y * m11 + m12 and column terms m00 * x,
 /// m10 * x worked out here in float32, each product rounded before the sum (shaders/fx_sky.wgsl `cubic`).
 #[allow(clippy::too_many_arguments)]
-pub fn cubic(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu::Buffer, (dw, dh): (u32, u32), m: &[f32; 6],
+pub fn cubic(cx: &mut Ctx, src: &wgpu::Buffer, size: (u32, u32), dst: &wgpu::Buffer, out: (u32, u32), m: &[f32; 6],
              border: u32, cval: [f32; 3]) {
+    remap(cx, "cubic", src, size, dst, out, m, border, cval);
+}
+
+/// cv2.warpAffine(src, M, size, INTER_NEAREST, border), as `cubic` (shaders/fx_sky.wgsl `nearest`: the map's place
+/// rounded half to even, as OpenCV 5 rounds it).
+#[allow(clippy::too_many_arguments)]
+pub fn nearest(cx: &mut Ctx, src: &wgpu::Buffer, size: (u32, u32), dst: &wgpu::Buffer, out: (u32, u32), m: &[f32; 6],
+               border: u32, cval: [f32; 3]) {
+    remap(cx, "nearest", src, size, dst, out, m, border, cval);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn remap(cx: &mut Ctx, entry: &'static str, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu::Buffer,
+         (dw, dh): (u32, u32), m: &[f32; 6], border: u32, cval: [f32; 3]) {
     let rows: Vec<f32> = (0..dh).flat_map(|y| {
         let y = y as f32;
         [y * m[1] + m[2], y * m[4] + m[5]]
@@ -145,7 +169,7 @@ pub fn cubic(cx: &mut Ctx, src: &wgpu::Buffer, (sw, sh): (u32, u32), dst: &wgpu:
         w: dw, h: dh, sw, sh, border, a: sw.max(16) as f32, b: sh.max(16) as f32, v0: [cval[0], cval[1], cval[2], 0.0],
         ..Default::default()
     };
-    run(cx, "cubic", p, &[(1, src), (2, dst), (4, &rows), (5, &cols)], crate::gpu::tiles(dw, dh));
+    run(cx, entry, p, &[(1, src), (2, dst), (4, &rows), (5, &cols)], crate::gpu::tiles(dw, dh));
 }
 
 /// Frame `index` of `s` (its planes `decoded`, read as `input`: Input::Clip) as the true read decodes it (the
@@ -204,7 +228,13 @@ pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Bu
         figure::blur(cx, &pic, &pic, &tmp, size.0, size.1, spec.blur);
     }
     let warped = cx.scratch("sky.warped", plane_bytes(w, h));
-    if spec.cubic {
+    if let Some(q) = &spec.quad {
+        let p = Params { w, h, sw: size.0, sh: size.1, flags: spec.nearest as u32, ..Default::default() };
+        let hm = cx.table("sky.quad", &q[..]);
+        run(cx, "quad_map", p, &[(1, &pic), (2, &warped), (4, &hm)], crate::gpu::tiles(w, h));
+    } else if spec.nearest {
+        nearest(cx, &pic, size, &warped, (w, h), &spec.m, REFLECT_101, [0.0; 3]);
+    } else if spec.cubic {
         cubic(cx, &pic, size, &warped, (w, h), &spec.m, REFLECT_101, [0.0; 3]);
     } else {
         warp::warp(cx, &pic, size, &warped, (w, h), &spec.m, REFLECT_101, [0.0; 3]);
@@ -226,7 +256,12 @@ pub fn layer(cx: &mut Ctx, spec: &Layer, inputs: &[Arc<Decoded>], out: &wgpu::Bu
         return Ok(());
     }
     let Some(g) = &spec.grade else {
-        bail!("sky: {}: a layer with neither a true-colour grade nor ramps", s.path);
+        if spec.quad.is_none() {
+            bail!("sky: {}: a layer with neither a true-colour grade nor ramps", s.path);
+        }
+        figure::copy(cx, &warped, out, w, h);               // a quad's clip in its own colours, as the true read decodes it
+        cx.mark("sky copy");
+        return Ok(());
     };
     let flags = g.gain.is_some() as u32 | (g.power.is_some() as u32) << 1 | (g.saturation.is_some() as u32) << 2
         | (g.knee.is_some() as u32) << 3;

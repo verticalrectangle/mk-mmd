@@ -376,17 +376,19 @@ class KeyFx:
             raise FileNotFoundError(f"fx {fx['index']} (key): no footage to read")
         clip = _ff().clip_of(fx, self._footage_of)
         u = (frame - fx["f0"]) / self.fps
+        near = fx["sample"] == "nearest"
         if fx["view"] is None and fx["grade"] is None:
-            return clip.picture(u, self.size, fx["in"], fx["rate"], fx["loop"], "cover", fx["focus"], fx["mirror"])
+            return clip.picture(u, self.size, fx["in"], fx["rate"], fx["loop"], "cover", fx["focus"], fx["mirror"],
+                                nearest=near)
         from . import table as TBF
         true = fx["grade"] is not None
         if fx["view"] is None:
             pic = clip.picture(u, self.size, fx["in"], fx["rate"], fx["loop"], "cover", fx["focus"], fx["mirror"],
-                               true=true)
+                               true=true, nearest=near)
         else:
             rgb = clip.frame(clip.index(u, fx["in"], fx["rate"], fx["loop"]), true=true)
             D = TB.view_map(fx["view"], self._t(frame), self.size, clip.size, 0.5 / self.fps)
-            pic = TBF.carried_rgb(rgb, D, self.size, clip.size, 0.0)
+            pic = TBF.carried_rgb(rgb, D, self.size, clip.size, 0.0, near)
         return TBF.trued(pic, fx["grade"]) if true else pic
 
     def key_matte(self, fx, frame, img):

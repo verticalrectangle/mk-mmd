@@ -37,8 +37,8 @@ from . import table as TB
 from . import tween as TW
 
 KINDS = ("sky",)
-KEYS = {"sky": {"grade", "clips", "melt", "seed"}}
-DEFAULTS = {"sky": {"grade": None, "melt": None, "seed": 1}}
+KEYS = {"sky": {"grade", "clips", "melt", "seed", "sample", "on"}}
+DEFAULTS = {"sky": {"grade": None, "melt": None, "seed": 1, "sample": "smooth", "on": None}}
 LAYER = {"clip": None, "in": 0.0, "rate": 1.0, "loop": False, "view": None, "lean": None, "at": None, "stretch": None,
          "melt": None, "keep": None, "paper": None, "area": None, "feather": 0.0, "trails": None,
          **{k: None for k in TB.TRUE}}
@@ -83,6 +83,10 @@ def _box(FX, v, what):
 def normalize(spec, out, palette, what):
     """A sky's own keys checked and filled in, in place (`out` has the kind's defaults under `spec`)."""
     FX = _fx()
+    from .colorkey import SAMPLES
+    if out["sample"] not in SAMPLES:
+        raise FX.FxError(f"{what}: sample = {out['sample']!r}: one of {', '.join(map(repr, SAMPLES))} (how its clips are "
+                         f"scaled: smooth, or each pixel the clip's nearest, a game's pixels kept hard)")
     g = spec.get("grade")
     if g is not None and not isinstance(g, dict):
         raise FX.FxError(f"{what}: grade = {g!r}: a table of a grade by warmth's keys (cool, warm, lean, warmth, "
@@ -97,6 +101,12 @@ def normalize(spec, out, palette, what):
                   key=lambda s: s["t"])
     if any(a["t"] == b["t"] for a, b in zip(rows, rows[1:])):
         raise FX.FxError(f"{what}: clips: two segments start on the same second")
+    from . import onquad as OQ
+    out["on"] = OQ.normalize(out["on"], what)
+    if out["on"] is not None:
+        placed = [i for i, s in enumerate(segs) if s.get("view") is not None]
+        if placed:
+            raise FX.FxError(f"{what}: clips[{placed[0]}] view: `on` lays every clip on its object: leave the views out")
     if rows[0]["t"] > out["from"] + 1e-9:
         raise FX.FxError(f"{what}: clips: the first segment starts at {rows[0]['t']:g}, after the sky's `from` "
                          f"({out['from']:g}): give one from its start")

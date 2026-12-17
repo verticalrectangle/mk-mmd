@@ -313,9 +313,10 @@ class SkyFx:
         soften = fx["grade"]["soften"] * clip.size[1]
         rgb = self._sky_frame(fx, i, j, t, clip, n, tables is None)
         if tables is None:
-            out = TBF.trued(TBF.carried_rgb(rgb, D, self.size, clip.size, soften), g)
+            out = TBF.trued(TBF.carried_rgb(rgb, D, self.size, clip.size, soften, fx["sample"] == "nearest"), g)
         else:
-            out, _ = TBF.painted(TBF.carried(rgb, D, self.size, clip.size, soften, True), g, tables)
+            out, _ = TBF.painted(TBF.carried(rgb, D, self.size, clip.size, soften, True, fx["sample"] == "nearest"), g,
+                                 tables)
         if layer["keep"] is None:
             return out, None
         k = 8.0                                                         # the clip's area, worked on an eighth of it

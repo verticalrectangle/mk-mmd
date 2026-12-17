@@ -112,6 +112,7 @@ class Output:
         look = proj.data.get("look", {})
         pal = PAL.get(look.get("palette", "rose-pine-moon"), look.get("slots"))
         self.name, self.src, self.files, self.frames = name, Path(src), dict(files), list(frames)
+        self.drawn = frozenset(self.frames)                # what this output hands mkr-post, in order (a melt's held frame)
         self.size, self.keep = (int(size[0]), int(size[1])), keep
         self.screen = post.get("screen", "graded")
         if self.screen not in ("graded", "over"):
@@ -278,6 +279,10 @@ class Output:
             mine = {s: groups.pop(s) for s in list(groups) if s == -1 or s in self.under}
             img, missed = self._chain(f, img, early, mine)
             bare += missed
+        if fx is not None and f in fx.melts:
+            raise TR.TransitionError(f"frame {f}: a melt is drawn by mkr-post alone, and this frame is finished on the "
+                                     f"CPU (mk post without --no-gpu; no craft type between its effects, no `under` "
+                                     f"effect in its window)")
         if cut:
             try:
                 img = fx.frame(f, img, incoming if nxt else None)
@@ -345,18 +350,26 @@ class Output:
         project without `gpu`). stats as finish's, the darkest luma None for mkr-post to say."""
         f = self.frames[k]
         w = self.wrap
-        if self.gpu is None or (w is not None and (f == w["still"] or w["first"] <= f <= w["last"])):
+        fx, ffx = self.fx, self.ffx
+        hold = fx.hold_op(f) if fx is not None else None          # a melt shows this frame as finished: mkr-post keeps it
+
+        def here():
+            if hold is not None:
+                raise TR.TransitionError(f"frame {f}: a melt shows it as mkr-post finishes it, and it is finished on the "
+                                         f"CPU (mk post without --no-gpu; no craft type between its effects, no `under` "
+                                         f"effect in a window on it)")
             return ("cpu", *self.finish(k))
+        if self.gpu is None or (w is not None and (f == w["still"] or w["first"] <= f <= w["last"])):
+            return here()
         g = f if f in self.files else max((h for h in self.frames if h < f and h in self.files), default=None)
         groups = self.craft.groups(f) if self.craft is not None else {}
         if any(s is not None and s >= 0 for s in groups):         # craft type between named effects: finished here
-            return ("cpu", *self.finish(k))
-        fx, ffx = self.fx, self.ffx
+            return here()
         if ffx is not None:
             ffx.paths.scratch = self.gpu                          # where sticker tiles are written for mkr-post
         entries = ffx.entries(f) if ffx else []
         if fx and fx.active(f) and any(e.get("under") for e in entries):   # `under` effects in a window: here
-            return ("cpu", *self.finish(k))
+            return here()
         img, bare, ops, quad = None, 0, [], None
         if fx and fx.active(f):
             try:
@@ -398,6 +411,13 @@ class Output:
                 raise TR.TransitionError(f"frame {f}: a quad insert is drawn by mkr-post first, and this frame has craft "
                                          f"type under its effects or a frame effect mkr-post cannot draw")
             ops = [quad] + ops
+        if fx is not None and f in fx.melts:                      # a melt: over the finished frame, after its effects
+            try:                                                  # (mkr-post draws this output's frames in order)
+                ops = ops + [fx.melt_op(f, self.files, ffx, self.drawn)]
+            except FileNotFoundError:                             # the frame it holds missing (allowed): the plain cut
+                bare += 1
+        if hold is not None:
+            ops = ops + [hold]
         job = {"k": k, "ops": ops}
         if self._grades is not None and not self._grades.pair.static:    # the grade's colours breathe: this frame's
             job["grade"] = PG.grade(self.graded(f))
@@ -417,7 +437,8 @@ class Output:
             own = P.read_rgba(job["layer"], self.size) if "layer" in job else None      # screen type, for mkr-post
             job["layer"] = str(self.gpu / f"{os.getpid()}-{k}.type.png")
             CRF.write_layer(job["layer"], CRF.as_layer(own, over, self.size))
-        mask = None if g is None or not self.keep or (fx and fx.active(f)) or entries or under else self.src / KP.rel(g)
+        mask = None if g is None or not self.keep or (fx and (fx.active(f) or f in fx.melts)) or entries or under \
+            else self.src / KP.rel(g)
         if mask is not None and mask.exists():
             job["keep"] = str(mask)
         return "gpu", job, (None, int("layer" in job or bool(under)), int("keep" in job), bare)

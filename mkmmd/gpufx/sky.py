@@ -27,6 +27,7 @@ motion is Farneback's flow worked out on the GPU (fx/farneback.rs: OpenCV's algo
 Left to the CPU (picture None): the clear sky's paper, a segment of layers, a clip's trails, a table's segment, a smear
 out of a table, a melt of every pixel under a grade by ramps (SkyFx._sky_melt grades it again through the ramps)."""
 import hashlib
+import json
 import math
 import os
 import shutil
@@ -42,8 +43,10 @@ from .. import picturefx as PFX
 from .. import sky as SKY
 from .. import table as TBF
 from ..core import framefx as FX
+from ..core import onquad as OQ
 from ..core import sky as SY
 from ..core import table as TB
+from ..core import transition as TR
 from .numbers import f32, f32s
 
 CARD = ("h264",)            # codecs the card (VAAPI) decodes to the very planes ffmpeg's software decoder gives
@@ -113,16 +116,44 @@ def inverse(M):
     return f32s(m)
 
 
-def layer(ffx, clip, n, view, grade, soften, frame, ramps=None):
+def on_map(ffx, owner, frame, clip_size):
+    """The map of the clip laid `on` an object by entry `owner` on `frame` (mkmmd.core.onquad.homography from its point
+    layers there); where the object is wholly behind the camera or seen edge on, one that lays it nowhere."""
+    h = face_map(ffx, OQ.keys(owner), frame, clip_size, owner["on"]["turn"], f"fx {owner['index']}")
+    return [0.0] * 8 + [-1.0] if h is None else h
+
+
+def face_map(ffx, keys, frame, clip_size, turn, what):
+    """mkmmd.core.onquad.homography on `frame` from the nine point layers `keys` (an object's box corners and a point a
+    metre above the first): None where the face is wholly behind the camera or seen edge on."""
+    pts = []
+    for key in keys:
+        p = ffx.paths.src / TR.point_rel(key, frame)
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            pts.append(((float(d["p"][0]), float(d["p"][1])), float(d["depth"]), float(d["m"])))
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise FileNotFoundError(f"{p}: a corner of the object {what} lies on is missing (mk build --bake, then "
+                                    f"mk render draws it)") from e
+    return OQ.homography(pts, ffx.size, clip_size, turn)
+
+
+def layer(ffx, clip, n, view, grade, soften, frame, ramps=None, nearest=False, quad=None):
     """Frame `n` of `clip` (a mkmmd.footage.Clip) seen through `view` (a table's) at `frame`'s second, softened by
     `soften` clip px and graded by the true-colour `grade` (TBF.trued(TBF.carried_rgb(clip.frame(n, true=True), D,
     ...))) or by `ramps` (ramps': TBF.painted(TBF.carried(clip.frame(n), D, ...)), OpenCV's read) as fx/sky.rs Layer
-    draws it."""
+    draws it; with `nearest` its pixels kept hard (TBF.carry_plan). With `quad` (on_map's) the clip's whole frame is
+    laid through it instead, unsoftened; `grade` may then be None (the clip's own colours)."""
+    if quad is not None:
+        return {"source": source(clip, opencv=ramps is not None), "index": int(n),
+                "crop": [0, 0, int(clip.size[0]), int(clip.size[1])], "shrink": None, "blur": 0.0,
+                "m": [0.0] * 6, "quad": [f32(v) for v in quad], "cubic": False, "nearest": bool(nearest),
+                "grade": None if ramps is not None or grade is None else _grade(grade), "ramps": ramps}
     D = TB.view_map(view, ffx._t(frame), ffx.size, clip.size, 0.5 / ffx.fps)
-    p = TBF.carry_plan(D, ffx.size, clip.size, soften)
+    p = TBF.carry_plan(D, ffx.size, clip.size, soften, nearest)
     return {"source": source(clip, opencv=ramps is not None), "index": int(n), "crop": [int(v) for v in p["crop"]],
             "shrink": None if p["shrink"] is None else [int(v) for v in p["shrink"]], "blur": float(p["blur"]),
-            "m": inverse(p["M"]), "cubic": bool(p["cubic"]), "grade": None if ramps is not None else _grade(grade),
+            "m": inverse(p["M"]), "cubic": bool(p["cubic"]), "nearest": p["nearest"], "grade": None if ramps is not None else _grade(grade),
             "ramps": ramps}
 
 
@@ -204,8 +235,10 @@ def _segment(ffx, fx, i, frame):
         return None
     n = clip.index(t - seg["t"], lay["in"], lay["rate"], lay["loop"])
     soften = fx["grade"]["soften"] * clip.size[1]
+    quad = None if fx["on"] is None else on_map(ffx, fx, frame, clip.size)
     return {"layer": layer(ffx, clip, n, lay["view"], lay["true"], soften, frame,
-                           ramps(ffx, fx, i, 0) if by_ramps else None), "melts": _melts(ffx, melts)}
+                           ramps(ffx, fx, i, 0) if by_ramps else None, fx["sample"] == "nearest", quad),
+            "melts": _melts(ffx, melts)}
 
 
 def _sky_melts(ffx, fx, frame):

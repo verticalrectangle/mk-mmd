@@ -73,6 +73,10 @@ pub mod sleeve;
 pub mod dust;
 pub mod contours;
 pub mod stitch;
+pub mod turn;
+pub mod ruled;
+pub mod columns;
+pub mod tube;
 pub mod quad;
 pub mod vsticker;
 
@@ -82,7 +86,7 @@ pub const OPS: &[&str] = &["warp", "echo", "slitscan", "lens", "shock", "push", 
                            "pixelsort", "doodle", "mosh", "film", "tint", "halftone", "invert", "inks", "camcorder",
                            "paintapp",
                            "pixels", "screens", "sleeve",
-                           "dust", "contours", "stitch",
+                           "dust", "contours", "stitch", "turn", "ruled", "columns", "hold", "tube",
                            "shapes", "key", "rect", "star", "mist", "sheet", "fuse", "thread", "sky", "quad",
                            "vsticker"];
 
@@ -137,6 +141,11 @@ pub enum Op {
     Dust(dust::Dust),
     Contours(contours::Contours),
     Stitch(stitch::Stitch),
+    Turn(turn::Turn),
+    Ruled(ruled::Ruled),
+    Columns(columns::Columns),
+    Hold(columns::Hold),
+    Tube(tube::Tube),
 }
 
 impl Op {
@@ -189,6 +198,11 @@ impl Op {
             Op::Dust(o) => o,
             Op::Contours(o) => o,
             Op::Stitch(o) => o,
+            Op::Turn(o) => o,
+            Op::Ruled(o) => o,
+            Op::Columns(o) => o,
+            Op::Hold(o) => o,
+            Op::Tube(o) => o,
         }
     }
 }
