@@ -131,3 +131,61 @@ def test_a_time_between_steps_moves_on_the_step_that_holds_it_and_a_shot_may_lig
     for bad in ("101", [float("nan"), 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 2.0]):
         with pytest.raises(SS.StyleError):
             SS.normalize_vector({"style": "vector", "light": bad}, pal, project={})
+
+
+def test_a_door_is_notched_out_of_its_panel_and_its_leaf_swings_inward_on_its_keys():
+    O = R.options({"panels": {"left": 4}, "door": [{"width": 0.62, "open": [[1.0, 0.0], [1.0833, 1.0]]},
+                                                   {"name": "closet", "wall": "back", "width": 0.3}],
+                   "dress": {"back": [["photos"], ["lights"], [], ["poster"], []]}})
+    assert not set(R.DOOR_ROLES) & set(R.DEFAULTS)
+    d = O["doors"][0]
+    p = next(q for q in R.panels(O) if R.door_on(O, q) is d)
+    assert (p["wall"], p["k"]) == ("left", 3)                          # the left wall's front-most panel
+    assert (O["doors"][1]["wall"], O["doors"][1]["panel"]) == ("back", 4)   # the back's last, never the window's
+    (x0, z0), (x1, z1) = R.door_opening(d)
+    ring = R.door_outline(O, p, d)
+    assert [x0, 0.0] in ring.tolist() and [x1, z1] in ring.tolist()
+    assert R._area(ring) == pytest.approx(p["width"] * O["height"] - (x1 - x0) * z1)
+    assert list(R.door_openness(d, [0.5, 1.0, 1.0833, 2.0])) == [0.0, 0.0, 1.0, 1.0]
+    leaf = RP.door_leaf(d, 1)
+    lo, hi = leaf.bbox()
+    assert hi[0] <= 0.01 and lo[0] == pytest.approx(-(x1 - x0) + 0.01, abs=0.01)   # reaches from a right hinge
+    assert R.objects("room", O)["closet"] == "room_closet"
+    assert {"door", "closet"} <= {a["name"] for a in R.card("room", O, {})["use"]["anchor"]}
+    with pytest.raises(R.RoomError, match="window"):
+        R.options({"door": {"wall": "back", "panel": 2, "width": 0.3}})
+    with pytest.raises(R.RoomError, match="does not fit"):
+        R.options({"door": {"width": 1.2}})
+    with pytest.raises(R.RoomError, match="nothing but its door"):
+        R.options({"panels": {"left": 4}, "door": {"width": 0.6}, "dress": {"left": [[], [], [], ["poster"]]}})
+
+
+def test_a_box_round_a_seat_meets_at_its_corners_shows_with_its_wall_and_a_panel_near_its_face_sinks():
+    seat = [-0.68, 0.3, 1.13]
+    O = R.options({"width": 3.2, "depth": 4.0, "front": -1.6, "panels": {"front": 2, "left": 4, "back": 5, "right": 3},
+                   "off": {"left": [3.6666, None, None, None], "right": [1.0, None, None]},
+                   "sky": {"front": False, "box": {"at": seat, "half": 2.45, "gone": 9.0}},
+                   "glow": {"at": [-1.48, 0.82, 1.0], "on": 2.0, "tops": [[-1.5, -0.3, -0.9, 0.9, 0.74]]}})
+    faces = {s: RP.sky_box(O, s).V for s in R.BOX_SIDES}
+    for s, V in faces.items():                       # each face 2 half wide, 1.5 half tall, half out from the seat
+        span = V.max(axis=0) - V.min(axis=0)
+        assert sorted(span) == pytest.approx([0.0, 1.5 * 2.45, 2 * 2.45], abs=0.005)
+        assert 0.5 * (V[:, 2].max() + V[:, 2].min()) == pytest.approx(seat[2])
+    back_corners = {tuple(np.round(v[:2], 6)) for v in faces["back"]}
+    assert {tuple(np.round(v[:2], 6)) for v in faces["left"]} & back_corners           # they meet at the corners
+    assert {tuple(np.round(v[:2], 6)) for v in faces["right"]} & back_corners
+    t = np.array([90, 215, 220, 534, 540]) / 60.0                   # frames: the builder keys exact frame times
+    assert list(R.box_hidden(O, "left", t)) == [1, 1, 0, 0, 1] and list(R.box_hidden(O, "back", t)) == [1] * 5
+    assert R.night_gone(O, "left") == 3.6666
+    p = next(q for q in R.panels(O) if q["name"] == "left0")      # its face 0.17 m out: it may not tip into it
+    loc, rot, hidden = R.pose(O, p, np.array([220, 225, 235, 245, 250]) / 60.0)
+    top_out = loc[:, 0] - p["hinge"][0] + O["height"] * np.sin(-rot[:, 0])
+    assert top_out.max() < R.box_clearance(O, "left") and loc[3, 2] < -1.0 and hidden[-1] == 1
+    pooled = R.pool_panels(O)                         # the lamp's pool, its own objects, out of sight until `on`
+    assert pooled and all(f"pool_{p['name']}" in R.objects("room", O) for p in pooled)
+    assert RP.skirt(O).V[:, 2].min() < -O["height"] and RP.skirt(O).V[:, 1].max() < O["front"]   # hides the sinking
+    assert list(R.pool_hidden(O, np.array([115, 120]) / 60.0)) == [1, 0]
+    top = RP.pool_top(O, 0, 1).V                      # the pool on the desk: on its top, inside it
+    assert "pool_top0" in R.objects("room", O) and top[:, 2].min() > 0.74 and top[:, 0].max() <= -0.9 + 0.005
+    with pytest.raises(R.RoomError):
+        R.options({"width": 3.2, "sky": {"box": {"at": seat, "half": 0.6}}})

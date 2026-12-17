@@ -33,9 +33,20 @@ part of its normal above `side`), stripe_back at its start to stripe_front at it
 stripe, the sole and the heel, perforated with dots `dots` [u, v] apart in the texture, `dot` their radius as a share of
 that, kept `margin` texels off its edges; `laces` `count` level strokes up the front between `z` [lo, hi] (shares of
 the height from the toe box's top to the collar), each a light bar `bar` tall and `half` long either side of the
-middle (metres x S) between two fine ink lines; `ink` the width of every drawn line, metres x S), `shade` (the toon
+middle (metres x S) between two fine ink lines; `ink` the width of every drawn line, metres x S), `badge` (`enabled`
+false; true: one round patch in colour `badge` laid `lift` (metres x S) over the canvas, a mesh and a material of its
+own (スニーカー印) so a look outlines it and gives it its own tone, its middle `at` [degrees from the toe, v] of the
+upper's grid and its half sizes `r` [degrees, v] (give both so it is round on the foot: a degree is the girth there /
+360, a unit of v the height from the welt to the top line); on the tongue it sits at degree 0 above the laces), `pieces`
+(`enabled` false; true: what a drawing outlines becomes geometry and materials of its own, so a look that draws by
+material, a pencil above all, draws a sneaker: the rubber toe cap and foxing of the face laid over the canvas, its
+edge the painted one (スニーカー先), the padded
+collar (スニーカー襟), `laces.count` crossed laces over the tongue laid `laces.lift` (metres x S) over the canvas between
+`laces.v` [lo, hi], each rung an X `laces.half_deg` degrees either side of the front and `laces.width` (v) wide
+(スニーカー紐), and the sole's wall split at `tread` (a share of its height) into its upper band and a tread band under
+it (スニーカー溝): a line along the sole's side), `shade` (the toon
 shade multipliers of the `upper` [0.84, 0.80, 0.90] and the `sole` [0.84, 0.82, 0.80]: lighter keeps a pale shoe pale
-in its shade); `[colors.sneakers]` upper, cap, sole, lace, speckle, stripe_front, stripe_back, panel, dot, tread, ink
+in its shade); `[colors.sneakers]` upper, cap, sole, lace, speckle, stripe_front, stripe_back, panel, dot, tread, badge, ink
 (the outlines of the rubber, the stripes and the laces, and the sole's top edge). Materials スニーカー (upper and
 collar, painted) and スニーカー底 (sole)."""
 import numpy as np
@@ -62,6 +73,9 @@ DEFAULTS = {"shoe": {}, "under_gap": 0.0015,
             "stripe": {"front": [52.0, 0.20], "back": [172.0, 0.86], "width": 0.16, "taper": 0.35},
             "tread": {"v": [0.0, 0.45], "width": 0.24, "pitch": 0.012, "line": 0.07},
             "shade": {"upper": [0.84, 0.80, 0.90], "sole": [0.84, 0.82, 0.80]},
+            "badge": {"enabled": False, "at": [0.0, 0.86], "r": [12.0, 0.06], "lift": 0.0006},
+            "pieces": {"enabled": False, "tread": 0.45,
+                       "laces": {"count": 5, "v": [0.40, 0.80], "half_deg": 15.0, "width": 0.035, "lift": 0.0022}},
             "paint": {"enabled": False, "cap": [0.44, 0.47],
                       "stripe": {"start": [0.97, 0.75], "via": [0.72, 0.10], "end": [0.45, 0.02],
                                  "width": [0.039, 0.010]},
@@ -69,9 +83,17 @@ DEFAULTS = {"shoe": {}, "under_gap": 0.0015,
                       "laces": {"count": 4, "z": [0.22, 0.88], "half": 0.017, "bar": 0.0045}, "ink": 0.0008}}
 COLORS = {"upper": "#efdeeb", "cap": "#f6f6e8", "sole": "#f6f6e8", "lace": "#faf8f2", "speckle": "#6a645d",
           "stripe_front": "#93b1f2", "stripe_back": "#c98af0", "panel": "#f6f6e8", "dot": "#8a8290",
-          "tread": "#4f4a44", "ink": "#3b3540"}
+          "tread": "#4f4a44", "badge": "#e8742c", "ink": "#3b3540"}
 MAT_UPPER = "スニーカー"
 MAT_SOLE = "スニーカー底"
+MAT_BADGE = "スニーカー印"
+MAT_PIECES = ("スニーカー先", "スニーカー襟", "スニーカー紐", "スニーカー溝")     # rubber, collar, laces, tread
+
+
+def mat_names(c):
+    """The part's material names in order for the spec `c`: upper and sole, the badge's, the pieces'."""
+    return ([MAT_UPPER, MAT_SOLE] + ([MAT_BADGE] if c["badge"]["enabled"] else [])
+            + (list(MAT_PIECES) if c["pieces"]["enabled"] else []))
 PAINT_SIZE = (2048, 512)
 
 
@@ -116,6 +138,69 @@ def face_texture(col, c, size=(1024, 256)):
         img = np.where(bar[..., None], col["lace"], img)
         ink = (ink & ~bar) | WR.ink_edges(bar)
     return WR._rgba(np.where(ink[..., None], col["ink"], img))
+
+
+def badge_patch(P, N, uu, bd, S, n=8):
+    """The badge: a round patch over the upper's grid P (J, K1, 3) with its normals N, laid `lift` x S off it along them;
+    its middle `at` [degrees from the toe, v] and half sizes `r` [degrees, v]; the grid's column u are `uu` (J + 1,),
+    its rows v evenly 0 (the welt) to 1 (the top line). A square grid mapped onto the disc: quads only."""
+    s = np.linspace(-1.0, 1.0, n + 1)
+    X, Y = np.meshgrid(s, s, indexing="ij")
+    dx, dy = X * np.sqrt(1.0 - 0.5 * Y * Y), Y * np.sqrt(1.0 - 0.5 * X * X)
+    return surface_patch(P, N, uu, bd["at"][0] + bd["r"][0] * dx, bd["at"][1] + bd["r"][1] * dy, bd["lift"] * S, 2,
+                         "badge")
+
+
+def surface_patch(P, N, uu, deg, v, lift, mat, tag):
+    """Quads over the upper's grid P (J, K1, 3) (normals N, column u `uu`) at the grid points (deg, v) (two arrays of
+    one shape (a, b): degrees from the toe, v from the welt), laid `lift` metres off it along its normals."""
+    J, K1 = P.shape[:2]
+    u = (0.5 + np.asarray(deg, float) / 360.0) % 1.0
+    v = np.clip(np.asarray(v, float), 0.0, 1.0)
+    jf = np.interp(u, uu, np.arange(J + 1, dtype=float))
+    kf = v * (K1 - 1)
+    j0 = np.floor(jf).astype(int) % J
+    k0 = np.minimum(np.floor(kf).astype(int), K1 - 2)
+    a, b = (jf - np.floor(jf))[..., None], (kf - k0)[..., None]
+    j1 = (j0 + 1) % J
+
+    def lerp(A):
+        return ((1 - a) * (1 - b) * A[j0, k0] + a * (1 - b) * A[j1, k0] + (1 - a) * b * A[j0, k0 + 1]
+                + a * b * A[j1, k0 + 1])
+    nrm = lerp(N)
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=-1, keepdims=True), 1e-9)
+    V = (lerp(P) + nrm * lift).reshape(-1, 3)
+    a, b = u.shape
+    quads = [(i * b + k, i * b + k + 1, (i + 1) * b + k + 1, (i + 1) * b + k) for i in range(a - 1) for k in range(b - 1)]
+    p = G.Patch(V, quads, np.full((4 * len(quads), 2), 0.5), None, mat, tag)
+    return G.orient_outward(p, V - nrm.reshape(-1, 3))
+
+
+def lace_patches(P, N, uu, lc, S, mat):
+    """The crossed laces: per rung two diagonal strips over the front (the second a hair higher where they cross)."""
+    lo, hi = lc["v"]
+    n = int(lc["count"])
+    dv = 0.35 * (hi - lo) / max(n, 1)
+    s = np.linspace(0.0, 1.0, 9)[:, None]
+    t = np.array([-1.0, 1.0])[None, :]
+    out = []
+    for k in range(n):
+        vk = lo + (hi - lo) * (k + 0.5) / n
+        for i, sg in enumerate((1.0, -1.0)):
+            deg = sg * lc["half_deg"] * (2.0 * s - 1.0) + 0.0 * t
+            v = vk - dv + 2.0 * dv * s + 0.5 * lc["width"] * t
+            out.append(surface_patch(P, N, uu, deg, v, lc["lift"] * S * (1.0 + 0.6 * i), mat, "lace"))
+    return out
+
+
+def split_patch(p, keep, mat, tag):
+    """The faces of patch `p` where `keep` (one bool per face) as a patch of material `mat` (the vertices all kept)."""
+    keep = np.asarray(keep, bool)
+    sizes = [len(f) for f in p.f]
+    starts = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+    rows = [r for f, st, k in zip(p.f, starts, keep) if k for r in range(st, st + len(f))]
+    return G.Patch(p.v, [f for f, k in zip(p.f, keep) if k], None if p.uv is None else np.asarray(p.uv)[rows], None,
+                   mat, tag)
 
 
 def sole_texture(col, c, size=(256, 64)):
@@ -474,12 +559,14 @@ def paint_face(col, pc, F, P, N, uu, z_w, z_cap, size=PAINT_SIZE):
     return WR._rgba(np.where(ink[..., None], col["ink"], img))
 
 
-def sneakers(fit, cfg, soup, under=None, grids=None):
+def sneakers(fit, cfg, soup, under=None, grids=None, mi=None):
     """Both shoes into `soup` (material 0 the upper and collar, 1 the sole); `under` (an outfit_fit Skin or None): the
     garments built before them, which the canvas clears too; `grids` (a dict or None) gets each side's upper as
     (Foot, grid, normals, uu, z_w, z_cap) in the face's column order. Returns info per side and the closest distance of
     the canvas to the skin and to those garments."""
     c = SP.merge(DEFAULTS, cfg)
+    mi = mi or {n: i for i, n in enumerate(mat_names(c))}
+    pc = c["pieces"]
     shoe = SP.merge(SP.merge(LG.DEFAULTS["shoe"], SHOE), c["shoe"])
     res = {}
     for side in ("L", "R"):
@@ -501,8 +588,19 @@ def sneakers(fit, cfg, soup, under=None, grids=None):
         if grids is not None:
             grids[side] = (F, P.copy(), U["n"].copy(), uu, U.get("z_w", float(P[:, 0, 2].mean())),
                            U.get("z_cap", float(P[:, 0, 2].mean())))
+        badge = badge_patch(P, U["n"], uu, c["badge"], F.S) if c["badge"]["enabled"] else None
+        if badge is not None:
+            badge.mat = mi[MAT_BADGE]
+        laces = lace_patches(P, U["n"], uu, pc["laces"], F.S, mi[MAT_PIECES[2]]) if pc["enabled"] else []
         upper = LG.grid_patch(P, uu, vv, 0, "upper")
         upper = G.orient_outward(upper, np.repeat(np.array([F.c_a[0], F.c_a[1], U["z_p"]])[None], len(upper.v), 0))
+        uppers = [upper]
+        if pc["enabled"]:                     # the rubber toe cap and foxing (where the face paints them), laid over
+            cp = c["cap"]
+            deg = np.linspace(-180.0, 180.0, 145)[:, None] * np.ones((1, 5))
+            top = np.maximum(cp["v"] * np.sqrt(np.clip(1.0 - (deg / cp["deg"]) ** 2, 0.0, 1.0)), c["foxing"])
+            v = top * np.linspace(0.0, 1.0, 5)[None, :]
+            uppers.append(surface_patch(P, U["n"], uu, deg, v, 0.0015 * S, mi[MAT_PIECES[0]], "rubber"))
         collar = LG.build_collar(F, shoe, U)
         if srf_u is not None:
             collar.v = clear_points(F, srf_u, collar.v, c["under_gap"] * S)
@@ -514,19 +612,27 @@ def sneakers(fit, cfg, soup, under=None, grids=None):
         wall.uv = np.column_stack([u_w, (z - z.min()) / max(np.ptp(z), 1e-6)])
         for p in sole["patches"][1:]:
             p.uv = np.column_stack([np.full(len(p.uv), 0.05), np.full(len(p.uv), 0.95)])         # plain rubber
+        soles = [(p, 1) for p in sole["patches"]]
+        if pc["enabled"]:                     # the wall's tread band under a line along its side
+            sizes = [len(f) for f in wall.f]
+            st = np.concatenate([[0], np.cumsum(sizes)[:-1]])
+            vf = np.array([wall.uv[a:a + n_, 1].mean() for a, n_ in zip(st, sizes)])
+            low = vf < pc["tread"]
+            soles = ([(split_patch(wall, ~low, 1, "sole"), 1), (split_patch(wall, low, mi[MAT_PIECES[3]], "tread"),
+                                                                  mi[MAT_PIECES[3]])]
+                     + [(p, 1) for p in sole["patches"][1:]])
         donors = LG.foot_donors(F)
         bone = f"{F.name}足首"
         canvas = np.concatenate([upper.v, collar.v])
         d, _, _, _ = F.srf.closest(canvas)
         d_u = float(_over(F, srf_u, canvas)[0].min()) if srf_u is not None else None
-        for p in (upper, collar):
+        parts = [(p, p.mat) for p in uppers] + [(collar, mi[MAT_PIECES[1]] if pc["enabled"] else 0)] + soles
+        parts += [(badge, mi[MAT_BADGE])] if badge is not None else []
+        parts += [(p, p.mat) for p in laces]
+        for p, m in parts:
             F.patch_world(p)
             p.w = fit.weights_for(p.v, donors, default=bone)
-            soup.add(p, 0)
-        for p in sole["patches"]:
-            F.patch_world(p)
-            p.w = fit.weights_for(p.v, donors, default=bone)
-            soup.add(p, 1)
+            soup.add(p, m)
         res[side] = {"min_dist": float(d.min()), "under_dist": d_u, "collar_z": float(P[:, -1, 2].max()),
                      "sole_height": sole["height"], "sole_min_z": sole["min_z"]}
     res["min_dist"] = min(res[s]["min_dist"] for s in ("L", "R"))
@@ -547,9 +653,11 @@ def build(ctx):
     cfg = SP.merge(DEFAULTS, ctx.cfg)
     fit = OU.make_fit(ctx)
     col = WR.colours(ctx, "sneakers", COLORS)
-    soup = G.Soup("sneakers", [MAT_UPPER, MAT_SOLE])
+    badge = cfg["badge"]["enabled"]
+    names = mat_names(cfg)
+    soup = G.Soup("sneakers", names)
     grids = {}
-    info = sneakers(fit, cfg, soup, garments_under(ctx), grids)
+    info = sneakers(fit, cfg, soup, garments_under(ctx), grids, {n: i for i, n in enumerate(names)})
     if cfg["paint"]["enabled"]:
         F, P, N, uu, z_w, z_cap = grids["L"]
         face = paint_face(col, cfg["paint"], F, P, N, uu, z_w, z_cap)
@@ -558,6 +666,14 @@ def build(ctx):
     sh = cfg["shade"]
     mats = [WR.material(ctx, MAT_UPPER, "upper", col["upper"], face, shadow=tuple(sh["upper"]), double_sided=True),
             WR.material(ctx, MAT_SOLE, "sole", col["sole"], sole_texture(col, cfg), shadow=tuple(sh["sole"]))]
+    if badge:
+        flat = WR._rgba(np.broadcast_to(np.asarray(col["badge"], float), (8, 8, 3)))
+        mats.append(WR.material(ctx, MAT_BADGE, "badge", col["badge"], flat, shadow=tuple(sh["upper"])))
+    if cfg["pieces"]["enabled"]:
+        for name, en, key, shade in zip(MAT_PIECES, ("rubber", "collar", "laces", "tread"), ("cap", "upper", "lace", "tread"),
+                                        (sh["upper"], sh["upper"], sh["upper"], sh["sole"])):
+            flat = WR._rgba(np.broadcast_to(np.asarray(col[key], float), (8, 8, 3)))
+            mats.append(WR.material(ctx, name, en, col[key], flat, shadow=tuple(shade)))
     under = f", {info['under_dist'] * 1000:.1f} mm off what is under it" if info["under_dist"] is not None else ""
     ctx.log(f"collars at {info['L']['collar_z']:.3f} m, soles {info['L']['sole_height'] * 1000:.0f} mm, canvas at least "
             f"{info['min_dist'] * 1000:.1f} mm off the skin{under}")

@@ -28,17 +28,28 @@ window panel; an item that does not fit its panel is refused), `window` ({panel 
 [0.5, 0.44], frame 0.015 (its pale frame's width), rings (none, or [inner, outer]: how far two bands of the lamp's
 light, `halo` then the dimmer `halo2`, reach beyond its frame on the outside, hugging it)}: the front wall's small
 window, its middle on the two panels' seam; false:
-none), `seat` ([0, 0.2, 0.5]: an anchor only), `glow` ({at, radius 0.95}: a lamp's amber pool glued on the walls
-round `at`, three rings), `sky` ({distance 80, height 70, below 200, front true, night true}: a backdrop card round
+none), `seat` ([0, 0.2, 0.5]: an anchor only), `glow` ({at, radius 0.95, on}: a lamp's amber pool glued on the walls
+round `at`, three rings; with `on` (a clip second) the pool is its own object on each panel, `<name>_pool_<panel>`,
+out of sight until the step that holds `on` and with its panel; `tops` [[x0, y0, x1, y1, z], ...]: level
+rectangles in the room's frame (a desk's top) the pool also lies on, `<name>_pool_top<k>`), `sky` ({distance 80, height 70, below 200, front true,
+night true, box}: a backdrop card round
 each open side, facing the box, in the flat key colour footage replaces, one before the front in `night`; with
 `night` a plum card half a metre before each side's, hidden from its wall's first panel's step; the backdrops cast no
-shadow), `house` ({at [-5,
+shadow; `box` {at (the room's own frame), half 2.4, gone}: three more key-coloured faces `<name>_box_left|back|right`,
+each `half` out from `at` behind its wall, 2 half wide and 1.5 half tall about at's height (the faces of a box round a
+seat, each a 90-degree 4:3 picture seen from it, meeting at the back corners), each shown from its wall's first panel's
+step until `gone`; a panel whose face is nearer than it is tall tips only as
+far as its face allows and sinks below the floor instead, gone as soon, and a night card `<name>_skirt` hangs
+under the floor's front edge so it is never seen there), `house` ({at [-5,
 60], height 3.4, window 2.0, open (none, or [[t, openness 0..1], ...]: its casement's two leaves swing outward,
 eased between the keys), rings (the same bands beyond its window, clipped to its walls)}: a far cut-paper house facing -Y),
 `seed` (1). Motion is held on `step` poses a second from `step_from`.
 
 Objects `<name>_floor`, `<name>_<wall><k>` (a panel and what hangs on it, its origin the middle of its lower edge),
-`<name>_ceiling0` / `1` (origin on the hinge), with `sky` `<name>_sky_left|back|right|top|front` and
+`<name>_ceiling0` / `1` (origin on the hinge), with `door` `<name>_<door name>` (its panel's child, origin on its
+hinge; `door` {name, wall, panel, width, height, at, hinge, open, swing} or a list of them: each opening notched out of
+its panel, the leaf swung
+inward on `open` keys; roles `leaf`, `knob`), with `sky` `<name>_sky_left|back|right|top|front` and
 `<name>_night_left|back|right|top`, with `house` `<name>_house`, `<name>_house_window` (the light inside) and
 `<name>_house_leaf_L` / `_R` (origin on each hinge). Materials `<name>_<role>` (mkmmd.core.paper_room.ROLES). Anchors
 `seat`, `sill`, `peep`, `wall_<wall>`, `<wall><k>`, `ceiling<k>`, `house_window`. Flat card: tagged
@@ -69,12 +80,13 @@ def _mat(name, col):
 def paper_room(name, coll, root, slots=None):
     slots = dict(slots or {})
     O = R.options(slots)
-    roles = SK.roles(slots, R.ROLES, "paper_room")
+    roles = SK.roles(slots, {**R.ROLES, **R.DOOR_ROLES} if O["doors"] else R.ROLES, "paper_room")
     sc = bpy.context.scene
     f0, fps = float(sc.get("mk_frame0", sc.frame_start)), sc.render.fps / sc.render.fps_base
     if O["step"] > fps:
         raise ValueError(f"paper_room: step = {O['step']:g} poses a second is more than the scene's {fps:g} frames")
-    mats = [_mat(f"{name}_{k}", SK.rgb(roles[k], slots, f"paper_room: {k}")) for k in R.MATS]
+    mats = [_mat(f"{name}_{k}", SK.rgb(roles[k], slots, f"paper_room: {k}"))
+            for k in R.MATS + (tuple(R.DOOR_ROLES) if O["doors"] else ())]
 
     def mat_of(i):
         return mats[i]
@@ -92,9 +104,31 @@ def paper_room(name, coll, root, slots=None):
     obj("floor", RP.floor(O, seed))
     keys, times, interp = PT.key_times(sc.frame_start, sc.frame_end, f0, fps, O["step"], O["step_from"])
     times = np.asarray(times)
+    pooled = {p["name"] for p in R.pool_panels(O)} if O["glow"] is not None and O["glow"]["on"] is not None else set()
     for p in R.panels(O):
         o = obj(p["name"], RP.panel(O, p, seed + 1000 + R.hash_name(p["name"])), loc=p["hinge"])
         o.rotation_euler = (0.0, 0.0, math.radians(p["yaw"]))
+        if p["name"] in pooled:                             # the lamp's pool rides its panel, out of sight until `on`
+            po = SH.mesh_object(ob[f"pool_{p['name']}"], RP.pool(O, p, seed + 1000 + R.hash_name(p["name"])), coll, o,
+                                mat_of)
+            SH.exempt(po, FLAT)
+            po.display.show_shadows = False
+            ph = R.pool_hidden(O, times)
+            if p["off"] is not None:
+                ph = np.maximum(ph, R.pose(O, p, times)[2])
+            set_fcurve(po, "hide_render", 0, keys, ph, interp="CONSTANT")
+        d = R.door_on(O, p)
+        leaf = None
+        if d is not None:                                   # the leaf rides its panel, swinging inward on its keys
+            (x0, _z0), (x1, _z1) = R.door_opening(d)
+            hinge_x, sd = (x1, 1.0) if d["hinge"] == "right" else (x0, -1.0)
+            leaf = SH.mesh_object(ob[d["name"]], RP.door_leaf(d, seed + 2000 + R.hash_name(d["name"])), coll, o, mat_of,
+                                  loc=(hinge_x, 0.0, 0.0))
+            leaf.rotation_mode = "XYZ"
+            SH.exempt(leaf, FLAT)
+            if d["open"]:
+                set_fcurve(leaf, "rotation_euler", 2, keys, sd * math.radians(d["swing"]) * R.door_openness(d, times),
+                           interp=interp)
         if p["off"] is None:
             continue
         pk, pt = keys, times
@@ -111,6 +145,8 @@ def paper_room(name, coll, root, slots=None):
             set_fcurve(o, "location", c, pk, loc[:, c], interp=interp)
             set_fcurve(o, "rotation_euler", c, pk, rot[:, c], interp=interp)
         set_fcurve(o, "hide_render", 0, pk, hidden, interp="CONSTANT")
+        if leaf is not None:                                # out of sight with its panel
+            set_fcurve(leaf, "hide_render", 0, pk, hidden, interp="CONSTANT")
     for f in R.flaps(O):
         o = obj(f["name"], RP.flap(O, f, seed + 3000 + f["k"]), loc=f["hinge"])
         if f["off"] is None:
@@ -122,12 +158,21 @@ def paper_room(name, coll, root, slots=None):
     if O["sky"] is not None:
         for side in ("left", "back", "right", "top") + (("front",) if O["sky"]["front"] else ()):
             obj(f"sky_{side}", RP.sky(O, side))
+        for side in (R.BOX_SIDES if O["sky"]["box"] is not None else ()):
+            o = obj(f"box_{side}", RP.sky_box(O, side))
+            set_fcurve(o, "hide_render", 0, keys, R.box_hidden(O, side, times), interp="CONSTANT")
+        if O["sky"]["box"] is not None:
+            obj("skirt", RP.skirt(O))
         for side in (R.SIDES if O["sky"]["night"] else ()):
             o = obj(f"night_{side}", RP.sky(O, side, night=True))
             t = R.night_gone(O, side)
             if t is not None:
                 set_fcurve(o, "hide_render", 0, keys, (times + 1e-6 >= R.start(O, t)).astype(float),
                            interp="CONSTANT")
+    for k in range(len(O["glow"]["tops"]) if O["glow"] is not None else 0):   # the pool on a desk's top, from `on`
+        o = obj(f"pool_top{k}", RP.pool_top(O, k, seed + 5000 + k))
+        o.display.show_shadows = False
+        set_fcurve(o, "hide_render", 0, keys, R.pool_hidden(O, times), interp="CONSTANT")
     if O["house"] is not None:
         obj("house", RP.house(O, seed + 4000))
         obj("house_window", RP.house_window(O, seed + 4001))

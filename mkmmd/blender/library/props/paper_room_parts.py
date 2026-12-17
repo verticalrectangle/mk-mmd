@@ -207,6 +207,13 @@ def panel(O, p, seed):
                                      r=0.002, mat=R.MI["blind"]))
             out.append(S.tube(np.array([[x0 + 0.02, -0.016, zb], [x1 - 0.02, -0.016, zb]]), 0.006, sides=8,
                               mat=R.MI["frame"]))
+    elif R.door_on(O, p) is not None:
+        d = R.door_on(O, p)
+        out.append(_slab(R.door_outline(O, p, d), 0.0, CARD, face, seed, back="outer"))
+        (x0, _z0), (x1, z1) = R.door_opening(d)
+        f = 0.04                                          # its trim inside: two jambs and the head
+        for j, q in enumerate([_rect(x0 - f, 0.0, x0, z1), _rect(x1, 0.0, x1 + f, z1), _rect(x0 - f, z1, x1 + f, z1 + f)]):
+            out.append(_panel(q, -0.0005 - PAPER, "frame", seed + 3 + j))
     else:
         out.append(_slab(R.peep_outline(O, p), 0.0, CARD, face, seed, back="outer"))
         if p["wall"] == "front" and O["peep"] is not None:
@@ -234,8 +241,8 @@ def panel(O, p, seed):
                           _rect(lo - f, z0, lo, z1) if p["k"] == 0 else _rect(hi, z0, hi + f, z1)]
                 for j, q in enumerate(pieces):
                     out.append(_panel(q, yy, "frame", seed + 3 + j))
-    if not p["window"]:
-        out += glow(O, p, seed + 100)
+    if not p["window"] and R.door_on(O, p) is None and (O["glow"] is None or O["glow"]["on"] is None):
+        out += glow(O, p, seed + 100)          # with `glow.on` the pool is its own object (pool), shown from then
     out += dressing(O, p, seed + 200)
     return S.merge(out)
 
@@ -262,6 +269,51 @@ def floor(O, seed):
         parts.append(_panel(_rect(x - 0.004, y0 - m + 0.02, x + 0.004, y1 + m - 0.02), -PAPER - 0.0004, "floor2",
                             seed + k))
     return S.merge(parts).rot(rx=-90.0)
+
+
+def pool(O, p, seed):
+    """The lamp's pool on panel `p` as its own mesh (`glow.on`): the panel's child, in its canonical frame."""
+    return S.merge(glow(O, p, seed + 100))
+
+
+def pool_top(O, k, seed):
+    """The lamp's pool on top `k` (glow.tops): its rings as level paper plates just over the top, the middle one up."""
+    z = O["glow"]["tops"][k][4]
+    out = []
+    for q, ring in R.top_discs(O, k):
+        m = S.rounded_panel(P.cut(q, seed + ring, SNIP_FINE), PAPER, r_edge=0.4 * PAPER, n=2, r_back=0.4 * PAPER,
+                            mat=_mi(("pool", "pool2", "pool3")[ring]))
+        out.append(m.moved((0.0, 0.0, z + 0.002 + (3 - ring) * LAYER)))
+    return S.merge(out)
+
+
+def sky_box(O, side):
+    """`side`'s face of the box round sky.box's `at`: `half` out, 2 half wide and 1.5 half tall about at's height (a
+    90-degree 4:3 picture seen from `at`), facing it, in the key colour."""
+    b = O["sky"]["box"]
+    (x, y, z), h = b["at"], b["half"]
+    c, n = {"left": ((x + h, y, z), (-1.0, 0.0, 0.0)), "right": ((x - h, y, z), (1.0, 0.0, 0.0)),
+            "back": ((x, y + h, z), (0.0, -1.0, 0.0))}[side]
+    w, t = 2.0 * h, 1.5 * h
+    a = np.cross((0.0, 0.0, 1.0), n)                      # along the face
+    out = [S.quad_in_plane(c, n, (0.0, 0.0, 1.0), (w, t), mat=R.MI["key"])]
+    b = BOX_BORDER                                          # a night border a hair before it: the cut-out look lifts
+    for du, dz, sw, sh in ((0.0, 0.5 * (t - b), w, b), (0.0, -0.5 * (t - b), w, b),   # a piece off its coverage, and a
+                           (0.5 * (w - b), 0.0, b, t), (-0.5 * (w - b), 0.0, b, t)):  # key-green rim would stay unkeyed
+        q = np.asarray(c) + du * a + dz * np.array([0.0, 0.0, 1.0]) + 0.002 * np.asarray(n)
+        out.append(S.quad_in_plane(tuple(q), n, (0.0, 0.0, 1.0), (sw, sh), mat=R.MI["night"]))
+    return S.merge(out)
+
+
+BOX_BORDER = 0.08                                           # metres of night round each box face
+
+
+def skirt(O):
+    """With sky.box: a night card hanging under the floor's front edge, a panel's height and more deep, so a panel
+    sinking below the floor is never seen under it from the front."""
+    W, H = O["width"], O["height"]
+    return S.quad_in_plane((0.0, O["front"] - 0.005, -0.5 * (H + 0.3)), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0),
+                           (W + 0.02, H + 0.3), mat=R.MI["night"])
 
 
 def sky(O, side, night=False):
@@ -320,6 +372,25 @@ def house_window(O, seed):
     ww, wh = 0.16 * H, 0.2 * H
     return _slab(_rect(x - 0.5 * ww - 0.05, h["window"] - 0.5 * wh - 0.05, x + 0.5 * ww + 0.05,
                        h["window"] + 0.5 * wh + 0.05), y + 0.25, y + 0.27, "lit", seed, spacing=0.2)
+
+
+def door_leaf(d, seed):
+    """Door `d`'s leaf about its hinge (origin, on the floor at the opening's edge, in its panel's canonical frame):
+    a plate of card in the opening reaching from the hinge across it, two cut-paper insets and a knob each side.
+    Material indices `leaf` and `knob` follow MATS (len(MATS) and the next)."""
+    md, mk = len(R.MATS), len(R.MATS) + 1
+    w, h = d["width"] - 0.01, d["height"] - 0.005
+    s = -1.0 if d["hinge"] == "right" else 1.0            # the way the leaf reaches from its hinge
+    a, b = sorted((0.0, s * w))
+    out = [_slab(_rect(a, 0.005, b, h), 0.002, CARD - 0.002, md, seed, spacing=0.15)]
+    m = 0.12 * w
+    for j, (z0, z1) in enumerate(((0.12 * h, 0.45 * h), (0.55 * h, 0.9 * h))):
+        for k, yy in enumerate((-PAPER - 0.0005, CARD + 0.0005)):
+            out.append(_panel(_rect(a + m, z0, b - m, z1), yy, "frame", seed + 1 + 2 * j + k))
+    kx = s * (w - 0.08)
+    for yy in (-0.03, CARD + 0.03):
+        out.append(S.rounded_box((0.05, 0.05, 0.05), (kx, yy, 0.95), r=0.02, k=2, mat=mk))
+    return S.merge(out)
 
 
 def house_leaf(O, side, seed):
