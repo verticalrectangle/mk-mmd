@@ -160,36 +160,41 @@ def footprint(D, size, table, pad):
     return x0, y0, x1, y1
 
 
-def carried(rgb, D, size, table, soften, warmth=False):
+def carried(rgb, D, size, table, soften, warmth=False, nearest=False):
     """What the grade reads of a clip frame `rgb` (uint8 RGB, a table of `table` (w, h) px) as a frame of `size` shows it
     through the 2 x 3 map `D` (table px -> frame px): its luma (float32 0..255, OpenCV's; with `warmth` (h, w, 2), the
     luma and warmth of luma_warmth) carried into the frame, the part the frame shows only, shrunk by area first where
-    the view is far, softened by `soften` (clip px) and where the view is close, past the clip's edges reflected."""
-    return _carried(rgb, D, size, table, soften, luma_warmth if warmth else lambda c: luma8(c).astype(np.float32))
+    the view is far, softened by `soften` (clip px) and where the view is close, past the clip's edges reflected; with
+    `nearest` each pixel the clip's pixel it lands nearest (carry_plan)."""
+    return _carried(rgb, D, size, table, soften, luma_warmth if warmth else lambda c: luma8(c).astype(np.float32),
+                    nearest)
 
 
-def carried_rgb(rgb, D, size, table, soften):
+def carried_rgb(rgb, D, size, table, soften, nearest=False):
     """A clip frame `rgb` (uint8 RGB, a table of `table` (w, h) px) carried into a frame of `size` through the 2 x 3 map
     `D` (table px -> frame px) as `carried` carries its luma, its colours whole (a true-colour grade's): float32 RGB
     (h, w, 3) 0..1."""
-    out = _carried(rgb, D, size, table, soften, lambda c: c.astype(np.float32) * np.float32(1.0 / 255.0))
+    out = _carried(rgb, D, size, table, soften, lambda c: c.astype(np.float32) * np.float32(1.0 / 255.0), nearest)
     return np.clip(out, 0.0, 1.0, out=out)
 
 
-def carry_plan(D, size, table, soften):
+def carry_plan(D, size, table, soften, nearest=False):
     """How `_carried` carries a clip frame of `table` (w, h) px into a frame of `size` through the 2 x 3 map `D` (table px
     -> frame px), as numbers (mkmmd.gpufx.sky draws the same on the GPU): {crop: (x0, y0, x1, y1), the part of the frame
     read (footprint); shrink: (sw, sh) it is shrunk to by area first where the view is far (SHRINK), or None; blur: the
     sigma of the Gaussian it is softened by (`soften` clip px, and where the view is close: SOFTEN), 0 for none; M: the
     2 x 3 map (float64) from the (shrunk) crop's px to the frame's; cubic: warped bicubic (the view enlarges it), else
-    bilinear}."""
+    bilinear; nearest: with `nearest`, each pixel the clip's pixel it lands nearest, never shrunk nor softened but by
+    `soften` (a game's pixels kept hard)}."""
     z = TB.zoom_of(D)
     pad = 4.0 / min(z, 1.0) + 3.0 + 3.0 * soften
     x0, y0, x1, y1 = footprint(D, size, table, pad)
     M = np.asarray(D, np.float64).copy()
     M[:, 2] += M[:, :2] @ np.array([x0, y0], float)             # the crop's px -> frame px
     shrink, blur = None, 0.0
-    if z < SHRINK:
+    if nearest:                                                 # nothing shrunk or softened but by `soften`
+        pass
+    elif z < SHRINK:
         f = z / SHRINK
         sw, sh = max(int(round((x1 - x0) * f)), 1), max(int(round((y1 - y0) * f)), 1)
         fx_, fy_ = sw / (x1 - x0), sh / (y1 - y0)
@@ -199,14 +204,15 @@ def carry_plan(D, size, table, soften):
     elif z > SOFTEN:
         blur = min(0.25 * z / SOFTEN, 1.2)
     blur = math.hypot(blur, soften)
-    return {"crop": (x0, y0, x1, y1), "shrink": shrink, "blur": blur if blur > 0.25 else 0.0, "M": M, "cubic": z > 1.0}
+    return {"crop": (x0, y0, x1, y1), "shrink": shrink, "blur": blur if blur > 0.25 else 0.0, "M": M,
+            "cubic": z > 1.0 and not nearest, "nearest": bool(nearest)}
 
 
-def _carried(rgb, D, size, table, soften, read):
+def _carried(rgb, D, size, table, soften, read, nearest=False):
     """`read` (the part of the clip frame `rgb` the frame shows, as a float32 picture) carried into a frame of `size`
     through `D` as carry_plan says: shrunk by area first where the view is far, softened by `soften` (clip px) and where
     the view is close, past the clip's edges reflected."""
-    p = carry_plan(D, size, table, soften)
+    p = carry_plan(D, size, table, soften, nearest)
     x0, y0, x1, y1 = p["crop"]
     L = read(rgb[y0:y1, x0:x1])
     if p["shrink"] is not None:
@@ -214,8 +220,8 @@ def _carried(rgb, D, size, table, soften, read):
     if p["blur"] > 0.0:
         L = cv2.GaussianBlur(L, (0, 0), p["blur"])
     W, H = size
-    return cv2.warpAffine(L, p["M"], (int(W), int(H)), flags=cv2.INTER_CUBIC if p["cubic"] else cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_REFLECT_101)
+    how = cv2.INTER_NEAREST if p["nearest"] else cv2.INTER_CUBIC if p["cubic"] else cv2.INTER_LINEAR
+    return cv2.warpAffine(L, p["M"], (int(W), int(H)), flags=how, borderMode=cv2.BORDER_REFLECT_101)
 
 
 def trued(rgb, tg):

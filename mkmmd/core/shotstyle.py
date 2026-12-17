@@ -28,7 +28,7 @@ REFLECTION_KEYS = {"object", "strength", "dim", "roughness", "tint", "probe", "h
 COLOR_ROLES = ("background", "subject", "accent")
 DEFAULT_COLORS = {"background": "base", "subject": "text", "accent": "surface"}
 SILHOUETTE_ONLY = ("accent", "tint", "knockout", "grow", "samples")     # shot keys no other style reads
-VECTOR_KEYS = ("colors", "tones", "materials", "lines", "shadow", "light", "opposite")
+VECTOR_KEYS = ("colors", "tones", "materials", "lines", "shadow", "light", "opposite", "sketch")
 VECTOR_ONLY = ("tones", "materials", "lines", "sketch", "cutout", "light")   # shot keys only the vector style reads
 VECTOR_ROLES = ("background", "line", "inner")
 VECTOR_COLORS = {"background": "base", "line": "text"}                  # `inner` defaults to `line`
@@ -40,6 +40,8 @@ SKETCH = {"paper": "text", "ink": "base", "boil": 1.2, "fps": 12.0, "strokes": 2
           "seed": 1}                                                    # a vector look drawn as line art (`sketch`)
 SKETCH_CELL = 48.0                                                      # px at 1080 between two bends of a sketch's wobble
 SKETCH_PEN = {"pen": "pencil", "inks": None, "fill": 0.0}               # a sketch's pen, a crayon's inks and colouring-in
+SKETCH_DENSE = {"dense": None, "bare": None, "dense_hatch": 2.0, "dense_strokes": 4}   # materials always hatched close
+#                                                                          (near-solid graphite), or never hatched
 SKETCH_PENS = ("pencil", "crayon")
 CRAYON_ALPHA = 0.93                                                     # how opaque a crayon's wax is where it lies
 CRAYON_GRAIN = 0.8                                                      # a crayon's `grain` by default: waxy, the tooth shows
@@ -356,13 +358,20 @@ def _lines(given, where, lines):
     return out
 
 
-def _sketch_spec(s, palette):
-    """`sketch = true | {paper, ink, boil, fps, strokes, grain, hatch, seed, pen, inks, fill}`: the vector look drawn as
-    line art (`_sketch`, or `_crayon` with `pen = "crayon"`), with SKETCH's and SKETCH_PEN's defaults; None without one."""
+def _sketch_spec(s, palette, house=None):
+    """`sketch = true | {paper, ink, boil, fps, strokes, grain, hatch, seed, pen, inks, fill, dense, bare, dense_hatch,
+    dense_strokes}`: the vector look drawn as line art (`_sketch`, or `_crayon` with `pen = "crayon"`), with SKETCH's,
+    SKETCH_PEN's and SKETCH_DENSE's defaults under the project's `[vector] sketch` (`house`: the one sketch every shot and
+    window that draws one takes, its own keys laid over it); None without one. `dense` and `bare`: material rules (a
+    name pattern as `materials` match takes it, or {match, asset}) whose materials a pencil always shades and hatches
+    `dense_hatch` px apart in `dense_strokes` passes (near-solid graphite), or never hatches."""
     if s is None or s is False:
         return None
-    s = {} if s is True else s
-    known = {**SKETCH, **SKETCH_PEN}
+    known = {**SKETCH, **SKETCH_PEN, **SKETCH_DENSE}
+    if house is not None and not isinstance(house, dict):
+        raise StyleError(f"[vector] sketch = {house!r}: expected a table {{{', '.join(known)}}}")
+    if isinstance(s, dict) or s is True:
+        s = {**(house or {}), **({} if s is True else s)}
     if not isinstance(s, dict):
         raise StyleError(f"sketch = {s!r}: expected true or a table {{{', '.join(known)}}}")
     unknown = sorted(set(s) - set(known))
@@ -370,12 +379,18 @@ def _sketch_spec(s, palette):
         raise StyleError(f"sketch: unknown keys {unknown} (known: {', '.join(known)})")
     o = {**known, **({"grain": CRAYON_GRAIN} if s.get("pen") == "crayon" else {}), **s}
     num = {}
-    for k in ("boil", "fps", "grain", "hatch", "fill"):
+    for k in ("boil", "fps", "grain", "hatch", "fill", "dense_hatch"):
         if isinstance(o[k], bool) or not isinstance(o[k], (int, float)):
             raise StyleError(f"sketch: {k} = {o[k]!r} is not a number")
         num[k] = float(o[k])
     if num["boil"] < 0 or num["hatch"] < 0:
         raise StyleError("sketch: boil and hatch are px at 1080, 0 or more")
+    if num["dense_hatch"] < 1.0:
+        raise StyleError(f"sketch: dense_hatch = {num['dense_hatch']}: px at 1080 between the close strokes, 1 or more")
+    ds = o["dense_strokes"]
+    if isinstance(ds, bool) or not isinstance(ds, int) or not 1 <= ds <= 8:
+        raise StyleError(f"sketch: dense_strokes = {ds!r}: how many passes hatch a dense material, 1 .. 8")
+    rules = {k: _hatch_rules(o[k], f"sketch {k}") for k in ("dense", "bare")}
     if num["fps"] <= 0:
         raise StyleError(f"sketch: fps = {num['fps']}: how many times a second the lines are drawn again, above 0")
     for k in ("grain", "fill"):
@@ -400,7 +415,32 @@ def _sketch_spec(s, palette):
                              f"group in turn)")
         inks = [_rgb(resolve_colour(c, palette)) for c in inks]
     return {"paper": _rgb(resolve_colour(o["paper"], palette)), "ink": _rgb(resolve_colour(o["ink"], palette)), **num,
-            "strokes": strokes, "seed": seed, "pen": o["pen"], "inks": inks}
+            "strokes": strokes, "seed": seed, "pen": o["pen"], "inks": inks, "dense_strokes": ds, **rules}
+
+
+def _hatch_rules(v, what):
+    """A sketch's `dense` or `bare`: None, or [{match, asset?}] from name patterns and {match, asset} tables."""
+    if v is None:
+        return None
+    v = [v] if isinstance(v, (str, dict)) else v
+    if not isinstance(v, list) or not v:
+        raise StyleError(f"{what} = {v!r}: expected material name patterns or {{match, asset}} tables")
+    out = []
+    for r in v:
+        if isinstance(r, str):
+            r = {"match": r}
+        if not isinstance(r, dict) or set(r) - {"match", "asset"} or "match" not in r:
+            raise StyleError(f"{what}: {r!r}: a material name pattern or {{match = [patterns], asset = <slug>}}")
+        match = [r["match"]] if isinstance(r["match"], str) else r["match"]
+        if not isinstance(match, list) or not match or not all(isinstance(p, str) for p in match):
+            raise StyleError(f"{what}: match = {r['match']!r}: expected material name patterns")
+        rule = {"match": list(match)}
+        if "asset" in r:
+            if not isinstance(r["asset"], str) or not r["asset"]:
+                raise StyleError(f"{what}: asset = {r['asset']!r}: the slug of the model whose materials it takes")
+            rule.update(asset=r["asset"], only=[])
+        out.append(rule)
+    return out
 
 
 def normalize_vector(spec, palette, project=None):
@@ -447,7 +487,7 @@ def normalize_vector(spec, palette, project=None):
         where = "light" if "light" in spec else "[vector] light"
         raise StyleError(f"{where} = {given!r}: expected [x, y, z] toward the light, three finite numbers")
     cols = {k: _rgb(resolve_colour(colors[k], palette)) for k in VECTOR_ROLES}
-    sketch = _sketch_spec(spec.get("sketch"), palette)
+    sketch = _sketch_spec(spec.get("sketch"), palette, project.get("sketch"))
     from . import cutout as CU                     # numpy, which this module only imports where it draws
     try:
         cutout = CU.normalize(spec.get("cutout"), lambda v, what: _rgb(resolve_colour(v, palette)))
@@ -668,23 +708,31 @@ def scope_materials(spec, owned):
     slug to the names of the Blender materials on the meshes of the cast members of that asset (two models built on one
     body share their material names; a model that is not in the scene owns none, so its rules take nothing). In place;
     returns `spec`."""
-    for r in spec.get("materials") or []:
+    sk = spec.get("sketch") or {}
+    for r in (spec.get("materials") or []) + (sk.get("dense") or []) + (sk.get("bare") or []):
         if "asset" in r:
             r["only"] = sorted(owned.get(r["asset"], ()))
     return spec
 
 
 def vector_table(materials, spec):
-    """(tones, groups, nearer) for `compose_vector`: the tone and group per material id, where id i + 1 is `materials[i]`
+    """(tones, groups, nearer[, hatch]) for `compose_vector`: the tone and group per material id, where id i + 1 is `materials[i]`
     (Blender material names, matched by `vector_name`) and id 0 is the background (tone None, group 0). A material takes
     the first rule whose patterns match it (a rule with an `asset` only when the material is that model's:
     `scope_materials`), else the look's default tone; its line group is the rule's `group`, else its own name, a model's
     own apart from another's of the same name: lines are drawn where two groups meet. `nearer` per group (index: the
     group's number, 0 the background): the metres a cut-out lays that piece nearer than its depth says, given by any rule
-    a material of the group takes (the rules that give it must agree), else 0."""
-    tones, groups, ids, given = [None], [0], {}, {}
+    a material of the group takes (the rules that give it must agree), else 0. `hatch` per material id: 1 where the
+    sketch's `dense` takes it, 2 where its `bare` does (dense first), else 0: given only when a material takes one."""
+    tones, groups, ids, given, hatch = [None], [0], {}, {}, [0]
+    sk = spec.get("sketch") or {}
+
+    def takes(rules, name, base):
+        return any(any(fnmatch.fnmatchcase(base, p) for p in r["match"]) and ("asset" not in r or name in r["only"])
+                   for r in rules or ())
     for name in materials:
         base = vector_name(name)
+        hatch.append(1 if takes(sk.get("dense"), name, base) else 2 if takes(sk.get("bare"), name, base) else 0)
         rule = next((r for r in spec["materials"] if any(fnmatch.fnmatchcase(base, p) for p in r["match"])
                      and ("asset" not in r or name in r["only"])), None)
         tones.append(rule["tone"] if rule else spec["default"])
@@ -700,7 +748,7 @@ def vector_table(materials, spec):
     nearer = [0.0] * (len(ids) + 1)
     for g, (v, _) in given.items():
         nearer[g] = v
-    return tones, groups, nearer
+    return (tones, groups, nearer, hatch) if any(hatch) else (tones, groups, nearer)
 
 
 def dilate_round(m, r):
@@ -845,7 +893,7 @@ def compose_vector(p, spec, table, scale=VECTOR_SCALE, subject=True, flip=None, 
     slots, keys, lit = _vector_slots(p, spec, table, scale, subject)
     sk = spec.get("sketch")
     if sk and sk.get("pen", "pencil") != "crayon":
-        out = _sketch(slots, lit, p, spec, t)
+        out = _sketch(slots, lit, p, spec, t, table[3] if len(table) > 3 else None)
     elif sk:
         out = _crayon(slots, lit, p, spec, table, t, _flat(slots, keys, p, spec, None) if sk["fill"] > 0 else None)
     else:
@@ -908,12 +956,14 @@ def _warp(m, dy, dx):
     return m[yy, xx]
 
 
-def _sketch(slots, lit, p, spec, t):
+def _sketch(slots, lit, p, spec, t, hatch_of=None):
     """The vector look drawn as line art, float32 (H, W, 3) at the passes' size: paper everywhere and the look's outline
     and inner lines in ink, drawn `strokes` times by a hand that wobbles up to `boil` px (at 1080) and draws the picture
     again `fps` times a second of the clip (`t`), so the lines boil; each pass of a pencil (two strokes or more) a little
     lighter than ink, its pressure drifting along the line and broken by the paper's `grain`. With `hatch` (px at 1080
-    between strokes) what the look's light does not reach is shaded with diagonal strokes, crossed by the second pass."""
+    between strokes) what the look's light does not reach is shaded with diagonal strokes, crossed by the second pass.
+    `hatch_of` (vector_table's hatch per material id): a `dense` material is always shaded, `dense_hatch` px apart in
+    `dense_strokes` passes each its own way (near-solid graphite) a hair short of its lines, a `bare` one never."""
     import numpy as np
     sk = spec["sketch"]
     H, W = slots.shape
@@ -921,6 +971,11 @@ def _sketch(slots, lit, p, spec, t):
     step = 0 if t is None else int(np.floor(float(t) * sk["fps"] + 1e-6))
     lines = (slots == 1) | (slots == 2)
     shadow = (p["id"] > 0) & ~lit if sk["hatch"] > 0 and lit is not None else None
+    cls = None
+    if hatch_of is not None and any(hatch_of):
+        cls = np.asarray(hatch_of, np.int8)[p["id"]]
+        if shadow is not None:
+            shadow &= cls == 0
     alpha = np.float32(1.0 if sk["strokes"] == 1 else 0.72)
     ys, xs = np.arange(H, dtype=np.float32)[:, None], np.arange(W, dtype=np.float32)[None, :]
     ink = np.zeros((H, W), np.float32)
@@ -938,6 +993,20 @@ def _sketch(slots, lit, p, spec, t):
         if sk["grain"] > 0:
             a *= np.float32(1.0) - np.float32(sk["grain"]) * rng.random((H, W), dtype=np.float32)
         ink = np.float32(1.0) - (np.float32(1.0) - ink) * (np.float32(1.0) - a)
+    dense = None if cls is None else (cls == 1) & ~dilate_round(lines, max(1.0, 1.5 * px))   # a hair of page left
+    if dense is not None and dense.any():                   # by its lines (a lid's line reads), shaded close each way
+        per = sk["dense_hatch"] * px
+        for s in range(sk["dense_strokes"]):
+            rng = np.random.default_rng([sk["seed"], 1000 + s, step % (1 << 32)])
+            dy = _smooth_noise(rng, (H, W), SKETCH_CELL * px) * np.float32(sk["boil"] * px)
+            dx = _smooth_noise(rng, (H, W), SKETCH_CELL * px) * np.float32(sk["boil"] * px)
+            ang = np.float32(np.pi * (0.25 + 0.5 * (s % 2) + 0.125 * (s // 2)))
+            u = ((xs + dx) * np.cos(ang) + (ys + dy) * np.sin(ang)) / np.float32(per)
+            a = ((np.abs(u - np.rint(u)) * np.float32(per) < 0.5 * max(px, 0.35 * per)) & _warp(dense, dy, dx))
+            a = a.astype(np.float32) * np.float32(0.8)
+            if sk["grain"] > 0:
+                a *= np.float32(1.0) - np.float32(sk["grain"]) * rng.random((H, W), dtype=np.float32)
+            ink = np.float32(1.0) - (np.float32(1.0) - ink) * (np.float32(1.0) - a)
     paper, pen = np.asarray(sk["paper"], np.float32), np.asarray(sk["ink"], np.float32)
     return paper + (pen - paper) * ink[..., None]
 

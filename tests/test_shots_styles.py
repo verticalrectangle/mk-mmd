@@ -650,10 +650,10 @@ def test_an_opposite_cel_tone_keeps_its_shade_or_its_lack_of_one():
         _vec(project=dict(CEL, opposite={"tones": {"cel": {"texture": True}}}))
 
 
-def _sketch(t, hatch=0.0, shade=0.4):
+def _sketch(t, hatch=0.0, shade=0.4, **keys):
     ids = np.zeros((216, 216), np.int32)
     ids[20:196, 20:108], ids[20:196, 108:196] = 1, 2
-    spec = _vec({"sketch": {"paper": "#FFFFFF", "ink": "#000000", "hatch": hatch, "seed": 4}},
+    spec = _vec({"sketch": {"paper": "#FFFFFF", "ink": "#000000", "hatch": hatch, "seed": 4, **keys}},
                 dict(VEC, lines={"outline": 30.0, "inner": 10.0}))
     return SS.compose_vector(_passes(ids, shade=shade), spec, SS.vector_table(["skin", "Yellow2"], spec), scale=1, t=t)
 
@@ -672,3 +672,16 @@ def test_a_sketch_hatches_what_the_light_does_not_reach_and_nothing_lit():
     out = _sketch(1.0, hatch=6.0, shade=shade)
     assert (out[40:180, 70:100].mean(-1) < 0.8).mean() > 0.1                   # strokes in the shadow
     assert np.allclose(out[40:180, 35:50], 1.0)                                # none in the light
+
+
+def test_a_sketch_shades_a_dense_material_near_solid_in_the_light_and_never_a_bare_one():
+    """`dense`: a material always shaded close (a pupil, a mouth's inside: near-solid graphite even where lit);
+    `bare`: one never hatched though the light does not reach it."""
+    lit = _sketch(1.0, dense=["Yellow*"])
+    assert lit[40:180, 130:180].mean() < 0.45                                  # the dense one: near-solid, lit or not
+    assert np.allclose(lit[40:180, 35:90], 1.0)                                # the other: paper
+    dark = np.zeros((216, 216), np.float32)
+    out = _sketch(1.0, hatch=6.0, shade=dark, bare=[{"match": "skin"}])
+    assert np.allclose(out[40:180, 35:90], 1.0)                                # bare: no strokes in its shadow
+    assert (out[40:180, 130:180].mean(-1) < 0.8).mean() > 0.1                  # the other's shadow hatched
+    assert np.array_equal(_sketch(1.0, hatch=6.0, shade=dark), _sketch(1.0, hatch=6.0, shade=dark, dense=["none"]))

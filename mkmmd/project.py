@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .core import colorkey as CK
 from .core import stitch as SX
+from .core import tube as TB
 from .core import dust as DU
 from .core import quad as QD
 
@@ -121,6 +122,7 @@ class Project:
         DU.inline(data, path.parent)             # a dust entry's strokes file read into it
         CK.inline(data, path.parent)             # a key's drift curve read into it
         SX.inline(data, path.parent)             # a stitch's floats curve read into it
+        TB.inline(data, path.parent)             # a tube's light curve read into it
         root = path.parent
         p = data.get("project") or {}
         missing = [k for k in ("fps", "frame0", "duration") if k not in p]
