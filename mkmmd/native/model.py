@@ -555,7 +555,7 @@ class Scene:
             else:
                 out.add(i)
         if rest:                                # other records written: those under a curve's modifiers count
-            mods = {}
+            mods = _Owners()
             for i, f in enumerate(self._doc["fcurves"]):
                 if f["modifiers"]:
                     _own(f["modifiers"], i, mods)
@@ -684,6 +684,7 @@ class Scene:
             _own(rec, owner, self._owners, self._topkey, key)
             return
         self._owners[id(rec)] = owner
+        self._owners.held.append(rec)
         tk = self._topkey
         for k, v in rec.items():
             if isinstance(v, (dict, list)):
@@ -717,7 +718,7 @@ class Scene:
             return self._owners
         old = self._owners if extend and self._owners is not None else None
         if old is None:
-            self._owners, self._topkey, self._owners_nf = {}, {}, 0
+            self._owners, self._topkey, self._owners_nf = _Owners(), {}, 0
         m = self._owners
         doc = self._doc
         for kind in KINDS:
@@ -739,6 +740,7 @@ class Scene:
             for x in f["modifiers"]:
                 _own(x, ("fcurves", i), m)
             m[id(f["modifiers"])] = ("fcurves", i)
+            m.held.append(f["modifiers"])
         self._owners_nf = len(F)
         return m
 
@@ -1589,15 +1591,27 @@ class Scene:
         return (0.0, 0.0) if lo > hi else (lo, hi)
 
 
+class _Owners(dict):
+    """id(record or list) -> its datablock. Each object filed is kept alive as long as the map (`held`): an address
+    freed while its entry stands would be taken by another record, whose changes then count as the first one's."""
+
+    __slots__ = ("held",)
+
+    def __init__(self):
+        self.held = []
+
+
 def _own(x, owner, m, keys=None, key=None):
     """Files every dict and list under `x` (and `x`) under `owner` (and in `keys` under `key`, when given). A list
     of numbers or strings (a matrix, a vertex column) is filed without walking its items."""
+    held = m.held.append
     stack = [x]
     scalar = (int, float, str)
     tk = keys if key is not None else None
     while stack:
         y = stack.pop()
         m[id(y)] = owner
+        held(y)
         if tk is not None:
             tk[id(y)] = key
         if isinstance(y, dict):

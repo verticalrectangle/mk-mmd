@@ -828,6 +828,22 @@ def test_changes_since(sc):
                                            "fcurves_new": set(), "records": set(), "removed": set()}
 
 
+def test_a_record_at_a_freed_address_changes_under_its_own_name(sc):
+    m = sc.mark()
+    for ob in sc.objects:  # their lists filed, then replaced: the old ones' addresses are free
+        ob.hide_render = not ob.hide_render
+    sc.changes_since(m)
+    for ob in sc.objects:
+        ob.location = ob.scale = (1.0, 2.0, 3.0)
+    like, tried = sc.objects["Rig"]._rec, []
+    while len(tried) < 20000 and (not tried or id(tried[-1]) not in sc._owners):
+        tried.append(dict(like, name="Merged"))
+    sc.objects._insert(tried[-1])  # as a merged part's records come in
+    m = sc.mark()
+    sc.objects["Merged"].location = (0.0, 0.2, 0.5)
+    assert sc.changes_since(m)["records"] == {("objects", "Merged")}
+
+
 def test_store_values_and_before_read(sc):
     rig = sc.objects["Rig"]
     loc = rig.location
