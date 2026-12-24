@@ -39,6 +39,15 @@ pub struct Entry {
     bones: Vec<(usize, usize)>,
     has_object: Vec<bool>,
     has_bone: Vec<Vec<bool>>,
+    /// Per armature: a mesh skinned to it shows.
+    skins: Vec<bool>,
+}
+
+impl Entry {
+    /// Whether a mesh skinned to armature `a` (its place in `Layout::armatures`) shows.
+    pub fn skins(&self, a: usize) -> bool {
+        self.skins[a]
+    }
 }
 
 /// The cuts of a walk's frames by the objects each shows ([`ShownCuts::new`]).
@@ -338,8 +347,10 @@ impl ShownCuts {
         for &(a, b) in &bones {
             has_bone[a][b] = true;
         }
+        let name = |o: &usize| &ev.scene().objects[*o].name;
+        let skins = ev.layout().armatures.iter().map(|o| scope.armatures.binary_search(name(o)).is_ok()).collect();
         self.made.fetch_add(1, Relaxed);
-        Ok(Entry { cut, objects, bones, has_object, has_bone })
+        Ok(Entry { cut, objects, bones, has_object, has_bone, skins })
     }
 
     /// Frame `frame` into `out`, evaluated as far as it shows; `prev`: the cut this thread's `out` was last evaluated

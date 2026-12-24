@@ -57,7 +57,7 @@ pub fn face(ctx: &mut Ctx, m: &Member, spec: &Table, clock: &Clock, gaze: &Gaze,
         }
     }
     extra.extend(gaze.blinks.iter().map(|t| (*t, how.dur)));
-    let blinks = pf::blink_schedule(clock.ts[0], clock.ts[clock.len() - 1], &how, &extra, &[]);
+    let blinks = pf::blink_schedule(clock.whole[0], clock.whole[1], &how, &extra, &[]);
     let floor = pf::lids_floor(&clock.ts, spec.get("lids").unwrap_or(&json!(0.0))).map_err(|e| anyhow!("perform.{name}.lids: {e}"))?;
     let mut shut = pf::blink_curve(&clock.ts, &blinks);
     for (i, v) in shut.iter_mut().enumerate() {

@@ -687,6 +687,7 @@ fn finished(on: &Looked, args: &Args, frames: &[i64], fin: Option<&Finishing>, o
         coming: None,
         outside: &around,
         scratch: scratch.0.clone(),
+        room: film::room(),
     })
     .or_usage()?;
     // each frame by itself, but the one the page at the clip's end turns onto comes first

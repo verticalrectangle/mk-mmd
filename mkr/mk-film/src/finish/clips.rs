@@ -3,10 +3,13 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use mk_base::np::rint;
 use mkr_post::fx::clip::{self, Source};
+use mkr_post::fx::footage::Make;
 use rayon::prelude::*;
 use serde_json::Value;
 
@@ -267,11 +270,164 @@ pub fn by_area(rgb: &[u8], [w, h]: [usize; 2], [nw, nh]: [usize; 2]) -> Vec<f32>
     resampled(rgb, w, &area(nw, w), &area(nh, h))
 }
 
-/// A frame of `size` fitted into a picture of `to`: the pixels, their size, and where in the picture their corner is.
-pub fn fitted(rgb: &[u8], size: [u32; 2], to: [u32; 2], how: &Shot) -> (Vec<u8>, [u32; 2], [u32; 2]) {
+/// Makes frames of videos before their turn, on threads of its own, as long as those not yet taken fit in `room` bytes.
+pub struct Ahead {
+    room: usize,
+    used: Mutex<usize>,
+    freed: Condvar,
+    /// The frames asked for, in their order, to the threads that make them.
+    asked: LazyLock<Sender<Arc<Frame>>>,
+}
+
+/// Threads that make frames ahead.
+const MAKERS: usize = 6;
+
+impl Ahead {
+    pub fn new(room: u64) -> Arc<Ahead> {
+        Arc::new(Ahead { room: room as usize, used: Mutex::new(0), freed: Condvar::new(), asked: LazyLock::new(makers) })
+    }
+
+    fn free(&self, bytes: usize) {
+        *lock(&self.used) -= bytes;
+        self.freed.notify_all();
+    }
+}
+
+/// The makers started: threads of their own, not a pool's, for one that waits for its frame's rows must not take up another
+/// frame meanwhile.
+fn makers() -> Sender<Arc<Frame>> {
+    let (tx, rx) = channel::<Arc<Frame>>();
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..MAKERS {
+        let rx = rx.clone();
+        std::thread::spawn(move || loop {
+            let next = lock(&rx).recv();
+            let Ok(frame) = next else { break };
+            frame.early();
+        });
+    }
+    tx
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How far a frame made ahead is.
+enum Stage {
+    /// Nobody makes it yet.
+    Asked,
+    Making,
+    /// Made; its bytes are counted in the room.
+    Made(Result<Vec<u8>>),
+    /// Read, or made by who read it.
+    Taken,
+}
+
+/// A frame of a video fitted into a picture of `to`, made when it is read or shortly before.
+#[derive(Clone)]
+pub struct Fitted(Arc<Frame>);
+
+struct Frame {
+    source: Source,
+    to: [u32; 2],
+    how: Shot<'static>,
+    bytes: usize,
+    ahead: Arc<Ahead>,
+    stage: Mutex<Stage>,
+    made: Condvar,
+}
+
+/// All it depends on, and nothing of how far it is.
+impl std::fmt::Debug for Fitted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Frame { source, to, how, .. } = &*self.0;
+        f.debug_struct("Fitted").field("source", source).field("to", to).field("how", how).finish()
+    }
+}
+
+impl Fitted {
+    pub fn new(source: Source, to: [u32; 2], how: Shot<'static>, ahead: Arc<Ahead>) -> Fitted {
+        let bytes = to[0] as usize * to[1] as usize * 3;
+        Fitted(Arc::new(Frame { source, to, how, bytes, ahead, stage: Mutex::new(Stage::Asked), made: Condvar::new() }))
+    }
+}
+
+impl Frame {
+    fn make(&self) -> Result<Vec<u8>> {
+        Ok(fitted(&rgb(&self.source, self.how.index)?, self.source.size, self.to, &self.how).0)
+    }
+
+    /// Made on a thread of `ahead`, once there is room; not when who reads it was there first.
+    fn early(&self) {
+        let mut used = lock(&self.ahead.used);
+        while *used + self.bytes > self.ahead.room {
+            if matches!(*lock(&self.stage), Stage::Taken) {
+                return;
+            }
+            used = self.ahead.freed.wait(used).unwrap_or_else(PoisonError::into_inner);
+        }
+        *used += self.bytes;
+        drop(used);
+        {
+            let mut stage = lock(&self.stage);
+            if !matches!(*stage, Stage::Asked) {
+                drop(stage);
+                return self.ahead.free(self.bytes);
+            }
+            *stage = Stage::Making;
+        }
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.make()))
+            .unwrap_or_else(|_| Err(anyhow!("{}: frame {} could not be made", self.source.path, self.how.index)));
+        *lock(&self.stage) = Stage::Made(got);
+        self.made.notify_all();
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        if matches!(*lock(&self.stage), Stage::Made(_)) {
+            self.ahead.free(self.bytes);
+        }
+    }
+}
+
+impl Make for Fitted {
+    fn rgb(&self) -> Result<Vec<u8>> {
+        let mut stage = lock(&self.0.stage);
+        while matches!(*stage, Stage::Making) {
+            stage = self.0.made.wait(stage).unwrap_or_else(PoisonError::into_inner);
+        }
+        let was = std::mem::replace(&mut *stage, Stage::Taken);
+        drop(stage);
+        match was {
+            Stage::Made(got) => {
+                self.0.ahead.free(self.0.bytes);
+                got
+            }
+            _ => {
+                // a thread may be waiting for room for it
+                let used = lock(&self.0.ahead.used);
+                self.0.ahead.freed.notify_all();
+                drop(used);
+                self.0.make()
+            }
+        }
+    }
+
+    fn want(&self) {
+        let ahead = &self.0.ahead;
+        if self.0.bytes <= ahead.room {
+            ahead.asked.send(self.0.clone()).ok();
+        }
+    }
+}
+
+/// The part of a frame of `size` that shows in a picture of `to` (x, y, w, h, as it is shown: mirrored first), the size it
+/// is resized to, and where in the picture its corner is.
+pub fn placed(size: [u32; 2], to: [u32; 2], how: &Shot) -> ([f64; 4], [u32; 2], [u32; 2]) {
     let ([w, h], [tw, th]) = (size.map(f64::from), to.map(f64::from));
-    // the part of the frame that shows (as shown: mirrored first), and the size it is resized to
-    let (part, small, at) = if how.cover {
+    if how.cover {
         let s = (tw / w).max(th / h);
         let focus = [if how.mirror { 1.0 - how.focus[0] } else { how.focus[0] }, how.focus[1]];
         let side = |to: f64, n: f64| rint(to / s).clamp(1.0, n);
@@ -282,7 +438,12 @@ pub fn fitted(rgb: &[u8], size: [u32; 2], to: [u32; 2], how: &Shot) -> (Vec<u8>,
         let s = (tw / w).min(th / h);
         let small = [rint(w * s).clamp(1.0, tw) as u32, rint(h * s).clamp(1.0, th) as u32];
         ([0.0, 0.0, w, h], small, [(to[0] - small[0]) / 2, (to[1] - small[1]) / 2])
-    };
+    }
+}
+
+/// A frame of `size` fitted into a picture of `to`: the pixels, their size, and where in the picture their corner is.
+pub fn fitted(rgb: &[u8], size: [u32; 2], to: [u32; 2], how: &Shot) -> (Vec<u8>, [u32; 2], [u32; 2]) {
+    let (part, small, at) = placed(size, to, how);
     let [x0, y0, cw, ch] = part.map(|v| v as usize);
     let (fw, nw, nh) = (size[0] as usize, small[0] as usize, small[1] as usize);
     let mut cut = Vec::with_capacity(cw * ch * 3);

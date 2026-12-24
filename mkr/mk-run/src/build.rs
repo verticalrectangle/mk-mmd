@@ -188,6 +188,7 @@ fn renewed(mut report: Value, made: Report, ctx: &Ctx, begun: Instant) -> Value 
 /// The context's stages in order: each one's report with its `seconds`, and the stage that failed. What they save stands
 /// `aside`.
 pub fn run(ctx: &mut Ctx, aside: &mut Aside) -> (Report, Option<(Stage, anyhow::Error)>) {
+    large_blocks_apart();
     let mut out = Report::new();
     let parts = Parts::start(ctx);
     for stage in ctx.stages.clone() {
@@ -196,11 +197,41 @@ pub fn run(ctx: &mut Ctx, aside: &mut Aside) -> (Report, Option<(Stage, anyhow::
             Ok(r) => r,
             Err(e) => return (out, Some((stage, e))),
         };
+        if begun.elapsed().as_secs_f64() > 0.5 {
+            give_back();
+        }
         report.insert("seconds".into(), mk_base::np::py_round(begun.elapsed().as_secs_f64(), 3).into());
         out.insert(stage.name().into(), report.into());
         ctx.log(format_args!("{} done", stage.name()));
     }
     (out, None)
+}
+
+/// Blocks of a quarter megabyte and more come from the system and go back to it when they are freed: the allocator would
+/// raise that bound to 32 MB on its own, and keep a gigabyte of holes in a large film.
+fn large_blocks_apart() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        const M_MMAP_THRESHOLD: i32 = -3;
+        // SAFETY: glibc's own with a documented parameter; blocks handed out before stay as they are.
+        unsafe { mallopt(M_MMAP_THRESHOLD, 256 << 10) };
+    }
+}
+
+/// Memory a stage freed goes back to the system: the allocator keeps it for the threads that made the parts, gigabytes in a
+/// film of two hundred props.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own, callable at any time from any thread; it touches free memory only.
+        unsafe { malloc_trim(0) };
+    }
 }
 
 /// One stage.

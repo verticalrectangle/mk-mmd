@@ -337,7 +337,7 @@ impl Engine {
 
     /// The encoder's bytes of a frame: rgb24 in `rgb`, made NV12 into `yuv` when frames go out so (one pass on the
     /// GPU); the buffer to read back and how many bytes of it.
-    fn encoded<'a>(&'a self, enc: &mut wgpu::CommandEncoder) -> (&'a wgpu::Buffer, u64) {
+    fn encoded<'a>(&'a self, enc: &mut mkr_card::Frame) -> (&'a wgpu::Buffer, u64) {
         let (w, h) = (self.w, self.h);
         match &self.yuv {
             Some(yuv) => {
@@ -363,12 +363,12 @@ impl Engine {
         let slot = self.slot.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS;
         gpu.queue.write_buffer(&self.rgb, 0, rgb);
         gpu.queue.write_buffer(&self.darkest, 0, bytemuck::bytes_of(&darkest.to_bits()));
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("finished") });
+        let mut enc = gpu.card.frame("finished");
         let (out, bytes) = self.encoded(&mut enc);
         let readback = &self.readback[slot];
         enc.copy_buffer_to_buffer(out, 0, readback, 0, bytes);
         enc.copy_buffer_to_buffer(&self.darkest, 0, readback, bytes, 4);
-        let index = gpu.queue.submit([enc.finish()]);
+        let index = gpu.card.submit(enc);
         let (tx, done) = std::sync::mpsc::channel();
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             tx.send(r).ok();
@@ -398,14 +398,15 @@ impl Engine {
         let slot = self.slot.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % SLOTS;
         // MKR_POST_PROFILE: a GPU timestamp after each step, named by what it closes
         let mut marks: Vec<String> = Vec::new();
-        let stamp = |enc: &mut wgpu::CommandEncoder, marks: &mut Vec<String>, what: &str| {
+        let stamp = |enc: &mut mkr_card::Frame, marks: &mut Vec<String>, what: &str| {
             if let Some(s) = &self.stamps
                 && (marks.len() as u32) < STAMPS {
                     enc.write_timestamp(&s.sets[slot], marks.len() as u32);
                     marks.push(what.to_string());
                 }
         };
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        mkr_card::drawing(format!("frame {}", job.k));
+        let mut enc = gpu.card.frame("frame");
         stamp(&mut enc, &mut marks, "start");
         gpu.queue.write_buffer(&self.darkest, 0, bytemuck::bytes_of(&f32::MAX.to_bits()));
         match &inputs.picture {
@@ -424,6 +425,7 @@ impl Engine {
         let mut cur = 0usize;
         for (op, files) in job.ops.iter().zip(&inputs.files) {
             let t0 = std::time::Instant::now();
+            mkr_card::drawing(format!("{} on frame {}", op.effect().called(), job.k));
             let mut cx = Ctx {
                 gpu, enc: &mut enc, w, h, src: &self.img[cur], dst: &self.img[1 - cur], lut: &self.lut,
                 levels: &self.setup.lut, res: &self.res, stamps: self.stamps.as_ref().map(|s| (&s.sets[slot], &mut marks)),
@@ -439,6 +441,7 @@ impl Engine {
                 stamp(&mut enc, &mut marks, &name);
             }
         }
+        mkr_card::drawing(format!("frame {}", job.k));
         let plain = self.setup.plain;
         let graded = self.setup.screen == "graded" && !plain;
         let mut keep = inputs.keep.is_some() && !plain;
@@ -535,7 +538,7 @@ impl Engine {
             enc.resolve_query_set(&s.sets[slot], 0..n, &s.resolve[slot], 0);
             enc.copy_buffer_to_buffer(&s.resolve[slot], 0, &s.read[slot], 0, n as u64 * 8);
         }
-        let index = gpu.queue.submit([enc.finish()]);
+        let index = gpu.card.submit(enc);
         let (tx, done) = std::sync::mpsc::channel();
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             tx.send(r).ok();
@@ -587,6 +590,7 @@ impl Engine {
         for i in 1..v.len() {
             line.push_str(&format!(" {}={:.3}", marks[i], v[i].wrapping_sub(v[i - 1]) as f64 * s.period_ms));
         }
+        line.push_str(&format!(" longest_submission={:.3} all={:.3}", self.gpu.card.longest(), self.gpu.card.spent()));
         eprintln!("{line}");
         Ok(())
     }
@@ -645,7 +649,7 @@ impl Engine {
 
     /// The screen type over the picture `img[cur]` (screentype.composite): the screen layer laid over it
     /// (`layer`), then the negative type inverting what is under it (`negative`: it goes last, as on the CPU).
-    fn composite(&self, enc: &mut wgpu::CommandEncoder, cur: usize, keep: bool, layer: bool, negative: bool) {
+    fn composite(&self, enc: &mut mkr_card::Frame, cur: usize, keep: bool, layer: bool, negative: bool) {
         if !layer && !negative {
             return;
         }
@@ -661,14 +665,14 @@ impl Engine {
     }
 
     /// What an effect draws with, from the picture `cur` into the other.
-    fn ctx<'a>(&'a self, enc: &'a mut wgpu::CommandEncoder, cur: usize) -> Ctx<'a> {
+    fn ctx<'a>(&'a self, enc: &'a mut mkr_card::Frame, cur: usize) -> Ctx<'a> {
         static NONE: std::sync::LazyLock<HashMap<Input, wgpu::Buffer>> = std::sync::LazyLock::new(HashMap::new);
         Ctx { gpu: &self.gpu, enc, w: self.w, h: self.h, src: &self.img[cur], dst: &self.img[1 - cur], lut: &self.lut, levels: &self.setup.lut,
               res: &self.res, stamps: None, staged: &NONE }
     }
 
     /// The picture `cur` through the grade `g` with a look's vignette and grain; which picture holds it.
-    fn looked(&self, enc: &mut wgpu::CommandEncoder, k: u32, g: &Grade, look: usize, keep: bool, mut cur: usize) -> Result<usize> {
+    fn looked(&self, enc: &mut mkr_card::Frame, k: u32, g: &Grade, look: usize, keep: bool, mut cur: usize) -> Result<usize> {
         if let Some(h) = &g.halation {
             h.draw(&mut self.ctx(enc, cur), &[])?;
             cur = 1 - cur;
@@ -677,7 +681,7 @@ impl Engine {
         Ok(1 - cur)
     }
 
-    fn grade(&self, enc: &mut wgpu::CommandEncoder, k: u32, g: &Grade, look: usize, keep: bool, cur: usize) {
+    fn grade(&self, enc: &mut mkr_card::Frame, k: u32, g: &Grade, look: usize, keep: bool, cur: usize) {
         let grain = if look == 0 { &self.setup.grain } else { &self.setup.spans[look - 1].grain };
         let [vignette, grains] = &self.looks[look];
         let n = self.w * self.h;

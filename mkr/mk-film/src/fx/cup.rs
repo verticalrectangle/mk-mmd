@@ -370,7 +370,7 @@ fn formula(area: Option<[u32; 4]>, reads: &[&'static str], values: Vec<(Name, f3
 }
 
 fn recipe(steps: Vec<Step>, out: &mut Vec<Op>) {
-    out.push(Op::Recipe(Recipe { files: Vec::new(), steps }));
+    out.push(Op::Recipe(Recipe { files: Vec::new(), steps, of: None }));
 }
 
 impl<'a> Afloat<'a, '_> {

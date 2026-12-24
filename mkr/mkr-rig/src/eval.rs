@@ -59,6 +59,7 @@ mod still;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
+use rayon::prelude::*;
 
 use crate::anim::{self, Animation};
 use crate::bone::{self, InheritScale, Parent32, ParentTransform32};
@@ -786,17 +787,16 @@ impl<'a> Evaluator<'a> {
         let r = Reads { objects: &reads.0, bones: &reads.1, trees: &reads.2 };
         self.graph = Arc::new(order::graph(&self.objects, &self.arms, &self.trees, &deps, &r, &|s| self.step_name(s))?);
         self.steps = Arc::new(self.graph.steps());
+        let hides: Vec<(usize, build::Src)> = self.objects.iter().enumerate().filter(|(_, n)| n.live).filter_map(|(o, n)| Some((o, n.hide?))).collect();
+        let (rank, parts) = (self.graph.ranks(), self.anim.parts());
+        let one = |(seen, need): &mut (Vec<bool>, anim::Need), &(object, hide): &(usize, build::Src)| {
+            let steps = self.graph.closure_by(&rank, &[object], seen);
+            let part = parts.part(self.slots_of(&steps), need);
+            Kept { object, hide, hide_part: parts.part(hide.slot(), need), steps, part }
+        };
+        let kept: Vec<Kept> = hides.par_iter().map_init(Default::default, one).collect();
         let mut kept_of = vec![u32::MAX; self.objects.len()];
-        let mut kept = Vec::new();
-        for o in 0..self.objects.len() {
-            let n = &self.objects[o];
-            let Some(hide) = n.hide.filter(|_| n.live) else { continue };
-            let steps = self.graph.closure(&[o]);
-            let part = self.anim.part(self.slots_of(&steps));
-            let hide_part = self.anim.part(hide.slot());
-            kept_of[o] = kept.len() as u32;
-            kept.push(Kept { object: o, hide, hide_part, steps, part });
-        }
+        kept.iter().enumerate().for_each(|(i, k)| kept_of[k.object] = i as u32);
         self.kept_of = Arc::new(kept_of);
         self.kept = Arc::new(kept);
         let mut basis_read: Vec<bool> = self.objects.iter().map(|n| !n.constraints.is_empty()).collect();

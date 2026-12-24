@@ -149,3 +149,27 @@ fn lists_flat_points_and_a_radius_that_reads_the_same_are_taken() {
     assert!((low(0) - low(1)).abs() < 1e-9 && low(0) > 0.05, "{} {}", low(0), low(1));
     assert!(m.thing.checks.iter().all(|c| c.holds));
 }
+
+#[test]
+fn every_part_of_a_group_reaches_the_scene() {
+    // the third is called as the second would be numbered
+    let text = r##"
+bells = group(*[ball(0.01, at=(0.05 * i, 0, 0)) for i in range(4)])
+lid, lid_2 = box((0.01, 0.01, 0.01)), box((0.02, 0.01, 0.01), at=(0, 0, 0.1))
+few = group(lid, box((0.03, 0.01, 0.01), at=(0, 0, 0.2)), copy(lid, (0, 0, 0.3)), lid_2)
+paint(bells, base="rose", name="gold")
+paint(few, base="#808080", name="tin")
+"##;
+    let p = made(text, "").unwrap_or_else(|e| panic!("{e:#}"));
+    let names: Vec<String> = p.meta.card["objects"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_owned()).collect();
+    let mut once = names.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!((names.len(), once.len()), (8, 8), "{names:?}");
+    let mut sc = mk_scene::Scene::start();
+    sc.merge(p, None).unwrap();
+    for n in &names {
+        let o = sc.get::<mk_scene::Object>(n).unwrap_or_else(|_| panic!("{n} is not in the scene"));
+        assert_eq!(sc.object(o).material_slots.len(), 1, "{n} has its paint");
+    }
+}

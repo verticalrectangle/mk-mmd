@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
+use mk_base::fault::{caught, told};
 use mkr::output::Take;
 use mkr_post::engine::Engine;
 use mkr_post::job::{Job, Setup};
@@ -344,7 +345,7 @@ pub fn make(render: Option<RenderJob>, post: PostJob, feed: Feed, out: &str, ove
     // the jobs come over a channel (None: that was the last), so that a render that fails stops the wait for the next one
     let (tx, rx) = std::sync::mpsc::channel::<Option<Result<Job>>>();
     let failed = tx.clone();
-    std::thread::spawn(move || jobs.map(Some).chain([None]).map(|j| tx.send(j).is_ok()).take_while(|sent| *sent).for_each(drop));
+    std::thread::spawn(move || told("the jobs", jobs).map(Some).chain([None]).map(|j| tx.send(j).is_ok()).take_while(|sent| *sent).for_each(drop));
     let mut jobs = Some(Box::new(std::iter::from_fn(move || rx.recv().ok().flatten())) as Box<dyn Iterator<Item = Result<Job>> + Send>);
     let only = || match (keep, &post.draw) {
         (None, draw) => Ok(draw.clone().unwrap_or_default()),
@@ -366,8 +367,7 @@ pub fn make(render: Option<RenderJob>, post: PostJob, feed: Feed, out: &str, ove
             let only: Option<&dyn Fn() -> Result<HashSet<PathBuf>>> = (keep.is_some() || post.draw.is_some()).then_some(&only);
             let host = mkr::run::Host { gpu: Some(gpu), take: Some(take), points: Some(&*points), only };
             let draw = || mkr::run::draw(RenderJob { threads: Some(1), ..render }, host);
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw))
-                .unwrap_or_else(|_| Err(anyhow!("the renderer panicked")));
+            let got = caught("the renderer", draw);
             let error = got.as_ref().err().map(|e| format!("mkr: {e:#}"));
             if let Some(e) = &error {
                 failed.send(Some(Err(anyhow!("{e}")))).ok();
@@ -377,7 +377,7 @@ pub fn make(render: Option<RenderJob>, post: PostJob, feed: Feed, out: &str, ove
             over.store(true, Ordering::Release);
             got
         });
-        let finished = (|| {
+        let finished = caught("the finisher", || {
             let engine = Engine::new(shared, setup)?;
             let ready = t0.elapsed().as_secs_f64();
             let jobs = jobs.take().context("the jobs")?;
@@ -389,7 +389,7 @@ pub fn make(render: Option<RenderJob>, post: PostJob, feed: Feed, out: &str, ove
             } else {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let jobs = Jobs { jobs, shelf: shelf.clone(), done: false, noted: noted.clone() };
-                std::thread::spawn(move || jobs.map(|j| tx.send(j).is_ok()).take_while(|sent| *sent).for_each(drop));
+                std::thread::spawn(move || told("the jobs", jobs).map(|j| tx.send(j).is_ok()).take_while(|sent| *sent).for_each(drop));
                 Box::new(rx.into_iter())
             };
             let mut sink = match (&post.encoder, known.get().and_then(|k| k.as_ref().ok()), keep) {
@@ -414,8 +414,8 @@ pub fn make(render: Option<RenderJob>, post: PostJob, feed: Feed, out: &str, ove
                 }
                 sink.put(k, darkest, bytes)
             })?;
-            Ok::<_, anyhow::Error>((ready, waits, sink))
-        })();
+            Ok((ready, waits, sink))
+        });
         if let Err(e) = &finished {
             known.get_or_init(|| Err(format!("{e:#}")));     // the renderer may be waiting to hear what to draw
             shelf.fail(&format!("{e:#}"));

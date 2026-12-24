@@ -743,6 +743,7 @@ impl Draw<'_, '_> {
         let lamp = self.sheet.paper.as_ref().map_or(0.0, |p| p.lamp);
         let values = [("long", long), ("cx", 0.22 * w / long), ("cy", 0.12 * h / long), ("most", most), ("lamp", lamp)];
         out.push(Op::Recipe(Recipe {
+            of: None,
             files: vec![File::Floats(file.to_owned(), size)],
             steps: vec![
                 Step::Read { file: 0, to: "paper".into() },

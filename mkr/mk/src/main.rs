@@ -125,7 +125,7 @@ fn main() {
             0
         }
         Some(name) => match COMMANDS.iter().find(|c| c.0 == name) {
-            Some((_, _, run)) => finish(run(&args[1..])),
+            Some((_, _, run)) => finish(mk_base::fault::caught(&format!("mk {name}"), || run(&args[1..]))),
             None => {
                 let names: Vec<_> = COMMANDS.iter().map(|c| c.0).collect();
                 eprintln!("mk: error: no command '{name}' (choose from {})", names.join(", "));

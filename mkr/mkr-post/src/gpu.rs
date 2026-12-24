@@ -6,9 +6,13 @@ use wgpu::util::DeviceExt;
 /// The shared prelude of every kernel (shaders/common.wgsl).
 const COMMON: &str = include_str!("shaders/common.wgsl");
 
+pub use mkr_card::How as Dispatch;
+
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// What gives the kernels' work to the card, a little at a time.
+    pub card: mkr_card::Card,
     pub adapter: wgpu::AdapterInfo,
     /// Whether GPU timestamps can be written between passes (MKR_POST_PROFILE).
     pub timestamps: bool,
@@ -47,15 +51,14 @@ impl Gpu {
             ..Default::default()
         }))
         .context("no GPU adapter")?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = mkr_card::open(&adapter, &wgpu::DeviceDescriptor {
             label: Some("mkr-post"),
             required_features: Gpu::features(&adapter),
             required_limits: Gpu::limits(&adapter),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
-        }))
-        .context("no GPU device")?;
+        })?;
         Ok(Gpu::from_device(device, queue, adapter.get_info()))
     }
 
@@ -69,15 +72,16 @@ impl Gpu {
             max_buffer_size: have.max_buffer_size,
             max_storage_buffers_per_shader_stage: have.max_storage_buffers_per_shader_stage.min(16),
             max_compute_workgroup_storage_size: have.max_compute_workgroup_storage_size,
+            max_immediate_size: have.max_immediate_size.min(16),
             ..wgpu::Limits::default()
         }
     }
 
-    /// The features mkr-post uses where `adapter` has them: GPU timestamps between passes (MKR_POST_PROFILE) and
-    /// 64-bit floats in kernels (a film's grain spread).
+    /// The features mkr-post needs, a kernel's immediates (where a part of its work begins), and those it uses where
+    /// `adapter` has them: GPU timestamps and 64-bit floats in kernels (a film's grain spread).
     pub fn features(adapter: &wgpu::Adapter) -> wgpu::Features {
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let mut features = wgpu::Features::empty();
+        let mut features = wgpu::Features::IMMEDIATES;
         if adapter.features().contains(stamps) {
             features |= stamps;
         }
@@ -91,8 +95,9 @@ impl Gpu {
         crate::fx::forget_staged();
         let f = device.features();
         let stamps = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let card = mkr_card::Card::new(&device, &queue);
         Gpu {
-            device, queue, adapter, timestamps: f.contains(stamps), f64: f.contains(wgpu::Features::SHADER_F64),
+            device, queue, card, adapter, timestamps: f.contains(stamps), f64: f.contains(wgpu::Features::SHADER_F64),
             uniforms: Default::default(),
         }
     }
@@ -102,7 +107,7 @@ impl Gpu {
     pub fn kernel(&self, name: &str, src: &str, entry: &str) -> wgpu::ComputePipeline {
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(name),
-            source: wgpu::ShaderSource::Wgsl(format!("{COMMON}\n{src}").into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{COMMON}\n{}", mkr_card::banded(src)).into()),
         });
         self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(entry),
@@ -169,7 +174,7 @@ impl Gpu {
     /// One dispatch of `pipeline` over `groups` with the buffers `bind` (binding number, buffer) in its group 0.
     pub fn pass(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut mkr_card::Frame,
         pipeline: &wgpu::ComputePipeline,
         bind: &[(u32, &wgpu::Buffer)],
         groups: (u32, u32),
@@ -177,10 +182,11 @@ impl Gpu {
         self.dispatch(encoder, pipeline, bind, Dispatch::Groups(groups.0, groups.1));
     }
 
-    /// One dispatch of `pipeline` as `how` says with the buffers `bind` (binding number, buffer) in its group 0.
+    /// One dispatch of `pipeline` as `how` says with the buffers `bind` (binding number, buffer) in its group 0, in as
+    /// many submissions as it takes to keep each short.
     pub fn dispatch(
         &self,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut mkr_card::Frame,
         pipeline: &wgpu::ComputePipeline,
         bind: &[(u32, &wgpu::Buffer)],
         how: Dispatch,
@@ -194,22 +200,8 @@ impl Gpu {
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
-        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
-        cpass.set_pipeline(pipeline);
-        cpass.set_bind_group(0, &group, &[]);
-        match how {
-            Dispatch::Groups(x, y) => cpass.dispatch_workgroups(x, y, 1),
-            Dispatch::Indirect(args, at) => cpass.dispatch_workgroups_indirect(args, 12 * at),
-        }
+        self.card.dispatch(encoder, pipeline, &group, how);
     }
-}
-
-/// How many workgroups a pass runs: so many, or the `at`th dispatch (three u32: x, y, z) of a buffer a kernel before it
-/// wrote (a pass that runs only when the GPU found it needed, its own count or none: Gpu::dispatches).
-#[derive(Clone, Copy)]
-pub enum Dispatch<'a> {
-    Groups(u32, u32),
-    Indirect(&'a wgpu::Buffer, u64),
 }
 
 /// Workgroups of 16 x 16 covering a w x h picture.

@@ -44,7 +44,6 @@ const FACE: [&str; 8] = ["blink", "body", "expressions", "lids", "mouth", "sing"
 
 pub fn run(ctx: &mut Ctx) -> Result<Report> {
     ctx.check_tables("perform")?;
-    let clock = Clock::new(ctx);
     let mut out = Report::new();
     let names: Vec<String> = ctx.cast.names().map(str::to_owned).collect();
     for name in names {
@@ -55,6 +54,7 @@ pub fn run(ctx: &mut Ctx) -> Result<Report> {
             ));
             continue;
         }
+        let clock = Clock::new(ctx, ctx.window(&name));
         let info = member(ctx, &name, &spec, &clock)?;
         ctx.log(format_args!("perform {name} {}", dumps(&info, Style::UTF8)?));
         out.insert(name, info.into());

@@ -541,7 +541,7 @@ impl<'a> FrameFx<'a> {
         draw(out)?;
         let mix = Step::Formula { to: "out".into(), size: None, area: None, reads: vec!["was".into(), "in".into()],
                                   values: values.iter().map(|(k, v)| ((*k).into(), *v as f32)).collect(), code: code.into() };
-        out.push(Op::Recipe(Recipe { files: Vec::new(), steps: vec![Step::Kept { key, frame, to: "was".into() }, mix] }));
+        out.push(Op::Recipe(Recipe { files: Vec::new(), steps: vec![Step::Kept { key, frame, to: "was".into() }, mix], of: None }));
         Ok(())
     }
 

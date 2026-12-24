@@ -6,6 +6,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
+use mk_base::fault::{caught, told};
 
 use crate::engine::{self, Engine, Inputs, Layers, Picture};
 use crate::fx::{Input, clip};
@@ -53,16 +54,19 @@ pub fn frames(engine: &Engine, jobs: impl Iterator<Item = Result<Job>> + Send + 
     let device = engine.gpu.device.clone();
     std::thread::spawn(move || {
         // each job as it comes, the clip frames it will ask wanted now (LOOK jobs before its files are read)
-        for job in jobs {
-            if let Ok(job) = &job {
-                for op in &job.ops {
-                    for input in op.effect().inputs() {
-                        if let Input::Clip { source, index } = &input {
-                            clip::want(source, *index);
-                        }
+        let jobs = jobs.inspect(|job| {
+            clip::turn();
+            for op in job.iter().flat_map(|job| &job.ops) {
+                for input in op.effect().inputs() {
+                    match &input {
+                        Input::Clip { source, index } => clip::want(source, *index),
+                        Input::Made { by, .. } => by.0.want(),
+                        _ => {}
                     }
                 }
             }
+        });
+        for job in told("the jobs", jobs) {
             if look_tx.send(job).is_err() {
                 break;
             }
@@ -76,9 +80,9 @@ pub fn frames(engine: &Engine, jobs: impl Iterator<Item = Result<Job>> + Send + 
                 break;
             }
             let (device, layers) = (device.clone(), layers.clone());
-            let job = job.and_then(|job| layers.wait(&job).map(|()| job));
+            let job = job.and_then(|job| caught("a job's pictures", || layers.wait(&job)).map(|()| job));
             let read = move || {
-                let got = job.and_then(|job| layers.inputs(&job, w, h, &device).map(|i| (job, i)));
+                let got = job.and_then(|job| caught("a job's reader", || layers.inputs(&job, w, h, &device)).map(|i| (job, i)));
                 otx.send(got).ok();
             };
             match &readers {

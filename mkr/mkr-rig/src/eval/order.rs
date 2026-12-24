@@ -176,14 +176,31 @@ impl Graph {
 
     /// The steps of the nodes `wanted` and of everything they depend on, in order.
     pub fn closure(&self, wanted: &[usize]) -> Vec<Step> {
-        let mut need = vec![false; self.len()];
+        self.closure_by(&self.ranks(), wanted, &mut Vec::new())
+    }
+
+    /// Node -> its place in the order (`u32::MAX`: it is not evaluated).
+    pub fn ranks(&self) -> Vec<u32> {
+        let mut rank = vec![u32::MAX; self.len()];
+        self.order.iter().enumerate().for_each(|(k, &id)| rank[id] = k as u32);
+        rank
+    }
+
+    /// [`Graph::closure`] by [`Graph::ranks`] at the cost of what it finds, for many of them. `seen`: scratch, false throughout.
+    pub fn closure_by(&self, rank: &[u32], wanted: &[usize], seen: &mut Vec<bool>) -> Vec<Step> {
+        seen.resize(self.len(), false);
         let mut stack = wanted.to_vec();
+        let mut found = Vec::new();
         while let Some(id) = stack.pop() {
-            if !std::mem::replace(&mut need[id], true) {
-                stack.extend(self.deps[id].iter().copied().filter(|&d| !need[d]));
+            if !std::mem::replace(&mut seen[id], true) {
+                found.push(id);
+                stack.extend(self.deps[id].iter().copied().filter(|&d| !seen[d]));
             }
         }
-        self.order.iter().filter(|&&id| need[id]).map(|&id| self.step(id)).collect()
+        found.iter().for_each(|&id| seen[id] = false);
+        found.retain(|&id| rank[id] != u32::MAX);
+        found.sort_unstable_by_key(|&id| rank[id]);
+        found.into_iter().map(|id| self.step(id)).collect()
     }
 }
 

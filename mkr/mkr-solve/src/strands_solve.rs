@@ -2,7 +2,6 @@
 //! `report`): the groups of every solve on all threads, then each solve's keys, penetration and report.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -14,7 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::geom::{self, V3, conj, norm, qmul, sub};
 use crate::strands_cpu::{self as cpu, Group, Record};
 use crate::strands_setup::{Input, Model};
-use crate::team::Board;
+use crate::team;
 
 /// A loop's second run hands the clip back to the first over this long.
 const LOOP_FADE_S: f64 = 0.5;
@@ -81,48 +80,12 @@ pub fn solve(n: usize, read: impl Fn(usize) -> Result<Input> + Sync + Send) -> V
     for p in &mut parts {
         p.sort_by_key(|p| p.0);
     }
-    let boards: Vec<Board> = jobs.iter().map(|_| Board::default()).collect();
-    let running = AtomicUsize::new(jobs.len());
-    let one = |j: usize| {
+    team::all(jobs.len(), |j, board| {
         let (i, k, g) = &jobs[j];
         let Ok(m) = &models[*i] else { unreachable!("only a model has groups") };
         // SAFETY: a model is only made after `simd::check` asked for the processor's features.
-        let r = unsafe { cpu::run(m, g, &boards[j]) };
+        let r = unsafe { cpu::run(m, g, board) };
         let _ = parts[*i][*k].1.set(r);
-        running.fetch_sub(1, Ordering::Release);
-    };
-    let next = AtomicUsize::new(0);
-    let work = || {
-        loop {
-            let j = next.fetch_add(1, Ordering::Relaxed);
-            if j >= jobs.len() {
-                break;
-            }
-            one(j);
-        }
-        // nothing left to start: help the groups still running
-        let mut idle = 0;
-        while running.load(Ordering::Acquire) > 0 {
-            let mut helped = false;
-            for b in &boards {
-                while b.help() {
-                    helped = true;
-                }
-            }
-            idle = if helped { 0 } else { idle + 1 };
-            if idle > 2000 {
-                std::thread::yield_now(); // (another program may want the processor more)
-            } else {
-                std::hint::spin_loop();
-            }
-        }
-    };
-    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
-    std::thread::scope(|s| {
-        for _ in 1..threads {
-            s.spawn(work);
-        }
-        work();
     });
     let run = t0.elapsed().as_secs_f64() - setup;
     let work: Vec<Mutex<Option<(Result<Model>, Vec<(Record, Option<Record>)>)>>> = models

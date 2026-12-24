@@ -10,6 +10,7 @@ use mkr_rig::scene::{Generic, Kind, Scene as Doc};
 use serde_json::Value;
 
 use crate::ids::{LightId, MaterialId, ObjectId};
+use crate::kept::Kept;
 use crate::mesh::MeshData;
 use crate::scene::Scene;
 use crate::stand::Version;
@@ -58,6 +59,12 @@ impl Scene {
         Ok(Arc::new(d))
     }
 
+    /// Frees what only the stages before the bake read.
+    pub fn free_stages(&mut self) {
+        self.meshes.free_rigs();
+        self.kept = Kept::default();
+    }
+
     /// An object's rest mesh in the form the evaluator's skin, point caches and corner normals read; its points and
     /// triangles alone for an object nothing deforms. Kept until the mesh is given other data.
     pub fn rig_mesh(&self, ob: ObjectId) -> Result<Arc<RigMesh>> {
@@ -81,7 +88,7 @@ impl Scene {
                     ..RigMesh::default()
                 }
             }
-            None => self.drawn_mesh(ob).with_context(|| format!("the mesh of '{}'", o.name))?.to_rig(&o.name, &self[id].name),
+            None => self.drawn_mesh(ob).with_context(|| format!("the mesh of '{}'", o.name))?.to_rig(&o.name, &self[id].name, &self.meshes.key_forms),
         };
         let m = Arc::new(m);
         self.meshes.rest.lock().expect("no one stops halfway").insert((id.slot, still), m.clone());

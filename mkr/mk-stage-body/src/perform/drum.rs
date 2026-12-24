@@ -35,7 +35,7 @@ pub fn drum(ctx: &mut Ctx, m: &Member, spec: &Value, clock: &Clock) -> Result<Ta
         fingers.retain(|f| told.contains(f));
     }
     let (beats, accent) = beat_marks(ctx, d, &at, 1.6)?;
-    let (lo, hi) = (num(d, "from", clock.ts[0])?, num(d, "to", clock.ts[clock.len() - 1])?);
+    let (lo, hi) = (num(d, "from", clock.whole[0])?, num(d, "to", clock.whole[1])?);
     let keep: Vec<usize> = (0..beats.len()).filter(|&i| lo <= beats[i] && beats[i] <= hi).collect();
     if keep.is_empty() {
         let shown = mk_base::pyjson::float;

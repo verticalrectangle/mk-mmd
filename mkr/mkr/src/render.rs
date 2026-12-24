@@ -632,7 +632,7 @@ impl<'b> Renderer<'b> {
             // bound but never traced: built once, empty
             let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("empty tlas") });
             enc.build_acceleration_structures(std::iter::empty(), std::iter::once(&tlas));
-            gpu.queue.submit(Some(enc.finish()));
+            gpu.card.send(enc);
         }
 
         // the pipelines made on threads of their own while the images are read: each file decoded once (Blender's
@@ -1776,6 +1776,7 @@ impl<'b> Renderer<'b> {
         let lit = self.bake.lit()?;
         let k = job.k;
         let kf = k as f64;
+        mkr_card::drawing(format!("frame {}", job.frame));
         // motion blur: mkr's own draws each sample at its time in the shutter (the poses of the shutter's open, middle
         // and close interpolated); EEVEE's draws them all at the middle and its post process smears each one along the
         // pixels' velocities to the open and the close
@@ -2152,10 +2153,10 @@ impl<'b> Renderer<'b> {
                 pass.dispatch_workgroups(gw, gh, 1);
             }
             stamp(&mut enc, &mut marks, 7, &self.timers);
-            if si + 1 < samples.len() {
+            if si + 1 < samples.len() || dof_rec.is_some() {
                 let t_submit = Instant::now();
                 let next = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-                self.gpu.queue.submit(Some(std::mem::replace(&mut enc, next).finish()));
+                self.gpu.card.send(std::mem::replace(&mut enc, next));
                 submit_ms += t_submit.elapsed().as_secs_f64() * 1e3;
             }
         }
@@ -2204,7 +2205,7 @@ impl<'b> Renderer<'b> {
             timer.marks = marks;
         }
         let t_submit = Instant::now();
-        let index = self.gpu.queue.submit(Some(enc.finish()));
+        let index = self.gpu.card.send(enc);
         if let Some(picture) = handed {
             writer.give(job.path.clone(), picture, index.clone());
         }

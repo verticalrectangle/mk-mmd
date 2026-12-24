@@ -7,29 +7,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Context, Result};
-use image::codecs::png::{CompressionType, FilterType, PngEncoder};
-use image::{ExtendedColorType, ImageEncoder};
+use mk_base::picture::Samples;
 use mk_scene::part::{Picture, Pixels};
 
 /// The picture's file in the folder `store`, written when it is not there.
 pub fn file(p: &Picture, store: &Path) -> Result<PathBuf> {
-    // in a file a number is a whole one: 16 bits hold what 32 float bits show
-    let deep: Vec<u16>;
-    let (bytes, color): (&[u8], _) = match &p.pixels {
-        Pixels::Bytes(b) => (b.as_flattened(), ExtendedColorType::Rgba8),
-        Pixels::Floats(f) => {
-            deep = f.as_flattened().iter().map(|x| (x.clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16).collect();
-            (bytemuck::cast_slice(&deep), ExtendedColorType::Rgba16)
-        }
+    let drawn = match &p.pixels {
+        Pixels::Bytes(b) => Samples::bytes(p.size, b),
+        Pixels::Floats(f) => Samples::floats(p.size, f),
+        Pixels::Packed(png, hash) => return keep(store, blake3::Hash::from_bytes(*hash), "png", |out| Ok(out.write_all(png)?)),
         Pixels::File(bytes, kind) => return keep(store, blake3::hash(bytes), kind, |out| Ok(out.write_all(bytes)?)),
     };
-    let mut h = blake3::Hasher::new();
-    h.update(bytemuck::cast_slice(&p.size));
-    h.update(&[u8::from(color == ExtendedColorType::Rgba16)]);
-    h.update(bytes);
-    keep(store, h.finalize(), "png", |out| {
-        Ok(PngEncoder::new_with_quality(out, CompressionType::Fast, FilterType::Sub).write_image(bytes, p.size[0], p.size[1], color)?)
-    })
+    keep(store, drawn.hash(), "png", |out| Ok(out.write_all(&drawn.png()?)?))
 }
 
 /// The file of this hash and kind in `store`, written whole by `write` or not at all.

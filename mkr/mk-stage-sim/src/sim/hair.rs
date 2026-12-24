@@ -34,6 +34,8 @@ pub struct Simulated {
     /// Her rig without chains, and without the bodies of the bones that are simulated (they move with the hair).
     pub rig: Rig,
     pub items: Vec<Item>,
+    /// The first and the last frame she is simulated on.
+    pub window: [i64; 2],
 }
 
 /// The chains of `families` without branches, each with its level: a chain that splits becomes a trunk along its deepest
@@ -172,7 +174,8 @@ impl<'a> Pass<'a> {
     /// The solver's input, and how many colliders are near. `root`: her armature's frame on the build's first frame.
     pub fn input(&self, ctx: &Ctx, tracks: &HashMap<Source, Track>, root: &Frame) -> Result<(Input, usize)> {
         let (sc, spec, name, ch) = (&ctx.sc, &self.of.spec, &self.of.name, &self.chains);
-        let frames = (ctx.end - ctx.start + 1) as usize;
+        let [start, end] = self.of.window;
+        let frames = (end - start + 1) as usize;
         let params: Option<UserParams> = match spec.get("params") {
             Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone()).map_err(|e| anyhow!("sim.{name}: params: {e}"))?),
             _ => None,
@@ -193,17 +196,18 @@ impl<'a> Pass<'a> {
         let carrier = match wind.remove("carrier") {
             Some(Value::String(c)) if !c.is_empty() => {
                 let v = ctx.vehicles.get(&c).ok_or_else(|| anyhow!("sim.{name}: wind carrier '{c}' is not a vehicle"))?;
-                Some(gradient(&v.pos.iter().map(|p| p.to_array()).collect::<Vec<_>>(), ctx.fps))
+                let pos = &v.pos[(start - ctx.start) as usize..][..frames];
+                Some(gradient(&pos.iter().map(|p| p.to_array()).collect::<Vec<_>>(), ctx.fps))
             }
             _ => None,
         };
-        let first = ctx.time(ctx.start as f64); // the solver's clock: seconds from the first frame
+        let first = ctx.time(start as f64); // the solver's clock: seconds from the first frame
         for key in ["speed", "direction"] {
             shift_keys(&mut wind, key, first).ok_or_else(|| {
                 anyhow!("sim.{name}.wind.{key}: keys are [[t, ...], ...] on clip seconds")
             })?;
         }
-        let gravity = spec.get("gravity").filter(|v| !v.is_null()).map(|v| gravity(v, ctx, name)).transpose()?;
+        let gravity = spec.get("gravity").filter(|v| !v.is_null()).map(|v| gravity(v, ctx, self.of.window, name)).transpose()?;
         let used: Vec<&Track> = sources.iter().map(|s| &tracks[s]).collect();
         let mut src_pos = rows(&used, frames, |t| &t.pos);
         nudge(&mut src_pos, take(name, spec)?);
@@ -222,7 +226,7 @@ impl<'a> Pass<'a> {
                 rig: self.rig.clone(),
                 families: Some(self.of.families.clone()),
                 armature: self.of.arm_name.clone(),
-                frames: [ctx.start, ctx.end],
+                frames: [start, end],
                 fps: ctx.fps,
                 substeps: number("substeps", 10.0)? as usize,
                 settle_s: number("settle_s", 1.5)?,
@@ -235,7 +239,7 @@ impl<'a> Pass<'a> {
                 anchor_free: number("anchor_free", ANCHOR_FREE)?,
                 // the clip: a still's frame and the two before it; from the scene's first frame when `[scene] start` is
                 // after frame0
-                window: Some([ctx.start.max(ctx.frame0.min(ctx.end - 2)), ctx.end]),
+                window: Some([start.max(ctx.frame0.min(end - 2)), end]),
                 engine: "auto".into(),
                 loop_frame: loop_frame(ctx, name, spec)?,
                 shapes_total: Some(self.total as i64),
@@ -300,7 +304,7 @@ pub fn shift_keys(wind: &mut Map<String, Value>, key: &str, first: f64) -> Optio
 }
 
 /// `gravity = [[t, scale], ...]` (clip seconds; 1 is the world's gravity, 0 none; held outside its keys) on every frame.
-fn gravity(keys: &Value, ctx: &Ctx, name: &str) -> Result<Vec<f64>> {
+fn gravity(keys: &Value, ctx: &Ctx, [start, end]: [i64; 2], name: &str) -> Result<Vec<f64>> {
     let pair = |k: &Value| match k.as_array()?.as_slice() {
         [t, g] => Some((t.as_f64()?, g.as_f64()?)),
         _ => None,
@@ -313,7 +317,7 @@ fn gravity(keys: &Value, ctx: &Ctx, name: &str) -> Result<Vec<f64>> {
     }
     keys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let (t, g): (Vec<f64>, Vec<f64>) = keys.into_iter().unzip();
-    Ok((ctx.start..=ctx.end).map(|f| interp1(ctx.time(f as f64), &t, &g)).collect())
+    Ok((start..=end).map(|f| interp1(ctx.time(f as f64), &t, &g)).collect())
 }
 
 /// `loop`: the frame before clip time 0, where the second run starts from the clip's end.

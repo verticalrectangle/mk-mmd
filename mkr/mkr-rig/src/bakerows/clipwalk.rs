@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::cell::RefCell;
 use std::time::Instant;
 
@@ -329,7 +329,7 @@ pub struct Searcher<'a> {
     /// The first live frame and its values: the meshes are chunked from their mesh there (`Chunks::Fixed`).
     first: i64,
     first_frame: Frame,
-    outs: Mutex<Vec<(i64, walk::FrameOut)>>,
+    outs: walk::Gather,
     /// Per kind made (skin, cache, tube): nanoseconds, and how many; the frames' searches (making included).
     make_ns: [AtomicU64; 4],
     made: [AtomicU64; 4],
@@ -672,11 +672,11 @@ impl<'a> Searcher<'a> {
             scene,
             things,
             cams,
-            live,
             stage: walk::Stage::fixed(),
             first: first.unwrap_or(0),
             first_frame,
-            outs: Mutex::new(Vec::new()),
+            outs: walk::Gather::new(&live),
+            live,
             make_ns: Default::default(),
             made: Default::default(),
             search_ns: AtomicU64::new(0),
@@ -731,15 +731,14 @@ impl<'a> Searcher<'a> {
         let f = frame as i64;
         let view = View { s: self, fr, f, geo: &local.geo };
         let out = self.stage.frame(&view, f, cams, &mut local.work)?;
-        self.outs.lock().expect("a thread failed").push((f, out));
+        self.outs.add(f, out);
         self.search_ns.fetch_add(t.ns(), Relaxed);
         Ok(())
     }
 
     /// The stage's work, once every live frame went through [`Searcher::frame`] (`Clip.key`, `Reach`).
     pub fn finish(self) -> Result<Clip> {
-        let outs = self.outs.into_inner().expect("a thread failed");
-        let run = walk::finish(&self.live, outs)?;
+        let run = walk::finish(&self.live, self.outs)?;
         let times = Times {
             build_s: self.build_s,
             search_cpu_s: self.search_ns.load(Relaxed) as f64 * 1e-9,

@@ -124,6 +124,25 @@ pub struct ArmatureRec {
     pub name: String,
     pub bones: Vec<String>,
     pub offset: usize,
+    /// The frames that have a row, `[first, end]` each; empty: all of them.
+    #[serde(default)]
+    pub runs: Vec<[usize; 2]>,
+}
+
+/// Which row stands on frame `k` where only the frames of `runs` have one (none given: every frame): its own, or the
+/// last one before it, or the first.
+pub fn row_of(runs: &[[usize; 2]], k: usize) -> usize {
+    if runs.is_empty() {
+        return k;
+    }
+    let mut at = 0;
+    for &[a, b] in runs {
+        if k < b {
+            return if k < a { at.max(1) - 1 } else { at + k - a };
+        }
+        at += b - a;
+    }
+    at - 1
 }
 
 /// A shot camera: per frame at `offset + 15 k` its 3x4 world matrix (column by column), lens (mm), shift x, shift y;
@@ -841,6 +860,15 @@ mod tests {
             }).collect());
         }
         View::deserialize(&doc).unwrap()
+    }
+
+    /// A frame without a row holds the last one before it, or the first; without runs every frame has its own.
+    #[test]
+    fn a_frame_without_a_row_holds_the_last_before_it() {
+        let runs = [[0, 1], [4, 6], [9, 10]];
+        assert_eq!((0..12).map(|k| row_of(&runs, k)).collect::<Vec<_>>(), [0, 0, 0, 0, 1, 2, 2, 2, 2, 3, 3, 3]);
+        assert_eq!(row_of(&[[3, 5]], 1), 0);
+        assert_eq!(row_of(&[], 7), 7);
     }
 
     #[test]

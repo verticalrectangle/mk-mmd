@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result};
+use mk_base::fault::caught;
 
 /// Encode `rgb` (w x h x 3, row 0 the top) as `path`, through a temporary file so a reader never sees half a frame.
 pub fn write_png(path: &Path, w: u32, h: u32, rgb: &[u8]) -> Result<()> {
@@ -310,14 +311,14 @@ impl Writer {
         self.room(limit)?;
         let tx = self.tx.clone();
         self.pending += 1;
-        self.pool.spawn(move || {
+        self.pool.spawn(move || _ = tx.send(caught("a picture's writer", || {
             let write = |path: &Path, pixels: Pixels| {
                 let channels = pixels.channels();
                 pixels.rows(w, h).and_then(|rows| write_image(path, w, h, channels, &rows))
             };
             let first = first.map_or(Ok(()), |(p, px)| write(&p, px));
-            let _ = tx.send(first.and_then(|()| write(&path, pixels)));
-        });
+            first.and_then(|()| write(&path, pixels))
+        })));
         Ok(())
     }
 
@@ -332,7 +333,7 @@ impl Writer {
         let state = shared.0.clone();
         let tx = self.tx.clone();
         self.pending += 1;
-        self.pool.spawn(move || {
+        self.pool.spawn(move || _ = tx.send(caught("a picture's writer", || {
             let channels = pixels.channels();
             let wrote = pixels.rows(w, h).and_then(|rows| write_image(&path, w, h, channels, &rows));
             let now = if wrote.is_ok() { Written::Done(path.clone()) } else { Written::Failed };
@@ -340,8 +341,8 @@ impl Writer {
                 Written::Pending(v) => v,
                 _ => Vec::new(),
             };
-            let _ = tx.send(wrote.and_then(|()| copies.iter().try_for_each(|to| copy_file(&path, to))));
-        });
+            wrote.and_then(|()| copies.iter().try_for_each(|to| copy_file(&path, to)))
+        })));
         Ok(shared)
     }
 

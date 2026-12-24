@@ -3,6 +3,7 @@
 use crate::gltf::{self, is_gltf};
 use crate::pmx::{self, is_model};
 use anyhow::{Context, Result, anyhow, bail};
+use mk_base::fault::said;
 use mk_base::palette::Palette;
 use mk_base::pyjson::Repr;
 use mk_base::reads;
@@ -13,6 +14,7 @@ use mk_kit::kit::Clock;
 use mk_model::part::{Importer, Member};
 use mk_scene::part::{Merged, Part};
 use serde_json::Value;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -257,6 +259,29 @@ fn clock_of(ctx: &Ctx) -> Clock {
     }
 }
 
+/// The frames a prop on a member with `shows` can be seen on: hers, as she and what rides on her are hidden on every other
+/// (`cast_shown`), and one more each side, which the blur reads. None for a prop that rides on nobody, or on one who always
+/// shows, and in a project without `[scene] lead`: fewer frames are other keys, a hair's breadth off.
+fn seen_with(ctx: &Ctx, spec: &Table) -> Vec<[i32; 2]> {
+    if ctx.lead.is_none() {
+        return Vec::new();
+    }
+    let word = |t: &Table, k: &str| t.get(k).and_then(Value::as_str).filter(|w| !w.is_empty()).map(str::to_owned);
+    let mut at = spec;
+    // a chain of parents longer than the props goes in a circle: the stage refuses it
+    for _ in 0..=ctx.entries("prop").count() {
+        let on = word(at, "attach").map(|a| a.split(':').next().unwrap_or_default().to_owned());
+        let on = on.or_else(|| at.get("wear").and_then(Value::as_object).and_then(|w| word(w, "cast"))).or_else(|| word(at, "parent"));
+        let Some(on) = on else { return Vec::new() };
+        if let Some(seen) = ctx.seen(&on) {
+            return seen.into_iter().map(|s| s.map(|f| f as i32)).collect();
+        }
+        let Some(up) = ctx.entries("prop").find(|s| s.get("name").and_then(Value::as_str) == Some(on.as_str())) else { return Vec::new() };
+        at = up;
+    }
+    Vec::new()
+}
+
 fn of_library(ctx: &Ctx, set: bool, name: &str, of: &str, slots: toml::Table, palette: Palette) -> Request {
     Request {
         set,
@@ -265,6 +290,7 @@ fn of_library(ctx: &Ctx, set: bool, name: &str, of: &str, slots: toml::Table, pa
         slots,
         palette,
         clock: clock_of(ctx),
+        seen: Vec::new(),
         at: [0.0; 3],
         yaw: 0.0,
         base: None,
@@ -308,6 +334,7 @@ fn asked_prop(ctx: &Ctx, name: &str, card: &str, spec: &Table, own: &toml::Table
         }
     };
     r.extra = extra;
+    r.seen = seen_with(ctx, spec);
     Ok(Asked::Library(r, own))
 }
 
@@ -334,7 +361,8 @@ pub fn packed(ctx: &Ctx, name: &str) -> Result<Vec<u8>> {
     mk_kit::pack::write(&part, clock_of(ctx), Some(&ctx.project.root)).map_err(|e| anyhow!("prop {}: {e:#}", name.repr()))
 }
 
-type Slot = Receiver<Result<Part>>;
+/// A part, or what its maker panicked with.
+type Slot = Receiver<std::thread::Result<Result<Part>>>;
 type Job = Box<dyn FnOnce() + Send>;
 
 fn in_pool(job: Job) {
@@ -412,7 +440,7 @@ impl Parts {
             let (done, slot) = channel();
             on(Box::new(move || {
                 // nobody listens when the build failed before
-                let _ = done.send(with());
+                let _ = done.send(catch_unwind(AssertUnwindSafe(with)));
             }));
             slot
         });
@@ -435,7 +463,7 @@ impl Parts {
     /// A part made elsewhere, in the place of the one asked for (a recorded build's, to prove a stage without its makers).
     pub fn give(&self, stage: &'static str, name: &str, part: Part) {
         let (done, slot) = channel();
-        done.send(Ok(part)).expect("the slot is here");
+        done.send(Ok(Ok(part))).expect("the slot is here");
         self.wait.lock().expect("no maker panics here").insert((stage, name.into()), slot);
     }
 
@@ -443,6 +471,8 @@ impl Parts {
     pub fn take(&self, stage: &'static str, name: &str) -> Result<Part> {
         let slot = self.wait.lock().expect("no maker panics here").remove(&(stage, name.to_owned()));
         let slot = slot.ok_or_else(|| anyhow!("{stage} {}: no part of it was asked for", name.repr()))?;
-        slot.recv().map_err(|_| anyhow!("{stage} {}: its maker stopped", name.repr()))?
+        let made = slot.recv().map_err(|_| anyhow!("{stage} {}: its maker stopped", name.repr()))?;
+        // a fault of the program, not of the project: it goes on as one
+        made.unwrap_or_else(|p| resume_unwind(Box::new(format!("{stage} {}: {}", name.repr(), said(&*p)))))
     }
 }

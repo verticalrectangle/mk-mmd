@@ -220,6 +220,8 @@ pub struct Kit {
     /// The empty everything hangs from: the part's frame.
     pub root: Obj,
     pub clock: Clock,
+    /// The frames the part can be seen on ([`Kit::frames`]); empty: every one.
+    pub seen: Vec<[i32; 2]>,
     /// The project's palette.
     pub palette: Palette,
     /// The project's folder and the assets' (for a maker that reads a picture).
@@ -304,10 +306,15 @@ impl Kit {
         sc.edit(root).props.0.set("empty_display_size", size);
         let coll = if kind == "set" { must(sc.make_collection(name, Some(stage))) } else { stage };
         Kit {
-            sc, name: name.to_owned(), root, clock, palette, project: None, assets: None, coll, own_coll: kind == "set", kind,
+            sc, name: name.to_owned(), root, clock, seen: Vec::new(), palette, project: None, assets: None, coll, own_coll: kind == "set", kind,
             geo: HashMap::new(), pictures: Vec::new(), shadowless: HashSet::new(), touch: None, by_box: HashMap::new(), world: None, settings: Vec::new(),
             follows: Vec::new(),
         }
+    }
+
+    /// The frames that count for the part's own motion: the scene's, or those it can be seen on.
+    pub fn frames(&self) -> Vec<i32> {
+        self.clock.frames().filter(|f| self.seen.is_empty() || self.seen.iter().any(|s| s[0] <= *f && *f <= s[1])).collect()
     }
 
     /// `<name>_<part>`: the name of an object or a material of the part.

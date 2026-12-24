@@ -10,6 +10,7 @@ pub mod cp932;
 pub mod exact;
 pub mod expr;
 pub mod families;
+pub mod fault;
 pub mod np;
 pub mod npz;
 pub mod palette;

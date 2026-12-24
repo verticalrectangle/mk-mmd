@@ -357,8 +357,9 @@ impl Renderer<'_> {
         self.layer_targets(kit, w, h, most);           // again each call: a lit frame between may have grown the buffers
         for flat in flats {
             let kf = flat.k as f64;
+            mkr_card::drawing(format!("the layers of frame {}", flat.frame));
             let seed = (flat.frame as u32).wrapping_mul(0x9e37_79b9);
-            let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("layers") });
+            let mut enc = self.gpu.card.frame("layers");
             // the bind group holds the shadow rays' TLAS, which a submit may use only once built: no lit frame of this
             // run may have built it (the flat passes trace no rays, so it is built once and left as it is)
             let rays = !self.blas.iter().flatten().any(|b| b.built);
@@ -398,7 +399,7 @@ impl Renderer<'_> {
                 counts.negative += usize::from(flat.negative.is_some());
             }
             if let Some(enc) = first {
-                self.gpu.queue.submit(Some(enc.finish()));
+                self.gpu.card.submit(enc);
             }
         }
         while let Some(p) = kit.pending.pop_front() {
@@ -408,9 +409,9 @@ impl Renderer<'_> {
     }
 
     /// The staging encoder for a frame's first pass, a fresh one for the others.
-    fn layer_encoder(&self, first: &mut Option<wgpu::CommandEncoder>) -> wgpu::CommandEncoder {
+    fn layer_encoder(&self, first: &mut Option<mkr_card::Frame>) -> mkr_card::Frame {
         first.take().unwrap_or_else(|| {
-            self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("layers") })
+            self.gpu.card.frame("layers")
         })
     }
 
@@ -809,7 +810,7 @@ impl Renderer<'_> {
     }
 
     /// A figure: every triangle of `meshes` shown on the frame, opaque, no depth.
-    fn figure_pass(&self, kit: &LayerKit, enc: &mut wgpu::CommandEncoder, shown: &[bool], meshes: &[usize], w: u32, h: u32) {
+    fn figure_pass(&self, kit: &LayerKit, enc: &mut mkr_card::Frame, shown: &[bool], meshes: &[usize], w: u32, h: u32) {
         let t = kit.targets.as_ref().unwrap();
         let bg = self.render_bg.as_ref().unwrap();
         let mut draws = Vec::new();
@@ -827,6 +828,7 @@ impl Renderer<'_> {
         }
         let n = kit.sets[Mode::Figure as usize].len();
         for si in 0..n {
+            self.gpu.card.begin(enc, "figure", w as u64 * h as u64);
             {
                 let mut pass = begin_colour(enc, &t.layers[si % LAYERS], None);
                 pass.set_bind_group(0, bg, &[]);
@@ -842,11 +844,12 @@ impl Renderer<'_> {
                 }
             }
             film_batch(kit, enc, Mode::Figure, si, n, w, h);
+            self.gpu.card.end(enc);
         }
     }
 
     /// The keep mask: the lit pass's visibility (opaque, hashed, blended back to front), flat white or black.
-    fn keep_pass(&self, kit: &LayerKit, enc: &mut wgpu::CommandEncoder, staged: &crate::render::Staged, cam: &Cam,
+    fn keep_pass(&self, kit: &LayerKit, enc: &mut mkr_card::Frame, staged: &crate::render::Staged, cam: &Cam,
                  w: u32, h: u32) {
         let t = kit.targets.as_ref().unwrap();
         let bg = self.render_bg.as_ref().unwrap();
@@ -880,6 +883,7 @@ impl Renderer<'_> {
         let n = kit.sets[Mode::Keep as usize].len();
         for si in 0..n {
             let imm = |di: usize| Immediate { draw: di as u32, sample: si as u32 };
+            self.gpu.card.begin(enc, "keep", w as u64 * h as u64);
             {
                 let mut pass = begin_depth(enc, &t.depth);
                 pass.set_bind_group(0, bg, &[]);
@@ -920,6 +924,7 @@ impl Renderer<'_> {
                 }
             }
             film_batch(kit, enc, Mode::Keep, si, n, w, h);
+            self.gpu.card.end(enc);
         }
     }
 
@@ -1004,7 +1009,7 @@ impl Renderer<'_> {
     }
 
     /// The screen type through the screen camera, as the lit pass draws its materials (no light: their emission).
-    fn screen_pass(&self, kit: &LayerKit, enc: &mut wgpu::CommandEncoder, cam: &Cam, w: u32, h: u32) {
+    fn screen_pass(&self, kit: &LayerKit, enc: &mut mkr_card::Frame, cam: &Cam, w: u32, h: u32) {
         let t = kit.targets.as_ref().unwrap();
         let s = kit.screen.as_ref().unwrap();
         let bg = s.bg.as_ref().unwrap();
@@ -1033,6 +1038,7 @@ impl Renderer<'_> {
         let n = kit.sets[Mode::Screen as usize].len();
         for si in 0..n {
             let imm = |di: usize| Immediate { draw: di as u32, sample: si as u32 };
+            self.gpu.card.begin(enc, "screen", w as u64 * h as u64);
             {
                 let mut pass = begin_depth(enc, &t.depth);
                 pass.set_bind_group(0, bg, &[]);
@@ -1069,19 +1075,20 @@ impl Renderer<'_> {
                 }
             }
             film_batch(kit, enc, Mode::Screen, si, n, w, h);
+            self.gpu.card.end(enc);
         }
     }
 
     /// Read the pass's film back (a ring of buffers) and submit it; the oldest pass is collected first when the ring is
     /// full. `before`: its file goes to disk before the next pass's (a frame's negative layer, then its screen layer).
     #[allow(clippy::too_many_arguments)]
-    fn finish_pass(&mut self, kit: &mut LayerKit, mut enc: wgpu::CommandEncoder, path: &std::path::Path, mode: Mode,
+    fn finish_pass(&mut self, kit: &mut LayerKit, mut enc: mkr_card::Frame, path: &std::path::Path, mode: Mode,
                    before: bool, w: u32, h: u32, writer: &mut Writer) -> Result<()> {
         if writer.taken() {
             let t = kit.targets.as_ref().context("no layer targets")?;
             let layout = if mode == Mode::Screen { Layout::Rgba } else { Layout::Grey { stride: t.stride } };
             let picture = writer.hand(&self.gpu.device, &mut enc, &t.pixels, w, h, layout).context("nobody takes it")?;
-            let at = self.gpu.queue.submit(Some(enc.finish()));
+            let at = self.gpu.card.submit(enc);
             writer.give(path.to_path_buf(), picture, at);
             return Ok(());
         }
@@ -1097,7 +1104,7 @@ impl Renderer<'_> {
             _ => (t.stride * 4 * h) as u64,
         };
         enc.copy_buffer_to_buffer(&t.pixels, 0, &t.readback[slot], 0, bytes);
-        let index = self.gpu.queue.submit(Some(enc.finish()));
+        let index = self.gpu.card.submit(enc);
         let (tx, mapped) = std::sync::mpsc::channel();
         t.readback[slot].slice(..bytes).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
@@ -1136,12 +1143,12 @@ impl Renderer<'_> {
         let cam = screen_camera(self.bake, output)?;
         self.load_screen(kit, output, frame, k, ScreenPart::Knock)?;
         self.layer_frame(&cam, w, h, &kit.sets[Mode::Screen as usize], (frame as u32).wrapping_mul(0x9e37_79b9));
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("screen knock") });
+        let mut enc = self.gpu.card.frame("screen knock");
         self.screen_pass(kit, &mut enc, &cam, w, h);
         let t = kit.targets.as_ref().context("no layer targets")?;
         let (buf, bytes) = (&t.readback[0], (w * h * 4) as u64);
         enc.copy_buffer_to_buffer(&t.pixels, 0, buf, 0, bytes);
-        let index = self.gpu.queue.submit(Some(enc.finish()));
+        let index = self.gpu.card.submit(enc);
         let (tx, mapped) = std::sync::mpsc::channel();
         buf.slice(..bytes).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);

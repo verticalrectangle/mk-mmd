@@ -22,6 +22,8 @@ pub struct Request {
     pub slots: toml::Table,
     pub palette: Palette,
     pub clock: Clock,
+    /// The frames it can be seen on, first and last of each run; empty: every one. It is held outside them.
+    pub seen: Vec<[i32; 2]>,
     /// A set's place and turn in degrees; a prop is made where it is not placed yet.
     pub at: [f64; 3],
     pub yaw: f64,
@@ -42,6 +44,7 @@ impl Request {
             Kit::for_prop(&self.name, self.clock, self.palette.clone())
         };
         (k.project, k.assets) = (self.project.clone(), self.assets.clone());
+        k.seen.clone_from(&self.seen);
         let mut card = maker(&mut k, &Table::new(&self.slots, self.name.as_str()))?;
         if let (Some(base), Value::Object(made)) = (&self.base, &card) {
             let mut all = base.clone();

@@ -16,7 +16,7 @@ use toml::Value;
 pub const STYLES: [&str; 2] = ["silhouette", "vector"];
 const VECTOR_ONLY: [&str; 6] = ["tones", "materials", "lines", "sketch", "cutout", "light"];
 const SILHOUETTE_ONLY: [&str; 5] = ["accent", "tint", "knockout", "grow", "samples"];
-/// Toward the light, in the camera's frame.
+/// Toward the light: x right, y up, z toward a lens in front (the world's X, Z and -Y).
 const LIGHT: [f64; 3] = [0.45, -0.35, 0.82];
 /// The share of full light above which a pixel is lit, before the look's own `shadow`.
 pub const LIGHT_FULL: f64 = 0.4;

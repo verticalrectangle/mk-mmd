@@ -331,6 +331,12 @@ pub trait Effect {
         Vec::new()
     }
 
+    /// What it is called when something is wrong with it.
+    fn called(&self) -> String {
+        let name = std::any::type_name::<Self>();
+        format!("the effect {}", name.rsplit("::").next().unwrap_or(name).to_lowercase())
+    }
+
     /// Draw it: from `cx.src` into `cx.dst` (Drawn::Dst), or over `cx.src` (Drawn::Src: in place, or nothing to do).
     fn draw(&self, cx: &mut Ctx, inputs: &[Arc<Decoded>]) -> Result<Drawn>;
 }
@@ -354,6 +360,8 @@ pub enum Input {
     /// footage), removed once read unless `keep` (one the run's outputs share); never cached. Read as packed
     /// RGBA8, alpha 255.
     Rgb { path: String, size: [u32; 2], keep: bool },
+    /// Such a picture made as it is read.
+    Made { by: footage::Made, size: [u32; 2] },
     /// `count` float32 Python wrote once for many frames (a sticker tile), kept on disk; cached as a PNG is.
     Kept { path: String, count: usize },
     /// A clip's frame as the true read decodes it (fx/clip.rs: one long-lived ffmpeg a clip, the frames it read last
@@ -569,7 +577,7 @@ pub fn read(input: &Input, w: u32, h: u32) -> Result<Arc<Decoded>> {
                 }
                 Input::Png(path, kind) => Decoded::Packed(pngio::read(std::path::Path::new(path), w, h, *kind)?),
                 Input::Kept { path, count } => Decoded::Floats(floats(path, *count)?),
-                Input::F32 { .. } | Input::Rgb { .. } | Input::Clip { .. } => unreachable!(),
+                Input::F32 { .. } | Input::Rgb { .. } | Input::Made { .. } | Input::Clip { .. } => unreachable!(),
             });
             if std::env::var_os("MKR_POST_PROFILE").is_some() {
                 let what = if matches!(input, Input::Png(..)) { "png" } else { "kept" };
@@ -585,8 +593,10 @@ pub fn read(input: &Input, w: u32, h: u32) -> Result<Arc<Decoded>> {
             std::fs::remove_file(path).ok();
             Ok(Arc::new(Decoded::Floats(got)))
         }
+        Input::Made { by, size } => Ok(Arc::new(Decoded::Packed(rgb24(&by.0.rgb()?, *size)?))),
         Input::Rgb { path, size, keep } => {
-            let got = rgb24(path, *size)?;
+            let bytes = std::fs::read(path).with_context(|| format!("{path}: cannot read"))?;
+            let got = rgb24(&bytes, *size).with_context(|| path.clone())?;
             if !keep {
                 std::fs::remove_file(path).ok();
             }
@@ -595,14 +605,13 @@ pub fn read(input: &Input, w: u32, h: u32) -> Result<Arc<Decoded>> {
     }
 }
 
-/// The rgb24 picture at `path` (w x h) as packed RGBA8 words, alpha 255.
-fn rgb24(path: &str, [w, h]: [u32; 2]) -> Result<Vec<u32>> {
-    let bytes = std::fs::read(path).with_context(|| format!("{path}: cannot read"))?;
+/// An rgb24 picture (w x h) as packed RGBA8 words, alpha 255.
+fn rgb24(bytes: &[u8], [w, h]: [u32; 2]) -> Result<Vec<u32>> {
     let (w, h) = (w as usize, h as usize);
     if bytes.len() != w * h * 3 {
-        bail!("{path}: {} bytes, not a {w}x{h} rgb24 picture", bytes.len());
+        bail!("{} bytes, not a {w}x{h} rgb24 picture", bytes.len());
     }
-    Ok(pngio::pack(&bytes, w * 3, w, h, 3, Kind::Picture))
+    Ok(pngio::pack(bytes, w * 3, w, h, 3, Kind::Picture))
 }
 
 /// `count` float32 (little endian) from the file at `path`.
@@ -651,7 +660,7 @@ impl Default for Resources {
 /// fourth component the kernels leave alone) and the shared resources.
 pub struct Ctx<'a> {
     pub gpu: &'a Gpu,
-    pub enc: &'a mut wgpu::CommandEncoder,
+    pub enc: &'a mut mkr_card::Frame,
     pub w: u32,
     pub h: u32,
     /// The picture as it reaches the op.
@@ -841,9 +850,7 @@ impl Ctx<'_> {
             mapped_at_creation: false,
         });
         self.enc.copy_buffer_to_buffer(buf, 0, &staging, 0, bytes);
-        let next = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
-        let done = std::mem::replace(&mut *self.enc, next);
-        self.gpu.queue.submit([done.finish()]);
+        self.gpu.card.flush(self.enc);
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {

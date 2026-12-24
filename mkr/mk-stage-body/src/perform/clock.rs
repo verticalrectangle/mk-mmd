@@ -13,14 +13,18 @@ pub struct Clock {
     pub ts: Vec<f64>,
     /// 0..1: how much of the base pose has come in.
     pub settle: Vec<f64>,
+    /// The scene's first and last second, whatever part of it this is: what is drawn by chance is drawn over all of it.
+    pub whole: [f64; 2],
 }
 
 impl Clock {
-    pub fn new(ctx: &Ctx) -> Clock {
-        let frames = ctx.frames();
+    /// Of the frames `first ..= last`, after the settled one where they begin later: the hands' plans read the pose there.
+    pub fn new(ctx: &Ctx, [first, last]: [i64; 2]) -> Clock {
+        let settled = Some(ctx.settled()).filter(|s| *s < first);
+        let frames: Vec<f64> = settled.into_iter().chain(first..=last).map(|f| f as f64).collect();
         let ts = frames.iter().map(|f| ctx.time(*f)).collect();
         let settle = frames.iter().map(|f| smooth((f - ctx.start as f64) / ctx.settle.max(1) as f64)).collect();
-        Clock { frames, ts, settle }
+        Clock { frames, ts, settle, whole: [ctx.time(ctx.start as f64), ctx.time(ctx.end as f64)] }
     }
 
     pub fn len(&self) -> usize {

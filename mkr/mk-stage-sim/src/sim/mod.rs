@@ -52,7 +52,7 @@ use rayon::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sources::{Bone, Support, Track, ask, tracks, unscaled};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
 /// The families simulated when a table names none.
@@ -60,6 +60,11 @@ fn default_families() -> Vec<String> {
     let mut f: Vec<String> = HAIR_FAMILIES.iter().chain(&["ears", "tail"]).map(|s| s.to_string()).collect();
     f.sort();
     f
+}
+
+/// The frames of a window, first and last.
+fn within([start, end]: [i64; 2]) -> Vec<f64> {
+    (start..=end).map(|f| f as f64).collect()
 }
 
 /// The build's frames.
@@ -129,7 +134,9 @@ fn members(ctx: &mut Ctx, report: &mut Report) -> Result<Vec<Simulated>> {
             name.clone(),
             json!({"families": families, "colliders": items.len(), "floor_z": floor, "passes": [], "bones": 0}),
         );
-        out.push(Simulated { name, arm, arm_name, spec, families, levels, rig, items });
+        // a loop runs the whole clip twice
+        let window = if spec.get("loop") == Some(&Value::Bool(true)) { [ctx.start, ctx.end] } else { ctx.window(&name) };
+        out.push(Simulated { name, arm, arm_name, spec, families, levels, rig, items, window });
     }
     Ok(out)
 }
@@ -183,16 +190,17 @@ fn keyed(m: &Simulated) -> HashSet<Bone> {
     m.levels.values().flatten().flat_map(|c| &c.bones).map(|b| (m.arm_name.clone(), b.clone())).collect()
 }
 
-/// Reads these sources on every frame of the build in one walk; the scene is left where the walk leaves it, on the last
-/// frame.
-fn walk(ctx: &mut Ctx, sources: Vec<Source>) -> Result<HashMap<Source, Track>> {
+/// Reads these sources on every frame of `window` in one walk; the scene is left where the walk leaves it, on the last of
+/// them.
+fn walk(ctx: &mut Ctx, sources: Vec<Source>, window: [i64; 2]) -> Result<HashMap<Source, Track>> {
     let mut req = Request::new();
     sources.iter().try_for_each(|s| ask(&ctx.sc, s, &mut req))?;
     if req.is_empty() {
-        ctx.sc.goto(ctx.end as i32)?;
+        ctx.sc.goto(window[1] as i32)?;
     }
-    let got = ctx.sc.sample(&req, &ctx.frames(), Then::Last)?;
-    tracks(&ctx.sc, &got, sources, frames(ctx))
+    let at = within(window);
+    let got = ctx.sc.sample(&req, &at, Then::Last)?;
+    tracks(&ctx.sc, &got, sources, at.len())
 }
 
 /// The key of a hair solve: all the solver reads.
@@ -248,13 +256,12 @@ fn after(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     mkr_solve::geom::qmul(a, b)
 }
 
-/// The turn a bone's own keys give it on every frame (none where it has no curve).
-fn keyed_turns(ctx: &mut Ctx, arm: ObjectId, bone: &str) -> Result<Vec<[f64; 4]>> {
+/// The turn a bone's own keys give it on every frame of `at` (none where it has no curve).
+fn keyed_turns(ctx: &mut Ctx, arm: ObjectId, bone: &str, at: &[f64]) -> Result<Vec<[f64; 4]>> {
     let path = format!("pose.bones[\"{bone}\"].rotation_quaternion");
-    let at = ctx.frames();
     let mut out = vec![[1.0, 0.0, 0.0, 0.0]; at.len()];
     for c in 0..4 {
-        if let Some(v) = ctx.sc.curve(arm, &path, c as i32, &at)? {
+        if let Some(v) = ctx.sc.curve(arm, &path, c as i32, at)? {
             out.iter_mut().zip(v).for_each(|(q, v)| q[c] = v);
         }
     }
@@ -271,7 +278,7 @@ fn curves(ctx: &mut Ctx, p: &Pass, quats: &[[f64; 4]]) -> Result<Vec<(String, St
     let mut twitches: HashMap<usize, Vec<[f64; 4]>> = HashMap::new();
     for (i, b) in p.chains.bones.iter().enumerate() {
         if ctx.cast.get(&p.of.name).is_some_and(|m| m.twitched.contains(b)) {
-            twitches.insert(i, keyed_turns(ctx, arm, b)?);
+            twitches.insert(i, keyed_turns(ctx, arm, b, &within(p.of.window))?);
         }
     }
     let turned: HashSet<&str> = match &ctx.sc[arm].pose {
@@ -296,8 +303,6 @@ fn curves(ctx: &mut Ctx, p: &Pass, quats: &[[f64; 4]]) -> Result<Vec<(String, St
 
 /// Solves the members' chains level by level and keys them; what each solve was, for the report.
 fn hair(ctx: &mut Ctx, members: &[Simulated], report: &mut Report) -> Result<Vec<Value>> {
-    let first = (ctx.frame0 - ctx.start) as usize;
-    let at = ctx.frames();
     let mut solves = Vec::new();
     let mut deepest = vec![0.0f64; members.len()];
     let round = rounds(&ctx.sc, members)?;
@@ -306,21 +311,40 @@ fn hair(ctx: &mut Ctx, members: &[Simulated], report: &mut Report) -> Result<Vec
         let mut levels: Vec<usize> = group.iter().flat_map(|&i| members[i].levels.keys().copied()).collect();
         levels.sort_unstable();
         levels.dedup();
-        let mut known: HashMap<Source, Track> = HashMap::new();
+        // by window: the members of a project without `[scene] lead` share one
+        let mut known: BTreeMap<[i64; 2], HashMap<Source, Track>> = BTreeMap::new();
         for level in levels {
             let own = group.iter().filter(|&&i| members[i].levels.contains_key(&level));
             let passes = own.map(|&i| Pass::new(i, &members[i], level)).collect::<Result<Vec<_>>>()?;
-            ctx.sc.goto(ctx.start as i32)?; // each armature's place on the first frame, which the rest frames are read in
-            let roots = passes.iter().map(|p| Ok(unscaled(&ctx.sc.world(p.of.arm)?))).collect::<Result<Vec<_>>>()?;
-            let mut seen: HashSet<&Source> = known.keys().collect();
-            let fresh: Vec<Source> = passes.iter().flat_map(|p| &p.reads).filter(|s| seen.insert(s)).cloned().collect();
-            if !fresh.is_empty() {
-                known.extend(walk(ctx, fresh)?);
+            let windows: BTreeSet<[i64; 2]> = passes.iter().map(|p| p.of.window).collect();
+            // each armature's place on her first frame, which the rest frames are read in
+            let roots = if windows.iter().all(|w| *w == [ctx.start, ctx.end]) {
+                ctx.sc.goto(ctx.start as i32)?;
+                passes.iter().map(|p| Ok(unscaled(&ctx.sc.world(p.of.arm)?))).collect::<Result<Vec<_>>>()?
+            } else {
+                let firsts: Vec<f64> = windows.iter().map(|w| w[0] as f64).collect();
+                let mut req = Request::new();
+                passes.iter().for_each(|p| _ = req.world(p.of.arm));
+                let got = ctx.sc.sample(&req, &firsts, Then::Last)?;
+                let root = |p: &Pass| {
+                    let i = windows.iter().position(|w| *w == p.of.window).expect("one of them");
+                    Ok(unscaled(&got.matrix_world(p.of.arm)?[i]))
+                };
+                passes.iter().map(root).collect::<Result<Vec<_>>>()?
+            };
+            for w in windows {
+                let own = || passes.iter().filter(|p| p.of.window == w);
+                let known = known.entry(w).or_default();
+                let mut seen: HashSet<&Source> = known.keys().collect();
+                let fresh: Vec<Source> = own().flat_map(|p| &p.reads).filter(|s| seen.insert(s)).cloned().collect();
+                if !fresh.is_empty() {
+                    known.extend(walk(ctx, fresh, w)?);
+                }
             }
             let ready = {
                 let ctx: &Ctx = ctx;
                 let one = |(p, root): (&Pass, &sources::Frame)| {
-                    let (input, near) = p.input(ctx, &known, root)?;
+                    let (input, near) = p.input(ctx, &known[&p.of.window], root)?;
                     Ok((Job { tag: p.tag(), key: hair_key(&input)? }, input, near))
                 };
                 passes.par_iter().zip(&roots).map(one).collect::<Result<Vec<_>>>()?
@@ -334,7 +358,8 @@ fn hair(ctx: &mut Ctx, members: &[Simulated], report: &mut Report) -> Result<Vec
             let solved = solve_hair(ctx, &jobs, inputs)?;
             let mut writes = Vec::new();
             for ((p, kept), near) in passes.iter().zip(&solved).zip(near) {
-                writes.push((p.of.arm, curves(ctx, p, &rows(kept, "quats")?)?));
+                writes.push((p.of.arm, within(p.of.window), curves(ctx, p, &rows(kept, "quats")?)?));
+                let first = (ctx.frame0 - p.of.window[0]).max(0) as usize;
                 let pen = rows::<3>(kept, "pen")?;
                 let worst = &mut deepest[p.member];
                 *worst = pen[first.min(pen.len())..].iter().fold(*worst, |w, x| w.max(x[0]));
@@ -356,12 +381,12 @@ fn hair(ctx: &mut Ctx, members: &[Simulated], report: &mut Report) -> Result<Vec
             }
             let keys: Vec<KeyWrite> = writes
                 .iter()
-                .flat_map(|(arm, w)| w.iter().map(move |w| (arm, w)))
-                .map(|(arm, (path, bone, index, values))| KeyWrite {
+                .flat_map(|(arm, at, w)| w.iter().map(move |w| (arm, at, w)))
+                .map(|(arm, at, (path, bone, index, values))| KeyWrite {
                     owner: (*arm).into(),
                     path,
                     index: *index,
-                    frames: &at,
+                    frames: at,
                     values,
                     options: KeyOptions { group: Some(bone.clone()), ..KeyOptions::interp(Interp::Linear) },
                 })
@@ -371,8 +396,11 @@ fn hair(ctx: &mut Ctx, members: &[Simulated], report: &mut Report) -> Result<Vec
             let moved: HashSet<Bone> =
                 passes.iter().flat_map(|p| p.chains.bones.iter().map(|b| (p.of.arm_name.clone(), b.clone()))).collect();
             let mut support = Support::new(&ctx.sc);
-            known.retain(|s, _| support.of([s]).is_disjoint(&moved));
+            known.values_mut().for_each(|k| k.retain(|s, _| support.of([s]).is_disjoint(&moved)));
         }
+    }
+    if ctx.lead.is_some() {
+        ctx.sc.goto(ctx.end as i32)?; // where the walks over every frame leave it
     }
     for s in &mut solves {
         // the action the keys went into, made by the first key

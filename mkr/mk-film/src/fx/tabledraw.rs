@@ -157,6 +157,7 @@ impl Ground {
             cx.put(format_args!("grain-{}", fx.index), v.into_iter().flat_map(|v| [v as f32 * GRAIN as f32, 0.0, 0.0, 0.0]).collect())
         })?;
         out.push(Op::Recipe(Recipe {
+            of: None,
             files: vec![File::Floats(grain.clone(), cx.size)],
             steps: vec![Step::Read { file: 0, to: "grain".into() },
                         formula(None, vec!["in".into(), "grain".into()], Vec::new(),
@@ -370,7 +371,7 @@ impl Pinned<'_, '_> {
     fn over(&self, steps: Vec<Step>, first: Option<Step>, out: &mut Vec<Op>) {
         if !steps.is_empty() {
             let start = first.into_iter().chain([Step::Copy { from: "in".into(), to: "out".into() }]);
-            out.push(Op::Recipe(Recipe { files: Vec::new(), steps: start.chain(steps).collect() }));
+            out.push(Op::Recipe(Recipe { files: Vec::new(), steps: start.chain(steps).collect(), of: None }));
         }
     }
 

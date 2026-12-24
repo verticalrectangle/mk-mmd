@@ -166,6 +166,91 @@ impl Part {
     }
 }
 
+/// The places in a list by the slot each names.
+struct By {
+    start: Vec<u32>,
+    at: Vec<u32>,
+}
+
+impl By {
+    /// `slots`: each place's slot, in order.
+    fn new(n: usize, pairs: &[(u32, u32)]) -> By {
+        let mut start = vec![0; n + 1];
+        pairs.iter().for_each(|p| start[p.0 as usize + 1] += 1);
+        (0..n).for_each(|i| start[i + 1] += start[i]);
+        let mut next = start.clone();
+        let mut at = vec![0; pairs.len()];
+        for &(slot, place) in pairs {
+            at[next[slot as usize] as usize] = place;
+            next[slot as usize] += 1;
+        }
+        By { start, at }
+    }
+
+    fn of(&self, slot: u32) -> &[u32] {
+        &self.at[self.start[slot as usize] as usize..self.start[slot as usize + 1] as usize]
+    }
+}
+
+/// [`Animation::parts`].
+pub struct Parts<'s, 'a> {
+    of: &'s Animation<'a>,
+    /// Slot -> its driver.
+    driver_of: Vec<u32>,
+    /// Places in the store's resets, its action's curves and its stacks.
+    reset: By,
+    action: By,
+    groups: By,
+    /// The action's curves in the order they run.
+    curves: Vec<u32>,
+}
+
+/// Scratch of [`Parts::part`]: the slots found so far.
+#[derive(Default)]
+pub struct Need {
+    seen: Vec<bool>,
+    slots: Vec<u32>,
+}
+
+impl Parts<'_, '_> {
+    /// [`Animation::part`], its cost that of the part and not of the store.
+    pub fn part(&self, slots: impl IntoIterator<Item = usize>, need: &mut Need) -> Part {
+        need.seen.resize(self.driver_of.len(), false);
+        let mut stack: Vec<usize> = slots.into_iter().collect();
+        let mut drivers = Vec::new();
+        while let Some(s) = stack.pop() {
+            if std::mem::replace(&mut need.seen[s], true) {
+                continue;
+            }
+            need.slots.push(s as u32);
+            let i = self.driver_of[s];
+            if i != u32::MAX {
+                drivers.push(i);
+                stack.extend(self.of.drivers[i as usize].vars.iter().filter_map(|v| match v {
+                    Var::Slot(x) => Some(*x as usize),
+                    _ => None,
+                }));
+            }
+        }
+        let places = |by: &By| {
+            let mut out: Vec<u32> = need.slots.iter().flat_map(|&s| by.of(s)).copied().collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        drivers.sort_unstable();
+        let part = Part {
+            id: next_id(),
+            reset: places(&self.reset).into_iter().map(|i| self.of.reset[i as usize]).collect(),
+            action: places(&self.action).into_iter().map(|i| self.curves[i as usize]).collect(),
+            groups: places(&self.groups),
+            drivers,
+        };
+        need.slots.drain(..).for_each(|s| need.seen[s as usize] = false);
+        part
+    }
+}
+
 /// One animated or driven scalar property.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Slot {
@@ -588,34 +673,26 @@ impl<'a> Animation<'a> {
     /// [`TransformDriver`] writes is the caller's to run, with its `reads`): the part [`Animation::eval_part`]
     /// evaluates.
     pub fn part(&self, slots: impl IntoIterator<Item = usize>) -> Part {
-        let mut need = vec![false; self.slots.len()];
-        let mut stack: Vec<usize> = slots.into_iter().collect();
-        let driver_of: HashMap<u32, usize> = self.drivers.iter().enumerate().map(|(i, d)| (d.slot, i)).collect();
-        let mut drivers = vec![false; self.drivers.len()];
-        while let Some(s) = stack.pop() {
-            if std::mem::replace(&mut need[s], true) {
-                continue;
-            }
-            if let Some(&i) = driver_of.get(&(s as u32)) {
-                drivers[i] = true;
-                stack.extend(self.drivers[i].vars.iter().filter_map(|v| match v {
-                    Var::Slot(x) => Some(*x as usize),
-                    _ => None,
-                }));
-            }
+        self.parts().part(slots, &mut Need::default())
+    }
+
+    /// What finds many parts of the store: what writes each slot, looked up once.
+    pub fn parts(&self) -> Parts<'_, 'a> {
+        let n = self.slots.len();
+        let mut driver_of = vec![u32::MAX; n];
+        for (i, d) in self.drivers.iter().enumerate() {
+            driver_of[d.slot as usize] = i as u32;
         }
-        let idx = |b: &[bool]| b.iter().enumerate().filter(|&(_, &x)| x).map(|(i, _)| i as u32).collect::<Vec<u32>>();
-        Part {
-            id: next_id(),
-            reset: self.reset.iter().copied().filter(|&s| need[s as usize]).collect(),
-            action: (0..self.n_action as u32)
-                .chain(self.appended.iter().copied())
-                .filter(|&c| need[self.curves[c as usize].slot as usize])
-                .collect(),
-            groups: (0..self.groups.len() as u32)
-                .filter(|&g| self.groups[g as usize].channels.iter().any(|ch| ch.slots[..ch.n as usize].iter().any(|&s| need[s as usize])))
-                .collect(),
-            drivers: idx(&drivers),
+        let curves: Vec<u32> = (0..self.n_action as u32).chain(self.appended.iter().copied()).collect();
+        let by = |slots: &mut dyn Iterator<Item = u32>| By::new(n, &slots.enumerate().map(|(i, s)| (s, i as u32)).collect::<Vec<_>>());
+        let channels = self.groups.iter().enumerate().flat_map(|(g, of)| of.channels.iter().flat_map(move |ch| ch.slots[..ch.n as usize].iter().map(move |&s| (s, g as u32))));
+        Parts {
+            of: self,
+            driver_of,
+            reset: by(&mut self.reset.iter().copied()),
+            action: by(&mut curves.iter().map(|&c| self.curves[c as usize].slot)),
+            groups: By::new(n, &channels.collect::<Vec<_>>()),
+            curves,
         }
     }
 

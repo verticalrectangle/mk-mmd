@@ -95,7 +95,8 @@ fn blocks(bake: &Value, total: usize) -> Result<Vec<Block>> {
         all.len() - 1
     };
     for a in items(&bake["armatures"]) {
-        add(&a["offset"], frames, items(&a["bones"]).len() * 12, Some(JOINTS), true, None);
+        let rows = a["runs"].as_array().map_or(frames, |r| r.iter().map(|r| int(&r[1]) - int(&r[0])).sum());
+        add(&a["offset"], rows, items(&a["bones"]).len() * 12, Some(JOINTS), true, None);
     }
     for n in items(&bake["nodes"]) {
         add(&n["offset"], int(&n["frames"]), 12, Some(NODES), true, None);

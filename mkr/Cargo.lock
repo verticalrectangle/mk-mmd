@@ -1072,23 +1072,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mk-model-head"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "image",
- "mk-base",
- "mk-geo",
- "mk-model-core",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
 name = "mk-model-make"
 version = "0.1.0"
 dependencies = [
@@ -1127,43 +1110,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mk-model-outfit"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "image",
- "mk-base",
- "mk-geo",
- "mk-model-core",
- "mk-model-head",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-model-tops"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "image",
- "mk-base",
- "mk-geo",
- "mk-model-core",
- "mk-model-head",
- "mk-model-outfit",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
 name = "mk-props"
 version = "0.1.0"
 dependencies = [
@@ -1175,183 +1121,7 @@ dependencies = [
  "mk-geo",
  "mk-kit",
  "mk-mat",
- "mk-props-cafe",
- "mk-props-music",
- "mk-props-night",
- "mk-props-paper-a",
- "mk-props-paper-b",
- "mk-props-road",
- "mk-props-room",
- "mk-props-sky",
- "mk-props-theatre",
  "mk-shape",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-cafe"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-music"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-night"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "mk-props-sky",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-paper-a"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-paper-b"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "mk-props-paper-a",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-road"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-room"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "mk-props-cafe",
- "mk-props-music",
- "mk-props-night",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-sky"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
- "rayon",
- "serde",
- "serde_json",
- "toml",
-]
-
-[[package]]
-name = "mk-props-theatre"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "flate2",
- "glam",
- "mk-base",
- "mk-build",
- "mk-geo",
- "mk-kit",
- "mk-mat",
  "rayon",
  "serde",
  "serde_json",
@@ -1526,6 +1296,7 @@ dependencies = [
  "mk-model",
  "mk-scene",
  "mkr",
+ "mkr-card",
  "mkr-gpulock",
  "mkr-post",
  "mkr-rig",
@@ -1552,6 +1323,7 @@ dependencies = [
  "image",
  "memmap2",
  "mk-base",
+ "mkr-card",
  "mkr-gpulock",
  "mkr-shade",
  "png 0.17.16",
@@ -1559,6 +1331,15 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "mkr-card"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
  "wgpu",
 ]
 
@@ -1576,6 +1357,7 @@ dependencies = [
  "image",
  "memmap2",
  "mk-base",
+ "mkr-card",
  "mkr-gpulock",
  "naga",
  "png 0.17.16",

@@ -11,7 +11,7 @@ use mk_mat::graph::{In, Out};
 use serde_json::{Map, Value as Json, json};
 use mk_base::table::Table;
 
-use super::motion::{Motion, Setting, Unit, own, sample, thin, units};
+use super::motion::{Motion, Setting, Unit, apart, own, sample, thin, units};
 use super::source::Source;
 use super::{Bench, INKS, Ink, Paint, Thing};
 use crate::forms::Place;
@@ -64,7 +64,7 @@ pub fn build(k: &mut Kit, slots: &Table, source: &Source) -> Result<Card> {
         // the file said the scene itself, and its card
         return Ok(thing.card.into());
     }
-    let frames: Vec<f64> = k.clock.frames().map(f64::from).collect();
+    let frames: Vec<f64> = k.frames().into_iter().map(f64::from).collect();
     let motion = if thing.timed {
         let times: Vec<f64> = frames.iter().map(|f| (f - zero) / rate).collect();
         sample(&Setting { source, sets: &sets, colors: &colors, given: &given }, &thing, &times)?
@@ -105,9 +105,11 @@ pub fn build(k: &mut Kit, slots: &Table, source: &Source) -> Result<Card> {
     }
 
     let mut colliders = Vec::new();
-    for (i, (f, round)) in thing.colliders.iter().enumerate() {
+    let mut names: Vec<String> = thing.colliders.iter().enumerate().map(|(i, (f, _))| if f.name.is_empty() { (i + 1).to_string() } else { f.name.clone() }).collect();
+    apart(names.iter_mut());
+    for ((f, round), name) in thing.colliders.iter().zip(&names) {
         let u = Unit { name: String::new(), place: f.place, mesh: own(f), angle: 35.0 };
-        let name = k.of(&format!("col_{}", if f.name.is_empty() { (i + 1).to_string() } else { f.name.clone() }));
+        let name = k.of(&format!("col_{name}"));
         let o = k.poly_object(&name, &finished(&u, &[None]).0, k.root, &[], place(&u.place));
         k.as_collider(o);
         colliders.push(json!({"type": "box", "object": name, "rnd": round}));

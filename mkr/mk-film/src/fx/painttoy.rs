@@ -419,6 +419,7 @@ impl Draw<'_, '_> {
         let c = f32s(self.app.fill_colour(it.j));
         let values = [("r", c[0]), ("g", c[1]), ("b", c[2]), ("k", alpha as f32)].map(|(n, v)| (n.into(), v)).to_vec();
         out.push(Op::Recipe(Recipe {
+            of: None,
             files: Vec::new(),
             steps: vec![
                 Step::Resize { from: "in".into(), to: "small".into(), size: small, by: By::Area },
@@ -465,7 +466,7 @@ impl Draw<'_, '_> {
         } else {
             self.confetti(e, u, &mut files, &mut steps)?;
         }
-        out.push(Op::Recipe(Recipe { files, steps }));
+        out.push(Op::Recipe(Recipe { files, steps, of: None }));
         Ok(())
     }
 

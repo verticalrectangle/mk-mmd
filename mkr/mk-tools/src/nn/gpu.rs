@@ -141,12 +141,13 @@ impl Gpu {
             features |= wgpu::Features::SHADER_F16;
         }
         let limits = adapter.limits();
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = mkr_card::open(&adapter, &wgpu::DeviceDescriptor {
             label: Some("networks"),
             required_features: features,
             required_limits: limits,
             ..Default::default()
-        }))?;
+        })?;
+        mkr_card::drawing("what a neural network makes");
         let mark = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mark"),
             size: 4,

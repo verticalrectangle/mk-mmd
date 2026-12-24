@@ -433,7 +433,7 @@ impl<S: Scene> Pieces for FramePieces<'_, S> {
 }
 
 /// One frame's work ([`Stage::frame`]): what each camera found, and each drawn thing's box in the world
-/// (`Reach.add`); gathered by [`finish`].
+/// (`Reach.add`); taken by [`Gather::add`].
 pub struct FrameOut {
     seen: Vec<Seen>,
     boxes: Vec<(usize, [f64; 3], [f64; 3])>,
@@ -484,78 +484,101 @@ fn frame<S: Scene>(scene: &S, store: &Store, f: i64, cams: &[Live], w: &mut Work
     Ok(FrameOut { seen, boxes })
 }
 
-/// Per thing (its index in `names`) the box round its boxes.
-type Boxes = BTreeMap<u32, ([f64; 3], [f64; 3])>;
+/// Things and the box of each.
+type Boxes = Vec<(usize, [f64; 3], [f64; 3])>;
 
-/// `Reach.add` and `_close` over the frames in their order.
+/// The frames' work as it comes in, in any order and from any thread. The boxes of a block of frames are made one a thing
+/// as soon as the block is whole: a frame's take a third of a megabyte where there are thousands of things.
+pub struct Gather {
+    /// Per block of frames, how many of it are live.
+    want: HashMap<i64, usize>,
+    held: Mutex<Got>,
+}
+
 #[derive(Default)]
-struct ReachBuild {
-    index: HashMap<usize, u32>,
-    names: Vec<usize>,
+struct Got {
+    seen: Vec<(i64, Vec<Seen>)>,
+    open: HashMap<i64, Vec<(i64, Boxes)>>,
+    /// The blocks that are whole, their things in the order they were first drawn.
     blocks: BTreeMap<i64, Boxes>,
-    open: Boxes,
-    last: Option<i64>,
 }
 
-impl ReachBuild {
-    fn add(&mut self, f: i64, boxes: &[(usize, [f64; 3], [f64; 3])]) {
-        if boxes.is_empty() {
-            return;
+impl Gather {
+    pub fn new(live: &BTreeMap<i64, Vec<Live>>) -> Gather {
+        let mut want = HashMap::new();
+        for (f, _) in live.iter().filter(|(_, c)| !c.is_empty()) {
+            *want.entry(f.div_euclid(BLOCK)).or_default() += 1;
         }
+        Gather { want, held: Mutex::default() }
+    }
+
+    pub fn add(&self, f: i64, out: FrameOut) {
         let b = f.div_euclid(BLOCK);
-        if self.last != Some(b) {
-            self.close();
-            self.last = Some(b);
+        let whole = {
+            let mut h = self.held.lock().expect("a thread failed");
+            h.seen.push((f, out.seen));
+            let open = h.open.entry(b).or_default();
+            open.push((f, out.boxes));
+            (self.want.get(&b) == Some(&open.len())).then(|| h.open.remove(&b)).flatten()
+        };
+        if let Some(frames) = whole {
+            let boxes = joined(frames);
+            self.held.lock().expect("a thread failed").blocks.insert(b, boxes);
         }
-        for &(name, lo, hi) in boxes {
-            let next = self.names.len() as u32;
-            let i = *self.index.entry(name).or_insert_with(|| next);
-            if i == next {
-                self.names.push(name);
-            }
-            merge(&mut self.open, i, lo, hi);
-        }
-    }
-
-    fn close(&mut self) {
-        if self.open.is_empty() {
-            return;
-        }
-        let last = self.last.unwrap();
-        let open = std::mem::take(&mut self.open);
-        let block = self.blocks.entry(last).or_default();
-        for (i, (lo, hi)) in open {
-            merge(block, i, lo, hi);
-        }
-    }
-
-    fn finish(mut self) -> Reach {
-        self.close();
-        let blocks = self
-            .blocks
-            .into_iter()
-            .map(|(block, m)| ReachBlock {
-                block,
-                idx: m.keys().copied().collect(),
-                lo: m.values().map(|v| v.0).collect(),
-                hi: m.values().map(|v| v.1).collect(),
-            })
-            .collect();
-        Reach { names: self.names, blocks }
     }
 }
 
-fn merge(m: &mut Boxes, i: u32, lo: [f64; 3], hi: [f64; 3]) {
-    let e = m.entry(i).or_insert(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
-    for a in 0..3 {
-        e.0[a] = nmin(e.0[a], lo[a]);
-        e.1[a] = nmax(e.1[a], hi[a]);
+/// The boxes of some frames, one a thing (`Reach.add`), in the frames' order.
+fn joined(mut frames: Vec<(i64, Boxes)>) -> Boxes {
+    frames.sort_unstable_by_key(|f| f.0);
+    let mut at: HashMap<usize, usize> = HashMap::new();
+    let mut out: Boxes = Vec::new();
+    for (name, lo, hi) in frames.into_iter().flat_map(|f| f.1) {
+        let i = *at.entry(name).or_insert(out.len());
+        if i == out.len() {
+            out.push((name, [f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
+        }
+        for a in 0..3 {
+            out[i].1[a] = nmin(out[i].1[a], lo[a]);
+            out[i].2[a] = nmax(out[i].2[a], hi[a]);
+        }
     }
+    out
+}
+
+/// The blocks' boxes as the bake keeps them: a thing's index is its place among all in the order they are first drawn.
+fn reach(blocks: BTreeMap<i64, Boxes>) -> Reach {
+    let (mut names, mut index) = (Vec::new(), HashMap::new());
+    let blocks = blocks
+        .into_iter()
+        .filter(|(_, b)| !b.is_empty())
+        .map(|(block, boxes)| {
+            let mut of: Vec<(u32, [f64; 3], [f64; 3])> = boxes
+                .into_iter()
+                .map(|(name, lo, hi)| {
+                    let i = *index.entry(name).or_insert_with(|| {
+                        names.push(name);
+                        names.len() as u32 - 1
+                    });
+                    (i, lo, hi)
+                })
+                .collect();
+            of.sort_unstable_by_key(|b| b.0);
+            ReachBlock {
+                block,
+                idx: of.iter().map(|b| b.0).collect(),
+                lo: of.iter().map(|b| b.1).collect(),
+                hi: of.iter().map(|b| b.2).collect(),
+            }
+        })
+        .collect();
+    Reach { names, blocks }
 }
 
 /// The stage over the live frames (`Clip.frame` on each, in ascending order, then `Clip.key`): every frame of `live`
 /// searched for each camera live on it, frames in parallel.
-/// The stage's pieces over a set of live frames: [`Stage::frame`] on each (any order, any thread), then [`finish`].
+/// The stage's pieces over a set of live frames: [`Stage::frame`] on each (any order, any thread) into a [`Gather`], then
+/// [`finish`].
 pub struct Stage {
     store: Store,
 }
@@ -602,21 +625,20 @@ impl Stage {
     }
 }
 
-/// `Reach.add` and `Clip.key` over the frames' work in ascending frame order: `outs` holds every live frame of
-/// `live` (with cameras) once, in any order.
-pub fn finish(live: &BTreeMap<i64, Vec<Live>>, mut outs: Vec<(i64, FrameOut)>) -> Result<Run> {
+/// `Clip.key` over the frames' work in ascending frame order: `outs` was given every live frame of `live` (with cameras)
+/// once.
+pub fn finish(live: &BTreeMap<i64, Vec<Live>>, outs: Gather) -> Result<Run> {
+    let Got { seen: mut outs, blocks, .. } = outs.held.into_inner().expect("a thread failed");
     outs.sort_unstable_by_key(|o| o.0);
     let want = live.values().filter(|c| !c.is_empty()).count();
     if outs.len() != want || outs.windows(2).any(|w| w[0].0 == w[1].0) {
         bail!("clip: {} frames searched, {want} live", outs.len());
     }
     let mut out = Run::default();
-    let mut reach = ReachBuild::default();
     let mut keyed: HashMap<String, usize> = HashMap::new();
-    for (f, fo) in outs {
+    for (f, seen) in outs {
         let cams = live.get(&f).ok_or_else(|| anyhow!("clip: frame {f} searched, not live"))?;
-        reach.add(f, &fo.boxes);
-        for (cam, s) in cams.iter().zip(&fo.seen) {
+        for (cam, s) in cams.iter().zip(&seen) {
             if let Some(n) = s.near {
                 let k = *keyed.entry(cam.camera.clone()).or_insert_with(|| {
                     out.keys.push((cam.camera.clone(), Vec::new()));
@@ -625,9 +647,9 @@ pub fn finish(live: &BTreeMap<i64, Vec<Live>>, mut outs: Vec<(i64, FrameOut)>) -
                 out.keys[k].1.push((f, n));
             }
         }
-        out.frames.push((f, fo.seen));
+        out.frames.push((f, seen));
     }
-    out.reach = reach.finish();
+    out.reach = reach(blocks);
     Ok(out)
 }
 
@@ -636,14 +658,11 @@ pub fn finish(live: &BTreeMap<i64, Vec<Live>>, mut outs: Vec<(i64, FrameOut)>) -
 pub fn run<S: Scene + Sync>(scene: &S, live: &BTreeMap<i64, Vec<Live>>) -> Result<Run> {
     let stage = Stage::new(scene, live)?;
     let frames: Vec<i64> = live.iter().filter(|(_, c)| !c.is_empty()).map(|(&f, _)| f).collect();
-    let mut outs = Vec::with_capacity(frames.len());
-    for group in frames.chunks(GROUP) {
-        let got: Vec<FrameOut> = group
-            .par_iter()
-            .map_init(Work::default, |w, &f| stage.frame(scene, f, &live[&f], w))
-            .collect::<Result<_>>()?;
-        outs.extend(group.iter().copied().zip(got));
-    }
+    let outs = Gather::new(live);
+    frames.par_iter().try_for_each_init(Work::default, |w, &f| -> Result<()> {
+        outs.add(f, stage.frame(scene, f, &live[&f], w)?);
+        Ok(())
+    })?;
     finish(live, outs)
 }
 

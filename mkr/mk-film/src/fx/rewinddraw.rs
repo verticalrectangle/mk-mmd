@@ -166,7 +166,7 @@ impl Rewind {
             (a, code) = (strong, "return vec4<f32>(wound(p).rgb * (1.0 - a) + ghost(p).rgb * a, 1.0);");
         }
         steps.push(Step::Formula { to: "out".into(), size: None, area: None, reads, values: vec![("a".into(), a as f32)], code: code.into() });
-        out.push(Op::Recipe(Recipe { files, steps }));
+        out.push(Op::Recipe(Recipe { files, steps, of: None }));
         Ok(())
     }
 

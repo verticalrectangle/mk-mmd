@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
 use mk_base::palette::{self, Palette};
-use mk_scene::part::Picture;
+use mk_scene::part::{Picture, Shades};
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 
@@ -39,7 +39,7 @@ pub struct Bind {
 pub struct Materials {
     pub names: Vec<String>,
     /// `lit.materials`.
-    pub docs: Map<String, Value>,
+    pub docs: Shades,
     /// `lit.images`, by name.
     pub images: Map<String, Value>,
     /// The pixels of those no file holds.
@@ -258,7 +258,7 @@ pub fn build(
         }
     }
     let ids = ids.into_iter().map(|(m, i)| (names[m].clone(), i)).collect();
-    let docs = names.iter().cloned().zip(docs).collect();
+    let docs = names.iter().cloned().zip(docs).collect::<Map<_, _>>().into();
     Ok(Materials { names, docs, images, pictures, binds, ids, relinked, missing, unread, painted, groups })
 }
 

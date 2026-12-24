@@ -126,6 +126,9 @@ pub struct Ctx {
     pub end: i64,
     /// Frames from rest to the base pose, from `start` on.
     pub settle: i64,
+    /// `[scene] lead`: a member with `shows` is performed and simulated from so many seconds before she is first seen to
+    /// the last frame she is seen on, and held outside; None: on every frame, whatever she shows.
+    pub lead: Option<f64>,
     pub palette: Palette,
     pub cache: Cache,
     pub out: Option<PathBuf>,
@@ -237,6 +240,10 @@ impl Ctx {
         let end = frame("end", frame0 + (duration * fps).round_ties_even() as i64 - 1)?;
         let start = frame("start", (frame0 - (3.0 * fps) as i64).max(1))?;
         let settle = frame("settle_frames", 24)?;
+        let lead = match scene.and_then(|s| s.get("lead")) {
+            None => None,
+            Some(v) => Some(v.as_f64().filter(|x| *x >= 0.0).ok_or_else(|| anyhow!("[scene] lead = {}: seconds, 0 or more", v.repr()))?),
+        };
         let palette = if options.probe {
             let look = project.data.get("look").and_then(toml::Value::as_table);
             mk_build::breathe::palettes(look, "[look] breathe")?.1.context("a breathe probe of a project whose palette does not breathe")?
@@ -254,6 +261,7 @@ impl Ctx {
             start,
             end,
             settle,
+            lead,
             palette,
             out: options.out,
             stages: options.stages.unwrap_or_else(|| Stage::ALL.to_vec()),
@@ -298,6 +306,30 @@ impl Ctx {
     /// Every frame of the scene, `start ..= end`.
     pub fn frames(&self) -> Vec<f64> {
         (self.start..=self.end).map(|f| f as f64).collect()
+    }
+
+    /// The runs of frames member `name` can be seen on, first and last of each, by her `shows`: the blur reads one frame each
+    /// side of what a frame shows. None for a member who always shows (or whose `shows` the cast stage refuses).
+    pub fn seen(&self, name: &str) -> Option<Vec<[i64; 2]>> {
+        let spec = self.entries("cast").find(|s| s.get("name").and_then(Value::as_str) == Some(name))?;
+        let reach = mkr_rig::bakerows::shown::REACH as i64;
+        let frame = |t: &Value| Some(mk_build::maths::frame_of(t.as_f64()?, self.fps, self.frame0 as f64));
+        let mut out = Vec::new();
+        for s in spec.get("shows")?.as_array()? {
+            let [a, b] = s.as_array()?.as_slice() else { return None };
+            out.push([(frame(a)? - reach).max(self.start), (frame(b)? - 1 + reach).min(self.end)]);
+        }
+        out.retain(|s| s[0] <= s[1]);
+        out.sort_unstable();
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// The first and the last frame member `name` is performed and simulated on ([`Ctx::lead`]).
+    pub fn window(&self, name: &str) -> [i64; 2] {
+        let whole = [self.start, self.end];
+        let Some((lead, seen)) = self.lead.zip(self.seen(name)) else { return whole };
+        let last = seen.iter().map(|s| s[1]).max().unwrap_or(self.end);
+        [(seen[0][0] - (lead * self.fps).ceil() as i64).max(self.start), last]
     }
 
     /// The frame the settled base pose stands on.

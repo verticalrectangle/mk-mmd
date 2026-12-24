@@ -27,6 +27,9 @@ use crate::{anim, path};
 
 /// Older frame changes than this many are decided for every object at once.
 const KEEP: usize = 8;
+/// More frame changes than this are not kept: each holds the scene as it was and a frame of it, some 30 MB in a film of
+/// thirty members.
+const LONG: usize = 24;
 /// A frame change read in more pieces than this is evaluated whole.
 const WHOLE: u32 = 10;
 
@@ -287,6 +290,14 @@ impl Debt {
     }
 }
 
+/// Which objects a version's keyed hides leave out, as they are asked for ([`Scene::hide_slot`]).
+struct Hides {
+    units: Arc<Units>,
+    /// The collections shown in viewports.
+    shown: HashSet<String>,
+    needed: HashMap<u32, bool>,
+}
+
 /// A frame change taken, evaluated as it is read.
 struct Taken {
     d: Debt,
@@ -337,7 +348,7 @@ pub(crate) struct State {
     follow: HashSet<u32>,
     stale: Option<HashSet<u32>>,
     load_frame: f64,
-    kept_hides: Option<(u64, usize, Arc<HashMap<u32, usize>>)>,
+    hides: (u64, Vec<Hides>),
     driven: Option<(u64, Arc<HashSet<Place>>)>,
     /// Curve objects that lost a modifier since their box was evaluated.
     pub dropped: HashSet<u32>,
@@ -372,7 +383,7 @@ impl State {
             follow: HashSet::new(),
             stale: None,
             load_frame: doc.scene.frame_current as f64,
-            kept_hides: None,
+            hides: (0, Vec::new()),
             driven: None,
             dropped: HashSet::new(),
             fresh: HashSet::new(),
@@ -1136,10 +1147,11 @@ impl Scene {
     }
     fn pay_all_of(&mut self) -> Result<()> {
         self.take()?;
+        if self.stand.log.is_empty() { Ok(()) } else { self.settle_log() }
+    }
+    /// What every frame change taken wrote, put into the records; the log is empty after.
+    fn settle_log(&mut self) -> Result<()> {
         let n = self.stand.log.len();
-        if n == 0 {
-            return Ok(());
-        }
         for k in 0..n {
             self.eval_whole(k)?;
         }
@@ -1160,6 +1172,7 @@ impl Scene {
         s.mat.clear();
         s.next.clear();
         s.done = 0;
+        s.hides.1.clear();
         Ok(())
     }
 
@@ -1190,7 +1203,7 @@ impl Scene {
         }
         self.stand.stood = self.now;
         self.stand.follow.clear();
-        Ok(())
+        if self.stand.log.len() > LONG { self.settle_log() } else { Ok(()) }
     }
 
     fn eval_whole(&mut self, k: usize) -> Result<()> {
@@ -1298,48 +1311,47 @@ impl Scene {
         Ok(())
     }
 
-    /// The objects a keyed hide leaves out of the evaluation on the frames it hides them: those no evaluated object
-    /// needs.
-    fn hide_slots(&mut self, k: usize) -> Result<Arc<HashMap<u32, usize>>> {
+    /// The slot that hides object `x` as frame change `k` finds the scene, when a keyed hide leaves it out of the
+    /// evaluation on the frames it hides it: when no evaluated object needs it.
+    fn hide_slot(&mut self, k: usize, x: u32) -> Result<Option<usize>> {
         let units = self.stand.log[k].d.v.units()?.clone();
-        if units.hides.is_empty() {
-            return Ok(Arc::default());
+        let Some(&j) = units.hides.get(&x) else { return Ok(None) };
+        if self.stand.hides.0 != self.structure {
+            self.stand.hides = (self.structure, Vec::new());
         }
-        let key = (self.structure, Arc::as_ptr(&units) as usize);
-        if let Some((a, b, h)) = &self.stand.kept_hides
-            && (*a, *b) == key
-        {
-            return Ok(h.clone());
+        let at = match self.stand.hides.1.iter().position(|h| Arc::ptr_eq(&h.units, &units)) {
+            Some(at) => at,
+            None => {
+                let shown = self.shown_collections().into_iter().map(str::to_owned).collect();
+                self.stand.hides.1.push(Hides { units: units.clone(), shown, needed: HashMap::new() });
+                self.stand.hides.1.len() - 1
+            }
+        };
+        if let Some(&needed) = self.stand.hides.1[at].needed.get(&x) {
+            return Ok((!needed).then_some(j));
         }
         let g = self.graph();
-        let shown = self.shown_collections();
-        let mut out = HashMap::new();
-        for (&x, &j) in &units.hides {
-            let mut needed = g.needed.contains(&x);
-            let mut seen = HashSet::from([x]);
-            let mut todo = vec![x];
-            while let Some(y) = todo.pop().filter(|_| !needed) {
-                for &z in &g.needers[y as usize] {
-                    let Some(r) = self.object_at(z).filter(|r| r.in_scene) else { continue };
-                    if !seen.insert(z) {
-                        continue;
-                    }
-                    if g.needed.contains(&z)
-                        || (!units.hides.contains_key(&z) && !r.hide_viewport && r.collections.iter().any(|c| shown.contains(c.as_str())))
-                    {
-                        needed = true;
-                        break;
-                    }
-                    todo.push(z);
+        let shown = &self.stand.hides.1[at].shown;
+        let mut needed = g.needed.contains(&x);
+        let mut seen = HashSet::from([x]);
+        let mut todo = vec![x];
+        while let Some(y) = todo.pop().filter(|_| !needed) {
+            for &z in &g.needers[y as usize] {
+                let Some(r) = self.object_at(z).filter(|r| r.in_scene) else { continue };
+                if !seen.insert(z) {
+                    continue;
                 }
-            }
-            if !needed {
-                out.insert(x, j);
+                if g.needed.contains(&z)
+                    || (!units.hides.contains_key(&z) && !r.hide_viewport && r.collections.iter().any(|c| shown.contains(c.as_str())))
+                {
+                    needed = true;
+                    break;
+                }
+                todo.push(z);
             }
         }
-        let h = Arc::new(out);
-        self.stand.kept_hides = Some((key.0, key.1, h.clone()));
-        Ok(h)
+        self.stand.hides.1[at].needed.insert(x, needed);
+        Ok((!needed).then_some(j))
     }
     /// The collections shown in viewports: the scene's, and under it those neither hidden nor excluded.
     fn shown_collections(&self) -> HashSet<&str> {
@@ -1362,7 +1374,7 @@ impl Scene {
         if self.stand.log[k].d.shown.contains(&o) {
             return Ok(false);
         }
-        let Some(&j) = self.hide_slots(k)?.get(&o) else { return Ok(false) };
+        let Some(j) = self.hide_slot(k, o)? else { return Ok(false) };
         self.eval(k, &[], &[j])?;
         Ok(self.stand.log[k].vals[j] != 0.0)
     }
@@ -1896,11 +1908,27 @@ impl Scene {
             owed.extend(bare.into_iter().map(|o| (o, (f, v.clone()))));
         }
         owed.sort_by_key(|x| x.0);
+        // most stand in one version on one frame: it is evaluated once for them all
+        let mut last: Option<(Arc<Version>, f64, Frame)> = None;
         for (o, (frame, v)) in owed {
             if self.object_at(o).is_none() {
                 continue;
             }
-            match self.skinned(&v, o, &[frame]) {
+            if !last.as_ref().is_some_and(|l| Arc::ptr_eq(&l.0, &v) && l.1 == frame) {
+                let made = v.ev().and_then(|ev| {
+                    let mut fr = ev.new_frame();
+                    ev.eval_with(&mut ev.state(), frame, &mut fr)?;
+                    Ok(fr)
+                });
+                match made {
+                    Ok(fr) => last = Some((v.clone(), frame, fr)),
+                    Err(e) => {
+                        self.stand.failed.push(format!("{e:#}"));
+                        continue;
+                    }
+                }
+            }
+            match self.skinned_by(&v, o, &[frame], last.as_ref().map(|l| &l.2)) {
                 Ok(p) => {
                     let b = box_corners(&p[0]);
                     let w = narrow(&self.object_at(o).expect("checked above").matrix_world);

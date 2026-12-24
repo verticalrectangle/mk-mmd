@@ -63,6 +63,7 @@
 use std::f64::consts::{PI, TAU};
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use memmap2::Mmap;
@@ -122,8 +123,8 @@ pub struct Mesh {
     /// The shape keys' block names, when it has shape keys.
     pub shape_keys: Option<Vec<String>>,
     /// The shape keys' vertex positions, block after block (`[K · V]`; empty without shape keys or in a format 1
-    /// dump).
-    pub shape_key_positions: Vec<[f32; 3]>,
+    /// dump). Of meshes with the same ones, one copy.
+    pub shape_key_positions: Arc<Vec<[f32; 3]>>,
     /// Blender's triangulation of the rest shape (`loop_triangles`): corners, and each triangle's face.
     pub tri_corners: Vec<[u32; 3]>,
     pub tri_faces: Vec<u32>,
@@ -373,7 +374,7 @@ impl Mesh {
             deform_groups,
             deform_weights,
             shape_keys: doc.shape_keys.clone(),
-            shape_key_positions,
+            shape_key_positions: Arc::new(shape_key_positions),
             tri_corners: b.u32s("tri_corners", &[nt, 3])?.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
             tri_faces: b.u32s("tri_face", &[nt])?,
             attributes,

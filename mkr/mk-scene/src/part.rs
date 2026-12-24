@@ -1,11 +1,12 @@
 //! A part: a set, a prop or a model made once (docs/native_build.md, "Parts and the part maker"), read from its folder
 //! or made in this process, and its merge into the scene.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use mk_base::cache::Key;
 use mkr_rig::math::{DMat4, DVec3, mat4_rows, quat_wxyz, rows_mat4};
 use mkr_rig::scene::{
     Action, Armature, Camera, Collection, CurveData, Fragment, IdRef, Kind, Light, Material, Mesh, Object, OwnKeys, Record, Refer,
@@ -59,13 +60,63 @@ pub struct PartMeta {
 pub struct Lit {
     pub meshes: Vec<Value>,
     pub objects: Map<String, Value>,
-    pub materials: Map<String, Value>,
+    pub materials: Shades,
     pub groups: Map<String, Value>,
     pub images: Map<String, Value>,
     pub node_objects: Vec<Value>,
     /// The images no file of their own holds, by name: a maker drew them in this process, or a packed part brought them.
     pub pictures: Vec<(String, Arc<Picture>)>,
     pub blob: Blob,
+}
+
+/// Material records by their materials' names, in order. Equal ones are held once in the whole program: a film's thousands of
+/// materials are a few hundred records, some 200 KB each once read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shades(Vec<(String, Arc<Value>)>);
+
+impl Shades {
+    pub fn get(&self, name: &str) -> Option<&Arc<Value>> {
+        self.0.iter().find(|m| m.0 == name).map(|m| &m.1)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Arc<Value>)> {
+        self.0.iter().map(|(n, r)| (n, r))
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.iter().map(|m| &m.0)
+    }
+    pub fn insert(&mut self, name: String, record: Value) {
+        let record = shared(record);
+        match self.0.iter_mut().find(|m| m.0 == name) {
+            Some(m) => m.1 = record,
+            None => self.0.push((name, record)),
+        }
+    }
+}
+
+impl From<Map<String, Value>> for Shades {
+    fn from(all: Map<String, Value>) -> Shades {
+        Shades(all.into_iter().map(|(n, r)| (n, shared(r))).collect())
+    }
+}
+
+impl serde::Serialize for Shades {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_map(self.0.iter().map(|(n, r)| (n, &**r)))
+    }
+}
+
+/// The record as it is held already, else this one from here on.
+fn shared(record: Value) -> Arc<Value> {
+    static HELD: Mutex<BTreeMap<String, Weak<Value>>> = Mutex::new(BTreeMap::new());
+    let Ok(key) = Key::new("record", 0).json(&record) else { return Arc::new(record) };
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let slot = held.entry(key.finish()).or_default();
+    if let Some(same) = slot.upgrade() {
+        return same;
+    }
+    let new = Arc::new(record);
+    *slot = Arc::downgrade(&new);
+    new
 }
 
 /// A capture's bytes: made here (shared: the members of one model have one capture), or its mapped file.
@@ -77,6 +128,18 @@ pub enum Blob {
 impl Default for Blob {
     fn default() -> Blob {
         Blob::Made(Arc::default())
+    }
+}
+impl Blob {
+    /// These bytes, held once for all the parts that made the same: a card named by twenty props has one capture.
+    pub fn shared(bytes: Vec<u8>) -> Blob {
+        static HELD: Mutex<BTreeMap<String, Weak<Vec<u8>>>> = Mutex::new(BTreeMap::new());
+        let key = Key::new("capture", 0).pod(&bytes).finish();
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = held.entry(key).or_default();
+        let one = slot.upgrade().unwrap_or_else(|| Arc::new(bytes));
+        *slot = Arc::downgrade(&one);
+        Blob::Made(one)
     }
 }
 impl From<Arc<Vec<u8>>> for Blob {
@@ -107,6 +170,8 @@ pub enum Pixels {
     Floats(Vec<[f32; 4]>),
     /// An image file as it is, and its kind (`png`, `jpg`).
     File(Vec<u8>, String),
+    /// Drawn here, as the PNG the bake writes of it; the hash of what it shows names it.
+    Packed(Vec<u8>, [u8; 32]),
 }
 
 /// A part, ready to merge.
@@ -270,7 +335,7 @@ impl Part {
             lit: Some(Arc::new(Lit {
                 meshes: lit.meshes,
                 objects: lit.objects,
-                materials: lit.materials,
+                materials: lit.materials.into(),
                 groups: lit.groups,
                 images: lit.images,
                 node_objects: lit.node_objects,
@@ -297,7 +362,8 @@ impl Part {
             }
         }
         if let Some(lit) = self.lit.as_mut().map(Arc::make_mut) {
-            lit.materials.values_mut().chain(lit.groups.values_mut()).for_each(|r| rename_graph(r, &names));
+            lit.materials.0.iter_mut().for_each(|m| rename_record(&mut m.1, &names));
+            lit.groups.values_mut().for_each(|r| rename_graph(r, &names));
             lit.objects = std::mem::take(&mut lit.objects).into_iter().map(|(n, r)| (if n == was { name.into() } else { n }, r)).collect();
         }
         Ok(())
@@ -341,7 +407,7 @@ fn blob(path: &Path) -> Result<Blob> {
 }
 
 /// Takes the materials' and node groups' records out of a capture (copied when the capture is shared).
-fn take_graphs(lit: &mut Arc<Lit>) -> (Map<String, Value>, Map<String, Value>) {
+fn take_graphs(lit: &mut Arc<Lit>) -> (Shades, Map<String, Value>) {
     match Arc::get_mut(lit) {
         Some(l) => (std::mem::take(&mut l.materials), std::mem::take(&mut l.groups)),
         None => (lit.materials.clone(), lit.groups.clone()),
@@ -365,6 +431,21 @@ fn rename_graph(r: &mut Value, names: &Names) {
         if let Some(x) = n["props"].get("image").and_then(|v| new(images, v)) {
             n["props"]["image"] = x;
         }
+    }
+}
+
+/// [`rename_graph`] of a record others may hold, which is left alone where nothing it names is called otherwise.
+fn rename_record(r: &mut Arc<Value>, names: &Names) {
+    let other = |kind: &str, v: Option<&Value>| {
+        v.and_then(Value::as_str).is_some_and(|v| names.get(kind).and_then(|m| m.get(v)).is_some_and(|new| new != v))
+    };
+    let hit = |n: &Value| {
+        other("objects", n["props"].get("object").and_then(|o| o.get("name"))) || other("images", n.get("image")) || other("images", n["props"].get("image"))
+    };
+    if r["tree"]["nodes"].as_array().is_some_and(|n| n.iter().any(hit)) {
+        let mut own = (**r).clone();
+        rename_graph(&mut own, names);
+        *r = shared(own);
     }
 }
 
@@ -540,8 +621,8 @@ impl Scene {
             for n in part.names("materials") {
                 let Some(have) = self.find::<Material>(&n) else { continue };
                 let own = part.lit.as_ref().and_then(|l| l.materials.get(&n));
-                let other_picture = || own.into_iter().flat_map(images_in).any(|i| images.get(i).is_some_and(|new| new != i));
-                if self.lit.get(&have.slot).map(|r| &*r.0) != own || other_picture() {
+                let other_picture = || own.into_iter().flat_map(|r| images_in(r)).any(|i| images.get(i).is_some_and(|new| new != i));
+                if self.lit.get(&have.slot).map(|r| &r.0) != own || other_picture() {
                     let new = lowest(&n, |x| fresh.contains(x) || self.doc.index_of::<Material>(x).is_some());
                     fresh.insert(new.clone());
                     map("materials", &n, new);
@@ -598,16 +679,16 @@ impl Scene {
         let mut lit = part.lit.take();
         if let Some(lit) = &mut lit {
             let (materials, groups) = take_graphs(lit);
-            for (n, mut r) in materials {
+            for (n, mut r) in materials.0 {
                 let new = named(&names, &n);
                 let Some(m) = self.find::<Material>(&new) else { continue };
                 if let Some(i) = ids.iter().find(|x| x.0 == new && part.meta.kind == "model")
-                    && let Some(x) = r["settings"].get_mut("mmd_material").and_then(|s| s.get_mut("material_id"))
+                    && let Some(x) = Arc::make_mut(&mut r)["settings"].get_mut("mmd_material").and_then(|s| s.get_mut("material_id"))
                 {
                     *x = i.1.into();
                 }
-                rename_graph(&mut r, &names);
-                self.lit.insert(m.slot, (Arc::new(r), false));
+                rename_record(&mut r, &names);
+                self.lit.insert(m.slot, (r, false));
             }
             for (n, mut g) in groups {
                 rename_graph(&mut g, &names);
@@ -655,16 +736,16 @@ impl Scene {
         }
         let mut lit = part.lit.take().unwrap_or_default();
         let (materials, groups) = take_graphs(&mut lit);
-        for (n, mut r) in materials {
+        for (n, mut r) in materials.0 {
             let n = new("materials", &n);
             let Some(m) = self.find::<Material>(&n).filter(|m| !self.lit.contains_key(&m.slot)) else { continue };
             if let Some(i) = self.doc.material_ids.get(&n).filter(|_| part.meta.kind == "model")
-                && let Some(x) = r["settings"].get_mut("mmd_material").and_then(|s| s.get_mut("material_id"))
+                && let Some(x) = Arc::make_mut(&mut r)["settings"].get_mut("mmd_material").and_then(|s| s.get_mut("material_id"))
             {
                 *x = i.clone();
             }
-            rename_graph(&mut r, &names);
-            self.lit.insert(m.slot, (Arc::new(r), false));
+            rename_record(&mut r, &names);
+            self.lit.insert(m.slot, (r, false));
         }
         for (n, mut g) in groups {
             rename_graph(&mut g, &names);

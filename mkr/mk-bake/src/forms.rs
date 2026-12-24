@@ -214,7 +214,7 @@ fn unpack(h: Head, bytes: &[u8]) -> Result<(String, Arc<Mesh>)> {
             *keys.get_mut(block + v as usize).ok_or_else(|| anyhow!("a shape key moves a vertex past the last"))? = *p;
         }
     }
-    m.shape_key_positions = keys;
+    m.shape_key_positions = Arc::new(keys);
     m.attributes = h.attributes.into_iter().map(|(name, domain, kind)| Ok(Attribute { name, domain, values: match kind {
         0 => Numbers::Floats(i.get()?),
         1 => Numbers::Colors(i.get()?),
@@ -264,12 +264,12 @@ mod tests {
             deform_groups: vec![0],
             deform_weights: vec![0.5],
             shape_keys: Some(vec!["Basis".into(), "up".into(), "down".into()]),
-            shape_key_positions: [[[0.0; 3]; 4], [[0.0; 3], [0.0; 3], [0.0, 0.0, 1.0], [0.0; 3]], [[-0.0; 3], [0.0; 3], [0.0; 3], [2.0; 3]]].concat(),
+            shape_key_positions: Arc::new([[[0.0; 3]; 4], [[0.0; 3], [0.0; 3], [0.0, 0.0, 1.0], [0.0; 3]], [[-0.0; 3], [0.0; 3], [0.0; 3], [2.0; 3]]].concat()),
             attributes: vec![Attribute { name: "a".into(), domain: "POINT".into(), values: Numbers::Ints(vec![7, -8, 9, 1]) }],
             ..Mesh::default()
         };
         let still = Mesh { corner_verts: vec![3, 1, 2, 0], deform_offsets: Vec::new(), deform_groups: Vec::new(), deform_weights: Vec::new(), shape_keys: None,
-                           shape_key_positions: Vec::new(), ..quad.clone() };
+                           shape_key_positions: Arc::default(), ..quad.clone() };
         let at = std::env::temp_dir().join(format!("mk-bake-forms-{}", std::process::id()));
         let all = [("b".to_owned(), Arc::new(still)), ("a".to_owned(), Arc::new(quad.clone()))];
         let again = at.with_extension("again");

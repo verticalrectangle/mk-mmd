@@ -744,10 +744,11 @@ impl Renderer<'_> {
             let t = std::time::Instant::now();
             let k = self.bake.k(job.frame).with_context(|| format!("frame {} is outside the clip", job.frame))?;
             let kf = k as f64;
-            let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look stage") });
+            mkr_card::drawing(format!("a look's passes on frame {}", job.frame));
+            let mut enc = self.gpu.card.frame("look stage");
             let rays = !self.blas.iter().flatten().any(|b| b.built);
             let staged = self.stage(&mut enc, output, k, [kf, kf, kf], false, rays, &[])?;
-            self.gpu.queue.submit(Some(enc.finish()));
+            self.gpu.card.submit(enc);
             let cam = self.camera_at(&job.camera, kf)?;
             let key = fin.map(|f| self.job_digest(output, &staged, &cam, job, set, f, w, h)).transpose()?;
             if let (Some(g), Some(key)) = (log.as_mut(), key) {
@@ -1267,7 +1268,7 @@ impl Renderer<'_> {
     }
 
     /// The resolve of the pass recorded in `enc` (targets `ti`), submitted and read back, its timestamps summed.
-    fn read_back(&self, kit: &mut LookKit, mut enc: wgpu::CommandEncoder, ti: usize) -> Result<Vec<u32>> {
+    fn read_back(&self, kit: &mut LookKit, mut enc: mkr_card::Frame, ti: usize) -> Result<Vec<u32>> {
         resolve_marks(&mut kit.times, &mut enc);
         let px = self.read_pixels(kit, enc, ti)?;
         if let Some(t) = kit.times.as_mut() {
@@ -1277,9 +1278,9 @@ impl Renderer<'_> {
     }
 
     /// Submit a pass recorded in `enc` (handed to the cut-out on the GPU: nothing is read back but its timestamps).
-    fn submit_pass(&self, kit: &mut LookKit, mut enc: wgpu::CommandEncoder) -> Result<wgpu::SubmissionIndex> {
+    fn submit_pass(&self, kit: &mut LookKit, mut enc: mkr_card::Frame) -> Result<wgpu::SubmissionIndex> {
         resolve_marks(&mut kit.times, &mut enc);
-        let index = self.gpu.queue.submit(Some(enc.finish()));
+        let index = self.gpu.card.submit(enc);
         if let Some(t) = kit.times.as_mut() {
             t.collect(&self.gpu)?;
         }
@@ -1289,7 +1290,7 @@ impl Renderer<'_> {
     /// A Workbench pass recorded and resolved into targets' pixels: (the encoder, the targets).
     #[allow(clippy::too_many_arguments)]
     fn wb_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32, mode: Mode,
-                 draws: &[usize], name: &'static str) -> Result<(wgpu::CommandEncoder, usize)> {
+                 draws: &[usize], name: &'static str) -> Result<(mkr_card::Frame, usize)> {
         if mode == Mode::Tex && kit.fast.is_some() {
             return self.tex_encode_fast(kit, cam, w, h, seed, draws);
         }
@@ -1297,7 +1298,7 @@ impl Renderer<'_> {
         let jitter: Vec<Vec2> = wb.iter().map(|s| s.jitter).collect();
         self.look_frame(cam, w, h, &jitter, seed);
         let cull = self.workbench_cull() as usize;
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(name) });
+        let mut enc = self.gpu.card.frame(name);
         let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         let (opaque, blended): (Vec<usize>, Vec<usize>) = if mode == Mode::Tex {
@@ -1306,6 +1307,7 @@ impl Renderer<'_> {
             (draws.to_vec(), Vec::new())
         };
         for (si, s) in wb.iter().enumerate() {
+            self.gpu.card.begin(&mut enc, if mode == Mode::Tex { "tex" } else { "wb" }, w as u64 * h as u64);
             mark(&mut kit.times, &mut enc, if mode == Mode::Tex { "tex.draw" } else { "wb.draw" });
             {
                 let mut pass = colour_pass(&mut enc, &t.color, Some(&t.depth), true);
@@ -1325,6 +1327,7 @@ impl Renderer<'_> {
             }
             mark(&mut kit.times, &mut enc, if mode == Mode::Tex { "tex.acc" } else { "wb.acc" });
             wb_accumulate(kit, &mut enc, ti, s, si == 0);
+            self.gpu.card.end(&mut enc);
         }
         mark(&mut kit.times, &mut enc, "resolve");
         self.resolve_into(kit, &mut enc, ti, mode, total);
@@ -1341,7 +1344,7 @@ impl Renderer<'_> {
         if let Some(t) = kit.times.as_mut() {
             t.collect(&self.gpu)?;
         }
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look depth") });
+        let mut enc = self.gpu.card.frame("look depth");
         enc.insert_debug_marker("depth readback");
         let depth = self.read_texture(kit, enc, ti, false)?;
         let n = (w * h) as usize;
@@ -1361,14 +1364,14 @@ impl Renderer<'_> {
     /// With `normals` the fast look's normals drawn in the same pass (no draw of them too faint for an id).
     #[allow(clippy::too_many_arguments)]
     fn id_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize], normals: bool)
-                 -> Result<(wgpu::CommandEncoder, usize)> {
+                 -> Result<(mkr_card::Frame, usize)> {
         let ti = self.look_targets(kit, w, h);
         self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
         self.write_look_light(kit, cam, &LookSet { kind: Kind::Vector, hide: vec![], subject: vec![], hard: vec![],
             soft: vec![], kind_type: vec![], knock: vec![], subject_color: [0.0; 3], accent_color: [0.0; 3], samples: 1,
             ids: BTreeMap::new(), tex: false, light: [0.0, 0.0, 1.0] });
         let cull = self.workbench_cull() as usize;
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look ids") });
+        let mut enc = self.gpu.card.frame("look ids");
         let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         let (opaque, faint): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| kit.scene.alpha[di] >= 0.5);
@@ -1416,7 +1419,7 @@ impl Renderer<'_> {
     /// The shade pass recorded and resolved into targets' pixels: (the encoder, the targets).
     #[allow(clippy::too_many_arguments)]
     fn shade_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, wb: &[WbSample], total: f32, seed: u32,
-                    set: &LookSet, draws: &[usize], shown: &[bool]) -> Result<(wgpu::CommandEncoder, usize)> {
+                    set: &LookSet, draws: &[usize], shown: &[bool]) -> Result<(mkr_card::Frame, usize)> {
         if kit.fast.is_some() {
             return self.shade_encode_fast(kit, cam, w, h, seed, set, draws, false);
         }
@@ -1432,7 +1435,7 @@ impl Renderer<'_> {
         let v = cam.view();
         let fwd = glam::Vec3::new(-v.x_axis.z, -v.y_axis.z, -v.z_axis.z);
         let fail = fwd.x * lt[0] + fwd.y * lt[1] + fwd.z * lt[2] > 0.0;
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look shade") });
+        let mut enc = self.gpu.card.frame("look shade");
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         if ne + nc > 0 {
             // the volumes this frame draws: listed once, drawn by every sample
@@ -1476,6 +1479,7 @@ impl Renderer<'_> {
         }
         let t = &kit.targets[ti];
         for (si, s) in wb.iter().enumerate() {
+            self.gpu.card.begin(&mut enc, "shade", w as u64 * h as u64);
             mark(&mut kit.times, &mut enc, "shade.normals");
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1558,6 +1562,7 @@ impl Renderer<'_> {
             }
             mark(&mut kit.times, &mut enc, "shade.acc");
             wb_accumulate(kit, &mut enc, ti, s, si == 0);
+            self.gpu.card.end(&mut enc);
         }
         mark(&mut kit.times, &mut enc, "resolve");
         self.resolve_into(kit, &mut enc, ti, Mode::Shade, total);
@@ -1570,7 +1575,7 @@ impl Renderer<'_> {
     /// id pass drew them already (`id_encode`).
     #[allow(clippy::too_many_arguments)]
     fn shade_encode_fast(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, set: &LookSet, draws: &[usize],
-                         normals: bool) -> Result<(wgpu::CommandEncoder, usize)> {
+                         normals: bool) -> Result<(mkr_card::Frame, usize)> {
         let ti = self.look_targets(kit, w, h);
         self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
         self.write_look_light(kit, cam, set);
@@ -1606,7 +1611,7 @@ impl Renderer<'_> {
                        e(9, wgpu::BindingResource::TextureView(&fast.map)), e(10, wgpu::BindingResource::Sampler(&fast.cmp)),
                        e(11, t.film.as_entire_binding()), e(12, fast.weights.as_entire_binding())],
         });
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look shade fast") });
+        let mut enc = self.gpu.card.frame("look shade fast");
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         if !normals {
             mark(&mut kit.times, &mut enc, "shade.normals");
@@ -1680,7 +1685,7 @@ impl Renderer<'_> {
     /// samples' kernels summed) and the Standard view into the targets' pixels: (the encoder, the targets).
     #[allow(clippy::too_many_arguments)]
     fn tex_encode_fast(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, seed: u32, draws: &[usize])
-                       -> Result<(wgpu::CommandEncoder, usize)> {
+                       -> Result<(mkr_card::Frame, usize)> {
         let ti = self.look_targets(kit, w, h);
         self.look_frame(cam, w, h, &[Vec2::ZERO], seed);
         let cull = self.workbench_cull() as usize;
@@ -1690,7 +1695,7 @@ impl Renderer<'_> {
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         let (opaque, blended): (Vec<usize>, Vec<usize>) = draws.iter().partition(|&&di| kit.scene.alpha[di] >= OPAQUE_TEX);
         let runs = self.look_runs(&[&opaque, &blended], false);
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("look tex fast") });
+        let mut enc = self.gpu.card.frame("look tex fast");
         mark(&mut kit.times, &mut enc, "tex.draw");
         {
             let mut pass = colour_pass(&mut enc, &t.color, Some(&t.depth), true);
@@ -1742,12 +1747,12 @@ impl Renderer<'_> {
     /// An EEVEE pass recorded and resolved into targets' pixels: (the encoder, the targets).
     #[allow(clippy::too_many_arguments)]
     fn ee_encode(&mut self, kit: &mut LookKit, cam: &Cam, w: u32, h: u32, samples: u32, seed: u32, holdout: &[usize],
-                 draws: &[usize], mode: Mode, name: &'static str) -> Result<(wgpu::CommandEncoder, usize)> {
+                 draws: &[usize], mode: Mode, name: &'static str) -> Result<(mkr_card::Frame, usize)> {
         let ti = self.look_targets(kit, w, h);
         let smp: Vec<Sample> = film::samples(samples.max(1), &self.filter, self.params.jitter, None);
         let jitter: Vec<Vec2> = smp.iter().map(|s| s.jitter).collect();
         self.look_frame(cam, w, h, &jitter, seed);
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(name) });
+        let mut enc = self.gpu.card.frame(name);
         let t = &kit.targets[ti];
         let bg = self.render_bg.as_ref().context("no render bind group")?;
         let view = cam.view();
@@ -1766,6 +1771,7 @@ impl Renderer<'_> {
         }
         blended.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
         for (si, s) in smp.iter().enumerate() {
+            self.gpu.card.begin(&mut enc, name, w as u64 * h as u64);
             mark(&mut kit.times, &mut enc, "ee.draw");
             {
                 let mut pass = depth_pass(&mut enc, &t.depth);
@@ -1808,6 +1814,7 @@ impl Renderer<'_> {
             }
             mark(&mut kit.times, &mut enc, "ee.acc");
             ee_accumulate(kit, &mut enc, ti, s, si == 0);
+            self.gpu.card.end(&mut enc);
         }
         mark(&mut kit.times, &mut enc, "resolve");
         self.resolve_into(kit, &mut enc, ti, mode, 1.0);
@@ -1982,7 +1989,7 @@ impl Renderer<'_> {
     }
 
     /// Submit `enc` with the copy of targets `ti`'s pixels and wait for them.
-    fn read_pixels(&self, kit: &LookKit, mut enc: wgpu::CommandEncoder, ti: usize) -> Result<Vec<u32>> {
+    fn read_pixels(&self, kit: &LookKit, mut enc: mkr_card::Frame, ti: usize) -> Result<Vec<u32>> {
         let t = &kit.targets[ti];
         let bytes = (t.w * t.h * 4) as u64;
         enc.copy_buffer_to_buffer(&t.pixels, 0, &t.readback, 0, bytes);
@@ -1991,7 +1998,7 @@ impl Renderer<'_> {
 
     /// Submit `enc` with the copy of targets `ti`'s id (or depth) texture and wait for it: one u32 (or f32 bits) per
     /// pixel, top row first.
-    fn read_texture(&self, kit: &LookKit, mut enc: wgpu::CommandEncoder, ti: usize, ids: bool) -> Result<Vec<u32>> {
+    fn read_texture(&self, kit: &LookKit, mut enc: mkr_card::Frame, ti: usize, ids: bool) -> Result<Vec<u32>> {
         let t = &kit.targets[ti];
         let row = (t.w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         enc.copy_texture_to_buffer(
@@ -2010,8 +2017,8 @@ impl Renderer<'_> {
         })
     }
 
-    fn wait_map<T>(&self, enc: wgpu::CommandEncoder, buf: &wgpu::Buffer, bytes: u64, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
-        let index = self.gpu.queue.submit(Some(enc.finish()));
+    fn wait_map<T>(&self, enc: mkr_card::Frame, buf: &wgpu::Buffer, bytes: u64, read: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        let index = self.gpu.card.submit(enc);
         let slice = buf.slice(..bytes);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {

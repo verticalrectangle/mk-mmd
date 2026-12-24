@@ -19,6 +19,7 @@ clap.workspace = true
 flate2.workspace = true
 sha2.workspace = true
 memmap2.workspace = true
+mkr-card.workspace = true
 mkr-gpulock.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true

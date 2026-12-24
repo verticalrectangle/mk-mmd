@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 mk-base.workspace = true
 mkr-shade.workspace = true
+mkr-card.workspace = true
 mkr-gpulock.workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true

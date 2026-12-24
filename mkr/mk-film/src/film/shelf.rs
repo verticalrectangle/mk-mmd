@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use mk_base::fault::caught;
 use mkr::output::{Handed, Take, write_image};
 use mkr_post::engine::{self, Inputs, Layers};
 use mkr_post::fx::{Cover, Decoded, Input};
@@ -300,7 +301,7 @@ impl Shelf {
             let (shelf, path, picture) = (self.clone(), path.to_owned(), picture.clone());
             self.lock().writing += 1;
             self.writers.spawn_fifo(move || {
-                if let Err(e) = shelf.write(&path, &picture) {
+                if let Err(e) = caught("a picture's writer", || shelf.write(&path, &picture)) {
                     shelf.fail(&format!("{e:#}"));
                 }
                 shelf.lock().writing -= 1;

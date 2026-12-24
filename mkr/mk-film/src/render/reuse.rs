@@ -9,7 +9,7 @@
 use super::{RenderPlan, Settings};
 use crate::cut::Item;
 use anyhow::{Result, bail};
-use mkr::bake::Bake;
+use mkr::bake::{Bake, row_of};
 use mkr::layers::Item as Layer;
 use rayon::prelude::*;
 use serde_json::{Map, Value};
@@ -48,6 +48,9 @@ struct Block<'a> {
     scope: Option<&'a str>,
     /// Which of the thing's runs it is.
     nth: u64,
+    /// How many rows it has, and the frames they are of where not every frame has one.
+    rows: u64,
+    of: Vec<[usize; 2]>,
 }
 
 /// The binary files as their description points into them. The first walk of the description gathers the pieces it
@@ -70,7 +73,7 @@ impl<'a> Pieces<'a> {
     fn row(&self, at: u64) -> Option<(&Block<'a>, u64)> {
         let i = self.blocks.partition_point(|b| b.at <= at * 4).checked_sub(1)?;
         let b = &self.blocks[i];
-        (at * 4 < b.at + b.per * self.frames).then(|| (b, at * 4 - b.at))
+        (at * 4 < b.at + b.per * b.rows).then(|| (b, at * 4 - b.at))
     }
 
     /// What stands for an offset: which row it is, or the bytes there.
@@ -122,7 +125,7 @@ impl<'a> Pieces<'a> {
         let data = self.of(f);
         let mut spans: Vec<[u64; 2]> = self.named.iter().filter(|p| p.0 == f).map(|p| [p.1, p.2]).collect();
         if f == File::Bin {
-            spans.extend(self.blocks.iter().map(|b| [b.at, b.at + b.per * self.frames]));
+            spans.extend(self.blocks.iter().map(|b| [b.at, b.at + b.per * b.rows]));
         }
         spans.push([data.len() as u64; 2]);
         spans.sort_unstable();
@@ -434,7 +437,7 @@ fn walk(raw: &Map<String, Value>, p: &mut Pieces) -> Walked {
                 for a in list(Some(v)) {
                     w.names.text(&mut all, text(a, "name"));
                     let h = things.entry(format!("{scope}:{}", text(a, "name"))).or_insert_with(|| Sink::new(w.p));
-                    rows(&mut Walk { p: w.p, names: Names::default() }, h, a, &["offset", "clip_at"]);
+                    rows(&mut Walk { p: w.p, names: Names::default() }, h, a, &["offset", "clip_at", "runs"]);
                 }
             }
             "materials" => {
@@ -599,17 +602,19 @@ impl Signature {
             .filter_map(|r| {
                 let r = r.as_array()?;
                 let scope = r.get(2).and_then(Value::as_str);
-                Some(Block { at: 4 * r.first()?.as_u64()?, per: 4 * r.get(1)?.as_u64()?, scope, nth: 0 })
+                let of: Vec<[usize; 2]> = r.get(3).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+                let rows = if of.is_empty() { n } else { of.iter().map(|r| r[1] - r[0]).sum() } as u64;
+                Some(Block { at: 4 * r.first()?.as_u64()?, per: 4 * r.get(1)?.as_u64()?, scope, nth: 0, rows, of })
             })
             .collect();
         blocks.sort_by_key(|b| (b.at, b.per));
         let (mut nth, mut at): (HashMap<Option<&str>, u64>, u64) = (HashMap::new(), 0);
         for b in &mut blocks {
-            if b.at < at || b.at + b.per * n as u64 > bin.len() as u64 {
+            if b.at < at || b.at + b.per * b.rows > bin.len() as u64 {
                 bail!("bake.json's per_frame rows overlap or run past bake.bin");
             }
             let k = nth.entry(b.scope).or_default();
-            (b.nth, *k, at) = (*k, *k + 1, b.at + b.per * n as u64);
+            (b.nth, *k, at) = (*k, *k + 1, b.at + b.per * b.rows);
         }
         let mut p =
             Pieces { bin, lit: bake.lit_bytes(), blocks, frames: n as u64, named: HashSet::new(), done: None };
@@ -641,7 +646,7 @@ impl Signature {
             let row = |k: usize| {
                 let mut h = blake3::Hasher::new();
                 for b in blocks {
-                    let a = (b.at + b.per * k as u64) as usize;
+                    let a = (b.at + b.per * row_of(&b.of, k) as u64) as usize;
                     h.update(&bin[a..a + b.per as usize]);
                 }
                 shape.into_iter().flat_map(|s| &s[k]).for_each(|d| _ = h.update(d));

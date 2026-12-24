@@ -3,7 +3,7 @@
 //! and what placement measures. Grade A for choices and orders, B for the numbers.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use anyhow::{Result, bail, ensure};
 use glam::DVec3;
@@ -13,7 +13,7 @@ use mk_base::xf::Matrix4;
 use mk_build::place::{Cut, layers_of_triangles};
 use mk_geo::finish::{Column, Stored};
 use mk_mat::reads::{Reads, nodes};
-use mk_scene::part::{Lit, Part, PartMeta, Picture};
+use mk_scene::part::{Blob as Capture, Lit, Part, PartMeta, Picture};
 use mk_scene::{
     Attribute, AttributeData, CurveData, Data, Domain, FCurveId, Fragment, KeysId, Light, Material, Mesh, MeshData, MeshId,
     Modifier, Object, OwnKeys, PartCollection, ShapeKeys, Val,
@@ -610,7 +610,7 @@ fn capture(k: &mut Kit, objects: &[Obj]) -> Result<Lit> {
         meshes.push(r);
     }
 
-    let mut lit = Lit { meshes, blob: Arc::new(blob.0).into(), ..Lit::default() };
+    let mut lit = Lit { meshes, blob: Capture::shared(blob.0), ..Lit::default() };
     for (&o, b) in objects.iter().zip(&boxes) {
         let x = &k.sc[o];
         // what is said to be a box of its own size is it here too
@@ -676,7 +676,7 @@ fn capture(k: &mut Kit, objects: &[Obj]) -> Result<Lit> {
             "source": "FILE", "format": format, "missing": false,
         }));
         if p.file.is_none() {
-            lit.pictures.push((n.clone(), Arc::new(picture(p.size, &p.pixels))));
+            lit.pictures.push((n.clone(), packed(picture(p.size, &p.pixels))?));
         }
     }
     Ok(lit)
@@ -695,6 +695,34 @@ fn safe(name: &str) -> String {
     let s = s.trim_matches(['.', '_']);
     let s = s.rfind('.').filter(|&i| i > 0).map_or(s, |i| &s[..i]);
     if s.is_empty() { "image".into() } else { s.into() }
+}
+
+/// A drawn picture as it is kept until the bake: packed, and one for all the parts that drew the same (a raw one of
+/// 3072 px is 38 MB, and a film has dozens of one card).
+fn packed(p: Picture) -> Result<Arc<Picture>> {
+    use mk_base::picture::Samples;
+    use mk_scene::part::Pixels as As;
+    static KEPT: Mutex<BTreeMap<[u8; 32], Weak<Picture>>> = Mutex::new(BTreeMap::new());
+    let drawn = match &p.pixels {
+        As::Bytes(b) => Samples::bytes(p.size, b),
+        As::Floats(f) => Samples::floats(p.size, f),
+        As::Packed(..) | As::File(..) => return Ok(Arc::new(p)),
+    };
+    let hash = *drawn.hash().as_bytes();
+    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let same = kept().get(&hash).and_then(Weak::upgrade);
+    if let Some(same) = same {
+        return Ok(same);
+    }
+    let new = Arc::new(Picture { size: p.size, pixels: As::Packed(drawn.png()?, hash) });
+    let mut all = kept();
+    // two parts may have packed the same one at once
+    if let Some(same) = all.get(&hash).and_then(Weak::upgrade) {
+        return Ok(same);
+    }
+    all.retain(|_, w| w.strong_count() > 0);
+    all.insert(hash, Arc::downgrade(&new));
+    Ok(new)
 }
 
 /// An image's rows top first.

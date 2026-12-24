@@ -59,7 +59,7 @@ One program, `mk` (`mkr/mk`), over the crates of the workspace `mkr/`. A crate k
 | `mk-stage-body`, `mk-stage-cut`, `mk-stage-sim`, `mk-bake` | the stages: motion, pose, flight, perform and what moves a body; shots, lights, text, keys, ribbons; sim, folds, cloth, stepped; the bake |
 | `mk-props`, `mk-shape`, `mk-kit`, `mk-model-make`, `mk-model-body`, `mk-model-core`, `mk-model-out` | props, sets and characters: the library of shape files, their language and what it can ask for; the parts of a character, its body, and the PMX, VRM and `.glb` it becomes |
 | `mk-film` | render and post in one process: the cut's plan, the looks, the effects, the encoder |
-| `mkr`, `mkr-post`, `mkr-shade`, `mkr-gpulock` | the GPU: the renderer, the effects and the grade, the material graphs as shaders, the lock |
+| `mkr`, `mkr-post`, `mkr-shade`, `mkr-gpulock`, `mkr-card` | the GPU: the renderer, the effects and the grade, the material graphs as shaders, the lock, work given to the card in short pieces |
 | `mk-ctx`, `mk-build`, `mk-model`, `mkr-solve` | what the stages share: the context, the tables' rules, PMX models, the solvers |
 | `mk-scene`, `mkr-rig`, `mk-mat`, `mk-geo`, `mk-base` | the scene and its evaluation (bones, constraints, drivers, keys, deformed meshes), materials, geometry, and what everything reads: expressions, palettes, timelines, type, files |
 
@@ -82,6 +82,18 @@ the lock file and waits until its ticket is the oldest of those whose process st
 dropped by whoever sees it. A holder sets `MK_GPU_LOCK_HELD=1` for what it starts, and anything that finds it set skips
 the lock. Hold it only while the GPU works and for minutes, not hours. `mk gpu status` prints who holds it, the card's memory
 in use and spilled into system memory (`spilled_mb`), and the processes using GPU memory, largest first.
+
+The desktop and a playing film go first (the crate `mkr-card`). `mk` asks for a low place in the card's queue and gives its
+work in short submissions: each effect's kernel is timed, one that takes long is drawn in parts of a few milliseconds, and a
+look or a layer goes over a few samples at a time. The picture is the same whatever the parts. This matters most for a formula
+([[fx]] `kind = "formula"`), which may take any time at all: the driver resets the card, the desktop with it, when one
+submission runs for a second or two. A card lost all the same ends the run (exit code 3) with one sentence that names the
+effect, its file and the frame.
+
+Finishing keeps to a share of the memory that is free when it starts: a quarter of it, four gigabytes at most, for the videos'
+decoded frames and the numbers handed from the planning to the drawing, and half as much for frames of videos made shortly
+before their turn. A video no frame will read soon is let go of and decoded again when it is; numbers past the share go to
+`<cache>/scratch` on the disk, as they do when `/dev/shm` takes no more. A film of any length is finished so, and the same.
 
 ## Conventions
 
@@ -142,7 +154,7 @@ Paths are relative to the project folder (`~` works). Every section is optional 
 | `[project]` | everything | `name` (default: the folder's name), `fps`, `frame0`, `duration`, `blend` (where `mk build` saves the scene), `include` (files and looks whose tables lie under this file's: [Includes and looks](#includes-and-looks)) |
 | `[[output]]` | build, look, render, post, framing | `name` (`"16x9"`), `size = [width, height]`; one per delivered aspect: every shot gets a camera per output, the first sets the scene's default render size |
 | `[audio]` | post, timeline, the site | `file`, `start` (song seconds at clip time 0), `hits` (a JSON file of named lists of hit times, clip seconds, each a number or `{t, db}`, a gap lane's with its `dur`, a note lane's with its `midi`: `mk timeline hits` writes one; the site's timeline shows them as lanes), `lanes` (which of those lists, in order; default all but `beats` and `downbeats`), `fade_in` and `fade_out` (seconds the clip's sound fades in over at its start, 0, and out over at its end, 0.06: a fade-in is for a clip cut where a voice is still dying away), `master` (mastering for small speakers: see [Post](#post)) |
-| `[scene]` | scene stage | `start`, `end` (frame range; default: 3 s of pre-roll before `frame0` to the last frame of the clip), `settle_frames` (24: the frames the rest pose takes to ease into the base pose) |
+| `[scene]` | scene stage | `start`, `end` (frame range; default: 3 s of pre-roll before `frame0` to the last frame of the clip), `settle_frames` (24: the frames the rest pose takes to ease into the base pose), `lead` (seconds; off: see [Scene](#scene)) |
 | `[look]` | sets, props, lights, post | `palette`, `slots`, and the colour management keys: see [Lights and the look](#lights-and-the-look) and [Palettes](#palettes) |
 | `[[look.span]]` | lights, the bake, mkr | a part of the clip seen through another look (`from`, `to` and any of `exposure`, `contrast`, `gamma`; what it leaves out is `[look]`'s): see [Lights and the look](#lights-and-the-look) |
 | `[render]` | `mk render`, `mk look` | `samples`, `shutter`, `fast_look`: see [Rendering and post](#rendering-and-post) |
@@ -808,6 +820,13 @@ pose into the base pose over these pre-roll frames, the hair settles in the same
 the frame range, takes the render size from the first `[[output]]`, selects metric units and removes timeline
 markers. The scene's custom property `mk_frame0` is the frame of clip second 0: library props whose drivers run on the song's
 clock (`heart`) and that key events at clip seconds (`meteor`, `airplane`) read it.
+
+`lead = 2.0` is for a film of many members who each show for a moment (`shows`): a member is then performed and simulated only
+from that many seconds before she first shows to the last frame she shows on, and holds her first and last moment outside; props
+on her (`attach`, `wear`, `parent`) move on the frames she shows. It makes such a build several times shorter. Her hair settles
+from the later start, so it falls otherwise than without the key, and what reads her while she is hidden (another member's
+gaze, a camera's `follow`) finds her standing still. Leave it out where that matters; a member without `shows`, and the hair of
+one with `loop`, run over the whole clip as before.
 
 ### Sets
 
@@ -4228,7 +4247,7 @@ and may give `colors`, `tones` and `lines` (laid over the project's, key by key:
 | `materials` | `[{match, tone, group, asset, nearer}]`, in order: a material takes the first rule whose `match` (material name patterns, fnmatch, a `.001` suffix ignored) fits it, else the tone `fill` (or the first tone). Lines are drawn where two `group`s meet; a material without one is its own group, so skin and the shirt get a line between them, and a face and its eyes that share a group do not. A rule with `asset = "<slug>"` is for that model's materials alone: it takes a material only on the meshes of the cast members of that asset, and its groups are that model's own (a line where it meets another figure). Two models built on one body share their material names, so in a scene with both, the rules of the second (in its own file, with tones named for it) carry its `asset`, and the first's go on taking everything else. `mk q BLEND --list materials` names a scene's materials with the name a rule matches; the build logs a WARNING for a rule that names no material in the finished scene. `nearer` (metres) moves the rule's piece in a cut-out's order (below) |
 | `lines` | `{outline, inner}`: line widths in px at 1080 on the frame's short side (default 5 and 2) |
 | `shadow` | the share of the light's full strength below which a two-tone surface takes its `shade` colour (default 0.3); cast shadows always do |
-| `light` | `[x, y, z]` toward the light that casts the shadows, in the world (default `[0.45, -0.35, 0.82]`: above, in front, from the figure's left) |
+| `light` | `[x, y, z]` toward the light that casts the shadows, as a lens in front of the set sees it: x to the right, y up, z toward the lens (the world's X, Z and -Y; it does not turn with the camera; default `[0.45, -0.35, 0.82]`: in front, from the figure's left and a little below; `[0.45, 0.82, 0.35]` is a light from above) |
 | `opposite` | `{colors, tones}`: the palette inside a [ring](#rings), laid over the look's own (`colors` key by key, `inner` kept unless given; `tones` by name). A tone keeps its kind; a drawn tone gives only its `colors`, as many, and keeps the look's bands; a cel tone keeps its `shade` or its lack of one |
 
 ```toml

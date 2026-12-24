@@ -5,6 +5,18 @@
 // and texture under a key and a fill light, Grey the shapes alone. Blended materials come after the opaque ones, in order.
 import { openGLB } from "../viewer/glb.js";
 
+// Which of an armature's rows stands on frame `k` where only the frames of `runs` ([first, end] each) have one: its own,
+// or the last one before it, or the first.
+function rowOf(runs, k) {
+  if (!runs) return k;
+  let at = 0;
+  for (const [a, b] of runs) {
+    if (k < b) return k < a ? Math.max(at, 1) - 1 : at + k - a;
+    at += b - a;
+  }
+  return at - 1;
+}
+
 const VS = `#version 300 es
 precision highp float;
 in vec3 aPos; in vec3 aNor; in vec2 aUv; in vec4 aJoint; in vec4 aWeight;
@@ -226,7 +238,7 @@ export class SceneGL {
       N.visible = !N.shown || b[N.shown.offset + k] > 0.5;
       if (!N.visible) continue;
       if (N.skin) {
-        const { arm, joints, rows, tex } = N.skin, base = arm.offset + arm.bones.length * 12 * k;
+        const { arm, joints, rows, tex } = N.skin, base = arm.offset + arm.bones.length * 12 * rowOf(arm.runs, k);
         for (let j = 0; j < joints.length; j++) {
           const o = base + 12 * Math.max(joints[j], 0), r = j * 12;
           for (let row = 0; row < 3; row++) {

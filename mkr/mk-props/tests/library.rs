@@ -14,6 +14,7 @@ fn request(set: bool, of: &str, given: toml::Table) -> Request {
     Request {
         set, name: "it".into(), of: of.into(), slots: given, palette: palette::get(DEFAULT, []).unwrap(),
         clock: Clock { start: 1, end: 240, fps: 60, fps_base: 1.0, frame0: Some(1.0), frame: 1 },
+        seen: Vec::new(),
         at: [0.0; 3], yaw: 0.0, base: None, extra: Value::Null, project: None, assets: None,
     }
 }

@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
-use crate::bake::{AttrRec, Bake, Geom, MatrixRec, MeshRec, MeshVisible};
+use crate::bake::{AttrRec, Bake, Geom, MatrixRec, MeshRec, MeshVisible, row_of};
 use crate::camera::affine;
 
 #[repr(C)]
@@ -558,8 +558,8 @@ impl Pose {
         for a in &bake.doc.armatures {
             joint_base.push((joints.len() / 3) as u32);
             let n = a.bones.len();
-            let j0 = bake.f(a.offset + k0 * n * 12, n * 12)?;
-            let j1 = bake.f(a.offset + k1 * n * 12, n * 12)?;
+            let j0 = bake.f(a.offset + row_of(&a.runs, k0) * n * 12, n * 12)?;
+            let j1 = bake.f(a.offset + row_of(&a.runs, k1) * n * 12, n * 12)?;
             for b in 0..n {
                 let m = mix(&affine(&j0[b * 12..b * 12 + 12]), &affine(&j1[b * 12..b * 12 + 12]), t);
                 joints.extend(rows(&m));

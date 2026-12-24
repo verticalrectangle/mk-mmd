@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use mk_base::xf::Matrix4;
@@ -422,7 +422,7 @@ impl MeshData {
     }
 
     /// For the evaluator's skin.
-    pub(crate) fn to_rig(&self, object: &str, mesh: &str) -> RigMesh {
+    pub(crate) fn to_rig(&self, object: &str, mesh: &str, known: &KeyForms) -> RigMesh {
         let bools = |n: &str, len: usize| match self.attribute(n).map(|a| &a.data) {
             Some(AttributeData::Bool(v)) => v.iter().map(|&x| x != 0).collect(),
             _ => vec![false; len],
@@ -460,7 +460,7 @@ impl MeshData {
             deform_groups: self.deform_groups.clone(),
             deform_weights: self.deform_weights.clone(),
             shape_keys: (!self.shape_keys.is_empty()).then(|| self.shape_keys.iter().map(|k| k.0.clone()).collect()),
-            shape_key_positions: self.shape_keys.iter().flat_map(|k| k.1.iter().copied()).collect(),
+            shape_key_positions: known.of(&self.shape_keys),
             tri_corners: self.triangles.clone(),
             tri_faces: self.triangle_faces.clone(),
             attributes: slots.into_iter().chain(self.attributes.iter().filter_map(numbers)).collect(),
@@ -499,9 +499,46 @@ pub(crate) struct Meshes {
     rig: HashMap<u32, (Arc<MeshData>, Arc<RigMesh>)>,
     /// The bake's form of a mesh as a datablock has it; whether of one nothing deforms (`Scene::rig_mesh`).
     pub rest: Mutex<HashMap<(u32, bool), Arc<RigMesh>>>,
+    pub key_forms: KeyForms,
+}
+
+/// The shape keys' positions the skins' forms in use hold: a form with the same ones as another shares its copy (the
+/// members of one model, a hundred megabytes each).
+#[derive(Default)]
+pub struct KeyForms(Mutex<Vec<Weak<Vec<[f32; 3]>>>>);
+
+impl KeyForms {
+    fn of(&self, keys: &[(String, Vec<[f32; 3]>)]) -> Arc<Vec<[f32; 3]>> {
+        let n = keys.iter().map(|k| k.1.len()).sum();
+        if n == 0 {
+            return Arc::default();
+        }
+        let same = |have: &[[f32; 3]]| {
+            let mut rest = have;
+            have.len() == n && keys.iter().all(|k| {
+                let (a, after) = rest.split_at(k.1.len());
+                rest = after;
+                bytemuck::cast_slice::<_, u8>(a) == bytemuck::cast_slice::<_, u8>(&k.1)
+            })
+        };
+        let mut known = self.0.lock().expect("no one stops halfway");
+        known.retain(|k| k.strong_count() > 0);
+        if let Some(k) = known.iter().filter_map(Weak::upgrade).find(|k| same(k)) {
+            return k;
+        }
+        let mut all = Vec::with_capacity(n);
+        keys.iter().for_each(|k| all.extend_from_slice(&k.1));
+        let all = Arc::new(all);
+        known.push(Arc::downgrade(&all));
+        all
+    }
 }
 
 impl Meshes {
+    /// Frees the skin's forms: the bake reads its own (`Scene::rig_mesh`).
+    pub fn free_rigs(&mut self) {
+        self.rig = HashMap::new();
+    }
     fn changed(&mut self, slot: u32) {
         let rest = self.rest.get_mut().expect("no one stops halfway");
         rest.remove(&(slot, false));
@@ -683,6 +720,11 @@ impl Scene {
 
     /// A mesh object's evaluated vertices in its own space on each of `frames`, as version `v` has it.
     pub(crate) fn skinned(&mut self, v: &Version, o: u32, frames: &[f64]) -> Result<Vec<Vec<[f32; 3]>>> {
+        self.skinned_by(v, o, frames, None)
+    }
+
+    /// [`Scene::skinned`]; `ready`: the one frame of `frames`, evaluated.
+    pub(crate) fn skinned_by(&mut self, v: &Version, o: u32, frames: &[f64], ready: Option<&mkr_rig::frame::Frame>) -> Result<Vec<Vec<[f32; 3]>>> {
         let i = v.object(o).ok_or_else(|| anyhow!("an object its version does not hold"))?;
         let ob = &v.doc.objects[i];
         let data = ob.data.as_deref().filter(|_| ob.kind == "MESH").ok_or_else(|| anyhow!("'{}' is not a mesh object", ob.name))?;
@@ -695,7 +737,7 @@ impl Scene {
         let mesh = match self.meshes.rig.get(&slot) {
             Some((of, r)) if Arc::ptr_eq(of, &rest) => r.clone(),
             _ => {
-                let r = Arc::new(rest.to_rig(&ob.name, data));
+                let r = Arc::new(rest.to_rig(&ob.name, data, &self.meshes.key_forms));
                 self.meshes.rig.insert(slot, (rest, r.clone()));
                 r
             }
@@ -724,9 +766,16 @@ impl Scene {
         spec.modifiers.retain(|m| m.kind != "MESH_CACHE");
         let skin = SceneSkin::with_spec(&v.doc, ev.layout(), &ob.name, &mesh, &spec).with_context(at)?;
         frames.par_iter().map_init(
-            || (ev.state(), ev.new_frame(), skin.skin.work(), skin.skin.evaluated_local()),
-            |(st, fr, work, out), &f| {
-                ev.eval_with(st, f, fr)?;
+            || (ready.is_none().then(|| (ev.state(), ev.new_frame())), skin.skin.work(), skin.skin.evaluated_local()),
+            |(own, work, out), &f| {
+                let fr = match (ready, own) {
+                    (Some(fr), _) => fr,
+                    (None, Some((st, fr))) => {
+                        ev.eval_with(st, f, fr)?;
+                        &*fr
+                    }
+                    (None, None) => unreachable!("its own frame, unless one is ready"),
+                };
                 skin.deform_frame(fr, work, out)?;
                 if let Some((player, slots)) = &cache {
                     let mut x: Values = player.settings.values;

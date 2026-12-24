@@ -618,7 +618,7 @@ fn clip_search() {
         deform_groups: groups.iter().flat_map(|g| g.iter().map(|x| x.0 as u32)).collect(),
         deform_weights: groups.iter().flat_map(|g| g.iter().map(|x| x.1)).collect(),
         shape_keys: Some(vec!["Basis".into(), "Smile".into(), "Frown".into()]),
-        shape_key_positions: blocks.iter().flat_map(|d| basis.iter().map(move |p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])).collect(),
+        shape_key_positions: Arc::new(blocks.iter().flat_map(|d| basis.iter().map(move |p| [p[0] + d[0], p[1] + d[1], p[2] + d[2]])).collect()),
         tri_corners: vec![[0, 1, 2], [3, 4, 5]],
         tri_faces: vec![0, 1],
         rest_corner_normals: vec![0.0; 18],

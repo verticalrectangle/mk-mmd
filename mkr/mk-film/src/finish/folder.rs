@@ -52,6 +52,10 @@ pub struct Folder<'a> {
     /// The render node that decodes videos.
     card: Option<String>,
     made: AtomicUsize,
+    /// What the numbers in the scratch folder may take, and the large ones written there, each with its bytes.
+    room: u64,
+    written: Mutex<Vec<(PathBuf, u64)>>,
+    ahead: Arc<clips::Ahead>,
     slots: Mutex<Vec<String>>,
     clips: Mutex<HashMap<String, Arc<Clip>>>,
     /// The pictures of each sprite source, by its text.
@@ -83,14 +87,22 @@ pub struct Of<'a> {
     pub frames: BTreeSet<i64>,
     pub coming: Option<Coming>,
     pub outside: &'a dyn Outside,
-    /// A folder of this run's own, for the numbers handed to mkr-post.
+    /// A folder of this run's own, for the numbers handed to mkr-post, in memory; DISK in it, where it is there, one on
+    /// the disk.
     pub scratch: PathBuf,
+    /// What those numbers may take of the memory (bytes).
+    pub room: u64,
 }
+
+/// The folder in a scratch folder that is on the disk.
+pub const DISK: &str = "disk";
+/// Numbers of no more bytes are not counted.
+const SMALL: u64 = 64 << 10;
 
 impl<'a> Folder<'a> {
     /// The folder, its songs' stems read: a missing one is said before anything is drawn.
     pub fn new(of: Of<'a>) -> Result<Folder<'a>> {
-        let Of { proj, cut, output, size, dir, frames, coming, outside, scratch } = of;
+        let Of { proj, cut, output, size, dir, frames, coming, outside, scratch, room } = of;
         let mut songs = HashMap::new();
         // named by the entry itself (a scope), or by what it follows (a key)
         let own = cut.fx.iter().flat_map(|fx| fx.all()).map(|fx| (fx, &*fx.map));
@@ -110,6 +122,9 @@ impl<'a> Folder<'a> {
             first,
             proj, cut, output, size, dir, frames, coming, outside, scratch, songs, card,
             made: AtomicUsize::new(0),
+            room,
+            written: Mutex::default(),
+            ahead: clips::Ahead::new(room),
             slots: Mutex::default(),
             clips: Mutex::default(),
             sprites: Mutex::default(),
@@ -163,8 +178,8 @@ impl<'a> Folder<'a> {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    fn fresh(&self, what: &str) -> PathBuf {
-        self.scratch.join(format!("{what}-{}", self.made.fetch_add(1, Ordering::Relaxed)))
+    fn fresh(&self, what: &str) -> String {
+        format!("{what}-{}", self.made.fetch_add(1, Ordering::Relaxed))
     }
 
     /// The bytes of the cut's picture on frame `g`, RGB.
@@ -228,11 +243,47 @@ impl<'a> Folder<'a> {
         Ok(at_axes(file, axes.unwrap_or_default()))
     }
 
-    /// Numbers written for mkr-post under `path`, whole or not at all: another thread may be asking for the same.
-    fn write(&self, path: &Path, v: &[f32]) -> Result<()> {
-        let part = self.fresh("part");
-        let done = std::fs::write(&part, bytemuck::cast_slice(v)).and_then(|()| std::fs::rename(&part, path));
-        done.with_context(|| format!("cannot write {}", path.display()))
+    /// Numbers written for mkr-post in a file `name` of the scratch folder, whole or not at all (another thread may be
+    /// asking for the same); where. In its DISK once the folder, which is in memory, holds as much as it may or takes no more.
+    fn write(&self, name: &str, v: &[f32]) -> Result<PathBuf> {
+        let bytes: &[u8] = bytemuck::cast_slice(v);
+        let part = format!("part-{}", self.made.fetch_add(1, Ordering::Relaxed));
+        let into = |dir: &Path| -> std::io::Result<PathBuf> {
+            let (part, path) = (dir.join(&part), dir.join(name));
+            let done = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &path));
+            if done.is_err() {
+                std::fs::remove_file(&part).ok();
+            }
+            done.map(|()| path)
+        };
+        let disk = self.scratch.join(DISK);
+        if (bytes.len() as u64) <= SMALL || !disk.is_dir() || self.held(bytes.len() as u64) {
+            match into(&self.scratch) {
+                Ok(path) => {
+                    if bytes.len() as u64 > SMALL {
+                        let mut written = lock(&self.written);
+                        // several frames planned at once may write the same numbers
+                        if written.iter().all(|f| f.0 != path) {
+                            written.push((path.clone(), bytes.len() as u64));
+                        }
+                    }
+                    return Ok(path);
+                }
+                Err(e) if !disk.is_dir() => return Err(e).with_context(|| format!("cannot write {}", self.scratch.join(name).display())),
+                Err(_) => {}
+            }
+        }
+        into(&disk).with_context(|| format!("cannot write {}", disk.join(name).display()))
+    }
+
+    /// Whether the scratch folder has room for `more` bytes, those mkr-post has read and taken away since not counted.
+    fn held(&self, more: u64) -> bool {
+        let mut written = lock(&self.written);
+        let sum = |w: &[(PathBuf, u64)]| w.iter().map(|f| f.1).sum::<u64>();
+        if sum(&written) + more > self.room {
+            written.retain(|(p, _)| p.exists());
+        }
+        sum(&written) + more <= self.room
     }
 }
 
@@ -291,8 +342,7 @@ impl Reads for Folder<'_> {
             Some(m) => m,
             None => {
                 let (moves, measure) = motion::blocks(&self.rgb(&self.picture(g - 1))?, &self.rgb(&self.picture(g))?, self.size, block);
-                let path = self.fresh("mosh");
-                self.write(&path, &moves)?;
+                let path = self.write(&self.fresh("mosh"), &moves)?;
                 lock(&self.motions).entry(key).or_insert(Arc::new((path, measure))).clone()
             }
         };
@@ -341,12 +391,13 @@ impl Reads for Folder<'_> {
 
     fn shot(&self, shot: &Shot) -> Result<(footage::Clip, [u32; 2])> {
         let clip = self.video(shot.name)?;
-        let rgb = clips::rgb(&clip.opencv, shot.index)?;
-        let (px, size, at) = clips::fitted(&rgb, clip.size(), self.size, shot);
-        let path = self.fresh("clip");
-        std::fs::write(&path, px).with_context(|| format!("cannot write {}", path.display()))?;
-        // mkr-post takes the file away once it has read it
-        Ok((footage::Clip { path: path.to_string_lossy().into_owned(), size, keep: false }, at))
+        if shot.index >= clip.opencv.count {
+            bail!("{}: frame {} is outside 0..{}", clip.opencv.path, shot.index, clip.opencv.count.saturating_sub(1));
+        }
+        let (_, size, at) = clips::placed(clip.size(), self.size, shot);
+        // decoded and fitted when mkr-post reads it: every frame of a film is planned long before its turn
+        let made = clips::Fitted::new(clip.opencv.clone(), self.size, Shot { name: "", ..shot.clone() }, self.ahead.clone());
+        Ok((footage::Clip { path: String::new(), size, keep: false, made: Some(footage::Made(Arc::new(made))) }, at))
     }
 
     fn pixels(&self, clip: &Clip, index: u32) -> Result<Pixels<'_>> {
@@ -389,11 +440,10 @@ impl Reads for Folder<'_> {
         // what mkr-post reads for one frame alone goes once it is read, so each asker gets a file of its own; those many
         // frames share are named by what they hold, and stay
         let one = tag.starts_with(ONCE);
-        let path = if one { self.fresh("once") } else { self.scratch.join(&blake3::hash(tag.as_bytes()).to_hex()[..24]) };
+        let name = if one { self.fresh("once") } else { blake3::hash(tag.as_bytes()).to_hex()[..24].to_owned() };
         // one of its own is written over what a run that was stopped left there
-        if one || !path.is_file() {
-            self.write(&path, &v)?;
-        }
+        let there = [self.scratch.join(&name), self.scratch.join(DISK).join(&name)].into_iter().find(|p| !one && p.is_file());
+        let path = there.map_or_else(|| self.write(&name, &v), Ok)?;
         Ok(path.to_string_lossy().into_owned())
     }
 }

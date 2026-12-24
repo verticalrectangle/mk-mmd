@@ -12,6 +12,7 @@ use mk_base::table::truthy;
 use mk_build::breathe;
 use mk_film::cut::look::fnmatch;
 use mk_film::cut::portal::Sprite;
+use mk_film::finish::folder::DISK;
 use mk_film::finish::{Breath, Eye, Outside, Song, Wanted, clips};
 use mk_tools::assets::{Entry, Registry, word};
 use mk_tools::common::{OrUsage, usage};
@@ -243,27 +244,44 @@ pub fn outputs<'a>(proj: &'a Project, names: &[String]) -> Result<Vec<&'a Output
     names.iter().map(|n| proj.output(n).or_usage()).collect()
 }
 
-/// A folder for this run's own files, in memory where the system has it; gone with the value. Those of runs that were
-/// ended half way go first.
+/// What finishing may keep in memory at once: a quarter of what is free now, four gigabytes at most. Half of it is for the
+/// films' videos (mkr_post's clips); the other half is given back, for the numbers handed to mkr-post, which go on to the disk
+/// past it, and as much for the frames of videos made ahead of their turn.
+pub fn room() -> u64 {
+    let all = memory::available().map_or(1 << 30, |free| (free / 4).clamp(512 << 20, 4 << 30));
+    mkr_post::fx::clip::keep_within(all as usize / 2);
+    all / 2
+}
+
+/// A folder for this run's own files, in memory where the system has it, and one on the disk behind its `disk` for what is
+/// too much for the memory; gone with the value. Those of runs that were ended half way go first.
 pub struct Scratch(pub PathBuf);
 
 impl Scratch {
     pub fn new(name: &str) -> Result<Scratch> {
         let memory = Path::new("/dev/shm");
         let at = if memory.is_dir() { memory.to_owned() } else { std::env::temp_dir() };
-        memory::sweep(name, [&at]);
+        let disk = mk_base::config::cache_dir()?.join("scratch");
+        memory::sweep(name, [&at, &disk]);
         let nth = {
             static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         };
-        let dir = at.join(format!("{}{nth}", memory::scratch_prefix(name)));
-        std::fs::create_dir_all(&dir).with_context(|| dir.display().to_string())?;
+        let own = format!("{}{nth}", memory::scratch_prefix(name));
+        let (dir, disk) = (at.join(&own), disk.join(&own));
+        for d in [&dir, &disk] {
+            std::fs::create_dir_all(d).with_context(|| d.display().to_string())?;
+        }
+        std::os::unix::fs::symlink(&disk, dir.join(DISK)).with_context(|| dir.display().to_string())?;
         Ok(Scratch(dir))
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        if let Ok(disk) = std::fs::read_link(self.0.join(DISK)) {
+            std::fs::remove_dir_all(disk).ok();
+        }
         std::fs::remove_dir_all(&self.0).ok();
     }
 }

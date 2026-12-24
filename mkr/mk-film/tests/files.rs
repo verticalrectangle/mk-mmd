@@ -77,6 +77,7 @@ fn every_file_planning_reads_is_asked_for() {
         coming: Some(Coming { files, stopped: Arc::new(AtomicBool::new(false)) }),
         outside: &Nobody,
         scratch: PathBuf::from("/scratch"),
+        room: 0,
     }).unwrap();
     let got = film.with(&folder, |p| p.looks_into()).unwrap();
     // the figure the mandala measures on each of its frames, and the frame of clip second 1.5 a colour is picked from

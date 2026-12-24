@@ -87,6 +87,7 @@ impl Plan for Push {
             let laid = |from: [f64; 2], k: f64| [k, 0.0, p[0] - k * from[0], 0.0, k, p[1] - k * from[1]];
             let past = if self.border == Border::Extend { Past::Edge } else { Past::Mirror };
             out.push(Op::Recipe(Recipe {
+                of: None,
                 files: vec![File::Picture(inner)],
                 steps: vec![
                     Step::Read { file: 0, to: "held".into() },

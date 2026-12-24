@@ -576,7 +576,7 @@ impl SketchKit {
         if let Some(t) = times.as_mut() {
             t.resolve(&mut enc);
         }
-        let index = gpu.queue.submit(Some(enc.finish()));
+        let index = gpu.card.send(enc);
         if let Some(t) = times.as_mut() {
             t.collect(gpu)?;
         }

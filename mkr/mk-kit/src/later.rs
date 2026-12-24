@@ -1,6 +1,7 @@
 //! A mesh that is being stored: its edges, triangles and normals are worked out beside the maker, which goes on to its
 //! next object meanwhile.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mk_geo::finish::Stored;
@@ -32,7 +33,8 @@ impl Later {
         rayon::spawn(move || {
             // nobody wants the mesh of an object that was made again
             if let Some(work) = there.upgrade() {
-                work.get();
+                // a panic here is told by whoever asks for the mesh
+                let _ = catch_unwind(AssertUnwindSafe(|| _ = work.get()));
             }
         });
         Later(work)

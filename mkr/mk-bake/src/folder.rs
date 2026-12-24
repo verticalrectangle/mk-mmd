@@ -1,13 +1,14 @@
 //! A bake as a `.bake` folder: bake.json, bake.bin, lit.bin, the view's tables, its images under their numbers.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use mk_base::aside::Aside;
 use mkr_rig::bakerows::clipwalk::Clip;
 use rayon::prelude::*;
+use serde::{Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{Bake, forms};
@@ -42,15 +43,30 @@ pub(crate) fn clip_text(clip: &Clip) -> Vec<u8> {
     format!("{}\n", clip.json("clip.reach.npz")).into_bytes()
 }
 
+/// A document with another value at a path of its keys (None: as it is): a large film's takes half a gigabyte to copy.
+struct With<'a> {
+    of: &'a Value,
+    path: Option<&'a [&'a str]>,
+    is: &'a Value,
+}
+
+impl Serialize for With<'_> {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        let (Some(path), Value::Object(all)) = (self.path, self.of) else { return self.of.serialize(s) };
+        let Some((key, path)) = path.split_first() else { return self.is.serialize(s) };
+        s.collect_map(all.iter().map(|(k, of)| (k, With { of, path: (k == key).then_some(path), is: self.is })))
+    }
+}
+
 impl Bake {
     /// Writes the bake as the folder `dir`, replacing it whole. The images a part drew or packed come along; one that is a
     /// file of its own (an asset's, the project's) stays where it is. What the clip search found goes beside it.
     pub fn write(&self, dir: &Path, aside: &mut Aside) -> Result<()> {
         let part = aside.of(dir)?;
         fs::create_dir_all(part.join("images"))?;
-        let mut doc = self.doc.clone();
+        let mut named = self.doc["lit"]["images"].clone();
         let mut images = Vec::new();
-        for (i, (name, r)) in doc["lit"]["images"].as_object_mut().into_iter().flatten().enumerate() {
+        for (i, (name, r)) in named.as_object_mut().into_iter().flatten().enumerate() {
             let packed = r.as_object_mut().and_then(|r| r.remove("packed")).is_some_and(|p| p == true);
             let Some(file) = r["file"].as_str().filter(|_| packed).map(str::to_owned) else { continue };
             let name = image_name(i, name, &file);
@@ -61,7 +77,11 @@ impl Bake {
             fs::File::create(part.join(name))?.write_all(bytes).with_context(|| format!("{}: {name}", part.display()))
         };
         let mut jobs: Vec<Box<dyn Fn() -> Result<()> + Sync + Send>> = vec![
-            Box::new(|| put("bake.json", &serde_json::to_vec(&doc)?)),
+            Box::new(|| {
+                let mut to = BufWriter::with_capacity(1 << 20, fs::File::create(part.join("bake.json"))?);
+                serde_json::to_writer(&mut to, &With { of: &self.doc, path: Some(&["lit", "images"]), is: &named })?;
+                Ok(to.flush()?)
+            }),
             Box::new(|| put("bake.bin", bytemuck::cast_slice(&self.bin))),
             Box::new(|| put("lit.bin", bytemuck::cast_slice(&self.lit))),
         ];

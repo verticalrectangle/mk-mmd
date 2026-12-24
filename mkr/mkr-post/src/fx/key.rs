@@ -422,8 +422,7 @@ impl Key {
     fn back_inputs(&self) -> Vec<Input> {
         match &self.back {
             Back::Png { path } => vec![Input::Png(path.clone(), Kind::Picture)],
-            Back::Clip => self.clip.iter().map(|c| Input::Rgb { path: c.path.clone(), size: c.size, keep: c.keep })
-                .collect(),
+            Back::Clip => self.clip.iter().map(Clip::input).collect(),
             Back::Sky { picture } => picture.inputs(),
             Back::Layer { layer } => layer.inputs(),
             Back::Mend(m) => m.inputs(),

@@ -1,0 +1,12 @@
+[package]
+name = "mkr-card"
+description = "The graphics card used so that it is never taken from the desktop: a low place in its queue, long work cut into short submissions, one sentence when it is lost"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true

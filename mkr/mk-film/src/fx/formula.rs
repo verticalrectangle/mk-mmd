@@ -287,7 +287,7 @@ impl Plan for Formula {
                 code: MIX.into(),
             });
         }
-        out.push(Op::Recipe(Recipe { files, steps }));
+        out.push(Op::Recipe(Recipe { files, steps, of: Some(format!("fx {} (formula {})", fx.index, self.file)) }));
         Ok(true)
     }
 

@@ -96,10 +96,10 @@ impl Plan for Film {
             let picture = cx.frame(of).ok_or_else(|| super::missing(format!("{}: frame {of} is not rendered", fx.what())))?;
             let key = format!("film{}", fx.index);
             out.push(Op::Hold(Hold { key: key.clone(), frame }));
-            out.push(Op::Recipe(Recipe { files: vec![File::Picture(picture)], steps: vec![Step::Read { file: 0, to: "out".into() }] }));
+            out.push(Op::Recipe(Recipe { files: vec![File::Picture(picture)], steps: vec![Step::Read { file: 0, to: "out".into() }], of: None }));
             out.extend(before);
             out.push(film(Some(self.print(cx, fx, k, size)?), 0.0));
-            out.push(Op::Recipe(Recipe { files: Vec::new(), steps: vec![Step::Kept { key, frame, to: "out".into() }] }));
+            out.push(Op::Recipe(Recipe { files: Vec::new(), steps: vec![Step::Kept { key, frame, to: "out".into() }], of: None }));
         }
         let print = if frame == taken { Some(self.print(cx, fx, k, size)?) } else { None };
         out.push(film(print, fx.share(cx.t(frame))));

@@ -272,6 +272,7 @@ pub fn bake(sc: &mut Scene, job: &Job) -> Result<Bake> {
     let begun = Instant::now();
     let mut times = Times::default();
     let (n, frame0) = (job.frames, job.frame0);
+    sc.free_stages();
     let standing = sc.standing();
     let ev = standing.evaluator()?;
     let sc = &*sc;

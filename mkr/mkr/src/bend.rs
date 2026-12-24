@@ -696,7 +696,7 @@ mod tests {
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         bend.dispatch(&mut enc);
         enc.copy_buffer_to_buffer(posed, 0, &read, 0, size);
-        gpu.queue.submit([enc.finish()]);
+        gpu.card.send(enc);
         let (tx, rx) = std::sync::mpsc::channel();
         read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);

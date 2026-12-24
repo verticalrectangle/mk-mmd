@@ -51,7 +51,7 @@ impl Scene {
         let m = v.doc.index_of::<mkr_rig::scene::Mesh>(data).ok_or_else(|| anyhow!("no mesh '{data}'"))?;
         let rest = self.meshes.get(v.slots[Kind::Mesh as usize].of[m]).with_context(at)?;
         ensure!(used.iter().all(|&v| (v as usize) < rest.positions.len()), "{}: no such vertex", at());
-        let mesh = part(&rest, used).to_rig(&o.name, data);
+        let mesh = part(&rest, used).to_rig(&o.name, data, &Default::default());
         let ev = v.ev()?;
         let spec = Spec::from_scene(&v.doc, &o.name).with_context(at)?;
         let skin = SceneSkin::with_spec(&v.doc, ev.layout(), &o.name, &mesh, &spec).with_context(at)?;

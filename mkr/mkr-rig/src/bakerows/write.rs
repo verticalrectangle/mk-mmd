@@ -1,7 +1,7 @@
 //! The walk: a plan's rows computed from frames, each frame evaluated once, into memory.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::Instant;
@@ -211,25 +211,30 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
     }
 }
 
-/// Every computed value of frame `k` into its scratch row `out`; the joints into `jb` (per armature, frame `kk` of
-/// the block).
-fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], jb: &mut [&mut [f32]], kk: usize) {
+/// An armature's joints on the frames of a block that show a mesh skinned to it.
+#[derive(Default)]
+struct Joints {
+    frames: Vec<usize>,
+    rows: Vec<f32>,
+}
+
+/// Every computed value of frame `k` into its scratch row `out`; the joints of the armatures it `skins` after those of the
+/// frames before (per armature).
+fn frame_rows(c: &Ctx, fr: &Frame, k: usize, out: &mut [f64], joints: &mut [Joints], skins: impl Fn(usize) -> bool) {
     let p = c.plan;
     let w = &fr.matrix_world;
     let shown = |o: usize| if fr.hide_render[o] { 0.0 } else { 1.0 };
     let mut aff = [0.0; 12];
-    for (i, a) in p.armatures.iter().enumerate() {
+    for (i, a) in p.armatures.iter().enumerate().filter(|(i, _)| skins(c.arm[*i])) {
         let wm = w[a.object];
         let winv = wm.inverse();
         let bones = &fr.bones[c.arm[i]];
-        let nb = a.bones.len();
-        let dst = &mut jb[i][kk * nb * 12..(kk + 1) * nb * 12];
-        for (j, (&b, r)) in a.bones.iter().zip(&a.rest_inv).enumerate() {
+        joints[i].frames.push(k);
+        joints[i].rows.reserve(a.bones.len() * 12);
+        for (&b, r) in a.bones.iter().zip(&a.rest_inv) {
             let t = ((wm * bones[b]) * *r) * winv;
             affine(&gl(&t), &mut aff);
-            for (o, &x) in dst[12 * j..12 * j + 12].iter_mut().zip(&aff) {
-                *o = x as f32;
-            }
+            joints[i].rows.extend(aff.iter().map(|&x| x as f32));
         }
     }
     for (i, nd) in p.nodes.iter().enumerate() {
@@ -657,16 +662,94 @@ enum Col {
     Rows { f32s: Vec<f32>, still: bool },
 }
 
-/// Item `it`'s rows from the frames' scratch rows (`stride` floats a frame, its values from column `c`; `pick`: those
-/// of its values alone), each frame's or the frame its `remap` names; held once by its `held` test.
-fn col_rows(scratch: &[f64], stride: usize, n: usize, c: usize, it: &Item, pick: Option<&Vec<usize>>) -> Col {
+/// Columns a tile of a [`Grid`] is wide.
+const TILE: usize = 16;
+
+/// The frames' scratch rows, `stride` numbers a frame, a block of frames at a time. What stands still over a block, as most
+/// of a film does, is held as one row of it: tile by tile, by its bits.
+struct Grid {
+    n: usize,
+    stride: usize,
+    blocks: Vec<OnceLock<Tiles>>,
+    /// Columns written again after the walk, whole.
+    again: BTreeMap<usize, Vec<f64>>,
+}
+
+struct Tiles {
+    /// Where each tile's numbers begin, and whether they are one row.
+    at: Vec<(u32, bool)>,
+    of: Vec<f64>,
+}
+
+impl Tiles {
+    fn new(rows: &[f64], stride: usize) -> Tiles {
+        let (mut at, mut of) = (Vec::with_capacity(stride.div_ceil(TILE)), Vec::new());
+        for c in (0..stride).step_by(TILE) {
+            let mut each = rows.chunks_exact(stride).map(|r| &r[c..(c + TILE).min(stride)]);
+            let first = each.next().expect("a block has a frame");
+            let one = each.all(|r| r.iter().zip(first).all(|(x, y)| x.to_bits() == y.to_bits()));
+            at.push((of.len() as u32, one));
+            match one {
+                true => of.extend_from_slice(first),
+                false => rows.chunks_exact(stride).for_each(|r| of.extend_from_slice(&r[c..(c + TILE).min(stride)])),
+            }
+        }
+        of.shrink_to_fit();
+        Tiles { at, of }
+    }
+}
+
+impl Grid {
+    fn new(n: usize, stride: usize) -> Grid {
+        Grid { n, stride, blocks: (0..n.div_ceil(BLOCK)).map(|_| OnceLock::new()).collect(), again: BTreeMap::new() }
+    }
+
+    /// Tile `t`'s row of frame `k`.
+    fn tile(&self, k: usize, t: usize) -> &[f64] {
+        let b = self.blocks[k / BLOCK].get().expect("a walked block");
+        let (at, one) = b.at[t];
+        let w = TILE.min(self.stride - t * TILE);
+        let from = at as usize + if one { 0 } else { (k % BLOCK) * w };
+        &b.of[from..from + w]
+    }
+
+    /// Columns `c .. c + len` of frame `k`, put at `out`'s end.
+    fn row(&self, k: usize, c: usize, len: usize, out: &mut Vec<f64>) {
+        let start = out.len();
+        let (mut at, end) = (c, c + len);
+        while at < end {
+            let t = at / TILE;
+            let to = end.min((t + 1) * TILE);
+            out.extend_from_slice(&self.tile(k, t)[at - t * TILE..to - t * TILE]);
+            at = to;
+        }
+        for (i, v) in self.again.range(c..end) {
+            out[start + i - c] = v[k];
+        }
+    }
+
+    /// Column `c`, a number a frame.
+    fn column(&self, c: usize) -> impl Iterator<Item = f64> {
+        let again = self.again.get(&c);
+        (0..self.n).map(move |k| again.map_or_else(|| self.tile(k, c / TILE)[c % TILE], |v| v[k]))
+    }
+}
+
+/// Item `it`'s rows from the frames' (its values from column `c`; `pick`: those of its values alone), each frame's or the
+/// frame its `remap` names; held once by its `held` test.
+fn col_rows(grid: &Grid, c: usize, it: &Item, pick: Option<&Vec<usize>>) -> Col {
+    let n = grid.n;
     let mut rows = Vec::<f64>::with_capacity(n * it.row);
+    let mut whole = Vec::new();
     for k in 0..n {
         let kk = it.remap.as_ref().map_or(k, |m| m[k]);
-        let r = &scratch[kk * stride + c..];
         match pick {
-            Some(p) => rows.extend(p.iter().map(|&j| r[j])),
-            None => rows.extend_from_slice(&r[..it.row]),
+            Some(p) => {
+                whole.clear();
+                grid.row(kk, c, p.iter().max().map_or(0, |j| j + 1), &mut whole);
+                rows.extend(p.iter().map(|&j| whole[j]));
+            }
+            None => grid.row(kk, c, it.row, &mut rows),
         }
     }
     let still = match it.held {
@@ -827,12 +910,6 @@ pub fn rows<F: Frames>(
     let (mut items, cols, mut stride) = items(plan);
     let shown_at = stride;
     stride = (stride + want.map_or(0, |w| w.objects.len())).max(1);
-    let mut joints_at = Vec::new();
-    let mut at = 0;
-    for a in &plan.armatures {
-        joints_at.push(at);
-        at += n * a.bones.len() * 12;
-    }
     let mut bf_curve = Vec::new();
     for b in &plan.by_frame {
         bf_curve.push(match &b.make {
@@ -849,7 +926,7 @@ pub fn rows<F: Frames>(
     }
     let ctx = Ctx { plan, arm, cam, focus_arm, point_pos, w0inv, cols, bf_curve };
 
-    // pass 1, the walk: every frame's rows (the joints straight into their place, the rest into a scratch row a frame),
+    // pass 1, the walk: every frame's rows (the joints of the armatures it needs, the rest in a scratch row a frame),
     // its shown candidates and moving shape keys, the clip's search on it, the by-frame meshes on it. Blocks of frames
     // are handed out in order; their by-frame meshes are stored in that order as the blocks finish.
     let t0 = Instant::now();
@@ -862,27 +939,9 @@ pub fn rows<F: Frames>(
             _ => byframe::Maker::new(b, fps).map(Some).with_context(|| format!("by-frame mesh '{}'", b.name)),
         })
         .collect::<Result<_>>()?;
-    let mut bin = vec![0f32; at];
-    huge(&mut bin);
-    let mut scratch = vec![0f64; n * stride];
-    huge(&mut scratch);
-    /// A block's place in the scratch and in each armature's joints.
-    struct Block<'a> {
-        rows: &'a mut [f64],
-        joints: Vec<&'a mut [f32]>,
-    }
-    let mut blocks: Vec<Block> = scratch.chunks_mut(BLOCK * stride).map(|rows| Block { rows, joints: Vec::new() }).collect();
-    let mut rest = &mut bin[..];
-    for a in &plan.armatures {
-        let per = a.bones.len() * 12;
-        let (mine, after) = rest.split_at_mut(n * per);
-        rest = after;
-        for (b, j) in blocks.iter_mut().zip(mine.chunks_mut((BLOCK * per).max(1))) {
-            b.joints.push(j);
-        }
-        // an armature without bones has a joint block too: an empty one
-        blocks.iter_mut().filter(|_| per == 0).for_each(|b| b.joints.push(&mut []));
-    }
+    let mut grid = Grid::new(n, stride);
+    // per block, each armature's joints
+    let posed: Vec<OnceLock<Vec<Joints>>> = grid.blocks.iter().map(|_| OnceLock::new()).collect();
     let (t_frames, t_rows) = (AtomicU64::new(0), AtomicU64::new(0));
     let (t_meshes, t_store) = (AtomicU64::new(0), AtomicU64::new(0));
     let moving = Mutex::new(key_blocks.iter().map(|&b| vec![false; b]).collect::<Vec<_>>());
@@ -900,7 +959,6 @@ pub fn rows<F: Frames>(
     let cuts = cuts.as_ref();
     let beside = if plan.rows_only { vec![Vec::new(); n] } else { frames.beside(&(0..n).map(|k| plan.frame0 + k as f64).collect::<Vec<_>>())? };
     {
-        let blocks: Vec<Mutex<Block>> = blocks.into_iter().map(Mutex::new).collect();
         let next = AtomicUsize::new(0);
         let failed: Mutex<Option<anyhow::Error>> = Mutex::new(None);
         let worker = || -> Result<()> {
@@ -909,18 +967,20 @@ pub fn rows<F: Frames>(
             let mut cl = sref.map(Searcher::local);
             let mut mv: Vec<Vec<bool>> = key_blocks.iter().map(|&b| vec![false; b]).collect();
             let mut works: Vec<Option<byframe::Work>> = makers.iter().map(|_| None).collect();
+            let mut rows = vec![0f64; BLOCK * stride];
             loop {
                 if failed.lock().expect("a thread failed").is_some() {
                     return Ok(());
                 }
                 let blk = next.fetch_add(1, Relaxed);
-                if blk >= blocks.len() {
+                if blk >= posed.len() {
                     return Ok(());
                 }
-                let mut block = blocks[blk].lock().expect("a thread failed");
-                let Block { rows, joints } = &mut *block;
+                let mut joints: Vec<Joints> = plan.armatures.iter().map(|_| Joints::default()).collect();
                 let k0 = blk * BLOCK;
                 let k1 = (k0 + BLOCK).min(n);
+                let rows = &mut rows[..(k1 - k0) * stride];
+                rows.fill(0.0);
                 let mut fms: Vec<Vec<FrameMesh>> = makers
                     .iter()
                     .map(|m| if m.is_some() { (k0..k1).map(|_| FrameMesh::default()).collect() } else { Vec::new() })
@@ -938,7 +998,8 @@ pub fn rows<F: Frames>(
                     t_frames.fetch_add(t.ns(), Relaxed);
                     let t = ThreadClock::now();
                     let r = &mut rows[(k - k0) * stride..(k - k0 + 1) * stride];
-                    frame_rows(&ctx, &fr, k, r, joints, k - k0);
+                    // frame 0 always: an armature whose meshes never show has a row too
+                    frame_rows(&ctx, &fr, k, r, &mut joints, |a| k == 0 || prev.as_ref().is_none_or(|e| e.skins(a)));
                     if let Some(m) = want {
                         for (j, &o) in m.objects.iter().enumerate() {
                             r[shown_at + j] = !fr.hide_render[o] as u8 as f64;
@@ -970,7 +1031,8 @@ pub fn rows<F: Frames>(
                     }
                     t_meshes.fetch_add(t.ns(), Relaxed);
                 }
-                drop(block);
+                assert!(grid.blocks[blk].set(Tiles::new(rows, stride)).is_ok(), "a block is walked once");
+                assert!(posed[blk].set(joints).is_ok(), "a block is walked once");
                 if want.is_some() {
                     let mut all = moving.lock().expect("a thread failed");
                     for (a, b) in all.iter_mut().zip(mv.iter()) {
@@ -1039,9 +1101,8 @@ pub fn rows<F: Frames>(
             let data = scene.objects[cam.object].data.as_deref().unwrap_or("");
             if let Some(k) = keys.get(data) {
                 let col = ctx.cols.cameras[i] + 15;
-                for kk in 0..n {
-                    scratch[kk * stride + col] = walk::clip_start_at(k, plan.frame0 + kk as f64)? as f64;
-                }
+                let starts = (0..n).map(|kk| Ok(walk::clip_start_at(k, plan.frame0 + kk as f64)? as f64)).collect::<Result<_>>()?;
+                grid.again.insert(col, starts);
             }
         }
     }
@@ -1050,7 +1111,7 @@ pub fn rows<F: Frames>(
     // membership: which candidates show, which shape key blocks move; the records that never show are left out
     let t = Instant::now();
     let moving = moving.into_inner().expect("a thread failed");
-    let shows = |o: usize| (0..n).any(|k| scratch[k * stride + o] != 0.0);
+    let shows = |o: usize| grid.column(o).any(|x| x != 0.0);
     let none = vec![-1i64; n];
     let mut dropped: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut drop_rec: Vec<(Vec<Seg>, String)> = Vec::new();
@@ -1059,7 +1120,7 @@ pub fn rows<F: Frames>(
     let mut live_blocks: Vec<Option<Vec<usize>>> = vec![None; plan.lit_meshes.len()];
     let mut kept_arm = vec![true; plan.armatures.len()];
     if let Some(m) = want {
-        out.shows = (0..m.objects.len()).into_par_iter().map(|j| ranges((0..n).map(|k| scratch[k * stride + shown_at + j] != 0.0))).collect();
+        out.shows = (0..m.objects.len()).into_par_iter().map(|j| ranges(grid.column(shown_at + j).map(|x| x != 0.0))).collect();
         out.live = m.shape_keys.iter().map(|&k| (0..moving[k].len()).filter(|&b| moving[k][b]).collect()).collect();
 
         let mut drop = |recs: &[Vec<Seg>], name: &str, keys: Vec<String>| {
@@ -1088,7 +1149,7 @@ pub fn rows<F: Frames>(
             if over {
                 out.over.push(b.name.clone());
             }
-            if b.bake_bin && (over || !(0..n).any(|k| scratch[k * stride + c + 16] == 0.0)) {
+            if b.bake_bin && (over || !grid.column(c + 16).any(|x| x == 0.0)) {
                 drop(&[vec![key("by_frame")]], &b.name, vec![format!("by_frame/{}", b.name)]);
                 kept_by_frame[i] = false;
             }
@@ -1102,7 +1163,7 @@ pub fn rows<F: Frames>(
                     let bi = plan.by_frame.iter().position(|b| b.name == lm.name && b.lit).expect("a by-frame lit mesh's object");
                     let c = ctx.cols.by_frame[bi] + 17;
                     // bake_lit leaves out a by-frame mesh with no geometry on any frame (`not fx.geoms`)
-                    (0..n).any(|k| scratch[k * stride + c] != 0.0)
+                    grid.column(c).any(|x| x != 0.0)
                         && lit_frames(&made[bi], &none).iter().any(|&g| g >= 0)
                 }
             };
@@ -1152,7 +1213,7 @@ pub fn rows<F: Frames>(
             )),
             (None, Make::Nothing(Some(why))) => {
                 let c = ctx.cols.by_frame[i];
-                let drawn = (0..n).any(|k| scratch[k * stride + c + 17] != 0.0);
+                let drawn = grid.column(c + 17).any(|x| x != 0.0);
                 ensure!(!drawn, "the surface of '{}' cannot be made: {why}", b.name);
             }
             _ => {}
@@ -1167,9 +1228,7 @@ pub fn rows<F: Frames>(
             .ok_or_else(|| anyhow!("lit mesh '{}' is by frame, and the plan has no by-frame object of that name", m.name))?;
         let f = lit_frames(&made[i], &none);
         let sh = ctx.cols.lit[li].1;
-        for k in 0..n {
-            scratch[k * stride + sh] = (f[k] >= 0) as u8 as f64;
-        }
+        grid.again.insert(sh, f.iter().map(|&g| (g >= 0) as u8 as f64).collect());
         // bake_lit `_Flex.matrices`
         let first = f.iter().position(|&g| g >= 0).unwrap_or(0);
         let mut last = first;
@@ -1185,25 +1244,39 @@ pub fn rows<F: Frames>(
         items.iter_mut().find(|it| it.key == key).expect("its matrix item").remap = Some(remap);
     }
     // the joints of the armatures that stay, one after another
-    let mut at = 0;
-    for (i, a) in plan.armatures.iter().enumerate() {
-        let len = n * a.bones.len() * 12;
-        if !kept_arm[i] {
-            continue;
+    let mut posed: Vec<Vec<Joints>> = posed.into_iter().map(|b| b.into_inner().expect("every block is walked")).collect();
+    let kept = |i: &usize| kept_arm[*i];
+    let mut bin: Vec<f32> = Vec::with_capacity(posed.iter().flat_map(|b| (0..b.len()).filter(kept).map(|i| b[i].rows.len())).sum());
+    let mut joints_at = vec![(0, Vec::new()); plan.armatures.len()];
+    for i in (0..plan.armatures.len()).filter(kept) {
+        let at = bin.len();
+        let mut runs: Vec<[usize; 2]> = Vec::new();
+        for b in &mut posed {
+            let j = std::mem::take(&mut b[i]);
+            bin.extend_from_slice(&j.rows);
+            for k in j.frames {
+                match runs.last_mut() {
+                    Some(r) if r[1] == k => r[1] += 1,
+                    _ => runs.push([k, k + 1]),
+                }
+            }
         }
-        if at != joints_at[i] {
-            bin.copy_within(joints_at[i]..joints_at[i] + len, at);
-            joints_at[i] = at;
-        }
-        at += len;
+        joints_at[i] = (at, runs);
     }
-    bin.truncate(at);
+    drop(posed);
 
     // pass 2: the rest in the document's order after the joints, each held once or not by its own values
     let mut marks: Vec<Value> = Vec::new();
     for (i, a) in plan.armatures.iter().enumerate().filter(|(i, _)| kept_arm[*i]) {
-        nav(doc, &[key("armatures"), Seg::Named(a.name.clone())])?["offset"] = number(plan.base + joints_at[i]);
-        marks.push(json!([plan.base + joints_at[i], a.bones.len() * 12, format!("armature:{}", a.name)]));
+        let (at, runs) = &joints_at[i];
+        let rec = nav(doc, &[key("armatures"), Seg::Named(a.name.clone())])?;
+        rec["offset"] = number(plan.base + at);
+        let mut mark = vec![json!(plan.base + at), json!(a.bones.len() * 12), json!(format!("armature:{}", a.name))];
+        if *runs != [[0, n]] {
+            rec["runs"] = json!(runs);
+            mark.push(json!(runs));
+        }
+        marks.push(mark.into());
     }
     // the lit morphs that stay: their live blocks' names, and value rows for those alone
     let mut picks: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
@@ -1230,15 +1303,20 @@ pub fn rows<F: Frames>(
             items[ii].row = p.len();
         }
     }
-    let (scr, items) = (&*scratch, &items);
+    let (grid, items) = (&grid, &items);
     for chunk in order.chunks(COLS_AT_ONCE) {
         let gathered: Vec<Option<Col>> = chunk
             .par_iter()
             .map(|&ii| match items[ii].fill {
-                Fill::Col(c) => Some(col_rows(scr, stride, n, c, &items[ii], picks.get(&items[ii].key))),
+                Fill::Col(c) => Some(col_rows(grid, c, &items[ii], picks.get(&items[ii].key))),
                 Fill::Geometry(_) => None,
             })
             .collect();
+        // by an eighth at most, not twofold: this is the largest thing a build holds
+        let more: usize = gathered.iter().map(|c| if let Some(Col::Rows { f32s, .. }) = c { f32s.len() } else { 0 }).sum();
+        if bin.capacity() - bin.len() < more {
+            bin.reserve_exact(more.max(bin.len() / 8));
+        }
         for (&ii, col) in chunk.iter().zip(gathered) {
             let it = &items[ii];
             let (rows, still) = match (&it.fill, col) {
@@ -1297,7 +1375,7 @@ pub fn rows<F: Frames>(
             ShowsList::Blocks => vec![key("blocks"), Seg::Named(s.name.clone())],
             ShowsList::LeftOut => vec![key("lit"), key("left_out"), Seg::Named(s.name.clone())],
         };
-        nav(doc, &path)?["shows"] = json!(ranges((0..n).map(|k| scratch[k * stride + c] != 0.0)));
+        nav(doc, &path)?["shows"] = json!(ranges(grid.column(c).map(|x| x != 0.0)));
     }
     for (path, name) in &drop_rec {
         let list = nav(doc, path)?.as_array_mut().ok_or_else(|| anyhow!("the bake: {path:?} is not a list"))?;

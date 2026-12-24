@@ -46,6 +46,8 @@ const CONTACT_EPS: f64 = 1e-7;
 pub const REACH: f64 = 18.0 * SMOOTH;
 /// One this much farther weighs under a twentieth of the nearest: its share is worked out in 32-bit floats.
 const SLIGHT: f64 = 3.0 * SMOOTH;
+/// The floor this much (m) nearer than the nearest shape is what the shapes are measured from.
+const DEEP: f64 = 300.0 * SMOOTH;
 /// How far (m) a segment and the shapes may move before its list is made again.
 const MARGIN: f64 = 0.08;
 /// A segment is never called clear by more than this (m), so what its list leaves out stays far beyond the nearest.
@@ -1322,6 +1324,15 @@ impl<'a> Sim<'a> {
             let d = x[2] - (z + r);
             if list.is_empty() {
                 zero = d;
+            }
+            // far under the floor: measured from the floor, for the weights to stay within the numbers' range
+            let deep = d.lt(zero - DEEP);
+            if deep.bits() != 0 {
+                let from = deep.pick(d, zero);
+                let w = weight(zero - from);
+                sum = sum * w;
+                out = v::mul(out, w);
+                zero = from;
             }
             least = least.min(d);
             let w = weight(d - zero);

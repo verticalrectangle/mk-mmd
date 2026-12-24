@@ -9,6 +9,8 @@ use anyhow::{Context, Result, bail};
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// What gives work to the card, a little at a time.
+    pub card: mkr_card::Card,
     pub adapter: String,
     pub info: wgpu::AdapterInfo,
     pub timestamps: bool,
@@ -100,19 +102,16 @@ impl Gpu {
             | if timestamps { wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS } else { wgpu::Features::empty() }
             | if caching { wgpu::Features::PIPELINE_CACHE } else { wgpu::Features::empty() };
         let limits = adapter.limits();
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("mkr"),
-                required_features: features,
-                required_limits: limits,
-                // SAFETY: ray queries are experimental in wgpu; mkr only uses them as documented (opaque BLASes plus
-                // candidate confirmation for alpha-tested geometry).
-                experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
-                memory_hints: wgpu::MemoryHints::Performance,
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .context("cannot open the GPU")?;
+        let (device, queue) = mkr_card::open(&adapter, &wgpu::DeviceDescriptor {
+            label: Some("mkr"),
+            required_features: features,
+            required_limits: limits,
+            // SAFETY: ray queries are experimental in wgpu; mkr only uses them as documented (opaque BLASes plus
+            // candidate confirmation for alpha-tested geometry).
+            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        })?;
         device.on_uncaptured_error(std::sync::Arc::new(|e| {
             eprintln!("mkr: GPU error: {e}");
             std::process::exit(3);
@@ -137,6 +136,7 @@ impl Gpu {
             }
         });
         Ok(Gpu {
+            card: mkr_card::Card::new(&device, &queue),
             device,
             queue,
             adapter: format!("{} ({:?}, {})", info.name, info.backend, info.driver_info),

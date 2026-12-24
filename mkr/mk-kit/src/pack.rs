@@ -67,6 +67,8 @@ fn encoded(p: &Picture) -> Result<(Vec<u8>, String)> {
     let mut png = |b: &[u8], c| image::codecs::png::PngEncoder::new(&mut out).write_image(b, p.size[0], p.size[1], c);
     match &p.pixels {
         Pixels::File(b, kind) => return Ok((b.clone(), kind.clone())),
+        // a part's file is packed as small as it goes
+        Pixels::Packed(b, _) => image::load_from_memory_with_format(b, image::ImageFormat::Png)?.write_with_encoder(image::codecs::png::PngEncoder::new(&mut out))?,
         Pixels::Bytes(b) => png(b.as_flattened(), image::ExtendedColorType::Rgba8)?,
         // as the bake keeps them
         Pixels::Floats(f) => {

@@ -7,7 +7,9 @@ use std::io::{BufReader, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, RgbaImage};
+use std::borrow::Cow;
 
 /// What a picture's header says.
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +102,42 @@ impl Plain {
             out.extend([part(v, r), part(v, g), part(v, b), if a == 0 { 255 } else { part(v, a) }]);
         }
         Ok(RgbaImage::from_raw(w, h, out).expect("as many pixels as its size").into())
+    }
+}
+
+/// A drawn picture's samples (its rows top first) as a file holds them.
+pub struct Samples<'a> {
+    size: [u32; 2],
+    color: ExtendedColorType,
+    bytes: Cow<'a, [u8]>,
+}
+
+impl<'a> Samples<'a> {
+    pub fn bytes(size: [u32; 2], px: &'a [[u8; 4]]) -> Samples<'a> {
+        Samples { size, color: ExtendedColorType::Rgba8, bytes: Cow::Borrowed(px.as_flattened()) }
+    }
+
+    /// In a file a number is a whole one: 16 bits hold what 32 float bits show.
+    pub fn floats(size: [u32; 2], px: &[[f32; 4]]) -> Samples<'a> {
+        let deep = |x: &f32| ((x.clamp(0.0, 1.0) * 65535.0).round_ties_even() as u16).to_ne_bytes();
+        Samples { size, color: ExtendedColorType::Rgba16, bytes: px.as_flattened().iter().flat_map(deep).collect() }
+    }
+
+    /// The hash of what it shows, which names its file.
+    pub fn hash(&self) -> blake3::Hash {
+        let mut h = blake3::Hasher::new();
+        h.update(bytemuck::cast_slice(&self.size));
+        h.update(&[u8::from(self.color == ExtendedColorType::Rgba16)]);
+        h.update(&self.bytes);
+        h.finalize()
+    }
+
+    /// Its PNG, packed fast.
+    pub fn png(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub).write_image(&self.bytes, self.size[0], self.size[1], self.color)?;
+        out.shrink_to_fit();
+        Ok(out)
     }
 }
 

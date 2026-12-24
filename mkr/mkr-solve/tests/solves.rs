@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use mk_base::npz::{self, Array};
+use mkr_solve::geom::Solid;
 use mkr_solve::{cable, strands_setup, strands_solve, strap, strapfit};
 
 fn file(name: &str) -> (PathBuf, BTreeMap<String, Array>) {
@@ -29,6 +30,29 @@ fn hair_and_a_skirt() {
     assert!(q < 1e-5, "the keys are {q} off");
     let d = furthest(o.pen.as_flattened(), &z["want_pen"]);
     assert!(d < 1e-6, "the penetration is {d} off");
+}
+
+/// The same figure far under the floor: it is pushed up with all the strength there is, and stays in one piece.
+#[test]
+fn a_figure_under_the_floor() {
+    let (p, _) = file("strands.npz");
+    let (_, want) = file("under_the_floor.npz");
+    for deep in [13, 5] {
+        let read = |_| {
+            let mut i = strands_setup::Input::read(&p)?;
+            for c in &mut i.spec.colliders {
+                if let Solid::Floor { z } = &mut c.solid {
+                    *z = f64::from(deep);
+                }
+            }
+            Ok(i)
+        };
+        let o = strands_solve::solve(1, read).pop().unwrap().unwrap();
+        let x = furthest(o.x.as_flattened(), &want[&format!("want_x_{deep}")]);
+        assert!(x < 1e-6, "{deep} m under it the particles are {x} m off");
+        let d = furthest(o.pen.as_flattened(), &want[&format!("want_pen_{deep}")]);
+        assert!(d < 1e-6, "{deep} m under it the penetration is {d} off");
+    }
 }
 
 /// A cord dragged off along the floor by a plug that walks away.

@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use mk_base::fault::caught;
 use mk_base::project::Project;
 use mk_base::pyjson::{self, Repr};
 use mk_base::{config, np};
@@ -438,6 +439,7 @@ pub fn finish(
         coming,
         outside: around,
         scratch: scratch.0.clone(),
+        room: film::room(),
     })
     .or_usage()?;
     let ask = Ask { gaps: s.gaps };
@@ -541,7 +543,7 @@ fn planned<R>(s: &Settled, folder: &Folder, frames: &[i64], ask: Ask, stopped: &
     std::thread::scope(|scope| {
         let planner = scope.spawn(|| {
             let tx = tx;
-            let all = s.film.with(folder, |p| {
+            let all = caught("planning the frames", || s.film.with(folder, |p| {
                 let mut sum = Counts::default();
                 for some in frames.chunks(4 * PLANNERS) {
                     let jobs: Vec<_> = pool.install(|| some.par_iter().map(|f| p.job(*f, ask)).collect());
@@ -554,11 +556,11 @@ fn planned<R>(s: &Settled, folder: &Folder, frames: &[i64], ask: Ask, stopped: &
                     }
                 }
                 Ok(sum)
-            });
+            }));
             // nobody there to be told: the same
             all.map_err(|e| tx.send(Err(e)).ok()).unwrap_or_default()
         });
-        let made = make(Feed::of(rx.into_iter()));
+        let made = caught("the film", || make(Feed::of(rx.into_iter())));
         stopped.store(true, Ordering::Release);
         let counts = planner.join().map_err(|_| anyhow::anyhow!("planning the frames stopped"))?;
         Ok((made?, counts))

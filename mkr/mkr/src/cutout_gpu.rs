@@ -774,7 +774,7 @@ impl CutoutKit {
         put(&hand.typeb, p.typ.unwrap_or(&[]));
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cutout in") });
         self.hand_ids(device, &mut enc, &idv, &depthv);
-        gpu.queue.submit(Some(enc.finish()));
+        gpu.card.send(enc);
         let slot = self.slot;
         self.finish_hand(gpu, fin, pal, slot, None, counts)
     }
@@ -963,10 +963,10 @@ impl CutoutKit {
                 mapped_at_creation: false,
             });
             enc.copy_buffer_to_buffer(&bbox_buf, 0, &staging, 0, (bboxes.len() * 4) as u64);
-            let index = gpu.queue.submit(Some(enc.finish()));
+            let index = gpu.card.send(enc);
             Some((staging, index, bboxes.len()))
         } else {
-            gpu.queue.submit(Some(enc.finish()));
+            gpu.card.send(enc);
             None
         };
         if let Some(t) = self.times.as_mut() {
@@ -1155,7 +1155,7 @@ impl CutoutKit {
         if let Some(t) = self.times.as_mut() {
             t.resolve(&mut enc);
         }
-        let index = gpu.queue.submit(Some(enc.finish()));
+        let index = gpu.card.send(enc);
         if let Some(t) = self.times.as_mut() {
             t.collect(gpu)?;
         }

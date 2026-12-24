@@ -231,9 +231,16 @@ pub struct Recipe {
     #[serde(default)]
     pub files: Vec<File>,
     pub steps: Vec<Step>,
+    /// Whose formulas they are, when they are a project's own: any one of them may take any time at all.
+    #[serde(default)]
+    pub of: Option<String>,
 }
 
 impl Effect for Recipe {
+    fn called(&self) -> String {
+        self.of.clone().unwrap_or_else(|| "an effect".into())
+    }
+
     fn inputs(&self) -> Vec<Input> {
         let mut v: Vec<Input> = self.files.iter().map(File::input).collect();
         ops_of(&self.steps, &mut |op| v.extend(op.effect().inputs()));
@@ -241,8 +248,10 @@ impl Effect for Recipe {
     }
 
     fn draw(&self, cx: &mut Ctx, inputs: &[Arc<Decoded>]) -> Result<Drawn> {
-        run(cx, &self.files, &self.steps, inputs, &[])?;
-        Ok(Drawn::Dst)
+        let ours = THEIRS.replace(self.of.is_some());
+        let done = run(cx, &self.files, &self.steps, inputs, &[]);
+        THEIRS.set(ours);
+        done.map(|()| Drawn::Dst)
     }
 }
 
@@ -268,6 +277,8 @@ struct Dims {
 thread_local! {
     /// How deep a recipe runs inside another's `Ops`: each has scratch planes of its own.
     static DEPTH: Cell<usize> = const { Cell::new(0) };
+    /// Whether the formulas drawn now are a project's own (Recipe::of).
+    static THEIRS: Cell<bool> = const { Cell::new(false) };
 }
 pub(super) const PLANES: [&str; 4] = ["recipe.0", "recipe.1", "recipe.2", "recipe.3"];
 
@@ -584,6 +595,9 @@ impl Run<'_> {
         }
         let text = shader(reads, values, code);
         let k = cx.kernel(text, text, "formula");
+        if THEIRS.get() {
+            cx.gpu.card.theirs(&k);
+        }
         let u = cx.uniform(&Dims { w, h, x0, y0 });
         let mut nums: Vec<f32> = vec![f32::from_bits(x1), f32::from_bits(y1)];
         for (_, s) in &from {

@@ -20,9 +20,11 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use anyhow::{Context, Result, anyhow, bail};
+use mk_base::fault::caught;
 use serde::Deserialize;
 
 /// Frames read on rather than starting ffmpeg again at the frame (footage.SKIP: a start decodes on from the key
@@ -38,6 +40,27 @@ const RUNS: usize = 3;
 /// Asks (reads and wants of any clip) a clip may go unasked before a read lets go of its runs (their frames: up to
 /// some 150 MB a run of a 4K clip): longer than a clip waits between its last want and its first read (LOOK jobs).
 const IDLE: u64 = 3000;
+/// Jobs after the last whose wants named a run that it is read no more (serve's LOOK and AHEAD, with some to spare).
+const LAG: u64 = 300;
+/// How many jobs have named the frames they will ask (`turn`).
+static TURN: AtomicU64 = AtomicU64::new(0);
+
+/// The next job names its frames (`want`).
+pub fn turn() {
+    TURN.fetch_add(1, Relaxed);
+}
+
+/// What a run takes besides its frames: ffmpeg's own.
+const FFMPEG: usize = 64 << 20;
+/// What all runs together may take (`keep_within`).
+static ROOM: AtomicUsize = AtomicUsize::new(2 << 30);
+
+/// The runs of all clips together take at most `bytes` from here on, but for those being read: past it the one asked
+/// longest ago is let go of, and its clip decoded again where it is asked again.
+pub fn keep_within(bytes: usize) {
+    ROOM.store(bytes, Relaxed);
+}
+
 /// Frames before the first one wanted that a run's ffmpeg seeks to (its own cut is a frame off now and then; the
 /// `select` by timestamp makes the cut).
 const MARGIN: f64 = 4.0;
@@ -235,6 +258,8 @@ impl State {
 /// One ffmpeg decoding a clip on from frame `first`, drained by a thread of its own into `state`.
 struct Run {
     first: u32,
+    /// The turn of the last job that wanted it (or it was started on).
+    wanted: AtomicU64,
     state: Mutex<State>,
     moved: Condvar,
     child: Mutex<Option<Child>>,
@@ -286,12 +311,17 @@ impl Run {
         }
         let run = Arc::new(Run {
             first: j,
+            wanted: AtomicU64::new(TURN.load(Relaxed)),
             state: Mutex::new(State::at(j)),
             moved: Condvar::new(),
             child: Mutex::new(Some(child)),
         });
         let (r, n) = (run.clone(), src.frame_bytes());
-        std::thread::spawn(move || r.drain(out, n, &words));
+        std::thread::spawn(move || {
+            if let Err(e) = caught("a clip's reader", || Ok(r.drain(out, n, &words))) {
+                r.lost(format!("{e:#}"));
+            }
+        });
         Ok(run)
     }
 
@@ -326,6 +356,14 @@ impl Run {
         self.end();
     }
 
+    /// The run's thread failed: those who wait for its frames are told `why`.
+    fn lost(&self, why: String) {
+        self.state.clear_poison();
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).ended = Some(why);
+        self.moved.notify_all();
+        self.end();
+    }
+
     /// ffmpeg ended (the run let go of, or its frames over).
     fn end(&self) {
         if let Some(mut c) = self.child.lock().unwrap().take() {
@@ -339,6 +377,16 @@ impl Run {
         self.state.lock().unwrap().stop = true;
         self.moved.notify_all();
         self.end();
+    }
+
+    /// Whether every job that wanted it has read it.
+    fn over(&self) -> bool {
+        self.wanted.load(Relaxed) + LAG < TURN.load(Relaxed) && self.state.lock().unwrap().waited.is_empty()
+    }
+
+    /// The memory it takes: the frames it holds, and ffmpeg.
+    fn taken(&self, src: &Source) -> usize {
+        self.state.lock().unwrap().frames.len() * src.frame_bytes() + FFMPEG
     }
 
     /// Whether frame `j` is read here or will be by reading on.
@@ -400,8 +448,9 @@ static RUN_CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 impl Clip {
     /// A run that has frame `j` or reads on to it, else one started at it: past RUNS the one asked longest ago of the
     /// others let go of for a read (`evict`); a want (not `evict`) starts none then (the read starts it when it comes:
-    /// wants far ahead must not let go of the runs the reads are waiting on, start after start).
-    fn run_for(&self, src: &Source, j: u32, evict: bool) -> Result<Option<Arc<Run>>> {
+    /// wants far ahead must not let go of the runs the reads are waiting on, start after start), nor where all clips'
+    /// runs are `full`.
+    fn run_for(&self, src: &Source, j: u32, evict: bool, full: bool) -> Result<Option<Arc<Run>>> {
         let mut runs = self.runs.lock().unwrap();
         let now = RUN_CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         runs.retain(|(r, _)| {
@@ -411,9 +460,12 @@ impl Clip {
         let best = runs.iter_mut().filter(|(r, _)| r.serves(j)).max_by_key(|(r, _)| r.state.lock().unwrap().next);
         if let Some((r, used)) = best {
             *used = now;
+            if !evict {
+                r.wanted.store(TURN.load(Relaxed), Relaxed);
+            }
             return Ok(Some(r.clone()));
         }
-        if runs.len() >= RUNS && !evict {
+        if (runs.len() >= RUNS || full) && !evict {
             return Ok(None);
         }
         let run = Run::start(src, &self.table, j)?;
@@ -430,6 +482,12 @@ impl Clip {
         for (r, _) in self.runs.lock().unwrap().drain(..) {
             r.stop();
         }
+    }
+
+    /// Its runs that go on, each with when it was last asked.
+    fn going(&self) -> Vec<(Arc<Run>, u64)> {
+        let runs = self.runs.lock().unwrap();
+        runs.iter().filter(|(r, _)| !r.state.lock().unwrap().stop).cloned().collect()
     }
 
     fn running(&self) -> bool {
@@ -453,8 +511,10 @@ static CLIPS: Mutex<Option<Clips>> = Mutex::new(None);
 
 /// Clip `src`, opened (its timestamps probed, outside the lock) the first time, asked now. A read (`read`) lets go of
 /// the runs of the clips not asked for IDLE asks (their timestamps kept); a want lets go of nothing (wants run far
-/// ahead of the reads, in the jobs' order: letting go by them stopped the runs the reads were waiting on).
-fn clip(src: &Source, read: bool) -> Result<Arc<Clip>> {
+/// ahead of the reads, in the jobs' order: letting go by them stopped the runs the reads were waiting on). A read makes
+/// room for a run as well where all of them take more than they may (`keep_within`); runs no job will read any more go with
+/// either; whether there is none comes with the clip.
+fn clip(src: &Source, read: bool) -> Result<(Arc<Clip>, bool)> {
     let known = CLIPS.lock().unwrap().as_ref().is_some_and(|all| all.open.contains_key(src));
     let fresh = if known { None } else { Some(Arc::new(Clip { table: Table::probe(src)?, runs: Mutex::new(Vec::new()) })) };
     let mut all = CLIPS.lock().unwrap();
@@ -475,7 +535,34 @@ fn clip(src: &Source, read: bool) -> Result<Arc<Clip>> {
             }
         }
     }
-    Ok(c)
+    let mut runs: Vec<_> = all.open.iter()
+        .flat_map(|(s, (clip, _))| {
+            let own = Arc::ptr_eq(clip, &c);
+            clip.going().into_iter().map(move |(r, used)| (used, r.taken(s), own, r))
+        })
+        .collect();
+    runs.retain(|(.., own, run)| {
+        let over = !own && run.over();
+        if over {
+            run.stop();
+        }
+        !over
+    });
+    let mut taken = runs.iter().map(|r| r.1).sum::<usize>();
+    let room = ROOM.load(Relaxed);
+    if read && taken > room {
+        runs.sort_unstable_by_key(|r| r.0);
+        for (_, bytes, own, run) in runs {
+            if taken <= room {
+                break;
+            }
+            if !own && run.state.lock().unwrap().waited.is_empty() {
+                run.stop();
+                taken -= bytes;
+            }
+        }
+    }
+    Ok((c, taken > room))
 }
 
 /// Frame `i` of clip `src`, its planes as ffmpeg gives them (Y, then U, then V: Source::frame_bytes).
@@ -484,10 +571,10 @@ pub fn read(src: &Source, i: u32) -> Result<Arc<Vec<u8>>> {
         bail!("{}: frame {i} is outside 0..{}", src.path, src.count.saturating_sub(1));
     }
     let t0 = std::time::Instant::now();
-    let c = clip(src, true)?;
+    let (c, full) = clip(src, true)?;
     let j = c.table.frame(i, src.fps);
     for _ in 0..TRIES {
-        let Some(run) = c.run_for(src, j, true)? else { unreachable!("a read starts a run where none serves") };
+        let Some(run) = c.run_for(src, j, true, full)? else { unreachable!("a read starts a run where none serves") };
         if let Some(got) = run.get(j, src)? {
             if std::env::var_os("MKR_POST_PROFILE").is_some() {
                 eprintln!("profile read clip {:.2} ms", t0.elapsed().as_secs_f64() * 1e3);
@@ -509,9 +596,9 @@ pub fn want(src: &Source, i: u32) {
     if i >= src.count {
         return;
     }
-    if let Ok(c) = clip(src, false) {
+    if let Ok((c, full)) = clip(src, false) {
         let j = c.table.frame(i, src.fps);
-        c.run_for(src, j, false).ok();
+        c.run_for(src, j, false, full).ok();
     }
 }
 

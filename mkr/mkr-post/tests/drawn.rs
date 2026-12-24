@@ -148,3 +148,59 @@ fn a_pattern_is_the_same_in_every_cell_of_a_grid() {
     }
     assert!((3..w).any(|x| !near(at(x, 9), at(3, 9))), "the cell is one flat colour");
 }
+
+/// A picture with something in every corner of it.
+fn busy(x: u32, y: u32) -> [u8; 4] {
+    [(x * 7 + y * 3) as u8, (x ^ y) as u8, (x * y / 5) as u8, 255]
+}
+
+#[test]
+fn drawn_in_parts_or_whole_the_bytes_are_the_same() {
+    let Some(d) = Desk::new("parts", 0.8, 1.0) else { return };
+    let picture = d.png("picture.png", busy);
+    let effects = [
+        json!({"op": "shock", "c": [90.0, 50.0], "width": 9.0, "rim": 0.5, "waves": [[40.0, 12.0, 0.7]], "glow": 0.6, "colour": [1.0, 0.7, 0.3]}),
+        json!({"op": "lens", "c": [70.0, 60.0], "theta2": 400.0, "shadow": 200.0}),
+        json!({"op": "halftone", "k": [0.8, 0.96, 0.28, 6.0, 4.0, 0.1], "ink": [0.1, 0.1, 0.2], "offset": [1.5, -1.0], "s": [0.75, 0.25]}),
+        json!({"op": "recipe", "of": "a formula", "steps": [
+            {"do": "formula", "to": "a", "reads": ["in"], "values": [["k", 3.7]],
+             "code": "return in__at(vec2<f32>(p) + k * vec2<f32>(sin(f32(p.y) * 0.31), cos(f32(p.x) * 0.17)));"},
+            {"do": "blur", "plane": "a", "sigma": [2.0, 2.0], "past": "edge"},
+            {"do": "formula", "to": "out", "area": [5, 3, 181, 99], "reads": ["a", "in"], "code": "return sqrt(abs(a(p) * in_(p + vec2<i32>(3, -2))));"},
+        ]}),
+    ];
+    for op in effects {
+        let job = json!({"k": 0, "png": picture, "ops": [op]});
+        let all = |groups: u64| {
+            d.engine.gpu.card.in_parts_of(groups);
+            let at = d.draw(job.clone());
+            (0..W * H).map(|i| at(i % W, i / W)).collect::<Vec<_>>()
+        };
+        let whole = all(u64::MAX);
+        assert!(whole.iter().any(|c| *c != whole[0]), "{op}");
+        for groups in [1, 5, 17, 0, 0] {
+            assert!(all(groups) == whole, "{op} in parts of {groups} workgroups");
+        }
+    }
+}
+
+#[test]
+fn a_formula_that_takes_seconds_is_never_long_at_a_time() {
+    let Some(d) = Desk::new("slow", 1.0, 1.0) else { return };
+    let picture = d.png("picture.png", busy);
+    const TURNS: u32 = 1_200_000;
+    let op = json!({"op": "recipe", "of": "a slow formula", "steps": [
+        {"do": "formula", "to": "big", "size": [1920, 1080], "values": [["turns", TURNS as f32]],
+         "code": "var s = u32(p.y * 1920 + p.x);\nfor (var i = 0u; i < u32(turns); i += 1u) { s = (s ^ (s >> 13u)) * 1664525u + i; }\nreturn vec4<f32>(vec3<f32>(f32(s >> 24u) / 255.0), 1.0);"},
+        {"do": "formula", "to": "out", "reads": ["big"], "code": "return big(p * 10);"},
+    ]});
+    let began = std::time::Instant::now();
+    let at = d.draw(json!({"k": 0, "png": picture, "ops": [op]}));
+    let longest = d.engine.gpu.card.longest();
+    eprintln!("{:.1} s, {:.1} of them the card's, in submissions of at most {longest:.1} ms", began.elapsed().as_secs_f64(), d.engine.gpu.card.spent() / 1e3);
+    for (x, y) in [(0, 0), (191, 107), (77, 31)] {
+        let s = (0..TURNS).fold(y * 10 * 1920 + x * 10, |s: u32, i| (s ^ (s >> 13)).wrapping_mul(1664525).wrapping_add(i));
+        assert!((at(x, y)[0] - (s >> 24) as i32).abs() <= 1, "{x} {y}: {:?} {}", at(x, y), s >> 24);
+    }
+    assert!(longest < 100.0, "{longest} ms");
+}

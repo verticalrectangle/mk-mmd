@@ -19,15 +19,55 @@ use super::{Ctx, Decoded, Drawn, Effect, Input};
 /// read unless `keep` (a frame the run's outputs share: footage.Kept, removed by mk post).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Clip {
+    /// The file of its rgb24 bytes; empty where `made`.
     pub path: String,
     pub size: [u32; 2],
     #[serde(default)]
     pub keep: bool,
+    /// Who makes the bytes once they are read: a film's frames are planned long before, and all of them at once are too
+    /// much for the memory.
+    #[serde(skip)]
+    pub made: Option<Made>,
 }
 
 impl Clip {
     pub(super) fn input(&self) -> Input {
-        Input::Rgb { path: self.path.clone(), size: self.size, keep: self.keep }
+        match &self.made {
+            Some(by) => Input::Made { by: by.clone(), size: self.size },
+            None => Input::Rgb { path: self.path.clone(), size: self.size, keep: self.keep },
+        }
+    }
+}
+
+/// Makes a picture's rgb24 bytes when they are read. Its `Debug` text names all they depend on (what of a video stays is
+/// known by it).
+pub trait Make: std::fmt::Debug + Send + Sync {
+    fn rgb(&self) -> Result<Vec<u8>>;
+    /// They will be asked for soon.
+    fn want(&self);
+}
+
+/// Equal to itself and its clones alone.
+#[derive(Clone)]
+pub struct Made(pub Arc<dyn Make>);
+
+impl std::fmt::Debug for Made {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq for Made {
+    fn eq(&self, o: &Made) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl Eq for Made {}
+
+impl std::hash::Hash for Made {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        Arc::as_ptr(&self.0).cast::<()>().hash(h);
     }
 }
 
